@@ -52,6 +52,7 @@ fn edits_pages(edit: &Edit) -> bool {
         | Edit::SetTemplateHidden { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
+        | Edit::ScalePages { .. }
         | Edit::InsertPagesFrom { .. } => true,
         Edit::Batch { edits, .. } => edits.iter().any(edits_pages),
         _ => false,
@@ -59,13 +60,15 @@ fn edits_pages(edit: &Edit) -> bool {
 }
 
 /// How many pages `edit` leaves of the `shown` ones, for the page edits whose result needs no
-/// other document to tell: a rotation, page box, move or reversal keeps them all, and a deletion
+/// other document to tell: a rotation, scaling, page box, move or reversal keeps them all, and a deletion
 /// takes the distinct pages it names. A batch that edits pages is followed member by member in
 /// the order they run, its other members keeping the count; it has a count only when each of its
 /// page edits has one. `None` for any other edit.
 fn pages_after(edit: &Edit, shown: usize) -> Option<usize> {
     match edit {
-        Edit::RotatePages { .. } | Edit::SetPageBox { .. } | Edit::MovePages { .. } | Edit::ReversePages { .. } => Some(shown),
+        Edit::RotatePages { .. } | Edit::SetPageBox { .. } | Edit::ScalePages { .. } | Edit::MovePages { .. } | Edit::ReversePages { .. } => {
+            Some(shown)
+        }
         Edit::DeletePages { pages } => shown.checked_sub(pages.iter().filter(|p| **p < shown).collect::<std::collections::HashSet<_>>().len()),
         Edit::Batch { edits, .. } if edits_pages(edit) => {
             edits.iter().try_fold(shown, |n, e| if edits_pages(e) { pages_after(e, n) } else { Some(n) })
@@ -429,6 +432,7 @@ impl Session {
                     time_scale: cx.xfa_time_scale,
                     answers: Default::default(),
                     relaid: false,
+                    instances_removed: &mut cx.xfa_instances_removed,
                 };
                 // Every changed field's scripts, then the calculations once (after a reset,
                 // only those). The values before the edit tell a click from a value set again.
@@ -518,7 +522,7 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone()));
+        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next()));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
@@ -534,7 +538,7 @@ impl Session {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
@@ -574,6 +578,7 @@ impl Session {
         if let Some(js) = cx.js {
             doc.js_output.append(js.output);
         }
+        doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
     }
@@ -582,21 +587,21 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope, lineage) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, lineage, step) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage));
+        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.undo.push((label, prev, keys, scope, lineage));
+                ed.undo.push((label, prev, keys, scope, lineage, step));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -607,7 +612,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _, _)) = editor.redo.last()
+            && let Some((_, previous, ..)) = editor.redo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }
@@ -622,21 +627,21 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope, lineage) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, lineage, step) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage));
+        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.redo.push((label, next, keys, scope, lineage));
+                ed.redo.push((label, next, keys, scope, lineage, step));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -647,7 +652,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _, _)) = editor.undo.last()
+            && let Some((_, previous, ..)) = editor.undo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }
@@ -697,6 +702,11 @@ impl Session {
         if scope == Scope::Links {
             return Self::refresh_links(doc);
         }
+        // 3D annotations' indexes are /Annots positions too. A comment edit (or its undo) that adds
+        // or removes a 3D annotation changes which models there are: inspect again.
+        if scope == Scope::Comments && doc.editor.as_ref().is_some_and(|e| !reindex_annots_3d(&mut doc.info.annots_3d, &e.cos)) {
+            return Self::refresh(doc);
+        }
         // Metadata edits keep the renderer, which holds the working file anyway.
         if scope != Scope::Metadata {
             Self::release_working(doc);
@@ -743,6 +753,7 @@ impl Session {
                 doc.info.annotations = comment_list(&editor.cos);
                 // Link indexes are positions in /Annots, so comment insertion/deletion can move them.
                 doc.links = OnceLock::new();
+                // So are 3D annotations' (reindexed above).
             }
             Scope::Form => {
                 // PERF: keystroke path, index once. A linear find per field is O(F^2);
@@ -952,7 +963,7 @@ impl Session {
         }
         doc.info = info;
         doc.config.print_layers = print_preview_layers(Some(&editor.cos), &doc.info.layers);
-        doc.fonts_stale = false;
+        doc.fonts_stale = true;
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
         doc.form = Arc::new(form);
@@ -969,6 +980,23 @@ impl Session {
         doc.bytes = bytes;
         Ok(())
     }
+}
+
+/// Moves each listed 3D annotation to its current `/Annots` position, after comments were added
+/// or removed around it. `false`, leaving `list` as it was, when the pages no longer show the
+/// same 3D annotations on the same pages (one was added, deleted, moved, or another put in its
+/// place, which its `/Rect` tells): the caller then inspects the file again. A model without a
+/// usable `/Rect` can't be told apart, so it too is inspected again.
+fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::Document) -> bool {
+    let Ok(now) = pdfcraft_annot::shown_model_3d_positions(cos) else { return false };
+    let same = |a: &pdfcraft_render::Annot3d, n: &pdfcraft_annot::Shown3d| a.page == n.page && n.rect.is_some_and(|r| r.map(|v| v as f32) == a.rect);
+    if now.len() != list.len() || !list.iter().zip(&now).all(|(a, n)| same(a, n)) {
+        return false;
+    }
+    for (a, n) in list.iter_mut().zip(&now) {
+        a.index = n.index;
+    }
+    true
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
@@ -990,6 +1018,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         time_scale: cx.xfa_time_scale,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut cx.xfa_instances_removed,
     };
     let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;
@@ -1123,5 +1152,56 @@ mod page_count_tests {
                 other => panic!("{said}: {other:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reindex_tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::{Annot3d, Format3d};
+
+    use super::reindex_annots_3d;
+
+    /// A one-page document whose page has `annots` as its `/Annots`.
+    fn cos(annots: &str) -> pdfcraft_cos::Document {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots {annots} >>"),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        pdfcraft_cos::Document::open(Arc::new(out)).expect("opens")
+    }
+
+    fn listed(rect: [f32; 4]) -> Annot3d {
+        Annot3d { page: 0, index: 1, rect, format: Format3d::Prc, view: None }
+    }
+
+    #[test]
+    fn a_model_is_moved_only_when_its_rect_shows_it_is_the_same_one() {
+        let doc = cos("[<< /Type /Annot /Subtype /3D /Rect [350 350 50 50] >>]");
+        // The same model, now first: moved, its /Rect compared normalized.
+        let mut same = [listed([50.0, 50.0, 350.0, 350.0])];
+        assert!(reindex_annots_3d(&mut same, &doc));
+        assert_eq!(same[0].index, 0);
+        // Another model in its place: the list is left as it was, for a fresh inspection.
+        let mut other = [listed([10.0, 10.0, 20.0, 20.0])];
+        assert!(!reindex_annots_3d(&mut other, &doc));
+        assert_eq!(other[0].index, 1);
+        // A model without four numbers in its /Rect can't be told apart, so it is inspected again.
+        let mut unsure = [listed([0.0; 4])];
+        assert!(!reindex_annots_3d(&mut unsure, &cos("[<< /Type /Annot /Subtype /3D /Rect [0 0 1] >>]")));
     }
 }

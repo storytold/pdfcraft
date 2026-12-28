@@ -2,7 +2,7 @@ use super::create::{
     CALLOUT_SLACK, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
-use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
+use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
@@ -11,14 +11,29 @@ use super::types::{
     Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
+use std::sync::Arc;
+
 use pdfcraft_fonts::Std14;
+
+/// Whether the drawing a stamp has shows none of the characters the fonts can't draw. A resized stamp
+/// keeps its drawing, so the line it was made with may have been cut or left out for lack of room.
+fn stamp_drawing_leaves_them_out(doc: &Document, d: &Dict) -> bool {
+    let boxed = || -> Option<[f64; 4]> {
+        let normal = doc.resolve(doc.resolve(d.get(b"AP")?).as_dict()?.get(b"N")?);
+        four(&normal.as_dict()?.get(b"BBox")?.as_array()?.iter().map(Object::as_f64).collect::<Option<Vec<_>>>()?)
+    };
+    d.name(b"Subtype") == Some(b"Stamp") && boxed().is_some_and(|boxed| appearance::undrawable_in_stamp(d, boxed).is_none())
+}
 
 /// A comment another program drew, whose text the standard fonts can't draw. Redrawing it would
 /// replace those characters with `?`, so the edit is refused before the dictionary changes.
 pub(crate) fn refuse_foreign_text(doc: &Document, d: &Dict) -> Result<(), AnnotError> {
     let drawn_elsewhere =
         d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N"))) && pdfcraft_fonts::undrawn_mark(d).is_none();
-    if drawn_elsewhere && let Some((what, c)) = appearance::undrawable_text(d) {
+    if drawn_elsewhere
+        && !stamp_drawing_leaves_them_out(doc, d)
+        && let Some((what, c)) = appearance::undrawable_text(d)
+    {
         return Err(AnnotError::Undrawable(format!(
             "PdfCraft can't redraw this comment: the standard fonts can't draw \"{}\" (U+{:04X}) in {what}, which would then show as ? (the comment was left as it is)",
             c.escape_debug(),
@@ -44,6 +59,19 @@ pub(crate) fn n(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// Format a font size for `/DA`, `/DS`, `/RC` and `Tf`: like [`n`], but with six significant
+/// digits, so a size that `/UserUnit` made small (1 pt on a page whose unit is 4096 is
+/// 0.000244 user units) is not rounded to 0, which readers take as "no size".
+pub(crate) fn size_n(v: f64) -> String {
+    if !v.is_finite() || v <= 0.0 {
+        return n(v);
+    }
+    // Sizes are capped at 400 units and `/UserUnit` at 75000, so this needs at most 10 decimals.
+    let decimals = (5 - v.log10().floor() as i64).clamp(3, 12) as usize;
+    let s = format!("{v:.decimals$}");
+    s.trim_end_matches('0').trim_end_matches('.').into()
+}
+
 // ── edits ───────────────────────────────────────────────────────────────────────────────────
 
 /// [`rich_text_in`] for a text box whose `/DA` was just written (in Helvetica, as PdfCraft writes it).
@@ -66,7 +94,7 @@ fn restyle_text_bordered(d: &mut Dict, style: TextStyle, border: Option<crate::R
     let font = text_style::da_font_name(d).unwrap_or_else(|| "Helv".into());
     let [r, g, b] = style.color.map(|x| x.clamp(0.0, 1.0));
     let stroke = border.map(|c| c.map(|x| x.clamp(0.0, 1.0))).map(|[r, g, b]| format!("{} {} {} RG ", n(r), n(g), n(b))).unwrap_or_default();
-    d.set(b"DA".to_vec(), PdfString::literal(format!("{} {} {} rg {stroke}/{font} {} Tf", n(r), n(g), n(b), n(style.size)).into_bytes()));
+    d.set(b"DA".to_vec(), PdfString::literal(format!("{} {} {} rg {stroke}/{font} {} Tf", n(r), n(g), n(b), size_n(style.size)).into_bytes()));
     rich_text_in(d, TextStyle { color: [r, g, b], ..style });
 }
 
@@ -107,14 +135,14 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
     let body: String = text.split('\n').map(|line| format!("<p dir=\"ltr\">{}</p>", esc(line.trim_end_matches('\r')))).collect();
     let style = format!(
         "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family};font-stretch:normal",
-        n(size)
+        size_n(size)
     );
     let rc = format!(
         "<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:spec=\"2.0.2\" style=\"{style}\">{body}</body>"
     );
     // "font: Helvetica 12pt" for PdfCraft's own boxes; other faces add their slant and weight.
     let keywords = format!("{}{}", if slant == "normal" { "" } else { "italic " }, if weight == "normal" { "" } else { "bold " });
-    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", n(size))));
+    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", size_n(size))));
     d.set(b"RC".to_vec(), PdfString::text(&rc));
 }
 
@@ -388,6 +416,8 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
+        // A callout has no `/TextBox`: its current text box (`/Rect` less `/RD`) is the floor.
+        None if callout && grow_only => h.max((tb[3] - tb[1]).abs()),
         _ => h,
     };
     let [left, bottom, right, top] = normalize(tb);
@@ -636,6 +666,35 @@ fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, mod
     mine.iter().rev().copied().find(|r| !answered.contains(r))
 }
 
+/// Resolve an optional geometry entry without turning a dangling, freed, stale-generation, cyclic
+/// or unreadable reference into `null`. A direct `null` or a live indirect chain to `null` is
+/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`.
+fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
+    let broken = || AnnotError::Invalid(format!("{what} is not a list of numbers"));
+    let mut cur = match o {
+        Object::Null => return Ok(None),
+        Object::Ref(_) => None,
+        other => return Ok(Some(Arc::new(other.clone()))),
+    };
+    let mut seen = HashSet::new();
+    for _ in 0..33 {
+        let next = match cur.as_deref().unwrap_or(o) {
+            Object::Null => return Ok(None),
+            Object::Ref(r) => *r,
+            _ => return Ok(cur),
+        };
+        if !seen.insert(next) || !doc.accepted_generations(next.num).contains(&next.generation) {
+            return Err(broken());
+        }
+        cur = Some(doc.try_get(next.num).map_err(|_| broken())?);
+    }
+    match cur.as_deref() {
+        Some(Object::Null) => Ok(None),
+        Some(Object::Ref(_)) | None => Err(broken()),
+        Some(_) => Ok(cur),
+    }
+}
+
 /// Move a comment (and its pop-up) by `(dx, dy)` points. The appearance moves with `/Rect`.
 pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, dy: f64, meta: &Meta) -> Result<(), AnnotError> {
     if !finite(&[dx, dy]) {
@@ -643,39 +702,83 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     }
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
-    let shift = |o: &Object, every: bool| -> Option<Object> {
-        let a = o.as_array()?;
-        Some(Object::Array(
-            a.iter()
-                .enumerate()
-                .map(|(i, v)| match v.as_f64() {
-                    Some(x) if every || i < 4 => Object::Real(x + if i % 2 == 0 { dx } else { dy }),
-                    _ => v.clone(),
-                })
-                .collect(),
-        ))
-    };
-    let popup = annot_dict(doc, r).reference(b"Popup");
-    doc.update_dict(r, |d| {
-        for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
-            if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
-                d.set(k.to_vec(), v);
+    // Geometry may be indirect (`/Rect 5 0 R` is valid): resolve it first and write back a direct
+    // array, so a source object shared with other annotations is left as it was. `every` moves
+    // every number; otherwise only the four rectangle numbers move and anything after them stays.
+    let shift = |doc: &Document, a: &[Object], every: bool| -> Option<Object> {
+        let mut out = Vec::with_capacity(a.len());
+        for (i, v) in a.iter().enumerate() {
+            if every || i < 4 {
+                let x = doc.resolve(v).as_f64()?;
+                out.push(Object::Real(x + if i % 2 == 0 { dx } else { dy }));
+            } else {
+                out.push(v.clone());
             }
         }
-        if let Some(Object::Array(list)) = d.get(b"InkList").cloned() {
-            let moved = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
-            d.set(b"InkList".to_vec(), Object::Array(moved));
+        Some(Object::Array(out))
+    };
+    // Geometry that is there but cannot be read as a list of numbers refuses the move before
+    // anything is written: shifting the rest and reporting success would leave the comment behind.
+    // A direct or live indirect null entry is absent (ISO 32000-2 §7.3.9); a reference to no
+    // object is not, so a dangling `/Rect 5 0 R` is reported rather than skipped.
+    let broken = |what: &str| AnnotError::Invalid(format!("{what} is not a list of numbers"));
+    let annot = annot_dict(doc, r);
+    let popup = annot.reference(b"Popup");
+    let mut moved: Vec<(&[u8], Object)> = Vec::new();
+    for (k, name, every) in [
+        (&b"Rect"[..], "the comment's /Rect", false),
+        (b"QuadPoints", "the comment's /QuadPoints", true),
+        (b"L", "the comment's /L", false),
+        (b"CL", "the comment's /CL", true),
+        (b"Vertices", "the comment's /Vertices", true),
+    ] {
+        let Some(o) = annot.get(k) else { continue };
+        let Some(resolved) = resolve_present(doc, o, name)? else { continue };
+        let Some(a) = resolved.as_array() else { return Err(broken(name)) };
+        let Some(v) = shift(doc, a, every) else { return Err(broken(name)) };
+        moved.push((k, v));
+    }
+    if let Some(list) = annot.get(b"InkList")
+        && let Some(resolved) = resolve_present(doc, list, "the comment's /InkList")?
+    {
+        let Some(list) = resolved.as_array() else { return Err(broken("the comment's /InkList")) };
+        // Each stroke is copied into the comment's own array, so a file that lists one large
+        // stroke again and again must stay inside the point budget the rest of the crate uses for
+        // stored drawings: a shared array is charged every time it is listed, before it is read.
+        let too_many = || AnnotError::Invalid(format!("the drawing has more than {MAX_STORED_INK_POINTS} points"));
+        let mut points = 0usize;
+        let mut strokes = Vec::with_capacity(list.len());
+        for s in list {
+            let stroke = doc.resolve(s);
+            let Some(a) = stroke.as_array() else { return Err(broken("a stroke of the comment's /InkList")) };
+            points = points.saturating_add(a.len() / 2);
+            if points > MAX_STORED_INK_POINTS {
+                return Err(too_many());
+            }
+            let Some(v) = shift(doc, a, true) else { return Err(broken("a stroke of the comment's /InkList")) };
+            strokes.push(v);
+        }
+        moved.push((b"InkList", Object::Array(strokes)));
+    }
+    // The pop-up's `/Rect` moves with the comment. Read and check it before either dictionary is
+    // updated, so a broken one refuses the whole move.
+    let mut popup_rect = None;
+    if let Some(p) = popup
+        && let Some(rect) = doc.get(p).as_dict().and_then(|pd| pd.get(b"Rect").cloned())
+        && let Some(resolved) = resolve_present(doc, &rect, "the comment's pop-up /Rect")?
+    {
+        let Some(a) = resolved.as_array() else { return Err(broken("the comment's pop-up /Rect")) };
+        let Some(v) = shift(doc, a, false) else { return Err(broken("the comment's pop-up /Rect")) };
+        popup_rect = Some((p, v));
+    }
+    doc.update_dict(r, |d| {
+        for (k, v) in moved {
+            d.set(k.to_vec(), v);
         }
         touch(d, meta);
     })?;
-    if let Some(p) = popup
-        && doc.get(p).as_dict().is_some()
-    {
-        doc.update_dict(p, |d| {
-            if let Some(v) = d.get(b"Rect").and_then(|o| shift(o, false)) {
-                d.set(b"Rect".to_vec(), v);
-            }
-        })?;
+    if let Some((p, v)) = popup_rect {
+        doc.update_dict(p, |d| d.set(b"Rect".to_vec(), v))?;
     }
     Ok(())
 }
@@ -989,7 +1092,7 @@ fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
 
 /// Scale a drawing's strokes into `rect`. The margin between the strokes and the old `/Rect` (half
 /// the line width and a little more) stays the same on each side, so the line isn't clipped.
-/// Most stroke points a stored drawing may have for resizing or erasing it. Counted as each
+/// Most stroke points a stored drawing may have for moving, resizing or erasing it. Counted as each
 /// stroke is resolved, so one stroke array referenced again and again can't expand past it.
 const MAX_STORED_INK_POINTS: usize = 1_000_000;
 /// Most points the eraser densifies a drawing into before testing them against its path.
@@ -1392,7 +1495,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
 pub(crate) fn free_text_da(text: Rgb, border: Option<Rgb>, size: f64) -> PdfString {
     let [r, g, b] = text.map(|x| x.clamp(0.0, 1.0));
     let stroke = border.map(|c| c.map(|x| x.clamp(0.0, 1.0))).map(|[r, g, b]| format!("{} {} {} RG ", n(r), n(g), n(b))).unwrap_or_default();
-    PdfString::literal(format!("{} {} {} rg {stroke}/Helv {} Tf", n(r), n(g), n(b), n(size)).into_bytes())
+    PdfString::literal(format!("{} {} {} rg {stroke}/Helv {} Tf", n(r), n(g), n(b), size_n(size)).into_bytes())
 }
 
 /// Give a text box, typewriter text or callout a border colour of its own (`None`: the text's
@@ -1418,9 +1521,17 @@ pub fn set_border_color(doc: &mut Document, page: usize, index: usize, color: Op
     redraw_or_restore(doc, r, before)
 }
 
+/// The smallest font size, in user units, a text box, typewriter text or callout may have on
+/// `page`: 1 pt as displayed, which `/UserUnit` scales (ISO 32000-2 §7.7.3.3), so on a page whose
+/// unit is 2.5 a 2 pt size is 0.8 user units and must not be raised to 1.
+pub(crate) fn min_font_size(doc: &Document, page: usize) -> f64 {
+    1.0 / pdfcraft_model::page_at(doc, page).map_or(1.0, |p| p.user_unit(doc))
+}
+
 /// Change the font size of a text box, typewriter text or callout (`/DA` keeps its colour; the
 /// rich-text strings follow) and redraw it. The box grows to hold the wrapped text at the new
-/// size and never shrinks, so a box the user drew large stays large. Sizes are 1 to 400 pt.
+/// size and never shrinks, so a box the user drew large stays large. `size` is in user units, the
+/// value `/DA` stores: at least 1 pt as displayed (`/UserUnit` scales it) and at most 400 units.
 pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
@@ -1428,8 +1539,12 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
     if d.name(b"Subtype") != Some(b"FreeText") {
         return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font size".into()));
     }
-    if !size.is_finite() || !(1.0..=400.0).contains(&size) {
-        return Err(AnnotError::Invalid("font size must be 1\u{2013}400 pt".into()));
+    // A caller that divided a point size by `/UserUnit` (a float) can land a hair under the
+    // minimum, and a size read back from `/DA` is rounded to the six digits `size_n` writes
+    // (up to 5e-6 of itself); allow that much.
+    let min = min_font_size(doc, page);
+    if !size.is_finite() || size < min * (1.0 - 1e-5) || size > 400.0 {
+        return Err(AnnotError::Invalid("font size must be at least 1 pt as displayed and at most 400 user units".into()));
     }
     refuse_foreign_text(doc, &d)?;
     let snug = is_snug(doc, &d);
@@ -1699,7 +1814,8 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
                 run.push(p);
             }
         }
-        if run.len() >= 2 {
+        // A stroke of one point is a dot (`draw_ink` draws it): it stays when the eraser misses it.
+        if run.len() >= s.len().clamp(1, 2) {
             kept.push(run);
         }
     }
@@ -1716,13 +1832,15 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
     if points > MAX_STORED_INK_POINTS {
         return Err(AnnotError::Invalid(format!("erasing would leave a drawing with more than {MAX_STORED_INK_POINTS} points")));
     }
-    let width = d.get(b"BS").and_then(|b| b.as_dict()).and_then(|b| b.get(b"W")).and_then(|w| w.as_f64()).unwrap_or(1.0);
+    // The width the redraw draws with: from `/BS` or `/Border`, references followed.
+    let width = border_width_of(&crate::draw::with_direct_values(doc, &d));
     let rect = grow(bounds(kept.iter().flatten().copied()).unwrap_or_default(), width / 2.0 + 1.0);
     doc.update_dict(r, |d| {
         d.set(b"InkList".to_vec(), Object::Array(kept.iter().map(|s| num_array(&s.concat())).collect()));
         d.set(b"Rect".to_vec(), num_array(&rect));
         touch(d, meta);
     })?;
-    set_appearance(doc, r)?;
+    // A refused redraw (a drawing with no stroke colour) puts the old strokes and rectangle back.
+    redraw_or_restore(doc, r, d)?;
     Ok(true)
 }

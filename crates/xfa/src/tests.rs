@@ -76,6 +76,30 @@ fn bare_template_measurements_lay_out_as_inches() {
     assert!((fill_rect.w - 216.0).abs() < 0.01 && (fill_rect.h - expected_h).abs() < 0.01, "draw size: {fill_rect:?}");
 }
 
+#[test]
+fn named_typeface_styles_measure_and_draw_like_explicit_styles() {
+    let face = |name: &str, attrs: &str| {
+        let body = format!(r#"<draw w="3in" h="1in"><font typeface="{name}" {attrs}/><value><text>Invoice</text></value></draw>"#);
+        let form = layout_xml(&one_area_form("", &body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(span) => Some(span.face.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let normal = face("Arial", "");
+    let bold = face("Arial-BoldMT", "");
+    assert!(bold.width("iiii") > normal.width("iiii"));
+    assert_eq!(bold, face("Arial", r#"weight="bold""#));
+    assert_eq!(face("TimesNewRomanPS-BoldItalicMT", ""), face("Times New Roman", r#"weight="bold" posture="italic""#));
+    assert_eq!(face("Helvetica-BoldOblique", r#"weight="normal""#), face("Helvetica", r#"posture="italic""#));
+    assert_eq!(face("Arial-BoldItalicMT", r#"weight="normal" posture="normal""#), normal);
+    assert_eq!(face("Example-Boldness", ""), normal);
+}
+
 /// Template `<font size="1"/>` is a 1-inch (72 pt) font per XFA 3.3 §Measurements Example 2.5,
 /// while rich-text XHTML/CSS `style="font-size:12"` keeps treating a bare number as 12 pt.
 #[test]
@@ -237,6 +261,31 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
     assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::Number), ("sheets".to_string(), PageRole::Count)]);
 }
 
+#[test]
+fn uri_embeds_only_read_fields_in_the_same_document() {
+    let layout = |refs: &str| {
+        let body = format!(
+            r#"<field name="answer" id="answer" presence="hidden"><value><text>Yes</text></value></field>
+            <draw w="4in" h="1in"><value><exData contentType="text/html">
+            <body xmlns="http://www.w3.org/1999/xhtml" xmlns:d="http://www.xfa.org/schema/xfa-data/1.0/">
+            <p>Start {refs} end</p></body></exData></value></draw>"#
+        );
+        layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap()
+    };
+    for reference in ["#answer", ".#answer"] {
+        let form = layout(&format!(r#"<span d:embedType="uri" d:embed="{reference}"/>"#));
+        assert!(texts(&form.pages[0]).concat().contains("Yes"), "{reference}");
+        assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+    }
+    // A relative document name can coincide with a local field id.
+    let form = layout(
+        r###"<span d:embedType="uri" d:embed="answer"/><span d:embedType="uri" d:embed="other#answer"/><span d:embedType="uri" d:embed="##answer"/>"###,
+    );
+    let shown = texts(&form.pages[0]).concat();
+    assert!(shown.contains("Start") && shown.contains("end") && !shown.contains("Yes"), "{shown}");
+    assert_eq!(form.warnings.iter().filter(|w| w.contains("URI")).count(), 1);
+}
+
 /// An embedded sheet number is the page's own on every page, not a constant 1, and the sheet
 /// count is the number of pages.
 #[test]
@@ -324,6 +373,178 @@ fn embedded_fields_are_known_by_the_data_paths_scripts_write() {
     assert!(!crate::script::field_is_embedded(&tpl, "form[0].plain[0]"));
 }
 
+#[test]
+fn embedded_choices_show_labels_for_each_row_and_the_template_default() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
+<field name="pick" id="pick" presence="hidden"><ui><choiceList open="multiSelect"/></ui>
+<items><text>Red</text><text>Blue</text></items><items save="1"><text>R</text><text>B</text></items>
+<value><text>B</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/></p>
+</body></exData></value></draw></subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+<row><pick><value>R</value><value>other</value></pick></row><row><pick> B </pick></row><row/>
+</form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    // Spans are in layout order, so what follows each "Pick" is that row's text.
+    let rendered = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join("|");
+    let rows: Vec<&str> = rendered.split("Pick").skip(1).collect();
+    assert_eq!(rows.len(), 3, "{rendered}");
+    assert!(rows[0].contains("Red") && rows[0].contains("other") && !rows[0].contains("Blue"), "{rendered}");
+    for row in &rows[1..] {
+        assert!(row.contains("Blue") && !row.contains("Red") && !row.contains("other"), "{rendered}");
+    }
+}
+
+/// A saved value with spaces keeps them for the lookup, as the static field does: the data's
+/// `Y ` names the second item, not the first.
+#[test]
+fn embedded_choice_matches_a_saved_value_with_spaces_from_the_data() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList/></ui>
+<items><text>Plain</text><text>Spaced</text></items><items save="1"><text>Y</text><text>Y </text></items></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pick>Y </pick></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let rendered = form.pages.iter().flat_map(texts).collect::<String>();
+    assert!(rendered.contains("Spaced") && !rendered.contains("Plain"), "{rendered}");
+}
+
+/// Indented data puts blank lines and spaces around a saved value: the pick is the value, and
+/// the line of spaces after it is no pick (here it would show the label of the blank saved value).
+#[test]
+fn embedded_choice_ignores_blank_lines_around_the_data_value() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList/></ui>
+<items><text>Red</text><text>Choose one</text></items><items save="1"><text>R</text><text></text></items></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pick>
+  R
+  </pick></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let rendered = form.pages.iter().flat_map(texts).collect::<String>();
+    assert!(rendered.contains("Red") && !rendered.contains("Choose one"), "{rendered}");
+}
+
+/// A text block that has nearly spent its embedded-text budget asks for a few bytes of a list's
+/// label: a letter that does not fit leaves the cut text shorter than the ask. The next block
+/// has a budget of its own: it gets the whole label, and a repeat of the small ask still gets
+/// the small cut.
+#[test]
+fn a_label_cut_inside_a_letter_is_made_again_for_a_larger_ask() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<field id="pick" presence="hidden"><ui><choiceList/></ui><items><text>é</text></items><items save="1"><text>E</text></items><value><text>E</text></value></field>
+</subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let values = crate::layout::common::collect_values(&tpl, None);
+    let pick = &values["pick"];
+    let kept = std::cell::Cell::new(0);
+    assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""), "`é` is two bytes");
+    assert_eq!(pick.first_labelled(2, &kept).as_deref(), Some("é"));
+    assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""));
+    assert_eq!(pick.first_labelled(usize::MAX, &kept).as_deref(), Some("é"));
+}
+
+/// Rendered text of one embedded choice field with the given saved values and template default.
+fn embedded_choice_text(save: &str, default: &str) -> String {
+    let xml = format!(
+        r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList open="multiSelect"/></ui>
+<items><text>Label</text></items><items save="1">{save}</items><value><text>{default}</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>"##
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    form.pages.iter().flat_map(texts).collect::<String>()
+}
+
+#[test]
+fn embedded_choice_keeps_a_saved_value_that_has_no_label() {
+    // `Y ` is saved but has no label; `Y` is the first item's. The default matches `Y ` as
+    // written, so it is not replaced by the label of `Y`.
+    let rendered = embedded_choice_text("<text>Y</text><text>Y </text>", "Y ");
+    assert!(!rendered.contains("Label"), "{rendered}");
+    assert!(rendered.contains("Pick Y"), "{rendered}");
+    assert!(embedded_choice_text("<text>Y</text><text>Y </text>", "Y").contains("Pick Label"));
+}
+
+#[test]
+fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
+    let rendered = embedded_choice_text("<text>X</text>", "R&#13;&#10;B&#10;");
+    assert!(rendered.contains("R\r\nB\n"), "{rendered:?}");
+}
+
+#[test]
+fn embedded_times_use_the_display_picture_for_data_and_defaults() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
+ <field name="at" id="at" presence="hidden"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time>00:05:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+ <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>Start <span xfa:embed="#at"/></p></body></exData></value></draw>
+</subform></subform></template>
+<xfa:datasets><xfa:data><form><row><at>14:30:01</at></row><row><at>later</at></row><row/></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xml).unwrap();
+    let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
+    assert_eq!(lines, ["Start 2:30 PM", "Start later", "Start 12:05 AM"]);
+}
+
+#[test]
+fn embedded_times_keep_malformed_zones_and_date_display_pictures() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
+ <field name="at" id="at" presence="hidden"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time>00:05:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="on" id="on" presence="hidden"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><date>2024-03-05</date></value><format><picture>date{YYYY/MM/DD}</picture></format></field>
+ <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>Start <span xfa:embed="#at"/> on <span xfa:embed="#on"/></p></body></exData></value></draw>
+</subform></subform></template>
+<xfa:datasets><xfa:data><form><row><at>14:30:00+00::00</at></row><row><at>14:30:00+01:00</at></row><row><at>14:30:00-0500</at></row></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xml).unwrap();
+    let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
+    assert_eq!(lines, ["Start 14:30:00+00::00 on 2024/03/05", "Start 2:30 PM on 2024/03/05", "Start 2:30 PM on 2024/03/05"]);
+}
+
+#[test]
+fn embedded_times_use_the_edit_picture_only_without_a_display_picture() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="2"/>
+ <field name="fine" id="fine" presence="hidden"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time>00:05:09.125</time></value><format><picture>time{HH:MM:SS.FFF}</picture></format></field>
+ <field name="typed" id="typed" presence="hidden"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui>
+  <value><time>00:05:00</time></value></field>
+ <draw w="6in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>From <span xfa:embed="#fine"/> to <span xfa:embed="#typed"/></p></body></exData></value></draw>
+</subform></subform></template>
+<xfa:datasets><xfa:data><form><row><fine>14:30:01.250</fine><typed>14:30:01</typed></row><row/></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xml).unwrap();
+    let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
+    assert_eq!(lines, ["From 14:30:01.250 to 2:30 PM", "From 00:05:09.125 to 12:05 AM"]);
+}
+
 /// Text embedding a field shows the value the data gives it: each row of a repeating subform
 /// its own row's, a page area's field the value scripts write under the area, a multi-select
 /// list its picks, a date in its display picture (XFA 3.3 p. 221) in every row; a row without
@@ -343,7 +564,7 @@ fn embedded_text_shows_each_instances_data() {
 </pageArea></pageSet>
 <subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
  <field name="amount" id="amount" presence="hidden" w="1in" h="0.2in"><ui><textEdit/></ui><value><text>none</text></value></field>
- <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/></ui><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
+ <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/><picture>date{{DD/MM/YYYY}}</picture></ui><value><date>20261109</date></value><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
 </subform>
@@ -364,10 +585,16 @@ fn embedded_text_shows_each_instances_data() {
     let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
     let all: Vec<String> = form.pages.iter().flat_map(texts).collect();
     let joined = all.join(" | ");
-    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Picks A"] {
+    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Due 11/09/2026", "Picks A"] {
         assert!(joined.contains(want), "{want} in {joined}");
     }
     assert!(joined.contains('B'), "both picks: {joined}");
+
+    // Without a datasets packet, every row shows the template's default through its display
+    // picture too.
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    let joined = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join(" | ");
+    assert_eq!(joined.matches("Due 11/09/2026").count(), 3, "{joined}");
 }
 
 #[test]
@@ -861,6 +1088,54 @@ fn form_text_the_standard_fonts_cannot_draw_is_reported() {
     assert!(!render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("standard fonts")));
 }
 
+/// Thai in a dynamic form's own text is drawn from the Thai face, as PdfCraft's other text is:
+/// Type 3 glyphs with a ToUnicode map beside the standard font, with no `?` and no warning. A
+/// Thai sentence longer than its box breaks between letters, never before a vowel or tone mark.
+/// A build without a Thai face reports the text, as any text the standard fonts can't draw.
+#[test]
+fn thai_form_text_is_drawn_from_the_thai_face() {
+    let sentence = "กรุณากรอกข้อมูลให้ครบถ้วนก่อนยื่นคำร้อง";
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<draw w="3in" h="0.3in"><value><text>ชื่อ Name น้ำ</text></value></draw><draw w="0.6in" h="2in"><value><text>{sentence}</text></value></draw>
+</subform></template></xdp:xdp>"##
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let warned = report.warnings.iter().any(|w| w.contains("standard fonts can't draw"));
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        assert!(warned, "{:?}", report.warnings);
+        return;
+    }
+    assert!(!warned, "{:?}", report.warnings);
+    let root = doc.get(doc.root().unwrap());
+    let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
+    let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
+    let page = doc.resolve(&kid).as_dict().unwrap().clone();
+    let contents = doc.resolve(page.get(b"Contents").unwrap());
+    let Object::Stream(c) = &*contents else { panic!("a content stream") };
+    let ops = String::from_utf8_lossy(&c.decoded().unwrap()).into_owned();
+    assert!(ops.contains("/PCTh") && ops.contains("Name") && !ops.contains("(?"), "{ops}");
+    let res = doc.resolve(page.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let thai: Vec<Dict> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCTh")).map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone()).collect();
+    assert_eq!(thai.len(), 1, "one set of Thai fonts for the page");
+    assert_eq!(thai[0].name(b"Subtype"), Some(&b"Type3"[..]));
+    let Object::Stream(map) = &*doc.resolve(thai[0].get(b"ToUnicode").unwrap()) else { panic!("a ToUnicode stream") };
+    let mapped = String::from_utf8_lossy(&map.decoded().unwrap()).into_owned();
+    // น้ำ copies as typed.
+    assert!(mapped.contains("<0E190E490E33>"), "{mapped}");
+    // The sentence is laid out over several lines, each starting on a letter.
+    let form = layout_xml(&xdp).unwrap();
+    let lines: Vec<String> = texts(&form.pages[0]).into_iter().filter(|t| !t.contains("Name")).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.concat(), sentence);
+    assert!(lines.iter().all(|l| !l.starts_with(pdfcraft_fonts::shaped_text::joins_previous)), "{lines:?}");
+    // Nor does one end on a leading vowel (เ แ โ ใ ไ), which is written before its consonant.
+    assert!(lines.iter().all(|l| !l.ends_with(|c: char| ('\u{0E40}'..='\u{0E44}').contains(&c))), "{lines:?}");
+}
+
 /// A template whose page shows objects only on screen (`relevant="-print"`), only in print
 /// (`presence="invisible" relevant="+print"`) and everywhere, as fields and as draws, some of
 /// them inside a screen-only subform. `others` is put in the catalog (its own layers).
@@ -1213,6 +1488,29 @@ fn rich_draw_form(w: &str, body: &str) -> String {
  <draw name="note" w="{w}"><font typeface="Arial" size="10pt"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>{body}</p></body></exData></value></draw>
 </subform></template></xdp:xdp>"##
     )
+}
+
+#[test]
+fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
+    let lines = |width, body| {
+        let form = layout_xml(&rich_draw_form(width, body)).unwrap();
+        form.pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter_map(|i| match i {
+                Item::Text(s) => Some(s.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let marked = r#"<span style="xfa-spacerun: yes"><b>one&#160;&#160;two</b></span>"#;
+    let ordinary = "<b>one  two</b>";
+    assert_eq!(lines("4in", marked), ["one  two"]);
+    let wrapped = lines("27pt", ordinary);
+    assert!(wrapped.len() > 1);
+    assert_eq!(lines("27pt", marked), wrapped);
+    let mixed = r#"<span style="xfa-spacerun:yes">a&#160;<span style="xfa-spacerun:no">b&#160;</span></span>c&#160;d"#;
+    assert_eq!(lines("4in", mixed).concat(), "a b\u{a0}c\u{a0}d");
 }
 
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
@@ -1716,9 +2014,17 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
     assert_eq!(pattern_to_iso("hello", "mm/dd/yyyy"), None);
 }
 
-/// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
-/// pattern (the first of several alternatives); other kinds of picture, and values that aren't
-/// ISO dates, leave the raw value.
+#[test]
+fn formatted_values_follow_time_display_pictures() {
+    let shown = crate::formatted_value;
+    assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));
+    assert_eq!(shown("time{hh:MM:SS A}", "000501").as_deref(), Some("12:05:01 AM"));
+    assert_eq!(shown("time{HH:MM:SS}", "14:05:29"), None, "already in display form");
+    assert_eq!(shown("time{h:MM A}", "25:05:29"), None);
+    assert_eq!(shown("time{HH:MM Z}|time{HH:MM}", "14:05:29"), None, "only the first picture is for display");
+}
+
+/// Only a supported date display picture changes the ISO date scripts see.
 #[test]
 fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date{YYYYMMDD}", "2026-10-20").as_deref(), Some("20261020"));
@@ -1736,6 +2042,69 @@ fn formatted_values_follow_date_display_pictures() {
     // Parentheses hold the picture's locale and braces its pattern: one without braces has none.
     assert_eq!(crate::formatted_value("date(en_US){YYYYMMDD}", "2026-10-20").as_deref(), Some("20261020"));
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
+}
+
+/// A time shows through its picture only in a date-time field, so a text field hands scripts no
+/// time picture for `formattedValue`. A date picture stays on every field.
+#[test]
+fn only_date_time_fields_keep_a_display_picture_for_scripts() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="clock" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="note" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>14:05:29</text></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="day" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>2026-10-20</text></value><format><picture>date{YYYYMMDD}</picture></format></field>
+ <field name="plain" w="1in" h="0.3in"><value><text>2026-10-20</text></value><format><picture>date{YYYYMMDD}</picture></format></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
+    assert_eq!(pictures, [Some("time{h:MM A}"), None, Some("date{YYYYMMDD}"), Some("date{YYYYMMDD}")]);
+}
+
+/// A time field without a usable display picture gives scripts the picture its page shows it in:
+/// the one it is typed in, else the canonical form.
+#[test]
+fn time_fields_without_a_display_picture_give_scripts_their_edit_picture() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="edit" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value></field>
+ <field name="both" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value><format><picture>time{HH:MM}</picture></format></field>
+ <field name="odd" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value><format><picture>time{HH:MM Z}</picture></format></field>
+ <field name="bare" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
+    assert_eq!(pictures, [Some("time{h:MM A}"), Some("time{HH:MM}"), Some("time{h:MM A}"), Some("time{HH:MM:SS}")]);
+    assert_eq!(crate::formatted_value(pictures[0].unwrap(), "14:05:29").as_deref(), Some("2:05 PM"));
+    assert_eq!(crate::formatted_value(pictures[3].unwrap(), "140529").as_deref(), Some("14:05:29"));
+}
+
+/// A non-interactive time field is drawn as text, in the display picture its widget would show
+/// (and scripts read), from the data or else the template's default.
+#[test]
+fn non_interactive_times_are_drawn_in_their_display_picture() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="start" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="end" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time>09:30:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1><start>14:05:29</start></form1></xfa:data></xfa:datasets>"#,
+    );
+    let drawn = texts(&layout(&tpl, data.as_ref()).unwrap().pages[0]).concat();
+    assert!(drawn.contains("2:05 PM") && drawn.contains("9:30 AM"), "{drawn}");
+    assert!(!drawn.contains("14:05") && !drawn.contains("09:30"), "{drawn}");
 }
 
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
@@ -1760,6 +2129,25 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     let by = |n: &str| all.iter().find(|w| w.name == n).unwrap_or_else(|| panic!("no widget {n}"));
     assert_eq!(by("due").value.as_deref(), Some("10/18/2026"));
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
+}
+
+#[test]
+fn non_interactive_date_defaults_follow_the_display_picture() {
+    let shown = |date: &str, display: &str, bind: &str| {
+        let field = format!(
+            r#"<field name="due" access="nonInteractive" w="3in" h="0.4in">
+            <ui><dateTimeEdit/><picture>date{{MM/DD/YYYY}}</picture></ui>
+            <value><date>{date}</date></value>{display}{bind}</field>"#
+        );
+        let xdp = one_area_form(r#"layout="tb""#, &field);
+        texts(&layout_xml(&xdp).unwrap().pages[0]).concat()
+    };
+    let display = "<format><picture>date{DD.MM.YYYY}</picture></format>";
+    let bind = r#"<bind match="once"><picture>date{DDMMYYYY}</picture></bind>"#;
+    assert_eq!(shown("2026-10-18", display, bind), "18.10.2026");
+    assert_eq!(shown("20261018", display, r#"<bind match="none"/>"#), "18.10.2026");
+    assert_eq!(shown("20261018", "", bind), "10/18/2026");
+    assert_eq!(shown("pending", display, bind), "pending");
 }
 
 /// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
@@ -1858,8 +2246,8 @@ fn a_refreshed_field_takes_its_value_from_its_own_template_field() {
 </template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><x>a</x></form></xfa:data></xfa:datasets></xdp:xdp>"#;
     let (tpl, _) = parse(xml).unwrap();
     let data = parse_datasets(xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"));
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].x[1]"), Some(false), "nothing to change");
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"), "not the first x's default");
@@ -1874,8 +2262,8 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     let xml = bound_date_template("<form><page><due>20261018</due><when>2026-10-18</when></page></form>");
     let (tpl, _) = parse(&xml).unwrap();
     let data = parse_datasets(&xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-18"));
     assert_eq!(value(&live, "form[0].page[0].when[0]").as_deref(), Some("2026-10-18"));
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
@@ -2278,7 +2666,7 @@ fn huge_som_indices_are_capped_not_built() {
 fn the_form_tree_carries_values_presence_instances_and_the_events() {
     let xml = scripted_template();
     let (tpl, _) = parse(&xml).unwrap();
-    let crate::script::LiveForm { root, events, truncated } = form_tree(&tpl, None, &Overrides::default());
+    let crate::script::LiveForm { root, events, truncated, .. } = form_tree(&tpl, None, &Overrides::default());
     assert!(!truncated);
     assert_eq!((root.name.as_str(), root.som.as_str()), ("form", "form[0]"));
     let page = &root.children[0];
@@ -2393,14 +2781,18 @@ fn data_instances_are_added_and_removed_in_the_packet() {
     // Remove the second row: the third's value moves up.
     let mut second = parent.clone();
     second.push(("row".into(), 1));
-    assert!(remove_data_instance(&mut doc, &second).unwrap().written);
+    let removal = remove_data_instance(&mut doc, &second).unwrap();
+    assert!(removal.written);
+    assert_eq!(removal.removed, [second]);
     let data = crate::script::data_of(&doc).unwrap();
     assert_eq!(data.count(&parent, "row"), 3);
     assert_eq!(data.text_at(&p), None, "the row holding 42 is gone");
     // Removing what isn't there is nothing.
     let mut tenth = parent.clone();
     tenth.push(("row".into(), 9));
-    assert!(!remove_data_instance(&mut doc, &tenth).unwrap().written);
+    let skipped = remove_data_instance(&mut doc, &tenth).unwrap();
+    assert!(!skipped.written);
+    assert!(skipped.removed.is_empty());
     // The layout follows the data: three rows of fields.
     let (tpl, _) = parse(&scripted_template()).unwrap();
     rerender(&mut doc, &tpl).unwrap();
@@ -3965,6 +4357,47 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 }
 
 #[test]
+fn the_form_packet_restores_field_and_group_tooltips_for_widgets_and_scripts() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <subform name="body" layout="tb">
+          <field name="note" h="20pt" w="2in"><ui><textEdit/></ui><assist><toolTip>Original</toolTip><speak>Spoken</speak></assist></field>
+          <exclGroup name="pick" h="20pt" w="2in"><field name="one" w="20pt" h="20pt"><ui><checkButton/></ui></field></exclGroup>
+          <field name="clear" h="20pt" w="2in"><assist><toolTip>Old</toolTip></assist></field>
+          <exclGroup name="own" h="20pt" w="2in"><field name="two" w="20pt" h="20pt"><ui><checkButton/></ui><assist><toolTip>Member</toolTip></assist></field></exclGroup>
+        </subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><subform name="body">
+          <field name="note"><assist><toolTip>Saved</toolTip></assist></field>
+          <exclGroup name="pick"><assist><toolTip>Pick one</toolTip></assist></exclGroup>
+          <field name="clear"><assist><toolTip/></assist></field>
+          <exclGroup name="own"><field name="two"><assist><toolTip>Saved member</toolTip></assist></field></exclGroup>
+        </subform></subform></form></xdp:xdp>"#,
+    );
+    let tips = |xdp: &str| layout_xml(xdp).unwrap().pages.iter().flat_map(widgets).map(|w| w.tooltip.clone()).collect::<Vec<_>>();
+    assert_eq!(tips(&xml), [Some("Saved".into()), Some("Pick one".into()), None, Some("Saved member".into())]);
+    assert_eq!(tips(&xml.replace("auto", "manual")), [Some("Original".into()), None, Some("Old".into()), Some("Member".into())]);
+    // Padding past the limit is oversized text, not an empty tooltip.
+    let padded = format!(">{}Saved<", " ".repeat(1 << 20));
+    assert_eq!(tips(&xml.replace(">Saved<", &padded))[0], Some("Original".into()));
+    let (tpl, _) = parse(&xml).unwrap();
+    let tree = form_tree(&tpl, None, &Overrides::default());
+    let text = |som: &str, tag: &str| {
+        let node = node_at(&tree.root, som).unwrap();
+        let assist = node.props.elements.iter().find(|p| p.tag == "assist").unwrap();
+        assist.children.iter().find(|p| p.tag == tag).unwrap().text.clone()
+    };
+    let note = "form[0].body[0].note[0]";
+    assert_eq!((text(note, "toolTip").as_deref(), text(note, "speak").as_deref()), (Some("Saved"), Some("Spoken")));
+    assert_eq!(text("form[0].body[0].pick[0]", "toolTip").as_deref(), Some("Pick one"));
+    assert_eq!(text("form[0].body[0].clear[0]", "toolTip"), None);
+    assert_eq!(text("form[0].body[0].own[0].two[0]", "toolTip").as_deref(), Some("Saved member"));
+}
+
+#[test]
 fn a_text_field_without_a_border_of_its_own_has_no_box() {
     let body = r#"<subform name="body" layout="tb" w="7.5in"><field name="plain" w="3in" h="0.4in"><ui><textEdit/></ui></field><field name="boxed" w="3in" h="0.4in"><ui><textEdit><border><edge/></border></textEdit></ui></field><field name="tick" w="3in" h="0.4in"><ui><checkButton/></ui></field></subform>"#;
     let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();
@@ -4954,6 +5387,48 @@ fn data_exports_as_datasets_xml_or_an_xdp_and_imports_from_any_of_them() {
     render_into(&mut doc).unwrap();
     import_data(&mut doc, "<form><page1><country>FR</country></page1></form>", Some("form"), None).unwrap();
     assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("form[0].page1[0].country[0]")), Some("FR"));
+}
+
+#[test]
+fn bare_namespaced_data_imports_by_its_local_root_name() {
+    use crate::data::{export_data, import_data, parse_data_file};
+    const NS: &str = "urn:example:invoice";
+    for incoming in [
+        r#"<inv:form xmlns:inv="urn:example:invoice"><inv:page1><inv:country>CA</inv:country></inv:page1></inv:form>"#,
+        r#"<form xmlns="urn:example:invoice"><page1><country>CA</country></page1></form>"#,
+    ] {
+        let template = fields_template("<form><page1><country>JP</country></page1></form>");
+        let mut doc = Document::open(Arc::new(shell(&template))).unwrap();
+        render_into(&mut doc).unwrap();
+        import_data(&mut doc, incoming, Some("form"), None).unwrap();
+        let (tpl, _) = parse(&template).unwrap();
+        rerender(&mut doc, &tpl).unwrap();
+        let (_, country) = pdfcraft_forms_free_fields(&doc).into_iter().find(|(name, _)| name == "country").unwrap();
+        assert_eq!(country.get(b"V").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("CA"));
+        crate::write_data_value(&mut doc, &som_to_path("form[0].page1[0].country[0]"), "MX").unwrap();
+        // Namespace URI and local name survive import, an edit and export, regardless of prefix.
+        let exported = export_data(&doc, false, "invoice.pdf").unwrap();
+        let nodes = parse_data_file(&exported, Some("form")).unwrap();
+        let root = &nodes[0];
+        let page = &root.children[0];
+        let country = &page.children[0];
+        for (node, name) in [(root, "form"), (page, "page1"), (country, "country")] {
+            assert_eq!(node.ns.as_deref(), Some(NS));
+            assert_eq!(node.name, name);
+        }
+        assert_eq!(country.text, "MX");
+        assert!(parse_data_file(incoming, Some("another")).is_err());
+        assert!(parse_data_file(incoming, None).is_err());
+    }
+}
+
+#[test]
+fn a_foreign_xdp_local_name_is_bare_data_only_when_it_matches_the_form() {
+    let input = r#"<d:xdp xmlns:d="urn:example:data"><datasets><data><wrong/></data></datasets></d:xdp>"#;
+    let nodes = crate::parse_data_file(input, Some("xdp")).unwrap();
+    assert_eq!(nodes[0].name, "xdp");
+    assert_eq!(nodes[0].ns.as_deref(), Some("urn:example:data"));
+    assert!(crate::parse_data_file(input, Some("form")).is_err());
 }
 
 const XFA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
@@ -9041,4 +9516,106 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert!(limited.truncated);
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
+}
+
+#[test]
+fn repeated_script_pictures_and_formatted_values_share_the_live_form_limit() {
+    let raw = "14:05:29";
+    let picture = "time{h:MM A}";
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><subform name="row"><occur initial="2" max="-1"/>
+<field name="at"><ui><dateTimeEdit/></ui><value><time>{raw}</time></value>
+<format><picture>{picture}</picture></format>
+<event activity="initialize"><script contentType="application/x-javascript">this.rawValue</script></event>
+</field></subform></subform></template>"#
+    );
+    let (tpl, _) = crate::parse::parse(&xml).unwrap();
+    let build = |limit| crate::script::form_tree_with_byte_limit(&tpl, None, &Overrides::default(), &Default::default(), limit);
+    let events = build(usize::MAX).events;
+    assert_eq!(events.len(), 2);
+    let event_bytes: usize = events.iter().map(|e| e.som.len() + e.activity.len() + e.script.len()).sum();
+    let both = event_bytes + 2 * (raw.len() + picture.len() + "2:05 PM".len());
+    let fit = build(both);
+    assert!(!fit.truncated);
+    assert_eq!(fit.root.children[1].children[0].display_picture.as_deref(), Some(picture));
+
+    // The second picture would fit on its own, but the formatted value would not.
+    let limited = build(both - 1);
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].children[0].display_picture.as_deref(), Some(picture));
+    let second = &limited.root.children[1].children[0];
+    assert_eq!(second.value, raw);
+    assert!(second.display_picture.is_none());
+
+    // The first row's formatting must not displace the second row's raw time or event.
+    let tight = build(event_bytes + 2 * raw.len());
+    assert_eq!(tight.events, events);
+    assert!(tight.truncated);
+    for row in &tight.root.children {
+        assert_eq!(row.children[0].value, raw);
+        assert!(row.children[0].display_picture.is_none());
+    }
+}
+
+/// A refresh charges the growth of a kept picture's output to what the form has left, and
+/// rebuilds only when that does not fit, or when a left-out picture may fit after a shrink.
+#[test]
+fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
+    let template = |data: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="at"><ui><dateTimeEdit/></ui><value><time/></value>
+<format><picture>time{{h:MM A}}</picture></format></field></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><at>{data}</at></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        )
+    };
+    let (tpl, _) = parse(&template("")).unwrap();
+    let data = |v: &str| parse_datasets(&template(v)).unwrap();
+    let (early, late) = (data("09:05:00"), data("10:05:00"));
+    let build = |data: &crate::data::DataNode, limit| {
+        crate::script::form_tree_with_byte_limit(&tpl, Some(data), &Overrides::default(), &Default::default(), limit)
+    };
+    let shown = |live: &crate::script::LiveForm| {
+        let n = &live.root.children[0];
+        n.display_picture.as_deref().and_then(|p| crate::formatted_value(p, &n.value))
+    };
+    let som = "form[0].at[0]";
+    let roomy = build(&early, usize::MAX);
+    let picture = roomy.root.children[0].display_picture.clone().expect("a time field keeps its picture");
+    let (short, long) = (shown(&roomy).unwrap(), crate::formatted_value(&picture, &roomy.root.children[0].value.replace("09", "10")).unwrap());
+    assert_eq!(long.len(), short.len() + 1);
+
+    // Room for the longer output: refreshed in place, and charged.
+    let mut live = build(&early, usize::MAX);
+    let before = live.bytes_left;
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&late), som), Some(true));
+    assert_eq!(shown(&live).as_deref(), Some(long.as_str()));
+    assert_eq!(live.bytes_left, before - 1);
+    // Shrinking gives the bytes back.
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&early), som), Some(true));
+    assert_eq!(live.bytes_left, before);
+
+    // Exactly at the limit the new output does not fit: rebuild.
+    let used = usize::MAX - before;
+    let mut full = build(&early, used);
+    assert_eq!((full.bytes_left, full.pictures_left_out), (0, false));
+    assert_eq!(crate::script::refresh_value(&mut full, &tpl, Some(&late), som), None);
+    // One byte of room is enough.
+    let mut spare = build(&early, used + 1);
+    assert_eq!(crate::script::refresh_value(&mut spare, &tpl, Some(&late), som), Some(true));
+
+    // A picture left out for want of room: a value that shrinks may let it in, so rebuild;
+    // one that does not shrink changes in place.
+    let mut left_out = build(&late, used - 1);
+    assert!(left_out.pictures_left_out && left_out.root.children[0].display_picture.is_none());
+    // The left-out picture's own field: same raw length, shorter output.
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&early), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("09:05")), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("11:05:00")), som), Some(true));
+
+    // An event lookup reserves no pictures and finds the same events.
+    let events_only = crate::form_events_paged(&tpl, Some(&early), &Overrides::default(), &Default::default());
+    assert!(events_only.root.children[0].display_picture.is_none());
+    assert_eq!(events_only.events, roomy.events);
 }
