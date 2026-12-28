@@ -201,41 +201,37 @@ fn pieces(doc: &Document, unit: Unit, vetoed: &mut BTreeSet<ObjRef>) -> Result<V
         Unit::Single(r) => return Ok(vec![r]),
         Unit::Page(p) => p,
     };
-    let mut refs = |items: &[Object]| {
-        // A piece that is itself a reference or an array is not read: what it leads to is kept.
-        let nested = items.len() > MAX_PIECES
-            || items.iter().any(|item| match item {
-                Object::Array(_) => true,
-                Object::Ref(r) => matches!(&*doc.get(*r), Object::Ref(_) | Object::Array(_)),
-                _ => false,
-            });
-        if nested {
-            for r in listed(items) {
-                follow(doc, r, vetoed);
-            }
-            Err(())
-        } else {
-            Ok(items.iter().filter_map(Object::as_ref).collect())
-        }
-    };
     let page = doc.get(page);
     match page.as_dict().and_then(|d| d.get(b"Contents")) {
         Some(Object::Ref(r)) => match &*doc.get(*r) {
             Object::Stream(_) => Ok(vec![*r]),
-            Object::Array(items) if items.len() > MAX_PIECES => {
-                follow(doc, *r, vetoed);
-                Err(())
-            }
-            Object::Array(items) => refs(items),
-            Object::Ref(_) => {
+            Object::Array(items) if is_flat(doc, items) => Ok(items.iter().filter_map(Object::as_ref).collect()),
+            Object::Array(_) | Object::Ref(_) => {
                 follow(doc, *r, vetoed);
                 Err(())
             }
             _ => Ok(Vec::new()),
         },
-        Some(Object::Array(items)) => refs(items),
+        Some(Object::Array(items)) if is_flat(doc, items) => Ok(items.iter().filter_map(Object::as_ref).collect()),
+        Some(Object::Array(items)) => {
+            for r in listed(items) {
+                follow(doc, r, vetoed);
+            }
+            Err(())
+        }
         _ => Ok(Vec::new()),
     }
+}
+
+/// Whether a page's contents array is one that is read: at most [`MAX_PIECES`] items, none of them
+/// an array or a reference to a reference or an array.
+fn is_flat(doc: &Document, items: &[Object]) -> bool {
+    items.len() <= MAX_PIECES
+        && !items.iter().any(|item| match item {
+            Object::Array(_) => true,
+            Object::Ref(r) => matches!(&*doc.get(*r), Object::Ref(_) | Object::Array(_)),
+            _ => false,
+        })
 }
 
 /// Adds `r` and every object reachable from it through references and arrays. Each object is
@@ -691,6 +687,21 @@ fn is_regular(b: u8) -> bool {
 mod tests {
     use super::*;
     use pdfcraft_cos::Dict;
+
+    /// A short contents array that pages share can hold a long one written directly inside it. It
+    /// is recorded when the first page is skipped, so the pages after it do not walk it again.
+    #[test]
+    fn a_nested_array_shared_by_pages_is_recorded_as_walked() {
+        let mut doc = Document::new_empty();
+        let piece = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q Q".to_vec())));
+        let array = doc.add(Object::Array(vec![Object::Array(vec![Object::Ref(piece); 10])]));
+        let mut page = Dict::new();
+        page.set(b"Contents".to_vec(), Object::Ref(array));
+        let page = doc.add(Object::Dict(page));
+        let mut kept = BTreeSet::new();
+        assert_eq!(pieces(&doc, Unit::Page(page), &mut kept), Err(()));
+        assert_eq!(kept, BTreeSet::from([piece, array]));
+    }
 
     fn kept(src: &str) -> Vec<Vec<u8>> {
         let ops = read_all(src.as_bytes(), MAX_OPS).ok().unwrap();
