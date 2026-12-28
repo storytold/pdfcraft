@@ -75,10 +75,10 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
     let mut median = noisy;
     if options.denoise && !noisy {
         current = match dust {
-            // The end pixels of strokes one pixel wide go with the specks of two pixels. Under 100 dpi
-            // whole letters are drawn in such strokes. The limit is 99 because a 100 dpi scan measures
-            // a little less when its page box was rounded up to whole points.
-            Some(Dust::Fine) if dpi >= 99.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
+            // The end pixels of strokes one pixel wide go with the specks of two pixels. Under 150 dpi
+            // ordinary type has many such strokes. The limit is 149 because a 150 dpi scan measures a
+            // little less when its page box was rounded up to whole points.
+            Some(Dust::Fine) if dpi >= 149.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
             // Under 300 dpi the dots and broken strokes of ordinary type are as small as this dust.
             Some(Dust::Coarse) if dpi >= 300.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1) || in_small_group(&gray, w, h, x, y, 2)),
             // The specks clear of the type go, and the median smooths what is left.
@@ -1311,11 +1311,12 @@ mod tests {
     }
 
     /// Under 300 dpi the dots of ordinary type are as small as dust of up to 2×2 pixels, and finer dust
-    /// is like the parts of broken letters: they stay, and the dust away from them goes.
+    /// is like the parts of broken letters, or of any at 100 dpi: they stay, and the dust away from them
+    /// goes.
     #[test]
-    fn denoise_keeps_the_small_parts_of_letters_on_a_dusty_150_dpi_scan() {
-        // The dust's largest side, and one letter in how many has a dot.
-        for (side, every) in [(2u32, 4usize), (1, 1)] {
+    fn denoise_keeps_the_small_parts_of_letters_on_a_dusty_low_dpi_scan() {
+        // The dust's largest side, one letter in how many has a dot, and how much 300 dpi enlarges.
+        for (side, every, scale) in [(2u32, 4usize, 2u32), (1, 1, 2), (1, 4, 3)] {
             let mut src = white(600, 600);
             let letters = || (0..20u32).flat_map(|row| (0..40u32).map(move |i| (20 + i * 7, 20 + row * 14)));
             for (x, y) in letters() {
@@ -1331,11 +1332,11 @@ mod tests {
                 fill(&mut src, at % 599, 300 + at / 599 % 299, 1 + (seed >> 62) as u32 % side, 1 + (seed >> 63) as u32 % side);
             }
             let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
-            let p = preprocess(src.clone(), 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
-            let kept = letters().step_by(every).all(|(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128);
-            assert!(kept, "side {side}: the dots are still dark");
-            // Each pixel of the scan is four of the enlarged page.
-            assert!(dark(&p.image, 640) * 10 < dark(&src, 320) * 4, "side {side}: {} from {}", dark(&p.image, 640), dark(&src, 320));
+            let p = preprocess(src.clone(), 300.0 / scale as f32, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            let kept = letters().step_by(every).all(|(x, y)| p.image.byte(f64::from(x * scale + 1), f64::from(y * scale + 1), 0) < 128);
+            assert!(kept, "side {side}, scale {scale}: the dots are still dark");
+            let (before, after) = (dark(&src, 320) * (scale * scale) as usize, dark(&p.image, 320 * scale));
+            assert!(after * 10 < before, "side {side}, scale {scale}: {after} from {before}");
         }
     }
 
