@@ -199,6 +199,52 @@ neither their own content nor a form without resources of its own drawn through 
 for the same reason, and a redacted page keeps a name under that rule too. Pages that aren't
 redacted are left untouched.
 
+A redacted page's content goes into new stream objects, as does a shrinking header's `cm` stream
+once its copy of the header's settings is taken off (#5785). The original -- with every object
+along the way to it that is only a reference to the next -- stays only while a page still shows
+it: lists it in `/Contents` (directly or through such an object), or, when the original is a form XObject, draws it with
+`Do` (directly, through other forms, annotation appearances or inherited resources) or shows it
+as an annotation's appearance (`/N`, `/R` or `/D`; other keys are never shown; of `/N` or `/R`
+states, only the one the annotation's `/AS` names). Only an
+annotation a viewer or printer draws counts: not one that is Hidden, a pop-up, Invisible and of a
+type that isn't standard, or NoView without Print. One that is NoView with Print is drawn only by
+a printer, which draws its `/N` alone, and only when the appearance's `/BBox`, through its
+`/Matrix`, has some area. If a viewer shows an appearance that doesn't count after all, it shows
+the redacted copy, unless the original stays for another page. `/Subtype` and
+`/PatternType` are read by reference too, as the renderer reads them. Each name is looked up where the stream using it draws from, as
+the interpreter reads it, so the same name in a dictionary nothing draws from keeps nothing.
+Such a page is left as it was. An original a page reaches only through a tiling pattern, a soft
+mask's group or a Type 3 font's glyphs that its content selects, or that is itself such a
+pattern's cell or glyph procedure, may or may not be shown, so `apply` refuses
+(`RedactError::Refused`, saying why) rather than keep it or change that page; so does one a page
+draws with `Do` as an XObject other than a form (an image). An original that stays keeps every
+reference to it as it was. For one that doesn't, any other reference to it that
+a full save would follow (a private catalog key, a structure element's `/Stm`, `/PieceInfo`, a
+resource name nothing draws, the trailer) is pointed at the redacted copy. A walk of what a full
+save writes then proves no such original is left, or `apply` fails with `RedactError::Residue`.
+It refuses (`RedactError::Refused`) when an original sits where a page could draw it other than
+through its `/Contents` (in a resource dictionary's `/XObject`, `/Pattern` or `/CharProcs`, an
+appearance, or a soft mask's `/G`, named there directly or through an object that is only a
+reference to it) and what the pages draw can't be told: a page listed twice in
+the page tree, a stream that won't decode or has bytes the parser can't read (or an inline
+image whose end is a guess), or more to read than one walk allows; the refusal names the page,
+and the stream it reaches, whose drawing couldn't be read. An original named nowhere like that, such as one only an orphan
+page or `/Pages` node outside the page tree lists, is pointed at its copy without reading the
+pages (#7922).
+
+An edit made before the redaction (Replace text, say), or an earlier redaction, put the page's
+content into new streams too, and a marked-content reference (`/MCR`) that named the old stream in
+`/Stm` still does. `apply` finds each stream that such a reference for a redacted page names and no
+page lists in `/Contents`, and holds it to the rule above, but it has no redacted copy, so every
+reference to it is removed: an `/MCR` without `/Stm` stands for its page's own content. A
+reference for another page that names the same stream loses its `/Stm` too; one that names any other
+stream is left as it is. A reference with no page, its own or its element's, counts as one for a
+redacted page. A stream with a `/Subtype` or a `/BBox` is taken for the form (or other object) it
+says it is, and stays even when no page draws it. Where an element's page can't be found, or the
+structure tree is too large to walk, `apply` fails with `RedactError::Tags` (#10953). Removing
+hidden text or layers holds the content of the pages it rewrites, and what an edit replaced there
+before, to the same rules.
+
 ## Remove hidden information / Sanitize
 
 ```rust

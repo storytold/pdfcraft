@@ -85,3 +85,25 @@ fn a_scan_of_many_pages_reads_the_page_tree_once() {
     assert_eq!(counts[&Hidden::HiddenText], N, "one invisible glyph on every page");
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
 }
+
+/// 500 elements share one `/K` array of 500 marked-content references that name an old content
+/// stream and no page, so each has the page of the element it is read under: 250,000 readings
+/// for some hundred objects. Past the walk's limit it is refused (#10953).
+#[test]
+fn the_search_for_old_content_streams_is_bounded_when_elements_share_their_kids() {
+    const N: usize = 500;
+    let dict = |entries: &[(&str, Object)]| Object::Dict(entries.iter().map(|(k, v)| (k.as_bytes().to_vec(), v.clone())).collect());
+    let mut doc = one_page(b"", "", vec![]);
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    let old = doc.add(Object::Stream(Stream::flate(Dict::new(), b"")));
+    let reference = doc.add(dict(&[("Type", Object::name("MCR")), ("Stm", Object::Ref(old)), ("MCID", Object::Int(0))]));
+    let shared = doc.add(Object::Array(vec![Object::Ref(reference); N]));
+    let element = dict(&[("S", Object::name("P")), ("Pg", Object::Ref(page)), ("K", Object::Ref(shared))]);
+    let elements = (0..N).map(|_| Object::Ref(doc.add(element.clone()))).collect();
+    let root = doc.add(dict(&[("Type", Object::name("StructTreeRoot")), ("K", Object::Array(elements))]));
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(root))).unwrap();
+    let reachable = pdfcraft_cos::reachable_objects(&doc).unwrap();
+    let find = |limit| crate::old_contents::find_within(&doc, &reachable, limit).map(|old| old.of(&HashSet::from([page.num])));
+    assert!(matches!(find(10_000), Err(RedactError::Tags)));
+    assert_eq!(find(100_000).unwrap(), HashSet::from([old.num]), "within the limit it is found");
+}

@@ -32,6 +32,8 @@ mod identification;
 mod image;
 mod interp;
 mod metadata;
+mod old_contents;
+mod originals;
 mod overlay;
 mod pattern_guard;
 pub mod patterns;
@@ -327,7 +329,7 @@ pub(crate) fn subtype(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
 }
 
 /// The annotation types (ISO 32000-2 Table 171).
-const ANNOTATION_SUBTYPES: [&[u8]; 28] = [
+pub(crate) const ANNOTATION_SUBTYPES: [&[u8]; 28] = [
     b"Text",
     b"Link",
     b"FreeText",
@@ -634,6 +636,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         )));
     }
     let kept_before = globals::kept(doc)?;
+    let old_contents = old_contents::find(doc, &kept_before)?;
     let mut report = Report { marks: chosen.len(), ..Report::default() };
     // `marks` visits pages in order. Keep slices of that order for appearance generation,
     // content rewriting and verification instead of scanning all marks for every page.
@@ -674,6 +677,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         removed_appearances: HashSet::new(),
         appearance_scan_limit: false,
         pruned_patterns: Vec::new(),
+        replaced_contents: Vec::new(),
     };
     for &(pi, page_marks) in &groups {
         let page = pdfcraft_model::pages(doc).swap_remove(pi);
@@ -696,6 +700,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         mut removed_appearances,
         mut appearance_scan_limit,
         pruned_patterns,
+        replaced_contents,
         ..
     } = applying;
 
@@ -842,6 +847,11 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
+    // And a page's original content stream: no page draws it now, but a private key, a structure
+    // element's /Stm or a resource name nothing draws would keep the unredacted bytes (#7922). So
+    // would a tag that names what an earlier edit or redaction replaced on these pages (#10953).
+    let redacted = by_page.iter().filter_map(|&pi| source_pages.get(pi)).map(|p| p.obj.num).collect();
+    originals::release(doc, &replaced_contents, &old_contents.of(&redacted))?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -927,6 +937,8 @@ struct Applying {
     appearance_scan_limit: bool,
     /// Pattern objects pruned from a page's resources, which page-tree nodes may still name.
     pruned_patterns: Vec<ObjRef>,
+    /// Each original content stream of a redacted page, with the redacted copy that replaced it.
+    replaced_contents: Vec<(ObjRef, ObjRef)>,
 }
 
 /// Whether a stream's `/PCHeaderFooter` entry `v` records the same header and footer as one of
@@ -944,7 +956,18 @@ fn redact_page_content(
     page: &pdfcraft_model::Page,
     rects: &[[f64; 4]],
 ) -> Result<(), RedactError> {
-    let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, .. } = applying;
+    let Applying {
+        report,
+        doomed_xobjects,
+        retired_properties,
+        removed_text,
+        removed_cut,
+        removed_room,
+        images,
+        pruned_patterns,
+        replaced_contents,
+        ..
+    } = applying;
     // 1. Content.
     let mut budget = pdfcraft_cos::DecodeBudget::page();
     let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1002,7 +1025,13 @@ fn redact_page_content(
         // The mark stays as drawn content, which Update can only replace page-wide.
         redacted_settings.extend(dict.remove(b"PCHeaderFooter"));
         // A new object: the original may be shared with other pages.
-        new_list[i] = Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes))));
+        let copy = doc.add(Object::Stream(Stream::flate(dict, &bytes)));
+        // The original and every object on the way to it: one that is only a reference to the
+        // stream stands for it, and the stream at the end is what must not stay.
+        if let Some(original) = list[i].as_ref() {
+            replaced_contents.extend(interp::chain(doc, original).into_iter().map(|o| (o, copy)));
+        }
+        new_list[i] = Object::Ref(copy);
         changed = true;
     }
     // A shrinking header's `cm` stream records the same settings but draws no text, so it is
@@ -1020,7 +1049,13 @@ fn redact_page_content(
                 _ => continue,
             };
             stream.dict.remove(b"PCHeaderFooter");
-            *o = Object::Ref(doc.add(Object::Stream(stream)));
+            let copy = doc.add(Object::Stream(stream));
+            // The original still holds the templates, with the header's text: as for a rewritten
+            // stream, nothing else may keep it in the file.
+            if let Some(original) = o.as_ref() {
+                replaced_contents.extend(interp::chain(doc, original).into_iter().map(|o| (o, copy)));
+            }
+            *o = Object::Ref(copy);
             settings_only.push(i);
         }
     }
