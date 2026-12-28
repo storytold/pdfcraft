@@ -712,6 +712,8 @@ fn a_reduced_copy_keeps_the_documents_zone() {
     std::fs::remove_file(&mail).unwrap();
     files.picks.queue(craft::host::Picked::Paths(vec![copy.clone()]));
     assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
     h.run_steps(6);
     assert!(copy.is_file(), "the reduced copy is written to disk");
     assert_eq!(read_zone(&copy).as_deref(), Some(zone.as_bytes()), "the reduced copy carries the document's zone");
@@ -765,6 +767,8 @@ fn a_reduced_copy_keeps_the_zone_when_its_tab_closes_during_the_picker() {
     });
     h.run_steps(2);
     assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
     h.run_steps(2);
     // The first place can't be written (its folder doesn't exist), so the copy asks again.
     let unwritable = temp_path("no-such-folder").join("copy.pdf");
