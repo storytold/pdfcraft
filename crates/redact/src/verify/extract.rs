@@ -7,6 +7,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use super::util::{Ctx, latin1, resolve_strict, squash};
 use crate::annots_of;
+use crate::held::Held;
 use crate::verify::limits::{MAX_CMAP, MAX_CMAP_ENTRIES, MAX_CMAP_WORK, MAX_DEPTH};
 
 /// Is this one of the glyph-carrying text-showing operators (`Tj`, `'`, `"`, and `TJ` with at
@@ -649,8 +650,8 @@ impl Extractor<'_> {
             return Err(());
         }
         let doc = self.doc;
-        let fonts = res_dict(doc, res, b"Font");
-        let xobjects = res_dict(doc, res, b"XObject");
+        let fonts = Held::of(doc, res, b"Font");
+        let xobjects = Held::of(doc, res, b"XObject");
         let mut cache: HashMap<Vec<u8>, Font> = HashMap::new();
         let mut gs = TextGs { ctm, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0, size: 0.0, font: Vec::new() };
         let mut saved: Vec<TextGs> = Vec::new();

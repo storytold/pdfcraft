@@ -8,6 +8,7 @@ use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
 use super::extract::{appearance_matrix, bbox_of, matrix_of, page_content, res_dict};
 use super::util::{Ctx, filter_names, image_codec, image_codec_name};
+use crate::held::Held;
 use crate::verify::limits::{MAX_CLIP_SUBPATHS, MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS, MAX_STREAM, MAX_TOTAL_DECODED};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -135,7 +136,7 @@ impl Geo<'_> {
             }
             return;
         }
-        let xobjects = res_dict(self.doc, res, b"XObject");
+        let xobjects = Held::of(self.doc, res, b"XObject");
         self.hidden_images(res, depth);
         let mut gs = Gs { ctm, holes };
         let mut stack: Vec<Gs> = Vec::new();
@@ -339,7 +340,7 @@ impl Geo<'_> {
         let data = self.ctx.decode(self.doc, s)?;
         let own = s.dict.get(b"Resources").and_then(|r| self.doc.resolve(r).as_dict().cloned());
         let res = own.as_ref().unwrap_or(parent);
-        let xobjects = res_dict(self.doc, res, b"XObject");
+        let xobjects = Held::of(self.doc, res, b"XObject");
         for op in parse(&data).ops {
             match op.op.as_slice() {
                 b"BI" => return Ok(true),

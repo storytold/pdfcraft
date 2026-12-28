@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use pdfcraft_content::Pieces;
 use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object};
 
+use crate::held::Held;
 use crate::{RedactError, page_streams};
 
 const MAX_DEPTH: usize = 64;
@@ -398,7 +399,7 @@ fn scan_xobject(
     current_font: Option<FontKey>,
     depth: usize,
 ) -> Result<(), RedactError> {
-    let xo = res_dict(ctx.doc, res, b"XObject");
+    let xo = Held::of(ctx.doc, res, b"XObject");
     let Some(r) = xo.get(name).and_then(Object::as_ref) else { return Ok(()) };
     if !matches!(&*ctx.doc.get(r), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form")) {
         return Ok(());
@@ -481,8 +482,8 @@ fn resourceless_appearances(doc: &Document, page: &Dict) -> Vec<ObjRef> {
 /// so its cell draws through them, and Apply Redactions refuses one without them
 /// (`pattern_guard`).
 fn add_soft_mask_ops(doc: &Document, res: &Dict, ops: &mut Vec<pdfcraft_content::Op>, known: usize) -> Result<(), RedactError> {
-    let xobjects = res_dict(doc, res, b"XObject");
-    let states = res_dict(doc, res, b"ExtGState");
+    let xobjects = Held::of(doc, res, b"XObject");
+    let states = Held::of(doc, res, b"ExtGState");
     let mut seen = HashSet::new();
     let mut cursor = 0;
     while let Some(op) = ops.get(cursor) {
