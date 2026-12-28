@@ -158,16 +158,8 @@ impl PdfCraftApp {
         self.scale_pages_and_tell(ctx, id, pages, request);
     }
 
-    /// Scales `pages` of the active document `id`, and tells the user what the scaling left behind
-    /// (the repairs it recorded), which otherwise show only in Document properties.
+    /// Scales `pages` of the active document `id`, and tells the user what the scaling left behind.
     pub(crate) fn scale_pages_and_tell(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId, pages: Vec<usize>, request: ScaleRequest) {
-        let before = self.session.get(id).map_or(0, |d| d.repair_log().len());
-        if !self.apply_edit(ctx, Edit::ScalePages { pages, request }) {
-            return;
-        }
-        let left: Vec<String> = self.session.get(id).map(|d| d.repair_log().into_iter().skip(before).collect()).unwrap_or_default();
-        if !left.is_empty() {
-            self.notify_error(left.join("\n"));
-        }
+        self.apply_edit_and_tell(ctx, id, Edit::ScalePages { pages, request });
     }
 }

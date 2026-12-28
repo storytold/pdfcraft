@@ -56,6 +56,7 @@ mod process_identity;
 mod profile_root;
 mod reopen;
 mod single_instance;
+mod start_failure;
 mod startup;
 #[cfg(target_os = "windows")]
 mod window_frame;
@@ -511,6 +512,15 @@ fn main() -> eframe::Result {
         other => other,
     };
     nightly_session::finish_once(&nightly_watch, started.get());
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &final_result {
+        // The dialog keeps the process alive, but no window will open any more files: a launch
+        // during it must open its own window, not hand its files to this one (`Server::close`).
+        if let Some(server) = &instance {
+            server.close();
+        }
+        start_failure::report(e);
+    }
     final_result
 }
 
