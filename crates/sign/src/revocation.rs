@@ -221,9 +221,10 @@ impl CertificateList {
     /// Check `cert` against this CRL at `at`. The CRL must be issued by `cert`'s issuer, its
     /// signature must verify with the issuer's key. An entry dated at or before `at` revokes
     /// whatever the CRL's own window: a list issued later, as long-term validation evidence
-    /// is, still proves the revocation, unless the entry is a `certificateHold` or a
-    /// `removeFromCRL`, neither of which is permanent. An entry with reason `keyCompromise`
-    /// revokes whatever its date and the list's window. Otherwise `at` must fall inside its window.
+    /// is, still proves the revocation, unless the entry is a `certificateHold`, a
+    /// `removeFromCRL` or its reason cannot be read, none of which counts as permanent. An
+    /// entry with reason `keyCompromise` revokes whatever its date and the list's window.
+    /// Otherwise `at` must fall inside its window.
     pub fn check(&self, cert: &Certificate, issuer: &Certificate, at: Time) -> RevocationStatus {
         if self.issuer_raw != issuer.subject.raw || issuer.subject.raw != cert.issuer.raw {
             return RevocationStatus::Unknown;
@@ -502,9 +503,9 @@ impl OcspResponse {
     /// Check `cert` (issued by `issuer`) at `at`. The responder must be the issuer itself, or
     /// a delegated responder with the OCSP-signing EKU whose certificate is issued by the
     /// issuer and valid at `at`; the response signature and CertID must match. A revoked status
-    /// dated at or before `at` and not a `certificateHold` or `removeFromCRL` revokes whatever
-    /// the response's window; an entry with reason `keyCompromise` revokes whatever its date
-    /// and the window; otherwise `at` must fall inside it.
+    /// dated at or before `at` and not a `certificateHold`, a `removeFromCRL` or a reason that
+    /// cannot be read revokes whatever the response's window; an entry with reason
+    /// `keyCompromise` revokes whatever its date and the window; otherwise `at` must fall inside it.
     pub fn check(&self, cert: &Certificate, issuer: &Certificate, at: Time) -> RevocationStatus {
         self.check_with_crls(cert, issuer, at, &ResponderCrls::none())
     }
