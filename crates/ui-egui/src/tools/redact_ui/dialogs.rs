@@ -302,7 +302,7 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
 /// What the category "Hidden text" covers, and what it doesn't.
 fn hidden_text_note() -> &'static str {
     tl!(
-        "Hidden text is text drawn invisibly or off the page. Text under a picture or a shape, or in the colour of its background, stays in the file."
+        "Hidden text is text drawn invisibly or off the page. Text that is only covered by a picture or a shape, or has the colour of its background, stays in the file."
     )
 }
 
