@@ -40,6 +40,35 @@ pub(crate) fn add_resources(doc: &mut Document, page: &pdfcraft_model::Page, opa
     add_page_resources(doc, page, opacity, &faces)
 }
 
+/// The standard faces our own content names, by their usual resource name.
+const STANDARD_FACES: [(&str, &str); 3] = [("PCHelv", "Helvetica"), ("PCTimes", "Times-Roman"), ("PCCour", "Courier")];
+
+/// Make the standard faces `content` draws with available on the page, under names the page
+/// doesn't already use for a font of its own, and return `content` spelled with those names. A
+/// face the content doesn't name is not added.
+pub(crate) fn add_named_faces(doc: &mut Document, page: &pdfcraft_model::Page, content: &[u8]) -> Result<Vec<u8>, EditError> {
+    let fonts = page_fonts(doc, page);
+    let mut renames: Vec<(&[u8], String)> = Vec::new();
+    let mut missing: Vec<(Vec<u8>, &str)> = Vec::new();
+    for (preferred, base) in STANDARD_FACES {
+        if !crate::font_names::uses_name(content, preferred.as_bytes()) {
+            continue;
+        }
+        let name = free_font_name(doc, &fonts, preferred, base);
+        if !fonts.contains(name.as_bytes()) {
+            missing.push((name.clone().into_bytes(), base));
+        }
+        if name != preferred {
+            renames.push((preferred.as_bytes(), name));
+        }
+    }
+    if !missing.is_empty() {
+        add_page_resources(doc, page, None, &missing)?;
+    }
+    let renames: Vec<(&[u8], &[u8])> = renames.iter().map(|(from, to)| (*from, to.as_bytes())).collect();
+    Ok(crate::font_names::rename_names(content, &renames).into_owned())
+}
+
 /// The fonts a page draws with: its own resources' or the ones it inherits.
 pub(crate) fn page_fonts(doc: &Document, page: &pdfcraft_model::Page) -> Dict {
     let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -576,16 +605,17 @@ pub(crate) fn first_wrapper(doc: &Document, list: &[Object]) -> Option<usize> {
     list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap"))
 }
 
-/// Draw `content` on top of a page (0-based) as permanent page content, with standard Helvetica
-/// available as `/PCHelv`. The stream is tagged `tag` (not a mark kind, so Remove never takes
+/// Draw `content` on top of a page (0-based) as permanent page content. A standard face it names
+/// (`/PCHelv`, `/PCTimes`, `/PCCour`) is added to the page, under another name where the page
+/// already uses that one for a font of its own. The stream is tagged `tag` (not a mark kind, so Remove never takes
 /// it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
 /// Returns the new content stream.
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
     stamp_with_fonts(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content)
 }
 
-/// Draw the content `make` builds on top of a page, with standard Helvetica as `/PCHelv` and
-/// the plan's Type3 fonts added to the page's resources first (so the content can reference
+/// Draw the content `make` builds on top of a page, with the standard faces it names added as
+/// [`stamp`] does, and the plan's Type3 fonts added to the page's resources first (so the content can reference
 /// them by the names the plan carries). The original content is wrapped in q/Q first; the
 /// stream is tagged `tag` (not a mark kind, so Remove never takes it away). This is how the
 /// OCR text layers get their Unicode faces (see [`add_type3_fonts`]). Returns the new content
@@ -628,7 +658,7 @@ fn stamp_sized(
     add_type3_fonts(doc, page, plan)?;
     let content = make(plan);
     let all = page_list(doc);
-    add_resources(doc, &all[page], None, Some(&content))?;
+    let content = add_named_faces(doc, &all[page], &content)?;
     let p = page_list(doc).swap_remove(page);
     place_tagged_sized(doc, &p, tag, content, false, wrap_large)
 }

@@ -1,12 +1,12 @@
 use pdfcraft_fonts::shaped_text::{is_thai, thai_refusal, thai_width};
 
 use super::marks::{
-    Background, Context, HeaderFooter, HeaderFooterMark, MarkKind, MarkText, SETTINGS_KEY, Watermark, add_picture_resource, bates_start, expand,
-    matrix_number, n, picture, read, rgb, shrink_matrix,
+    Background, Context, HeaderFooter, HeaderFooterMark, MarkKind, MarkSource, MarkText, SETTINGS_KEY, Watermark, add_picture_resource, bates_start,
+    expand, matrix_number, n, picture, read, rgb, shrink_matrix,
 };
 use super::place::{
-    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, insert_at,
-    isolation, page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
+    END, Isolation, add_page_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, insert_at, isolation,
+    page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
 };
 use super::{Document, EditError, ObjRef, Object, added, backdrop, helvetica_width};
 
@@ -437,62 +437,82 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
     let lines: Vec<&str> = text.lines().collect();
     let thai = if wm.source.is_none() { MarkText::new(doc, &page_list(doc), pages, lines.iter().copied())? } else { MarkText::default() };
     for &i in pages {
-        let page = page_list(doc)[i].clone();
-        let (w, h) = page.display_size(doc);
-        if let Some(src) = &wm.source {
-            let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc));
-            content.push_str(&format!("/PCGS{} gs\n", (opacity * 100.0).round() as i64));
-            content.push_str(&picture(src, (w, h), wm.scale, wm.rotation, wm.offset));
-            content.push_str(END);
-            add_resources(doc, &page, Some(opacity), None)?;
-            add_picture_resource(doc, &page_list(doc)[i].clone(), src)?;
-            let page = &page_list(doc)[i];
-            place(doc, page, MarkKind::Watermark, content.into_bytes(), wm.behind)?;
-            continue;
+        match &wm.source {
+            Some(src) => picture_watermark(doc, i, wm, src, opacity)?,
+            None => text_watermark(doc, i, wm, &lines, &thai, opacity)?,
         }
-        let widest = lines.iter().map(|l| thai_width(l, 1.0, helvetica_width)).fold(0.0, f64::max).max(0.01);
-        let size = if wm.font_size > 0.0 { wm.font_size } else { ((w * w + h * h).sqrt() * 0.5 / widest).clamp(6.0, 300.0) };
-        let (s, c) = wm.rotation.to_radians().sin_cos();
-        let (cx, cy) = (w / 2.0 + wm.offset[0], h / 2.0 + wm.offset[1]);
-        let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc)).into_bytes();
-        content.extend(
-            format!(
-                "/PCGS{} gs\n{} {} {} {} {} {} cm\nBT\n/PCHelv {} Tf\n{}\n",
-                (opacity * 100.0).round() as i64,
-                n(c),
-                n(s),
-                n(-s),
-                n(c),
-                n(cx),
-                n(cy),
-                n(size),
-                rgb(wm.color)
-            )
-            .bytes(),
-        );
-        let line_h = size * 1.15;
-        let total = line_h * (lines.len() as f64 - 1.0);
-        let mut current = None;
-        for (li, line) in lines.iter().enumerate() {
-            let tw = thai_width(line, size, helvetica_width);
-            thai.show(
-                &mut content,
-                line,
-                -tw / 2.0,
-                total / 2.0 - li as f64 * line_h - size * 0.35,
-                size,
-                "PCHelv",
-                |s| helvetica_width(s, size),
-                &mut current,
-            );
-        }
-        content.extend_from_slice(b"ET\n");
-        content.extend_from_slice(END.as_bytes());
-        add_resources(doc, &page, Some(opacity), None)?;
-        thai.add_to(doc, &page_list(doc)[i])?;
-        let page = &page_list(doc)[i];
-        place(doc, page, MarkKind::Watermark, content, wm.behind)?;
     }
+    Ok(())
+}
+
+/// A picture watermark on page `i`.
+fn picture_watermark(doc: &mut Document, i: usize, wm: &Watermark, src: &MarkSource, opacity: f64) -> Result<(), EditError> {
+    let page = page_list(doc)[i].clone();
+    let (w, h) = page.display_size(doc);
+    let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc));
+    content.push_str(&format!("/PCGS{} gs\n", (opacity * 100.0).round() as i64));
+    content.push_str(&picture(src, (w, h), wm.scale, wm.rotation, wm.offset));
+    content.push_str(END);
+    add_page_resources(doc, &page, Some(opacity), &[])?;
+    add_picture_resource(doc, &page_list(doc)[i].clone(), src)?;
+    let page = &page_list(doc)[i];
+    place(doc, page, MarkKind::Watermark, content.into_bytes(), wm.behind)?;
+    Ok(())
+}
+
+/// A text watermark of `lines` on page `i`.
+fn text_watermark(doc: &mut Document, i: usize, wm: &Watermark, lines: &[&str], thai: &MarkText, opacity: f64) -> Result<(), EditError> {
+    let page = page_list(doc)[i].clone();
+    let (w, h) = page.display_size(doc);
+    let widest = lines.iter().map(|l| thai_width(l, 1.0, helvetica_width)).fold(0.0, f64::max).max(0.01);
+    let size = if wm.font_size > 0.0 { wm.font_size } else { ((w * w + h * h).sqrt() * 0.5 / widest).clamp(6.0, 300.0) };
+    let (s, c) = wm.rotation.to_radians().sin_cos();
+    let (cx, cy) = (w / 2.0 + wm.offset[0], h / 2.0 + wm.offset[1]);
+    // The page resource the text is drawn with: the usual name, unless the page already
+    // draws another font by it, which must not change under the watermark.
+    let fonts = page_fonts(doc, &page);
+    let resource = free_font_name(doc, &fonts, "PCHelv", "Helvetica");
+    let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc)).into_bytes();
+    content.extend(
+        format!(
+            "/PCGS{} gs\n{} {} {} {} {} {} cm\nBT\n/{} {} Tf\n{}\n",
+            (opacity * 100.0).round() as i64,
+            n(c),
+            n(s),
+            n(-s),
+            n(c),
+            n(cx),
+            n(cy),
+            resource,
+            n(size),
+            rgb(wm.color)
+        )
+        .bytes(),
+    );
+    let line_h = size * 1.15;
+    let total = line_h * (lines.len() as f64 - 1.0);
+    let mut current = None;
+    for (li, line) in lines.iter().enumerate() {
+        let tw = thai_width(line, size, helvetica_width);
+        thai.show(
+            &mut content,
+            line,
+            -tw / 2.0,
+            total / 2.0 - li as f64 * line_h - size * 0.35,
+            size,
+            &resource,
+            |s| helvetica_width(s, size),
+            &mut current,
+        );
+    }
+    content.extend_from_slice(b"ET\n");
+    content.extend_from_slice(END.as_bytes());
+    // A name already there is that very font (see `free_font_name`): left as it is.
+    let missing: Vec<(Vec<u8>, &str)> = if fonts.contains(resource.as_bytes()) { Vec::new() } else { vec![(resource.into_bytes(), "Helvetica")] };
+    add_page_resources(doc, &page, Some(opacity), &missing)?;
+    thai.add_to(doc, &page_list(doc)[i])?;
+    let page = &page_list(doc)[i];
+    place(doc, page, MarkKind::Watermark, content, wm.behind)?;
     Ok(())
 }
 
@@ -526,7 +546,7 @@ fn add_background_in_place(doc: &mut Document, pages: &[usize], bg: &Background,
             None => content.push_str(&format!("/PCGS{} gs\n{}\n0 0 {} {} re f\n", (opacity * 100.0).round() as i64, rgb(bg.color), n(w), n(h))),
         }
         content.push_str(END);
-        add_resources(doc, &page, Some(opacity), None)?;
+        add_page_resources(doc, &page, Some(opacity), &[])?;
         if let Some(src) = &bg.source {
             add_picture_resource(doc, &page_list(doc)[i].clone(), src)?;
         }

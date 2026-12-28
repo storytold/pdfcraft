@@ -6232,6 +6232,44 @@ fn overlay_text_takes_its_font_size_colour_alignment_and_repeats() {
     assert!(fonts.contains(b"PCCour") && !fonts.contains(b"PCTimes"));
 }
 
+#[test]
+fn a_redaction_label_leaves_the_pages_own_font_of_the_same_name() {
+    use pdfcraft_cos::{Dict, Object};
+    let mut doc = one_page(b"BT /F1 12 Tf 20 250 Td (Secret) Tj ET BT /PCHelv 12 Tf 20 100 Td (Keep) Tj ET", "", Vec::new());
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    let mut theirs = Dict::new();
+    for (k, v) in [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Times-Bold")] {
+        theirs.set(k.as_bytes().to_vec(), Object::name(v));
+    }
+    doc.update_dict(page, |d| {
+        let mut res = d.get(b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+        let mut fonts = res.get(b"Font").and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+        fonts.set(b"PCHelv".to_vec(), Object::Dict(theirs));
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+    })
+    .unwrap();
+    mark(&mut doc, 0, &[[10.0, 240.0, 290.0, 270.0]], "REDACTED");
+    apply(&mut doc, None).unwrap();
+    let doc = reopen(&doc);
+    let base_of = |name: &str| {
+        let p = &pdfcraft_model::pages(&doc)[0];
+        let res = doc.resolve(p.dict.get(b"Resources")?).as_dict().cloned()?;
+        let fonts = doc.resolve(res.get(b"Font")?).as_dict().cloned()?;
+        let font = doc.resolve(fonts.get(name.as_bytes())?).as_dict().cloned()?;
+        Some(String::from_utf8_lossy(font.name(b"BaseFont")?).into_owned())
+    };
+    let c = content(&doc, 0);
+    assert!(c.contains("/PCHelv 12 Tf") && c.contains("(Keep) Tj"), "the page's own text still draws with its own font: {c}");
+    assert_eq!(base_of("PCHelv").as_deref(), Some("Times-Bold"), "the page's own font is kept");
+    let label = c.find("(REDACTED) Tj").expect("the label is drawn");
+    let head = &c[..label];
+    let size_at = head.rfind(" Tf").expect("the label selects a font");
+    let name = head[..size_at].rsplit('/').next().and_then(|t| t.split_whitespace().next()).unwrap();
+    assert_ne!(name, "PCHelv", "{c}");
+    assert_eq!(base_of(name).as_deref(), Some("Helvetica"), "{c}");
+}
+
 fn repeated_overlay_document(width: f64, height: f64, repeat: bool) -> Document {
     pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

@@ -1,5 +1,6 @@
 //! The crate's integration tests, linked into one test binary.
 
+mod added_text_font_name;
 mod convert_colours_cmyk_initial;
 mod convert_colours_shared;
 mod convert_colours_streams;
