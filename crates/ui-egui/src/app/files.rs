@@ -566,10 +566,14 @@ impl PdfCraftApp {
             (Ok(bytes), true) if looks_like_pdf(&bytes) => {
                 // The tab name later names files written from the tab (Split, Extract pages).
                 let name = safe_file_name(&att.name, "attachment");
-                // Already open: the tab opened from this attachment of this document (its bytes
-                // may have grown since, as a form laid out on open appends its layout).
+                // A document attachment can be replaced under the same name. Compare with the
+                // tab's file, not its unsaved edits or revisions added on open (such as XFA layout).
                 let origin = (doc, att.name.clone());
-                let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
+                let is_comment = matches!(att.source, pdfcraft_render::AttachmentSource::Annotation { .. });
+                let open_in = self.views.iter().position(|v| {
+                    v.from_attachment.as_ref() == Some(&origin)
+                        && self.session.get(v.id).is_some_and(|tab| is_comment || tab.file_bytes().as_slice() == bytes.as_slice())
+                });
                 if let Some(i) = open_in {
                     self.active = Some(i);
                     return;

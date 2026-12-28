@@ -270,3 +270,134 @@ fn row_name(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Pos2 {
     let rect = row.rect();
     egui::pos2(rect.left() + rect.width() * 0.25, rect.center().y)
 }
+
+mod replacement {
+    use super::{harness_with_pdf, right_click};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use pdfcraft_engine::Edit;
+    use pdfcraft_render::{AttachmentSource, attachment_data};
+    use pdfcraft_ui_egui::PdfCraftApp;
+
+    type Panel = egui_kittest::Harness<'static, PdfCraftApp>;
+    const NAME: &str = "sheet.pdf";
+
+    // Original one-page PDFs: different page shapes, same byte count, no timestamps or external files.
+    fn sheet(width: u16) -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 360] /Resources << >> >>"))
+            .build()
+    }
+
+    fn attach(h: &mut Panel, bytes: &[u8]) {
+        let ctx = h.ctx.clone();
+        let mime = pdfcraft_engine::mime_for_name(NAME).map(str::to_owned);
+        let edit = Edit::AddAttachment { name: NAME.into(), bytes: bytes.to_vec(), description: None, mime };
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+        h.run_steps(3);
+    }
+
+    fn stored(h: &Panel, key: &str) -> Option<Vec<u8>> {
+        let app = h.state();
+        let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+        let row = doc.info.attachments.iter().find(|a| matches!(&a.source, AttachmentSource::Document { key: k } if k == key))?;
+        assert_eq!(row.name, key);
+        Some(attachment_data(&doc.bytes, None, row).unwrap())
+    }
+
+    fn row_menu(h: &mut Panel, key: &str, item: &str) {
+        right_click(h, key);
+        h.get_by_role(Role::Menu).get_by_label(item).click();
+        h.run_steps(3);
+    }
+
+    enum Case {
+        ReplaceNumbered,
+        ReplacePlain,
+        Unchanged,
+    }
+
+    fn reopen(case: Case) {
+        let mut h = harness_with_pdf(sheet(300));
+        let parent = h.state().active_ids().unwrap().1;
+        let back = |h: &mut Panel| {
+            h.get_by(|n| n.role() == Role::Tab && !n.is_hidden() && n.label().is_some_and(|s| s.contains("doc.pdf"))).click();
+            h.run_steps(3);
+            assert_eq!(h.state().active_ids().unwrap().1, parent);
+        };
+        let numbered = !matches!(case, Case::ReplacePlain);
+        let (a, b, c) = (sheet(180), sheet(240), sheet(420));
+        if numbered {
+            attach(&mut h, &a);
+        }
+        attach(&mut h, &b);
+        let rows = &h.state().session.get(parent).unwrap().info.attachments;
+        let key = rows.iter().find(|a| !numbered || a.name != NAME).unwrap().name.clone();
+        assert!(stored(&h, &key).as_ref() == Some(&b), "the selected key must hold B");
+        let open = |h: &mut Panel| {
+            assert_eq!(h.state().active_ids().unwrap().1, parent);
+            row_menu(h, &key, "Open in a new tab");
+            let id = h.state().active_ids().unwrap().1;
+            assert_ne!(id, parent, "Open left the parent active");
+            id
+        };
+        let old = open(&mut h);
+        let doc = h.state().session.get(old).unwrap();
+        assert!(!doc.dirty && doc.bytes.as_ref() == &b, "B must open before the edit");
+        assert_eq!(b.len(), c.len(), "the replacement cannot be identified by file size");
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        h.run_steps(3);
+        let edited = h.state().session.get(old).unwrap().bytes.clone();
+        let check_edit = |app: &PdfCraftApp| {
+            assert!(app.views.iter().any(|v| v.id == old), "B must stay open");
+            let doc = app.session.get(old).unwrap();
+            assert!(doc.dirty && doc.info.pages[0].rotation == 90 && doc.bytes == edited, "B keeps the unsaved rotation");
+        };
+        check_edit(h.state());
+        back(&mut h);
+        if matches!(case, Case::Unchanged) {
+            assert!(stored(&h, &key).as_ref() == Some(&b));
+            assert_eq!(open(&mut h), old);
+            assert_eq!(h.state().views.len(), 2);
+            check_edit(h.state());
+            return;
+        }
+
+        row_menu(&mut h, &key, "Delete attachment");
+        assert!(stored(&h, &key).is_none());
+        attach(&mut h, &c);
+        if numbered {
+            assert!(stored(&h, NAME).as_ref() == Some(&a), "A still occupies the original name");
+        }
+        assert!(stored(&h, &key).as_ref() == Some(&c), "the same key now holds C");
+        let current = open(&mut h);
+        check_edit(h.state());
+        let shown = h.state().session.get(current).unwrap();
+        assert!(shown.bytes.as_ref() == &c, "Open {key}: expected replacement C bytes; active {current:?}, edited B {old:?}");
+        assert_ne!(current, old);
+        assert!(!shown.dirty);
+        back(&mut h);
+        assert!(stored(&h, &key).as_ref() == Some(&c), "opening the replacement leaves it intact");
+        assert_eq!(open(&mut h), current, "reopening C must reuse its tab");
+        assert_eq!(h.state().views.len(), 3);
+        check_edit(h.state());
+    }
+
+    #[test]
+    fn a_reused_numbered_key_opens_the_replacement() {
+        reopen(Case::ReplaceNumbered);
+    }
+
+    #[test]
+    fn a_reused_plain_key_opens_the_replacement() {
+        reopen(Case::ReplacePlain);
+    }
+
+    #[test]
+    fn an_unchanged_attachment_reopens_its_edited_tab() {
+        reopen(Case::Unchanged);
+    }
+}
