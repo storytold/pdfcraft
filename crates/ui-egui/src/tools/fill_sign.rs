@@ -575,15 +575,23 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
         (app.initials.as_ref(), "initials", "sign.fill.initials", "sign.fill.initials.change", "sign.fill.initials.remove", FillTool::Initials),
     ];
     let mut command = None;
+    let mut svg = None;
     let mut shown = Vec::new();
     for (saved, what, use_id, change_id, remove_id, tool) in slots {
         let Some(saved) = saved else {
             if craft::ui::buttons::Button::new(label("Add {what}", what)).icon(IconId::new("plus")).show(ui).clicked() {
                 command = Some(use_id);
             }
+            if craft::ui::buttons::Button::new(label("Import {what} from SVG…", what)).show(ui).clicked() {
+                svg = Some(tool);
+            }
             continue;
         };
         shown.push(Slot { saved, what, use_id, change_id, remove_id, on: app.quick_tool == crate::QuickTool::Fill(tool) });
+    }
+    if let Some(tool) = svg {
+        pick_svg(app, tool);
+        return None;
     }
     if shown.is_empty() {
         return command;
@@ -620,6 +628,30 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
         };
     }
     command
+}
+
+fn pick_svg(app: &mut crate::PdfCraftApp, tool: FillTool) {
+    let request = craft::host::PickRequest::open("fill-sign.svg").filter(tl!("SVG drawing"), &["svg"]);
+    app.pick_file(request, None, move |app, _, picked| {
+        let files = match app.read_picked(picked) {
+            Ok(files) => files,
+            Err((name, e)) => return app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+        };
+        let Some((_, bytes)) = files.into_iter().next() else { return };
+        let image = match pdfcraft_engine::SignatureImage::from_svg(&bytes) {
+            Ok(image) => image,
+            Err(e) => return app.notify_fmt("Couldn't import the signature image: {e}", &[("e", &e.to_string())]),
+        };
+        let [w, h] = image.size();
+        let saved = SavedSignature::Image(SavedImage::new(w as u32, h as u32, image.rgba().to_vec()));
+        if tool == FillTool::Initials {
+            app.initials = Some(saved);
+        } else {
+            app.signature = Some(saved);
+        }
+        app.fill_tool = tool;
+        app.quick_tool = crate::QuickTool::Fill(tool);
+    });
 }
 
 /// A pair of indices naming one place in a grid.

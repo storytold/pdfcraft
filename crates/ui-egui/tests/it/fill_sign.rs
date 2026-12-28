@@ -1282,6 +1282,24 @@ fn settle_decode(h: &mut Harness<'static, PdfCraftApp>) {
 }
 
 #[test]
+fn svg_signatures_can_be_imported_from_the_panel_and_placed() {
+    let files = Arc::new(ScriptedFiles::new());
+    let mut h = harness_with_files(&files);
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="30"><path d="M5 10 L80 25 L50 5 Z"/></svg>"#;
+    files.queue(Picked::Contents(vec![("mark.svg".into(), svg.to_vec())]));
+    h.get_by_label("Import signature from SVG…").click();
+    h.run_steps(4);
+    let Some(SavedSig::Image(image)) = &h.state().signature else { panic!("no SVG imported") };
+    assert!(image.width() > image.height() && image.rgba()[3] == 0);
+    assert!(items(&h).is_empty());
+    click(&mut h, 40.0, 250.0);
+    assert_eq!(items(&h).len(), 1);
+}
+
+#[test]
 fn image_signatures_and_initials_can_be_imported_placed_and_remembered() {
     let _gpu = gpu();
     let path = signature_file("import");

@@ -6597,6 +6597,7 @@ dependencies = [
  "craft-docpath",
  "craft-font-catalog",
  "craft-image-codecs",
+ "craft-svg",
  "craft-tiff",
  "getrandom 0.4.3",
  "icu_properties",

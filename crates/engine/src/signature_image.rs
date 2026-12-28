@@ -103,7 +103,7 @@ const MAX_SOURCE_PIXELS: u64 = 32 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SignatureImageError {
-    #[error("Choose a PNG or JPEG image.")]
+    #[error("Choose a PNG, JPEG or SVG image.")]
     Format,
     #[error("Choose an image smaller than 4 MiB and 32 megapixels (at most 8192 pixels per side).")]
     Size,
@@ -184,11 +184,70 @@ impl SignatureImage {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SignatureImageError> {
+        // The short sniff can end inside a long XML prolog. Let the bounded SVG parser
+        // check the root of XML input, even when it lies beyond the sniff window.
+        let xml = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
+        if xml.starts_with(b"<") {
+            return Self::from_svg(bytes);
+        }
         let image = decode_source(bytes)?;
         let rgba = image.into_rgba8();
         let size = [rgba.width() as usize, rgba.height() as usize];
         let (bytes, raw) = encode_png(rgba.width(), rgba.height(), rgba.into_raw())?;
         Ok(Self { bytes: Arc::new(bytes), rgba: Arc::new(raw), size })
+    }
+
+    /// Render vector artwork on transparent paper, without loading external resources or fonts.
+    pub fn from_svg(bytes: &[u8]) -> Result<Self, SignatureImageError> {
+        use craft_svg::tree::{self, Limits, draw, usvg};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if bytes.len() > MAX_SIGNATURE_IMAGE_BYTES {
+            return Err(SignatureImageError::Size);
+        }
+        let limits =
+            Limits { bytes: MAX_SIGNATURE_IMAGE_BYTES, tree_depth: 24, depth: 24, xml_nodes: 20_000, allow_dtd: false, ..Default::default() };
+        let text = tree::text(bytes, &limits).map_err(|e| SignatureImageError::Decode(e.to_string()))?;
+        let checked = tree::preflight(&text, &limits).map_err(|e| SignatureImageError::Decode(e.to_string()))?;
+        if !checked.unsupported_elements().is_empty() {
+            return Err(SignatureImageError::Decode("Use an SVG drawing with text converted to outlines and no scripts or animation.".into()));
+        }
+        let image = Arc::new(AtomicBool::new(false));
+        let external = image.clone();
+        let embedded = image.clone();
+        let options = usvg::Options {
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(move |_, _| {
+                    external.store(true, Ordering::Relaxed);
+                    None
+                }),
+                resolve_data: Box::new(move |_, _, _| {
+                    embedded.store(true, Ordering::Relaxed);
+                    None
+                }),
+            },
+            ..Default::default()
+        };
+        let tree = checked.parse(&options).map_err(|e| SignatureImageError::Decode(e.to_string()))?;
+        if image.load(Ordering::Relaxed) {
+            return Err(SignatureImageError::Decode("Use an SVG drawing without linked or embedded images.".into()));
+        }
+        let (w, h) = (tree.size().width(), tree.size().height());
+        let scale = 2048.0 / w.max(h);
+        if !scale.is_finite() || scale <= 0.0 || w.min(h) * scale < 1.0 {
+            return Err(SignatureImageError::Size);
+        }
+        let (width, height) = ((w * scale).round() as u32, (h * scale).round() as u32);
+        let transform = usvg::Transform::from_scale(scale, scale);
+        let pixmap = draw::render(&tree, transform, width, height, 0, 64 << 20).map_err(|e| SignatureImageError::Decode(e.message))?;
+        let mut rgba = Vec::with_capacity(pixmap.data().len());
+        for pixel in pixmap.pixels() {
+            let c = pixel.demultiply();
+            rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
+        if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0) {
+            return Err(SignatureImageError::Decode("The SVG drawing is empty.".into()));
+        }
+        Self::from_rgba(width, height, rgba)
     }
 
     /// An image from straight RGBA pixels, within the same side and pixel limits as a decoded
@@ -271,6 +330,31 @@ mod tests {
         let img =
             craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Rgba, [40u8, 60, 80, 128].repeat((w * h) as usize)).unwrap();
         craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn svg_signatures_can_have_a_long_leading_comment() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20"/></svg>"#;
+        let with_comment = format!("<!--{}-->{svg}", " ".repeat(8192));
+        assert_eq!(SignatureImage::from_bytes(with_comment.as_bytes()).unwrap(), SignatureImage::from_bytes(svg.as_bytes()).unwrap());
+    }
+
+    #[test]
+    fn svg_signatures_preserve_aspect_and_straight_alpha() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 20">
+        <path d="M10 5 H70 V15 H10 Z" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
+        let image = SignatureImage::from_bytes(svg).unwrap();
+        let [w, h] = image.size();
+        assert_eq!(w, h * 4);
+        assert_eq!(image.rgba()[3], 0);
+        let center = 4 * (w * (h / 2) + w / 2);
+        let red = &image.rgba()[center..center + 4];
+        assert!(red[0] > 240 && red[3] > 100 && red[3] < 160, "{red:?}");
+        assert_eq!(SignatureImage::from_bytes(image.bytes()).unwrap(), image);
+        for body in [r#"<image href="missing.png" width="10" height="10"/>"#, "<text>name</text>", "<script/>", ""] {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20">{body}</svg>"#);
+            assert!(SignatureImage::from_bytes(svg.as_bytes()).is_err(), "{body}");
+        }
     }
 
     #[test]
