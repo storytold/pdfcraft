@@ -18,6 +18,9 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
   resolution (1–1200 dpi), without resampling or recompressing image pixels. Use 72 dpi
   for one point per pixel, or `ImageResolution::Embedded` for the same behavior as
   `from_images`. The largest page side is still capped at 14,400 points;
+- `from_images_sized(images, sizes)`: one page per image, each exactly its own size in points
+  (the picture stretched over the page), so pictures rendered at different resolutions keep
+  their pages' sizes;
 - `from_text(text, …)`: plain text set in Helvetica, wrapped and paginated. Text Helvetica
   can't draw is set in the bundled Inter face instead (Latin, Greek and Cyrillic letters), with
   the same page, margins, wrapping and form feeds; text Inter can't draw either is refused,
@@ -36,8 +39,14 @@ a separate process: a private temporary folder (owner-only on Unix; the document
 `document.<ext>` there, never its own name), a fresh profile with macros disabled, untrusted
 links blocked and Writer and Calc set never to update linked content (sections, files, external
 data) on load, no console window on Windows, and a stop after `TIMEOUT` (120 s) or as soon as the
-output grows past 512 MB (the whole process tree is stopped, not only `soffice`). LibreOffice is
-found through `PDFCRAFT_SOFFICE`, the `PATH`, then the usual install folders (`libreoffice()`).
+output grows past 512 MB (the whole process tree is stopped, not only `soffice`). It runs in that
+private folder, with only the absolute entries of the `PATH`, so nothing in the caller's folder
+or the temporary folder around it is run in its place. LibreOffice is found through
+`PDFCRAFT_SOFFICE`, which must be a full path, without quotes and on Windows with its drive, the
+`PATH`, whose relative entries are skipped, then the usual install folders (`libreoffice()`; one
+built from a relative environment value is skipped). `office_to_pdf` reports a
+`PDFCRAFT_SOFFICE` that isn't a full path as an error that says so; `libreoffice()` on its own
+skips it without an error.
 A snap-installed LibreOffice is not among those folders: its private `/tmp` cannot see the work
 folder. Where `/snap/bin` is on the `PATH` it can still be found there, so point
 `PDFCRAFT_SOFFICE` at a non-snap install if conversions fail. It takes seconds, so callers keep it

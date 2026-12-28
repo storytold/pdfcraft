@@ -62,7 +62,7 @@ impl Stopwatch {
 }
 
 /// Per-document rendering configuration.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderConfig {
     /// User or owner password for encrypted documents.
     pub password: Option<Arc<str>>,
@@ -368,6 +368,19 @@ pub fn effective_scale(width_pt: f32, height_pt: f32, scale: f32) -> f32 {
     if capped.is_finite() && capped > 0.0 { capped } else { by_side.min(by_area).max(f32::MIN_POSITIVE) }
 }
 
+/// The dpi that `scale` is, rounded down, for an error message: whole dpi from 1 up. Below 1 (a
+/// page so large that not even 1 dpi fits) it keeps two significant digits, so the CLI's
+/// `--dpi`, which takes fractions, is not told "0".
+fn dpi_hint(scale: f32) -> String {
+    let dpi = f64::from(scale) * 72.0;
+    if !(dpi.is_finite() && dpi > 0.0) || dpi >= 1.0 {
+        return format!("{}", dpi.floor());
+    }
+    let decimals = (1.0 - dpi.log10().floor()).max(2.0) as i32;
+    let unit = 10f64.powi(decimals);
+    format!("{:.1$}", (dpi * unit).floor() / unit, decimals as usize)
+}
+
 /// Device pixels that cover `pt` points at `scale`: rounded up, as poppler's `pdftoppm` does, so
 /// the last partial row or column of a page is drawn (anti-aliased against the background) rather
 /// than cut off. Float noise up to 1/100 px is not rounded up, so 612 pt at 150 dpi stays 1275 px.
@@ -454,9 +467,10 @@ fn render_page<'a>(
                 if config.reject_oversize && (!(req.scale.is_finite() && req.scale > 0.0) || req.scale > scale) {
                     return Err((
                         format!(
-                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale})",
+                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale}, about {max_dpi} dpi for this page)",
                             req.page.saturating_add(1),
-                            req_scale = req.scale
+                            req_scale = req.scale,
+                            max_dpi = dpi_hint(scale)
                         ),
                         false,
                     ));

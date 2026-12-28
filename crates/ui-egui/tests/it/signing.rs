@@ -52,7 +52,7 @@ fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
 
 fn harness_with(dir: std::path::PathBuf, pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
     // Each signing asks where to save once: the file picker answers `contract_signed.pdf` in `dir`.
-    let answers = std::iter::repeat_with(|| Picked::Paths(vec![dir.join("contract_signed.pdf")])).take(8);
+    let answers = std::iter::repeat_with(|| Picked::Saved { path: dir.join("contract_signed.pdf"), file_type: None }).take(8);
     let files = Arc::new(ScriptedFiles::answering(answers));
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -93,6 +93,8 @@ fn field<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kitte
 #[test]
 fn ctrl_alt_q_types_an_email_without_quitting() {
     let mut h = harness(dir());
+    // States the default explicitly: Linux binds Ctrl+Q to Quit, so the key must be kept from it (Windows binds nothing, #9227).
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
     h.execute("sign.digital");
     let (a, b) = (at(&h, 40.0, 90.0), at(&h, 220.0, 40.0));
     drag(&mut h, a, b);
@@ -325,7 +327,7 @@ fn verify_dirty_snapshot_close(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2);
     assert!(h.query_all_by_label("Save changes to “contract_signed (signed version).pdf” before closing?").next().is_some());
-    let discard = "Don't save";
+    let discard = "Don't Save";
     h.query_all_by_label(discard).last().expect("the question has a Don't Save / No button").click();
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1);
@@ -390,7 +392,7 @@ fn save_as_keeps_a_signed_document_incremental() {
     let signed = s.sign(id, &digital_id, opts).unwrap();
     let out = dir().join("copy.pdf");
     let (bytes, cert) = (signed.to_vec(), digital_id.certificate.clone());
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let app_files = files.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -448,7 +450,7 @@ fn save_as_appends_to_a_document_whose_field_walk_passes_a_signature_over() {
     // treat the document as signed and append to it, or that signature would no longer cover it.
     let bytes = signature_past_the_field_walk();
     let (original, out) = (bytes.clone(), dir().join("copy.pdf"));
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let app_files = files.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
