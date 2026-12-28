@@ -294,5 +294,5 @@ fn degenerate_buffers_do_not_panic() {
     box_blur(&mut empty, 0, 0, 3);
     assert!(square_filter(&[], 0, 0, 2, true).is_empty());
     let photo = SignaturePhoto::from_bytes(&jpeg(&RgbImage::from_pixel(3, 2, image::Rgb([10, 10, 10])))).unwrap();
-    let _ = photo.scan(PhotoRect { x: 9, y: 9, width: 0, height: 0 }, 255, 0);
+    assert!(photo.scan(PhotoRect { x: 9, y: 9, width: 0, height: 0 }, 255, 0).is_err());
 }
