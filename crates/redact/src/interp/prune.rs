@@ -98,14 +98,14 @@ fn any_draws(drawn: &[(HashSet<Vec<u8>>, bool)], name: &[u8]) -> Option<bool> {
 }
 
 /// Every page-tree node with a /Resources of its own, and the pages that draw through it (the
-/// nearest such node above a page, or the page itself). Cycles are cut as in
-/// `pdfcraft_model::pages`. The flag is false when a node was reached twice (listed under two
-/// parents, or in a cycle) or the walk stopped early: a page may then draw through a holder it
-/// isn't listed under.
-fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
+/// nearest such node above a page, or the page itself; a page without any is there by itself).
+/// Cycles are cut as in `pdfcraft_model::pages`. The flag is false when a node was reached twice
+/// (listed under two parents, or in a cycle) or the walk stopped early: a page may then draw
+/// through a holder it isn't listed under. The second flag is true only when it stopped early.
+pub(super) fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool, bool) {
     let mut holders: Vec<(ObjRef, Vec<ObjRef>)> = Vec::new();
     let mut whole = true;
-    let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else { return (holders, whole) };
+    let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else { return (holders, whole, false) };
     let mut seen = HashSet::new();
     let mut stack: Vec<(ObjRef, Option<usize>)> = vec![(top, None)];
     while let Some((node, mut holder)) = stack.pop() {
@@ -125,9 +125,11 @@ fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
             stack.extend(kids.iter().filter_map(Object::as_ref).map(|k| (k, holder)));
         } else if let Some(h) = holder.and_then(|i| holders.get_mut(i)) {
             h.1.push(node);
+        } else {
+            holders.push((node, vec![node]));
         }
     }
-    (holders, whole)
+    (holders, whole, seen.len() > 1_000_000)
 }
 
 /// Unlink the image and form XObjects nothing draws from the page-tree resource dictionaries
@@ -139,7 +141,7 @@ fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
 /// names went.
 pub(crate) fn unlink_undrawn(doc: &mut Document) -> Result<usize, RedactError> {
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
-    let (holders, whole) = resource_holders(doc);
+    let (holders, whole, _) = resource_holders(doc);
     if !whole {
         return Ok(0);
     }
@@ -301,7 +303,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     }
     let doomed = with_aliases(doc, doomed);
     let retired_properties = &with_property_aliases(doc, retired_properties);
-    let (holders, _) = resource_holders(doc);
+    let (holders, _, _) = resource_holders(doc);
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
     for (node, users) in holders {
@@ -366,7 +368,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
 /// cross-reference row and object header give different generations, cos reads the object under
 /// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
 /// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
-fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+pub(super) fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
     let mut all = HashSet::with_capacity(refs.len());
     for r in refs {
         all.insert(*r);

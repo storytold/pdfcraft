@@ -281,13 +281,28 @@ fn prune_type3_font_resources(doc: &Document, font_res: &mut Dict, used: &UsedIn
     categories.into_iter().fold(false, |changed, (category, names)| prune_category(doc, font_res, category, names) | changed)
 }
 
+/// Each Type 3 font's glyph names by character code.
+type FontMaps = HashMap<FontKey, [Option<Vec<u8>>; 256]>;
+
 struct ScanContext<'a> {
     doc: &'a Document,
-    font_maps: &'a HashMap<FontKey, [Option<Vec<u8>>; 256]>,
+    font_maps: &'a mut FontMaps,
     used_glyphs: &'a mut HashMap<FontKey, HashSet<Vec<u8>>>,
     /// A form scanned with its inherited font and the resources it draws through: the same form
     /// drawn in another context is scanned again.
     seen_forms: &'a mut HashSet<(ObjRef, Option<FontKey>, ObjRef)>,
+    /// Set to follow the programs of the glyphs shown too: see [`shown_glyphs`].
+    follow: Option<Follow>,
+}
+
+/// The programs a scan follows.
+struct Follow {
+    /// One decoding allowance for all of them, and for the forms they and the pages draw.
+    budget: DecodeBudget,
+    /// The codes shown since programs were last followed.
+    shown: Vec<(FontKey, u8)>,
+    /// Those followed, each by what it is drawn through.
+    seen: HashSet<(ObjRef, u8, ObjRef)>,
 }
 
 fn scan_content_stream(
@@ -327,7 +342,7 @@ fn scan_content_stream(
             b"gs" => {
                 apply_text_op(ctx, res, &op, &mut current_font);
                 if let Some(name) = op.last_name() {
-                    scan_soft_mask(ctx, res, holder_ref, name, depth)?;
+                    scan_soft_mask(ctx, res, holder_ref, res_dict(ctx.doc, res, b"ExtGState").get(name), depth)?;
                 }
             }
             b"scn" | b"SCN" => {
@@ -337,6 +352,7 @@ fn scan_content_stream(
             }
             _ => apply_text_op(ctx, res, &op, &mut current_font),
         }
+        follow_programs(ctx, res, holder_ref, depth)?;
     }
     if read.skipped() > 0 {
         return Err(RedactError::Refused("content that may show a Type 3 font has bytes that can't be read".into()));
@@ -381,12 +397,38 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
 /// Record every glyph of `font` that the shown string `bytes` uses.
 fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<FontKey>, bytes: &[u8]) {
     let Some(fk) = font else { return };
+    if let Some(follow) = &mut ctx.follow {
+        follow.shown.extend(bytes.iter().map(|code| (fk, *code)));
+    }
     let Some(map) = ctx.font_maps.get(&fk) else { return };
     for b in bytes {
         if let Some(g) = &map[*b as usize] {
             ctx.used_glyphs.entry(fk).or_default().insert(g.clone());
         }
     }
+}
+
+/// Scan the programs of the glyphs just shown, when the scan follows them. A program draws through
+/// its font's resources, or without any, through those of what shows it.
+fn follow_programs(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, depth: usize) -> Result<(), RedactError> {
+    let shown = ctx.follow.as_mut().map(|follow| std::mem::take(&mut follow.shown)).unwrap_or_default();
+    for (key @ FontKey::Ref(font), code) in shown {
+        if !ctx.follow.as_mut().is_some_and(|follow| follow.seen.insert((font, code, holder_ref))) {
+            continue;
+        }
+        let font_dict = ctx.doc.get(font).as_dict().cloned().unwrap_or_default();
+        // Discovery doesn't read the fonts that only a pattern, an appearance or a program lists.
+        if !ctx.font_maps.contains_key(&key) {
+            ctx.font_maps.insert(key, type3_code_to_glyph(ctx.doc, &font_dict)?);
+        }
+        let glyph = ctx.font_maps.get(&key).and_then(|map| map[code as usize].as_ref());
+        let Some(program) = glyph.and_then(|glyph| res_dict(ctx.doc, &font_dict, b"CharProcs").get(glyph)?.as_ref()) else { continue };
+        match font_dict.get(b"Resources").and_then(|r| ctx.doc.resolve(r).as_dict().cloned()) {
+            Some(own) => scan_stream_object(ctx, &own, font, program, None, depth)?,
+            None => scan_stream_object(ctx, res, holder_ref, program, None, depth)?,
+        }
+    }
+    Ok(())
 }
 
 /// Scan the Form XObject `name` drawn by a `Do` operator, once per (form, font, drawing holder).
@@ -408,18 +450,22 @@ fn scan_xobject(
 
 /// Scan the tiling pattern `name` that an `scn` or `SCN` operator selects. Its cell is content of
 /// its own and can show glyphs of a font the page lists too. A shading pattern is not a stream and
-/// draws no text.
+/// draws no text, but the graphics state it sets can have a soft mask, which only a scan that
+/// follows programs reads.
 fn scan_pattern(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name: &[u8], depth: usize) -> Result<(), RedactError> {
     let patterns = res_dict(ctx.doc, res, b"Pattern");
-    let Some(r) = patterns.get(name).and_then(Object::as_ref) else { return Ok(()) };
+    let Some(pattern) = patterns.get(name) else { return Ok(()) };
+    if ctx.follow.is_some() {
+        scan_soft_mask(ctx, res, holder_ref, ctx.doc.resolve(pattern).as_dict().and_then(|p| p.get(b"ExtGState")), depth)?;
+    }
+    let Some(r) = pattern.as_ref() else { return Ok(()) };
     scan_stream_object(ctx, res, holder_ref, r, None, depth)
 }
 
-/// Scan the transparency group of the soft mask that the ExtGState `name` sets: what it shows
+/// Scan the transparency group of the soft mask that the ExtGState `state` sets: what it shows
 /// shapes the page, so its glyphs are in use.
-fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name: &[u8], depth: usize) -> Result<(), RedactError> {
-    let states = res_dict(ctx.doc, res, b"ExtGState");
-    let Some(state) = states.get(name).and_then(|s| ctx.doc.resolve(s).as_dict().cloned()) else { return Ok(()) };
+fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, state: Option<&Object>, depth: usize) -> Result<(), RedactError> {
+    let Some(state) = state.and_then(|s| ctx.doc.resolve(s).as_dict().cloned()) else { return Ok(()) };
     let Some(mask) = state.get(b"SMask").and_then(|m| ctx.doc.resolve(m).as_dict().cloned()) else { return Ok(()) };
     let Some(group) = mask.get(b"G").and_then(Object::as_ref) else { return Ok(()) };
     scan_stream_object(ctx, res, holder_ref, group, None, depth)
@@ -538,7 +584,11 @@ fn scan_stream_object(
     if !ctx.seen_forms.insert((r, current_font, through)) {
         return Ok(());
     }
-    let data = ctx.doc.with_direct_parms(s).decoded()?;
+    let stream = ctx.doc.with_direct_parms(s);
+    let data = match &mut ctx.follow {
+        Some(follow) => follow.budget.decode(&stream)?,
+        None => stream.decoded()?,
+    };
     match own_res {
         Some(own) => scan_content_stream(ctx, std::slice::from_ref(&data), r, &own, current_font, depth + 1),
         None => scan_content_stream(ctx, std::slice::from_ref(&data), holder_ref, res, current_font, depth + 1),
@@ -546,7 +596,7 @@ fn scan_stream_object(
 }
 
 /// The font object an ExtGState's `/Font` entry names (its first element), if any.
-fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
+pub(crate) fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
     let state = doc.resolve(state_obj).as_dict()?.clone();
     let font_entry = doc.resolve(state.get(b"Font")?).as_array()?.clone();
     font_entry.into_iter().next()
@@ -663,10 +713,13 @@ pub(crate) fn prune_type3_from_resources(
 
 /// Unlink unused Type 3 glyph programs from `CharProcs`, prune their exclusive resources from the
 /// font's `/Resources`, and remove completely unused Type 3 fonts across all reachable resource
-/// holders in the document. Fails closed if safe cleanup cannot be established.
-pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
+/// holders in the document. Fails closed if safe cleanup cannot be established. Returns the glyph
+/// programs, each after its font, that stay only for a form that is listed and nothing draws: no
+/// page or page template shows them, by itself or through what it shows ([`shown_glyphs`]).
+pub(crate) fn unlink_type3(doc: &mut Document) -> Result<HashSet<(ObjRef, ObjRef)>, RedactError> {
+    let mut unshown = HashSet::new();
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else {
-        return Ok(());
+        return Ok(unshown);
     };
 
     // Find all page-tree nodes with /Resources of their own, and the pages that draw through them.
@@ -716,11 +769,11 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     }
 
     if type3_fonts.is_empty() {
-        return Ok(());
+        return Ok(unshown);
     }
 
     // Build code-to-glyph mappings for each Type 3 font. Fails closed on error.
-    let mut font_maps: HashMap<FontKey, [Option<Vec<u8>>; 256]> = HashMap::new();
+    let mut font_maps = FontMaps::new();
     for (key, font_dict) in &type3_fonts {
         let map = type3_code_to_glyph(doc, font_dict)?;
         font_maps.insert(*key, map);
@@ -731,7 +784,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut used_glyphs: HashMap<FontKey, HashSet<Vec<u8>>> = HashMap::new();
     let mut seen_drawn_forms = HashSet::new();
 
-    let mut ctx = ScanContext { doc, font_maps: &font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_drawn_forms };
+    let mut ctx = ScanContext { doc, font_maps: &mut font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_drawn_forms, follow: None };
 
     for (pi, p) in page_list.iter().enumerate() {
         let (_, content) = page_streams(ctx.doc, &p.dict, pi)?;
@@ -751,6 +804,8 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
             .map_err(|e| e.on_page(pi + 1))?;
     }
 
+    let glyphs = |used: &HashMap<FontKey, HashSet<Vec<u8>>>| used.values().map(HashSet::len).sum::<usize>();
+    let on_pages = glyphs(ctx.used_glyphs);
     // Also scan any surviving form that wasn't reached by page streams directly.
     for (form_ref, form_res) in &form_holders {
         if !ctx.seen_forms.iter().any(|(form, _, _)| form == form_ref) {
@@ -760,14 +815,39 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
         }
     }
 
+    // Undrawn forms alone kept some: tell those from what is shown some other way. What can't be
+    // read may show any of them.
+    let more = glyphs(&used_glyphs) > on_pages;
+    let shown = more.then(|| shown_glyphs(doc, &page_list, &mut font_maps).ok()).flatten().unwrap_or_else(|| used_glyphs.clone());
+
     // For each Type 3 font: unlink unused glyphs from CharProcs and prune exclusive resources.
     let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
     for (font_key, font_dict) in &type3_fonts {
         let surviving = used_glyphs.get(font_key).cloned().unwrap_or_default();
+        let (FontKey::Ref(font), procs) = (font_key, res_dict(doc, font_dict, b"CharProcs"));
+        let programs = |glyphs: &HashSet<Vec<u8>>| -> HashSet<ObjRef> { glyphs.iter().filter_map(|glyph| procs.get(glyph)?.as_ref()).collect() };
+        let drawn = shown.get(font_key).map(programs).unwrap_or_default();
+        unshown.extend(programs(&surviving).difference(&drawn).map(|program| (*font, *program)));
         clean_type3_font(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?;
     }
 
-    Ok(())
+    Ok(unshown)
+}
+
+/// The glyphs that `pages` and the page templates show, by themselves or through the programs of
+/// other glyphs. Fails when something they draw can't be read or is too much to follow.
+fn shown_glyphs(doc: &Document, pages: &[pdfcraft_model::Page], font_maps: &mut FontMaps) -> Result<HashMap<FontKey, HashSet<Vec<u8>>>, RedactError> {
+    let (mut used_glyphs, mut seen_forms) = (HashMap::new(), HashSet::new());
+    let follow = Some(Follow { budget: DecodeBudget::page(), shown: Vec::new(), seen: HashSet::new() });
+    let mut ctx = ScanContext { doc, font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_forms, follow };
+    for (i, page) in pages.iter().chain(&crate::interp::named_pages(doc, pages)).enumerate() {
+        // A template without resources draws through the first page's.
+        let resources = page.dict.get(b"Resources").or_else(|| pages.first().filter(|_| i >= pages.len())?.dict.get(b"Resources"));
+        let res = resources.and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+        scan_content_stream(&mut ctx, &page_streams(doc, &page.dict, i)?.1, page.obj, &res, None, 0)?;
+        scan_appearances(&mut ctx, &page.dict, page.obj, &res)?;
+    }
+    Ok(used_glyphs)
 }
 
 /// Every reachable Form XObject with resources of its own, with those resources, found by
@@ -942,9 +1022,10 @@ fn clean_type3_font(
     let FontKey::Ref(fr) = font_key;
     if char_procs.is_empty() {
         // The font has no surviving glyphs: clear its own glyph programs and resources, then
-        // remove font from /Font across all holders.
+        // remove font from /Font across all holders. A graphics state can still name it, so it
+        // keeps an empty /CharProcs: without one, the next cleanup would refuse it.
         doc.update_dict(*fr, |d| {
-            d.remove(b"CharProcs");
+            d.set(b"CharProcs".to_vec(), Object::Dict(Dict::new()));
             d.remove(b"Resources");
         })?;
         return remove_font_from_holders(doc, holders, form_holders, font_key);
