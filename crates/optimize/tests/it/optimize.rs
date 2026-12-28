@@ -5,8 +5,8 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
 use pdfcraft_filters::{Filter, Params};
 use pdfcraft_optimize::{
-    Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, MonoSettings, OptimizeError, Settings, SpaceCategory, audit_space,
-    effective_resolutions, optimize,
+    Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, MonoSettings, OptimizeError, ReduceQuality, Settings, SpaceCategory,
+    audit_space, effective_resolutions, optimize,
 };
 
 /// What image `s` decodes to, its fax or JBIG2 data included, with no limit on the work: the
@@ -83,6 +83,78 @@ fn stream(doc: &Document, r: ObjRef) -> Stream {
         Object::Stream(s) => s.clone(),
         _ => panic!("not a stream"),
     }
+}
+
+#[test]
+fn print_preserves_a_jpeg_soft_mask_also_drawn_as_a_picture() {
+    let mut doc = Document::new_empty();
+    let mask = image(&mut doc, 600, 600, 1, true, None);
+    let base = image(&mut doc, 600, 600, 3, true, Some(mask));
+    // The base is a resource but the page only paints its mask as a picture.
+    // A comparable unmasked JPEG is a positive control, with different dimensions
+    // so resource deduplication cannot coalesce it with the mask.
+    let control = image(&mut doc, 600, 601, 1, true, None);
+    page(&mut doc, &[("Mask", mask), ("Base", base), ("Control", control)], "q 72 0 0 72 0 0 cm /Mask Do Q q 72 0 0 72 80 0 cm /Control Do Q");
+    let before = stream(&doc, mask);
+    optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
+    let after = stream(&doc, mask);
+    assert_eq!(after.dict.int(b"Width"), before.dict.int(b"Width"));
+    assert_eq!(after.raw, before.raw);
+    assert!(stream(&doc, control).dict.int(b"Width").is_some_and(|width| (1..600).contains(&width)), "an ordinary JPEG is still downsampled");
+}
+
+#[test]
+fn print_reduces_photos_and_preserves_line_art_and_masks() {
+    // Synthetic images of 600 pixels painted one inch wide are above Print's threshold.
+    let mut doc = Document::new_empty();
+    let photo = image(&mut doc, 600, 600, 3, true, None);
+    let boundary = image(&mut doc, 450, 450, 1, true, None);
+    let gray = image(&mut doc, 600, 600, 1, false, None);
+    let color = image(&mut doc, 600, 600, 3, false, None);
+    let bits = bilevel(600, 600, false);
+    let mono = mono_image(&mut doc, 600, 600, &bits, None, &[("BitsPerComponent", 1.into()), ("ColorSpace", Object::name("DeviceGray"))]);
+    let soft_mask = image(&mut doc, 600, 600, 1, false, None);
+    let soft_masked = image(&mut doc, 600, 600, 3, true, Some(soft_mask));
+    let hard_mask = stencil(&mut doc, 600, 600);
+    let hard_masked = image(&mut doc, 600, 600, 3, true, None);
+    let mut masked_stream = stream(&doc, hard_masked);
+    masked_stream.dict.set(b"Mask".to_vec(), Object::Ref(hard_mask));
+    doc.set(hard_masked, Object::Stream(masked_stream));
+    let alternate = image(&mut doc, 600, 600, 3, false, None);
+    let mut alternates = Dict::new();
+    alternates.set(b"Image".to_vec(), Object::Ref(alternate));
+    alternates.set(b"DefaultForPrinting".to_vec(), Object::Bool(true));
+    let mut photo_stream = stream(&doc, photo);
+    photo_stream.dict.set(b"Alternates".to_vec(), Object::Array(vec![Object::Dict(alternates)]));
+    doc.set(photo, Object::Stream(photo_stream));
+    let preserved = [gray, color, mono, soft_masked, soft_mask, hard_masked, hard_mask, alternate].map(|r| (r, stream(&doc, r)));
+    page(
+        &mut doc,
+        &[("P", photo), ("B", boundary), ("G", gray), ("C", color), ("M", mono), ("S", soft_masked), ("H", hard_masked)],
+        "q 72 0 0 72 0 0 cm /P Do Q q 72 0 0 72 80 0 cm /B Do Q q 72 0 0 72 160 0 cm /G Do Q \
+         q 72 0 0 72 240 0 cm /C Do Q q 72 0 0 72 320 0 cm /M Do Q q 72 0 0 72 400 0 cm /S Do Q q 72 0 0 72 480 0 cm /H Do Q",
+    );
+    let photo_before = stream(&doc, photo);
+    optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
+
+    let photo_after = stream(&doc, photo);
+    assert_eq!(photo_after.dict.int(b"Width"), Some(300));
+    assert_eq!(photo_after.dict.int(b"Height"), Some(300));
+    assert_eq!(photo_after.dict.name(b"Filter"), Some(&b"DCTDecode"[..]));
+    assert_eq!(photo_after.dict.get(b"Alternates"), photo_before.dict.get(b"Alternates"));
+    assert!(photo_after.raw.len() < photo_before.raw.len());
+    assert_eq!(stream(&doc, boundary).dict.int(b"Width"), Some(450), "at the threshold there is no downsampling");
+    for (r, expected) in &preserved {
+        assert_eq!(&stream(&doc, *r), expected, "image {r:?} stays at its original resolution and samples");
+    }
+
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let pages = pdfcraft_annot::page_refs(&saved).unwrap();
+    let resources = saved.resolve(saved.get(pages[0]).as_dict().unwrap().get(b"Resources").unwrap());
+    let images = saved.resolve(resources.as_dict().unwrap().get(b"XObject").unwrap());
+    let saved_mono = images.as_dict().unwrap().reference(b"M").unwrap();
+    assert_eq!(decoded_image(&saved, &stream(&saved, saved_mono)).unwrap(), bits, "the reopened copy has identical 1-bit samples");
 }
 
 #[test]
@@ -213,6 +285,55 @@ fn a_soft_mask_shared_with_an_image_that_is_not_resized_stays_as_it_was() {
     assert_eq!(stream(&doc, small).dict.reference(b"SMask"), Some(mask));
     let kept = stream(&doc, mask);
     assert_eq!((kept.dict.int(b"Width"), kept.raw), (Some(800), mask_before.raw));
+}
+
+/// Moves the `/Width` and `/Height` of `images` to objects of their own, named by reference.
+fn give_size_by_reference(doc: &mut Document, images: &[ObjRef]) {
+    for &r in images {
+        let mut s = stream(doc, r);
+        for key in [&b"Width"[..], b"Height"] {
+            let side = s.dict.get(key).cloned().unwrap();
+            s.dict.set(key.to_vec(), Object::Ref(doc.add(side)));
+        }
+        doc.set(r, Object::Stream(s));
+    }
+}
+
+/// An image whose `/Width` and `/Height` are references is measured, resampled (with its soft mask)
+/// and stored again as with them direct, and counted the same.
+#[test]
+fn images_whose_size_is_given_by_reference_come_out_as_with_it_direct() {
+    let build = |by_reference: bool| {
+        let mut doc = Document::new_empty();
+        let mask = image(&mut doc, 800, 800, 1, false, None);
+        // Drawn at 800 ppi: resampled.
+        let masked = image(&mut doc, 800, 800, 3, false, Some(mask));
+        // Drawn at 72 ppi: recompressed at its size.
+        let photo = image(&mut doc, 600, 400, 3, true, None);
+        let grey = [("BitsPerComponent", 1.into()), ("ColorSpace", Object::name("DeviceGray"))];
+        let scan = mono_image(&mut doc, 1200, 480, &bilevel(1200, 480, false), None, &grey);
+        // Group 4 behind ASCIIHexDecode: stored again as Group 4 alone.
+        let fax = g4_image(&mut doc, &bilevel(1200, 480, false), (1200, 480), true);
+        let before = [masked, photo, scan, fax].map(|r| stream(&doc, r).raw);
+        if by_reference {
+            give_size_by_reference(&mut doc, &[mask, masked, photo, scan, fax]);
+        }
+        page(
+            &mut doc,
+            &[("A", masked), ("B", photo), ("C", scan), ("D", fax)],
+            "q 72 0 0 72 36 36 cm /A Do Q q 600 0 0 400 0 120 cm /B Do Q q 300 0 0 120 20 600 cm /C Do Q \
+             q 300 0 0 120 320 600 cm /D Do Q",
+        );
+        let pages = pdfcraft_annot::page_refs(&doc).unwrap();
+        let ppi = effective_resolutions(&doc, &pages);
+        let report = optimize(&mut doc, &Settings::default()).unwrap();
+        let after = [masked, photo, scan, fax].map(|r| stream(&doc, r));
+        assert!(before.iter().zip(&after).all(|(b, a)| *b != a.raw), "all stored again: {report:?}");
+        let new_mask = stream(&doc, after[0].dict.reference(b"SMask").unwrap());
+        let sizes = after.each_ref().map(|s| (s.dict.int(b"Width"), s.dict.int(b"Height")));
+        (ppi, (report.images, report.images_resampled, report.images_recompressed), sizes, after.map(|s| s.raw), new_mask.raw)
+    };
+    assert_eq!(build(true), build(false));
 }
 
 #[test]
@@ -4065,6 +4186,22 @@ fn a_page_picture_printed_as_one_pixel_strips_is_merged_into_one_image() {
     assert_eq!(r.unused_xobjects, 120, "the strips are dropped");
 }
 
+/// Strips whose `/Width` and `/Height` are references are merged into the same picture as with them
+/// direct.
+#[test]
+fn strips_whose_size_is_given_by_reference_are_merged() {
+    let build = |by_reference: bool| {
+        let (mut doc, strips) = printed_page(40, |_| false, |_, s| s);
+        if by_reference {
+            give_size_by_reference(&mut doc, &strips);
+        }
+        let r = optimize(&mut doc, &Settings::default()).unwrap();
+        assert_eq!((r.merged_images, r.fragments_merged), (1, 40), "by_reference={by_reference}: {r:?}");
+        drawn_images(&doc).into_iter().map(|s| s.raw).collect::<Vec<_>>()
+    };
+    assert_eq!(build(true), build(false));
+}
+
 #[test]
 fn the_mobile_preset_makes_a_printed_page_small() {
     use pdfcraft_optimize::Preset;
@@ -4107,6 +4244,28 @@ fn images_that_do_not_tile_a_picture_are_left_alone() {
     unmerged(&mut few, &all);
     let (mut off, _) = printed_page(40, |_| false, |_, s| s);
     unmerged(&mut off, &Settings { merge_fragments: false, ..Settings::default() });
+}
+
+/// An image's `/OC` names the layer that shows or hides it (ISO 32000-2 §8.11.3.3). One merged
+/// picture without it would always show, so strips on a layer that is off would appear.
+#[test]
+fn strips_on_a_layer_stay_on_it() {
+    let on_layer = |doc: &Document| drawn_images(doc).iter().filter(|s| s.dict.contains(b"OC")).count();
+    for (layered, merged) in [(0..40, (0, 0)), (20..21, (2, 39))] {
+        let (mut doc, strips) = printed_page(40, |_| false, |_, s| s);
+        let mut layer = Dict::new();
+        layer.set(b"Type".to_vec(), Object::name("OCG"));
+        layer.set(b"Name".to_vec(), pdfcraft_cos::PdfString::text("Hidden"));
+        let layer = doc.add(layer);
+        for &strip in &strips[layered.clone()] {
+            let Object::Stream(mut s) = doc.get(strip).as_ref().clone() else { panic!("strip") };
+            s.dict.set(b"OC".to_vec(), Object::Ref(layer));
+            doc.set(strip, Object::Stream(s));
+        }
+        let r = optimize(&mut doc, &Settings::default()).unwrap();
+        assert_eq!(on_layer(&doc), layered.len(), "{r:?}");
+        assert_eq!((r.merged_images, r.fragments_merged), merged, "the strips on no layer are still merged: {r:?}");
+    }
 }
 
 /// zlib data that reads as `readable` and is then damaged, with more of the stream after the
