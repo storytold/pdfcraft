@@ -428,13 +428,15 @@ impl PdfCraftApp {
             {
                 prefs.agents = agents.as_mut();
             }
-            PreferencesWindow::new(Bind::bound(state))
+            let window = PreferencesWindow::new(Bind::bound(state))
                 .mode(PreferencesMode::Live)
                 .layout(PreferencesLayout::Cards)
                 // Production applies each row as it changes, and Escape closes the window with the typing kept.
-                .escape_keeps_typing()
-                .embedded()
-                .show(ui, &mut prefs)
+                .escape_keeps_typing();
+            let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+            let native = host.shell().os == craft::host::target::Os::Mac && host.opens_windows();
+            let window = if native { window } else { window.embedded() };
+            window.show(ui, &mut prefs)
         };
         if let Some(request) = output.pick_color {
             let answers = Arc::clone(answers);
