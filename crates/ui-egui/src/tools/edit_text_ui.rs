@@ -2069,6 +2069,34 @@ mod tests {
         assert_eq!(run_face(&faces, "F1", "เรา"), Some(&subset));
     }
 
+    /// A run in a stand-in face is spaced out to the width it has on the page, whatever its
+    /// script. Letter spacing goes between clusters, not between a Thai letter and its vowel and
+    /// tone marks, so spread over every character a Thai run missed its width, and a changed
+    /// paragraph rewrapped where the page did not (#10957).
+    #[test]
+    fn a_thai_run_takes_its_width_on_the_page() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut block = doc.text_blocks(0).remove(0);
+        let mut lines = doc.text_lines(0);
+        let index = block.lines[0];
+        let thai = "ที่ประชุมเพื่อพิจารณาเรื่องที่สำคัญ";
+        lines[index].text = thai.into();
+        let width = (lines[index].rect[2] - lines[index].rect[0]) as f32;
+        (block.editor_text, block.spans, block.lines, block.rows) = (thai.into(), vec![(0..thai.len(), index)], vec![index], vec![vec![index]]);
+        (ed.text, ed.original) = (thai.into(), thai.into());
+        ed.source = Some((block, lines));
+        let ctx = egui::Context::default();
+        let mut laid = 0.0;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let job = editor_job(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, f32::INFINITY);
+            laid = ui.ctx().fonts_mut(|f| f.layout_job(job)).size().x;
+        })
+        .textures_delta
+        .clear();
+        assert!((laid - width).abs() < width * 0.02, "laid out {laid} wide where the page has {width}");
+    }
+
     #[test]
     fn a_refused_paragraph_stays_open_with_its_text() {
         let (mut app, mut ed) = preview_app();

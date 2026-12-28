@@ -183,6 +183,9 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
         .collect()
 }
 
+/// The letter spacing, in points, a run is laid out with once more to count the gaps it widens.
+const GAP_PROBE: f32 = 64.0;
+
 pub(super) fn editor_job(
     ctx: &egui::Context,
     ed: &LineEditor,
@@ -242,9 +245,17 @@ pub(super) fn editor_job(
             if let Some(face) = source_face {
                 font.family = face.family();
             }
-            let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
+            let spaced = |spacing: f32| {
+                let format = egui::TextFormat { font_id: font.clone(), extra_letter_spacing: spacing, ..Default::default() };
+                ctx.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::single_section(line.text.clone(), format)).size().x)
+            };
+            let native_width = spaced(0.0);
             let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            // Letter spacing goes between clusters, never between a letter and its marks: a Thai
+            // run has far fewer gaps than characters, so spread over every character the run came
+            // out narrower or wider than the page's and rewrapped (#10957). Measure the gaps.
+            let gaps = ((spaced(GAP_PROBE) - native_width) / GAP_PROBE).round().max(1.0);
+            let spacing = if original_face { (target_width - native_width) / gaps } else { 0.0 };
             job.append(
                 text.get(range).unwrap_or_default(),
                 0.0,
