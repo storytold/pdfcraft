@@ -1844,9 +1844,9 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
 }
 
 /// A simple font's ToUnicode CMap `data`, written again without the codes in `drop`; `None` when
-/// it maps none of them, maps a code that isn't in `shown` (a gap in it would then point the
-/// dropped ones out), has more entries than are read, or builds on another map (`usecmap`) that this
-/// one couldn't carry over, so the caller keeps the map as it is.
+/// it maps none of them, maps a code that isn't in `shown`, one past 255 included (a gap in it would
+/// then point the dropped ones out), has more entries than are read, or builds on another map
+/// (`usecmap`) that this one couldn't carry over, so the caller keeps the map as it is.
 pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
         return None;
@@ -1856,6 +1856,9 @@ pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>
         return None;
     }
     if !drop.iter().any(|&code| code <= 0xFF && map.text(code).is_some()) {
+        return None;
+    }
+    if map.explicit.keys().chain(map.ranges.iter().map(|range| &range.hi)).any(|&code| code > 0xFF) {
         return None;
     }
     let kept: Vec<(u32, String)> = (0..=0xFF).filter(|c| !drop.contains(c)).filter_map(|c| map.text(c).map(|t| (c, t.into_owned()))).collect();
