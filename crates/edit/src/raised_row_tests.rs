@@ -22,6 +22,8 @@ fn restyle_rows(content: &str, draft: impl Fn(&str) -> String, base: text::Block
     let range = text::RangeStyle {
         range: at..at + 4,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: Some([1.0, 0.0, 0.0]),

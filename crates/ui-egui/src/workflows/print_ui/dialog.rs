@@ -109,6 +109,7 @@ impl PdfCraftApp {
             driver_settings: None,
             driver_error: None,
             driver_settings_error: None,
+            pending_setup_paper: None,
             current_page: current,
             sheet: 0,
             selected,
@@ -118,6 +119,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
+            self.print_draft.change_printer_papers();
             self.print_draft.apply_setup();
         } else {
             // The pages' order is the printer's (it stacks them face up or down), so it comes
@@ -243,9 +245,8 @@ impl PdfCraftApp {
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
+            d.change_printer_papers();
             d.apply_setup();
-            d.reset_unoverridden_custom_paper();
-            d.apply_printer_papers(Vec::new());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
@@ -281,6 +282,7 @@ impl PdfCraftApp {
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
         let input = SheetInput {
+            doc: id,
             d: &self.print_draft,
             sizes: &sizes,
             labels: &labels,
@@ -290,6 +292,10 @@ impl PdfCraftApp {
             paper_px,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
+        self.print_preview_pictures = match &sheet.content {
+            craft::print::ui::SheetContent::Pages(placed) => placed.iter().map(|p| p.picture).collect(),
+            _ => Vec::new(),
+        };
         // Print waits while the page range or another setting names no job.
         let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
@@ -378,6 +384,7 @@ impl PdfCraftApp {
             }
             "paper.match" => {
                 if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
+                    d.pending_setup_paper = None;
                     d.paper = paper;
                     d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.
