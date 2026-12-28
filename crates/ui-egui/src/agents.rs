@@ -286,7 +286,8 @@ mod tests {
         let save_dir = dir.to_path_buf();
         let save: SaveFn = Box::new(move |prefs| write_settings(&save_dir, prefs).map_err(|e| e.to_string()));
         let guard_for: GuardFn = Box::new(|_| Ok(agent_scope::deny_all()));
-        let agents = Agents::new(dir.to_path_buf(), "PdfCraft test".into(), AgentSwitch::fixed(false, false), read_prefs(dir), save, guard_for);
+        let mut agents = Agents::new(dir.to_path_buf(), "PdfCraft test".into(), AgentSwitch::fixed(false, false), read_prefs(dir), save, guard_for);
+        agents.link = agents.link.take().map(|link| link.jobs(Arc::new(craft::host::InlineJobs)));
         app.with_agents(agents);
         app
     }

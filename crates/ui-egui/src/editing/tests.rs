@@ -406,6 +406,12 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
     app.placed_signatures.insert(id);
 
+    let original = std::fs::read(&source).unwrap();
+    let guard: crate::agent_scope::Guard = Arc::new(|_, _| Ok(()));
+    assert!(!crate::agent_scope::confine(Some(&guard), || app.save_active(&ctx, SaveTarget::As)));
+    assert!(app.pending_lock.is_none() && app.prompts.lock_signatures.is_none(), "agents cannot start save questions");
+    assert_eq!(std::fs::read(&source).unwrap(), original, "the refused save changes no file");
+
     // File › Save As asks to lock first; Lock and save is the default answer.
     assert!(!app.save_active(&ctx, SaveTarget::As), "the lock question holds the save");
     let lock = app.prompts.lock_signatures.expect("the lock question is open");

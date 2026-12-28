@@ -38,6 +38,12 @@ pub fn confine<R>(guard: Option<&Guard>, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// The authority of the current request, retained for its asynchronous continuation.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn current() -> Option<Guard> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
 /// Whether an agent's folders are in force on this thread.
 pub fn confined() -> bool {
     CURRENT.with(|current| current.borrow().is_some())
