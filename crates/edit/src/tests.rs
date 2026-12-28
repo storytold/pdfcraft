@@ -14005,7 +14005,7 @@ fn a_text_session_commits_what_a_rewrite_writes_whatever_it_laid_out_before() {
 }
 
 /// A one-page document whose resources have `/GS0` (30 % opacity) and `/L1`, a layer that is OFF.
-fn row_state_page(content: &str) -> Document {
+pub(crate) fn row_state_page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] /Order [5 0 R] >> >> >>".into(),
         "<< /Type /Pages /Kids [6 0 R] /Count 1 >>".into(),

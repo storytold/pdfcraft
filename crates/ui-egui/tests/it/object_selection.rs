@@ -1302,3 +1302,25 @@ fn replacing_a_page_closes_an_unchanged_paragraph_editor_on_it() {
     h.run_steps(3);
     assert!(h.state().views[0].session.line_editor.is_none(), "the editor named a paragraph of the old content");
 }
+
+/// A selected vector graphic has the level buttons too, and keeps its selection across a press.
+#[test]
+fn the_level_buttons_move_a_selected_vector_graphic() {
+    let _gpu = crate::gpu();
+    let mut h = levels_harness("q 1 0 0 rg 100 200 90 90 re f Q q 0 1 0 rg 140 240 90 90 re f Q q 0 0 1 rg 180 280 90 90 re f Q");
+    // Only the middle square covers (150, 260) in user space: view (150, 240).
+    let p = at(&h, 150.0, 190.0);
+    click(&mut h, p, Modifiers::NONE);
+    let order = |h: &Harness<'static, PdfCraftApp>| objects(h).iter().map(|o| o.rect[0] as i32).collect::<Vec<_>>();
+    for (label, expected) in [
+        ("Bring forward", [100, 180, 140]),
+        ("Send backward", [100, 140, 180]),
+        ("Bring to front", [100, 180, 140]),
+        ("Send to back", [140, 100, 180]),
+    ] {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} is enabled");
+        level_button(&h, label).click();
+        h.run_steps(6);
+        assert_eq!(order(&h), expected, "{label}");
+    }
+}

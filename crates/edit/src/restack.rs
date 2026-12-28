@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pdfcraft_content::{Matrix, Op, Pieces, serialize_ops};
-use pdfcraft_cos::{Dict, Document, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::EditError;
 use crate::objects::{ObjectKind, ObjectTarget};
@@ -2196,7 +2196,7 @@ impl Sheet {
         }
     }
 
-    fn levels(&self, doc: &Document, index: usize) -> Result<Vec<Level>, EditError> {
+    fn levels(&self, doc: &Document, index: usize, layers: Layers) -> Result<Vec<Level>, EditError> {
         let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == index).collect();
         let excluded: BTreeSet<_> = added.iter().map(|a| a.obj).collect();
         let mut levels = Vec::new();
@@ -2268,6 +2268,29 @@ impl Sheet {
                 end,
                 unit,
                 paints: vec![op],
+            });
+        }
+        // The listed vector graphics, under the indexes a selection names them by. A page whose
+        // graphics can't be listed still restacks its text and pictures.
+        for (real, graphic) in crate::graphics::page_graphics_with_layers(doc, index, layers).unwrap_or_default().into_iter().enumerate() {
+            let ranges = graphic.op_ranges();
+            let owned: BTreeSet<usize> = ranges.iter().flat_map(Clone::clone).filter(|i| self.ops.get(*i).is_some_and(is_paint)).collect();
+            let Some(own) = ranges.first().zip(ranges.last()).map(|(a, b)| (a.start, b.end)) else { continue };
+            let found = match self.isolate(&owned) {
+                _ if owned.iter().any(|&op| self.in_unclosed_scope(op)) => {
+                    Err(EditError::Invalid("the object is drawn in a saved state that is never closed".into()))
+                }
+                Some(Ok(unit)) => self.isolated(unit, own, &owned),
+                Some(Err(())) | None => self.ops_level(ranges, &owned),
+            };
+            let (first, end, unit) = found.unwrap_or_else(|e| (own.0, own.1, Unit::Blocked(e.to_string())));
+            levels.push(Level {
+                target: ObjectTarget { kind: ObjectKind::Graphic, index: real },
+                selectable: true,
+                first,
+                end,
+                unit,
+                paints: owned.into_iter().collect(),
             });
         }
         // Index the paint operators each level actually owns once, not each level's outer bounds:
@@ -3159,7 +3182,7 @@ pub fn added_is_topmost(doc: &Document, page: usize, index: usize) -> Result<boo
         }
     }
     let sheet = Sheet::open(doc, page)?;
-    let levels = sheet.levels(doc, page)?;
+    let levels = sheet.levels(doc, page, &[])?;
     let target = ObjectTarget { kind: ObjectKind::Added, index };
     let Some(level) = levels.iter().find(|level| level.selectable && level.target == target) else {
         return Ok(false);
@@ -3174,7 +3197,22 @@ pub fn added_is_topmost(doc: &Document, page: usize, index: usize) -> Result<boo
 /// order and moves above or below the object it is next to, or to the page's front or back.
 /// Returns whether anything moved: an object already at the end it is sent to changes nothing.
 pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], direction: Restack) -> Result<bool, EditError> {
-    restack_inner(doc, page, targets, direction, false).map(|(moved, _)| moved)
+    restack_inner(doc, page, targets, direction, false, &[]).map(|(moved, _)| moved)
+}
+
+/// The viewer's layer visibility overrides: the vector graphic indexes of a selection count the
+/// graphics those leave listed.
+type Layers<'a> = &'a [(ObjRef, bool)];
+
+/// [`restack_objects`] with the viewer layer overrides the targets were listed with.
+pub fn restack_objects_with_layers(
+    doc: &mut Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    direction: Restack,
+    layers: &[(ObjRef, bool)],
+) -> Result<bool, EditError> {
+    restack_inner(doc, page, targets, direction, false, layers).map(|(moved, _)| moved)
 }
 
 /// [`restack_objects`], and where each of `targets` is listed afterwards, as `(before, after)`
@@ -3187,7 +3225,18 @@ pub fn restack_objects_mapped(
     targets: &[ObjectTarget],
     direction: Restack,
 ) -> Result<(bool, Vec<(ObjectTarget, ObjectTarget)>), EditError> {
-    restack_inner(doc, page, targets, direction, true)
+    restack_inner(doc, page, targets, direction, true, &[])
+}
+
+/// [`restack_objects_mapped`] with the viewer layer overrides the targets were listed with.
+pub fn restack_objects_mapped_with_layers(
+    doc: &mut Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    direction: Restack,
+    layers: &[(ObjRef, bool)],
+) -> Result<(bool, Vec<(ObjectTarget, ObjectTarget)>), EditError> {
+    restack_inner(doc, page, targets, direction, true, layers)
 }
 
 /// The error for a page whose content can't be read whole.
@@ -3905,12 +3954,19 @@ impl<'a> Plan<'a> {
 
     /// Where each selected object landed in `work`, as `(before, after)` pairs. Nothing is
     /// returned when the rebuilt page can't be compared with the old one.
-    fn landed_mapping(&self, doc: &Document, work: &Document, page: usize, cut: usize) -> Result<Vec<(ObjectTarget, ObjectTarget)>, EditError> {
+    fn landed_mapping(
+        &self,
+        doc: &Document,
+        work: &Document,
+        page: usize,
+        cut: usize,
+        layers: Layers,
+    ) -> Result<Vec<(ObjectTarget, ObjectTarget)>, EditError> {
         let sheet = self.sheet;
         let after = Sheet::open(work, page)?;
-        let now = after.levels(work, page)?;
-        let old_inventory = crate::objects::editable_objects(doc, page)?;
-        let new_inventory = crate::objects::editable_objects(work, page)?;
+        let now = after.levels(work, page, layers)?;
+        let old_inventory = crate::objects::object_inventory_with_layers(doc, page, layers)?.objects;
+        let new_inventory = crate::objects::object_inventory_with_layers(work, page, layers)?.objects;
         let kept_before = (0..cut).filter(|i| !self.discarded_op(*i)).count();
         let kept = (0..sheet.ops.len()).filter(|i| !self.discarded_op(*i)).count();
         let Some(len) = after.ops.len().checked_sub(kept) else { return Ok(Vec::new()) };
@@ -3979,9 +4035,10 @@ fn restack_inner(
     targets: &[ObjectTarget],
     direction: Restack,
     want_mapping: bool,
+    layers: Layers,
 ) -> Result<(bool, Vec<(ObjectTarget, ObjectTarget)>), EditError> {
     let sheet = Sheet::open(doc, page)?;
-    let levels = sheet.levels(doc, page)?;
+    let levels = sheet.levels(doc, page, layers)?;
     let indexes = selected_indexes(&levels, targets)?;
     let plan = Plan::new(doc, &sheet, &levels, direction, &indexes);
     if plan.selected.iter().any(|level| matches!(level.unit, Unit::Only)) {
@@ -4027,7 +4084,7 @@ fn restack_inner(
     // The rebuilt page is the unselected operators, verbatim and in order, with the moved parts as
     // one block where they were inserted: the levels starting in that block are the moved objects,
     // in their own order, however the page's paragraphs group afterwards.
-    let matched = plan.landed_mapping(doc, &work, page, cut)?;
+    let matched = plan.landed_mapping(doc, &work, page, cut, layers)?;
     let mapping = if want_mapping { matched } else { Vec::new() };
     *doc = work;
     Ok((true, mapping))

@@ -185,6 +185,15 @@ impl PageGraphic {
         })
     }
 
+    /// The operator ranges that draw this graphic: its whole scope, or each path it groups.
+    pub(crate) fn op_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        if self.whole_scope {
+            std::iter::once(self.start..self.end).collect()
+        } else {
+            self.runs.iter().map(|(start, end, _)| *start..*end).collect()
+        }
+    }
+
     /// The boxes a resize fits: each painted member limited by a clip that moves with the
     /// graphic, while a fixed crop or clip still keeps the full painted bounds.
     pub(crate) fn resize_rects(&self) -> Vec<[f64; 4]> {

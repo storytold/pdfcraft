@@ -55,7 +55,10 @@ pub use objects::{
     pasted_graphics_placement_loss,
 };
 mod restack;
-pub use restack::{Restack, added_is_topmost, restack_object, restack_objects, restack_objects_mapped, restack_refused_one_level};
+pub use restack::{
+    Restack, added_is_topmost, restack_object, restack_objects, restack_objects_mapped, restack_objects_mapped_with_layers,
+    restack_objects_with_layers, restack_refused_one_level,
+};
 
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};

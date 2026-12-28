@@ -361,7 +361,7 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_unchanged: bool,
     /// A restack found every object already where it was sent: no edit to keep.
     pub(crate) restack_unchanged: bool,
-    /// Where that restack put what it moved ([`pdfcraft_edit::restack_objects_mapped`]).
+    /// Where that restack put what it moved ([`pdfcraft_edit::restack_objects_mapped_with_layers`]).
     pub(crate) restack_mapping: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
     pub(crate) xfa_time_scale: u32,
@@ -1166,11 +1166,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             cx.moved_graphics = Some((cx.source_generation, *page, moved));
         }
         Edit::RestackObject { page, object, direction } => {
-            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped(doc, *page, &[*object], *direction)?;
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped_with_layers(doc, *page, &[*object], *direction, &cx.layers)?;
             (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
         }
         Edit::RestackObjects { page, objects, direction } => {
-            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped(doc, *page, objects, *direction)?;
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped_with_layers(doc, *page, objects, *direction, &cx.layers)?;
             (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
         }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,

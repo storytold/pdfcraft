@@ -798,3 +798,36 @@ fn an_invalid_extgstate_line_width_does_not_clear_a_dependency() {
     let target = target_of_text(&doc, "Label");
     assert!(restack_object(&mut doc, 0, target, Restack::Front).is_err(), "the retained stroke still depends on the moved line width");
 }
+
+#[test]
+fn a_selected_vector_graphic_restacks_in_all_four_directions() {
+    // Three squares over one another; the listed graphic in the middle moves every way.
+    let content = "q 1 0 0 rg 100 100 60 60 re f Q q 0 1 0 rg 120 120 60 60 re f Q q 0 0 1 rg 140 140 60 60 re f Q";
+    let order = |doc: &Document| crate::graphics::page_graphics(doc, 0).unwrap().iter().map(|g| g.rect[0] as i32).collect::<Vec<_>>();
+    for (direction, expected) in [
+        (Restack::Front, [100, 140, 120]),
+        (Restack::Forward, [100, 140, 120]),
+        (Restack::Backward, [120, 100, 140]),
+        (Restack::Back, [120, 100, 140]),
+    ] {
+        let mut doc = text_page(content);
+        let moved = restack_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Graphic, index: 1 }], direction);
+        assert_eq!(moved.map_err(|e| e.to_string()), Ok(true), "{direction:?}");
+        assert_eq!(order(&doc), expected, "{direction:?}");
+    }
+}
+
+/// Graphic indexes count what the viewer's layers show: restacking must count the same way.
+#[test]
+fn a_restack_counts_graphics_with_the_viewers_layer_overrides() {
+    let content = "/OC /L1 BDC q 1 0 0 rg 100 100 60 60 re f Q EMC q 0 1 0 rg 120 120 60 60 re f Q q 0 0 1 rg 140 140 60 60 re f Q";
+    let mut doc = crate::tests::row_state_page(content);
+    let layers = [(ObjRef::new(5, 0), true)];
+    let order =
+        |doc: &Document| crate::graphics::page_graphics_with_layers(doc, 0, &layers).unwrap().iter().map(|g| g.rect[0] as i32).collect::<Vec<_>>();
+    assert_eq!(order(&doc), [100, 120, 140], "the layer shown by the viewer is listed");
+    let target = [ObjectTarget { kind: ObjectKind::Graphic, index: 1 }];
+    let moved = restack_objects_with_layers(&mut doc, 0, &target, Restack::Front, &layers);
+    assert_eq!(moved.map_err(|e| e.to_string()), Ok(true));
+    assert_eq!(order(&doc), [100, 140, 120]);
+}

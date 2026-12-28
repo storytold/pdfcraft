@@ -534,7 +534,7 @@ impl Document {
         }
         let Some(editor) = self.editor.as_ref() else { return RestackOutcome::Refused };
         let mut work = editor.cos.clone();
-        match pdfcraft_edit::restack_objects(&mut work, page, targets, direction) {
+        match pdfcraft_edit::restack_objects_with_layers(&mut work, page, targets, direction, &self.layer_visibility()) {
             Ok(true) => RestackOutcome::Moves,
             Ok(false) => RestackOutcome::AtEnd,
             Err(error) if pdfcraft_edit::restack_refused_one_level(&error) => RestackOutcome::OneLevelRefused,
