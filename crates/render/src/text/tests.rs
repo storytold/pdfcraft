@@ -4494,3 +4494,88 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// #10683: ending a drag in the gap just past the first line must not add the next line.
+#[test]
+fn a_drag_past_a_short_line_ends_on_the_nearer_line() {
+    let pdf = text_page("BT /F1 19 Tf 40 280 Td (Alpha first row) Tj 0 -28 Td (Beta second row) Tj ET");
+    let t = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    let start = t.nearest(43.0, 113.0).unwrap();
+    for (x, y) in [(180.0, 125.0), (180.0, 126.0), (160.0, 126.0)] {
+        let end = t.nearest(x, y).unwrap();
+        assert_eq!(t.text_of(start..end + 1), "Alpha first row", "drag to ({x}, {y})");
+    }
+}
+
+#[test]
+fn crossing_the_gap_between_unequal_lines_switches_once_in_either_direction() {
+    for short_first in [true, false] {
+        let mut v = Vec::new();
+        let (short, long) = if short_first { (10.0, 26.0) } else { (26.0, 10.0) };
+        word(&mut v, "Short", 10.0, short, 6.0);
+        word(&mut v, "A much longer row", 10.0, long, 6.0);
+        let t = layout(v);
+        let row = |y| t.line_of[t.nearest(100.0, y).unwrap()];
+        for step in 0..=24 {
+            let y = 20.0 + step as f32 / 4.0;
+            // At equal distances the nearer letter on the longer line still wins.
+            assert_eq!(row(y), u32::from(y > 23.0 || (y == 23.0 && short_first)), "y={y}, short first={short_first}");
+        }
+        let end = t.nearest(100.0, if short_first { 20.25 } else { 25.75 }).unwrap();
+        let start = t.nearest(11.0, short + 5.0).unwrap();
+        assert_eq!(t.text_of(start..end + 1), "Short");
+        let above = t.nearest_above(100.0, 25.75, 25.0).unwrap();
+        assert_eq!(t.line_of[above], 0, "the excluded footer must not take the selection");
+    }
+}
+
+#[test]
+fn a_nearer_line_across_a_column_gap_does_not_take_the_drag() {
+    let mut v = Vec::new();
+    for y in [10.0, 26.0] {
+        word(&mut v, "Left", 10.0, y, 6.0);
+        word(&mut v, "Right", 120.0, y + 4.0, 6.0);
+    }
+    let t = layout(v);
+    let end = t.nearest(144.0, 25.75).unwrap();
+    assert!(t.glyphs[end].rect[0] >= 120.0);
+}
+
+#[test]
+fn the_nearer_line_keeps_the_small_words_after_a_large_initial_word() {
+    let selected = [true, false].map(|upper| {
+        let mut v = Vec::new();
+        let top = if upper { 10.0 } else { 30.0 };
+        for (x, letter) in [(10.0, "B"), (18.0, "I"), (26.0, "G")] {
+            v.push(em_box(letter, x, top, x + 8.0, top + 14.0));
+        }
+        word(&mut v, "small words", 40.0, top + 2.0, 6.0);
+        word(&mut v, "The longer line next to it", 10.0, if upper { 30.0 } else { 14.0 }, 6.0);
+        let t = layout(v);
+        let first = t.nearest(12.0, top + 6.0).unwrap();
+        let end = t.nearest(135.0, if upper { 25.5 } else { 28.5 }).unwrap();
+        t.text_of(first..end + 1)
+    });
+    assert_eq!(selected, ["BIG small words"; 2]);
+}
+
+#[test]
+fn a_drag_just_below_a_large_heading_stays_on_the_heading() {
+    let mut v = vec![em_box("A", 10.0, 0.0, 24.0, 20.0), em_box("B", 24.0, 0.0, 38.0, 20.0)];
+    word(&mut v, "The first line of the body", 10.0, 26.0, 6.0);
+    let t = layout(v);
+    assert_eq!(t.nearest(100.0, 21.0), Some(1));
+}
+
+#[test]
+fn a_short_paragraph_end_reaches_only_half_a_line_into_the_gap() {
+    let mut v = Vec::new();
+    word(&mut v, "A long first line", 10.0, 0.0, 6.0);
+    word(&mut v, "end", 10.0, 12.0, 6.0);
+    word(&mut v, "The next paragraph", 10.0, 34.0, 6.0);
+    let t = layout(v);
+    let line = |y| t.line_of[t.nearest(100.0, y).unwrap()];
+    assert_eq!(line(24.0), 1);
+    assert_eq!(line(27.0), 1);
+    assert_eq!(line(27.25), 2, "past half a line the usual distance wins");
+}
