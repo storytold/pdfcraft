@@ -1109,6 +1109,18 @@ evidence = ["crates/ui-egui/tests/it/ui.rs::selection_works_in_every_view_rotati
 notes = ""
 
 [[feature]]
+id = "view.track-word"
+title = "Track reading word"
+area = "B"
+tier = "P2"
+milestone = "M3"
+status = "shipped"
+commands = ["view.track_word"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/text_select.rs::tracking_words_crosses_a_blank_page_without_selecting_text"]
+notes = "Left and Right follow extracted words across pages in either direction. Escape clears the reading highlight."
+
+[[feature]]
 id = "view.read-mode"
 title = "Read mode (hide tool chrome)"
 area = "B"

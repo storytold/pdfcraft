@@ -371,6 +371,9 @@ impl PdfCraftApp {
                 }))
             && (spec.needs != commands::Needs::TwoPageView || self.active.and_then(|i| self.views.get(i)).is_some_and(crate::DocView::cover_applies))
             && match spec.id {
+                "view.track_word" => {
+                    self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.organize && !v.presenting() && v.page_count() > 0)
+                }
                 "comment.copy" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "comment.paste" => self.comment_clipboard.is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
@@ -594,6 +597,11 @@ impl PdfCraftApp {
             "ui.dock.reset" => {
                 if let Err(e) = crate::side_panels::command(self, true, &serde_json::Value::Null) {
                     self.notify(e);
+                }
+            }
+            "view.track_word" => {
+                if let Some(view) = active.and_then(|i| self.views.get_mut(i)) {
+                    view.toggle_tracking();
                 }
             }
             "view.select_tool" => self.quick_tool = crate::QuickTool::Select,

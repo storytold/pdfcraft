@@ -891,3 +891,33 @@ fn a_page_range_redaction_is_not_followed_up_as_a_selection() {
     assert_eq!(app.views[0].session.comments.primary(), None, "no mark selected");
     assert!(app.views[0].session.comments.panel.editing.is_none(), "no editor opened");
 }
+
+#[test]
+fn tracking_words_crosses_a_blank_page_without_selecting_text() {
+    use egui::Key;
+    use egui_kittest::kittest::Queryable;
+    let pdf = pages_with_lines(3, |p| match p {
+        1 => "BT /F1 14 Tf 20 100 Td (First   second) Tj ET".into(),
+        2 => String::new(),
+        _ => "BT /F1 14 Tf 20 100 Td (Third) Tj ET".into(),
+    });
+    let (mut h, _) = harness_with(pdf, |_| {});
+    assert!(h.execute("view.fit_one_page"));
+    assert!(h.execute("view.track_word"));
+    h.run_steps(3);
+    h.get_by_label_contains("Reading First");
+    for (key, page, word) in [(Key::ArrowRight, 0, "second"), (Key::ArrowRight, 2, "Third"), (Key::ArrowLeft, 0, "second")] {
+        h.key_press(key);
+        h.run_steps(3);
+        crate::support::wait_until(&mut h, "word on the next readable page", |app| app.views[0].current() == page);
+        h.run_steps(2);
+        h.get_by_label_contains(&format!("Reading {word}"));
+        assert_eq!(h.state().views[0].selected_text(), None);
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Reading second").is_none());
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 1, "the page view has Right again");
+}

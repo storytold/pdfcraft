@@ -39,6 +39,7 @@ mod find;
 pub(super) mod image_pick;
 mod navigation;
 pub(crate) mod organize;
+mod tracking;
 // PLAN: no sheet assigns the `mod` lines of the four new page-body files (pdf-canvas-w9 `page_parts.rs`,
 // `page_tools.rs`; pdf-canvas-w10 `pictures.rs`; pdf-canvas-w15 `page_overlays.rs`); the host writes them here.
 pub(crate) mod page_overlays;
@@ -241,6 +242,7 @@ pub struct DocView {
     /// Warned pages whose notice the reader dismissed: a page warned later shows it again.
     warn_notice_dismissed: std::collections::BTreeSet<usize>,
     pub find: Option<Find>,
+    pub(crate) tracking: Option<tracking::Tracking>,
     page_count: usize,
     /// Page sizes (width, height) in points (view space, unrotated by the view), for the page transforms.
     page_sizes: Vec<(f32, f32)>,
@@ -695,6 +697,7 @@ impl DocView {
             cut_notice_dismissed: Default::default(),
             warn_notice_dismissed: Default::default(),
             find: None,
+            tracking: None,
             page_count: info.pages.len(),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
             auto_ocr_tried: Default::default(),
@@ -1249,6 +1252,7 @@ struct BodyOut {
     prepare: Option<crate::prepare::PrepareOutcome>,
     /// Full screen: the page or spread to turn to, forward when `true`.
     turn: Option<bool>,
+    word_step: Option<bool>,
     /// The Snapshot bar's choice.
     area_choice: Option<crate::zoom_snap::AreaChoice>,
     /// The selection bar's Copy.
@@ -1722,6 +1726,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         // A drawn rectangle opens it for the page it was drawn on, which need not be current (#5695).
         out.drawn_crop = finish.drawn_crop;
         out.turn = finish.turn;
+        out.word_step = finish.word_step;
         out.open_signature = finish.open_signature;
         let mut outcome = session.prepare.take_outcome();
         if let Some(edit) = outcome.edit.take() {
@@ -1999,6 +2004,9 @@ fn text_demand(view: &DocView, visible: std::ops::Range<usize>, hand: bool) -> (
     // Select All of the document paints the visible pages' text under the Hand tool too (#9397), so it reads it.
     let visible: Vec<usize> = if hand && !view.all_text_active() { Vec::new() } else { visible.collect() };
     let mut rest: Vec<usize> = view.session.text.selection.iter().flat_map(|s| s.pages()).collect();
+    if let Some(page) = view.tracking.as_ref().and_then(|t| t.waiting_page()) {
+        rest.push(page);
+    }
     if count > 0 && view.find.as_ref().is_some_and(|f| !f.case_query.trim().is_empty()) {
         let current = view.view.current;
         rest.extend((0..count).map(|k| (current + k) % count));
@@ -2061,6 +2069,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         crate::sign_ui::banner(&doc.signatures),
         ui,
     );
+    if !view.presenting() && !view.organize {
+        view.tracking_bar(ui);
+    }
     // The notice bars' height keeps the floating toolbar below them (the dock's top inset, next pass).
     let inset = (ui.available_rect_before_wrap().top() - bars_top).max(0.0);
     if (inset - app.notice_inset).abs() > 0.5 {
@@ -2126,7 +2137,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     view.session.move_background.prepare(ui.ctx(), doc, &view.session.content, scale);
 
-    let find_marks: Vec<TextMark> = view.find.as_ref().map(Find::marks).unwrap_or_default();
+    let mut find_marks = view.find.as_ref().map(Find::marks).unwrap_or_default();
+    let tracking = view.tracking.is_some() && !presenting;
+    if tracking && let Some(word) = view.tracking.as_ref().and_then(|t| t.word.as_ref()) {
+        find_marks.push(TextMark::new(word.page, word.range.clone(), true));
+    }
     let present_at = presenting.then_some(presenter::PresentAt {
         current: view.view.current,
         display: view.view.display,
@@ -2189,6 +2204,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         preparing,
         presenting,
         units: app.units,
+        tracking,
         navigation,
         host: &app.host,
         wake: &app.wake,
@@ -2292,7 +2308,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     // Full screen shows the page alone, so its keys are the page's: with nothing else holding the keyboard, the page
     // view takes it, and the presenter's keys reach the running tool.
-    if presenting && ui.ctx().memory(|m| m.focused()).is_none() {
+    if (presenting && ui.ctx().memory(|m| m.focused()).is_none())
+        || (tracking && view.tracking.as_mut().is_some_and(|t| std::mem::take(&mut t.focus)))
+    {
         focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
     }
     if let Some(action) = body_out.action.take() {
@@ -2373,6 +2391,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages, cfg!(target_arch = "wasm32"));
+    if tracking {
+        view.follow_word(ui.ctx(), body_out.word_step);
+    }
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
