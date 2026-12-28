@@ -38,6 +38,7 @@ struct Walker<'a> {
     visits: usize,
     /// Per page content: the text each MCID shows (read once for pages that share their content).
     texts: HashMap<TextKey, std::rc::Rc<HashMap<i64, String>>>,
+    by_page: HashMap<usize, std::rc::Rc<HashMap<i64, String>>>,
     /// Bytes of text kept in `texts`; past [`MAX_KEPT_TEXT_BYTES`] a page's text is read again when
     /// it is needed rather than kept.
     texts_kept: usize,
@@ -76,6 +77,7 @@ pub fn headings_with_truncation(doc: &Document) -> (Vec<Heading>, bool) {
         seen: HashSet::new(),
         visits: 0,
         texts: HashMap::new(),
+        by_page: HashMap::new(),
         texts_kept: 0,
         title_left: MAX_TITLE_SOURCE_BYTES,
         declined: false,
@@ -210,12 +212,19 @@ impl Walker<'_> {
         // The title is cut to MAX_TITLE characters later: stop gathering well before a heading
         // that repeats one mark many times can pile up gigabytes.
         let mut gathered = 0usize;
+        // Reuse consecutive marks even if this page is too large for the retained cache.
+        let mut last = None;
+        let mut current = std::rc::Rc::new(HashMap::new());
         for (p, id) in marks {
             if gathered >= MAX_TITLE * 4 {
                 break;
             }
             let page = p.and_then(|p| self.page_index.get(&p).copied()).unwrap_or(page);
-            if let Some(text) = self.texts_of(page).get(id) {
+            if last != Some(page) {
+                current = self.texts_of(page);
+                last = Some(page);
+            }
+            if let Some(text) = current.get(id) {
                 gathered = gathered.saturating_add(text.len()).saturating_add(1);
                 parts.push(text.clone());
             }
@@ -224,16 +233,33 @@ impl Walker<'_> {
     }
 
     fn texts_of(&mut self, page: usize) -> std::rc::Rc<HashMap<i64, String>> {
-        let (doc, pages) = (self.doc, self.pages);
-        let key = pages.get(page).map_or(TextKey::Page(page), |p| TextKey::of(&p.dict, page));
-        if let Some(kept) = self.texts.get(&key) {
+        if let Some(kept) = self.by_page.get(&page) {
             return kept.clone();
         }
-        let read = std::rc::Rc::new(pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default());
-        let bytes = read.values().fold(0usize, |n, t| n.saturating_add(t.len()).saturating_add(std::mem::size_of::<(i64, String)>()));
-        if self.texts_kept.saturating_add(bytes) <= MAX_KEPT_TEXT_BYTES {
+        let (doc, pages) = (self.doc, self.pages);
+        let key = pages.get(page).map_or(TextKey::Page(page), |p| TextKey::of(&p.dict, page));
+        // Charge even empty maps and per-page aliases. Account for spare hash table capacity.
+        const PAGE_ENTRY: usize = 64;
+        let read = if let Some(kept) = self.texts.get(&key) {
+            kept.clone()
+        } else {
+            let read = std::rc::Rc::new(pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default());
+            let refs = match &key {
+                TextKey::Shared(refs, _) => refs.capacity().saturating_mul(std::mem::size_of::<ObjRef>()),
+                TextKey::Page(_) => 0,
+            };
+            let entries = read.capacity().saturating_mul(std::mem::size_of::<(i64, String)>() + 8);
+            let bytes = read.values().fold(192usize.saturating_add(refs).saturating_add(entries), |n, t| n.saturating_add(t.capacity()));
+            if self.texts_kept.saturating_add(bytes).saturating_add(PAGE_ENTRY) > MAX_KEPT_TEXT_BYTES {
+                return read;
+            }
             self.texts_kept += bytes;
             self.texts.insert(key, read.clone());
+            read
+        };
+        if self.texts_kept + PAGE_ENTRY <= MAX_KEPT_TEXT_BYTES {
+            self.texts_kept += PAGE_ENTRY;
+            self.by_page.insert(page, read.clone());
         }
         read
     }
