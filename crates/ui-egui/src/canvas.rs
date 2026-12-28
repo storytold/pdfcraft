@@ -761,6 +761,7 @@ impl DocView {
     pub fn document_replaced(&mut self, ctx: &egui::Context, info: &DocInfo) {
         let mut fresh = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
         fresh.session.selection_footer_percent = self.session.selection_footer_percent;
+        fresh.session.output_preview.take_settings(&mut self.session.output_preview);
         // Display, page and scroll offset: the reader's place.
         fresh.view = self.view.clone();
         fresh.organize = self.organize;

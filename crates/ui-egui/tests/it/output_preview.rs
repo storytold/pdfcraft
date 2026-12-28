@@ -244,6 +244,36 @@ fn a_profile_loaded_from_a_duplicate_tab_shows_on_that_tab() {
     wait(&mut h, None, "the profile", |h| count(h, "Profile file: press.icc") == 1);
 }
 
+/// A reload (and an edit from the other split pane, which takes the same path) keeps what was chosen in the panel.
+#[test]
+fn a_replaced_document_keeps_the_output_preview_settings() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness_picking(fixture(), vec![("press.icc", synthetic_icc::cmyk_profile("PdfCraft synthetic press", true))]);
+    assert!(h.execute("prepress.output_preview"));
+    wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    h.get_by_label("Load simulation profile…").click();
+    wait(&mut h, None, "the profile", |h| count(h, "Profile file: press.icc") == 1);
+    for label in ["Simulate overprinting", "Gold", "Highlight coverage above"] {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(2);
+        // Switching overprinting separates the page again, and the ink list is away until then.
+        wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    }
+
+    let info = h.state().session.get(h.state().views[0].id).unwrap().info.clone();
+    let ctx = h.ctx.clone();
+    h.state_mut().views[0].document_replaced(&ctx, &info);
+    wait(&mut h, None, "the inks again", |h| count(h, "Gold") == 1);
+
+    assert_eq!(count(&h, "Profile file: press.icc"), 1);
+    let checked = |label| h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled();
+    assert_eq!(checked("Simulate overprinting"), Some(Toggled::False));
+    assert_eq!(checked("Gold"), Some(Toggled::False));
+    assert_eq!(checked("Highlight coverage above"), Some(Toggled::True));
+}
+
 /// Picks a path, says what kind of file of what size is there, and fails any read of it through the host.
 struct Reported(ScriptedFiles, bool, u64);
 

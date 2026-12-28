@@ -117,6 +117,16 @@ pub(crate) struct Frame<'a> {
 }
 
 impl OutputPreview {
+    /// Take over what was chosen in `old`'s panel, for the view that replaces it. What was separated or read from the
+    /// old document stays behind. A hidden ink is kept by name, so one the new document does not have changes nothing.
+    pub(crate) fn take_settings(&mut self, old: &mut Self) {
+        self.overprint = old.overprint;
+        self.hidden = std::mem::take(&mut old.hidden);
+        self.warn = old.warn;
+        self.limit = old.limit;
+        self.profile = old.profile.take();
+    }
+
     /// A page is being separated for the open panel.
     pub(crate) fn pending(&self) -> bool {
         self.open && self.running.is_some()
@@ -420,6 +430,19 @@ mod tests {
             assert_eq!(view.wanted(0, &[]), [0, 1, 2], "such a pass says nothing about what shows");
         }
         assert_eq!(view.wanted(5, &[5, 6]), [5, 6], "pages scrolled out of view are let go");
+    }
+
+    #[test]
+    fn settings_carry_over_and_readings_do_not() {
+        let mut old = OutputPreview { overprint: false, warn: true, limit: 240.0, ..OutputPreview::default() };
+        old.hidden.insert("Gold".to_string());
+        *old.hover.lock().unwrap() = Some((0, Coverage { inks: vec![10.0], total: 10.0 }));
+        let mut fresh = OutputPreview::default();
+        fresh.take_settings(&mut old);
+        assert!(!fresh.overprint && fresh.warn);
+        assert_eq!(fresh.limit, 240.0);
+        assert!(fresh.hidden.contains("Gold"));
+        assert!(fresh.hovered_on(0).is_none(), "a reading of the old document is not kept");
     }
 
     #[test]
