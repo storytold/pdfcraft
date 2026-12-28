@@ -299,10 +299,18 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
     app.prompts.apply_redactions = Some(crate::dialogs::host::open(app, prompt));
 }
 
+/// What the category "Hidden text" covers, and what it doesn't.
+fn hidden_text_note() -> &'static str {
+    tl!(
+        "Hidden text is text drawn invisibly or off the page. Text under a picture or a shape, or in the colour of its background, stays in the file."
+    )
+}
+
 /// Opens the Sanitize prompt; `prompts_pass` routes a Proceed to `finish_sanitize`.
 pub(crate) fn open_sanitize(app: &mut PdfCraftApp) {
     let prompt = StandardPrompt::custom(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
         .title(tl!("Sanitize document"))
+        .paragraph(hidden_text_note())
         .paragraph(tl!("Save the document afterwards; saving rewrites the whole file so nothing removed stays in it."))
         .button(PromptChoice::Proceed, tl!("Sanitize"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
@@ -329,6 +337,7 @@ pub(crate) fn show_hidden(app: &mut PdfCraftApp, ui: &mut Ui) {
                     Text::new(count).shade(Shade::Muted).show(ui);
                 });
             }
+            Text::new(hidden_text_note()).shade(Shade::Muted).show(ui);
             Text::new(tl!("Form fields are flattened: their values stay visible. Saving rewrites the whole file.")).shade(Shade::Muted).show(ui);
             true
         });
