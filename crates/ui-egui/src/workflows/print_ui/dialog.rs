@@ -399,7 +399,9 @@ impl PdfCraftApp {
         let Some(p) = d.printer.clone() else { return };
         d.driver_error = None;
         match spool::show_printer_properties(&p, parent) {
-            Ok(Some((name, size))) => d.apply_driver_paper(name, size),
+            Ok(Some((name, size))) => {
+                d.apply_driver_paper(name, size);
+            }
             Ok(None) => {}
             Err(e) => d.driver_error = Some(e.to_string()),
         }

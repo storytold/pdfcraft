@@ -398,7 +398,8 @@ impl PrintDraft {
     }
 
     /// Apply paper size and orientation chosen in printer properties or page setup.
-    pub fn apply_driver_paper(&mut self, name: String, size: (f64, f64)) {
+    /// Returns whether the paper was taken; a refused paper leaves the size and orientation as they were.
+    pub fn apply_driver_paper(&mut self, name: String, size: (f64, f64)) -> bool {
         if let Some(pos) = self.find_or_add_paper(name, size) {
             self.pending_setup_paper = None;
             self.paper_overridden = true;
@@ -408,7 +409,9 @@ impl PrintDraft {
             } else if size.1 > size.0 {
                 self.orientation = Orientation::Portrait;
             }
+            return true;
         }
+        false
     }
 
     /// Choose Page Sizing & Handling. Label loads label stock and remembers the paper it
@@ -850,6 +853,23 @@ mod private_driver_tests {
         assert_eq!(reads.get(), 0, "label stock keeps its own paper");
         on_a4().driver_dialog_with(accept, Some(("Driver".to_string(), A3)), read).unwrap();
         assert_eq!(reads.get(), 1);
+    }
+
+    #[test]
+    fn a_refused_small_turned_sheet_keeps_the_size_and_the_orientation() {
+        for orientation in [Orientation::Auto, Orientation::Portrait, Orientation::Landscape] {
+            let mut draft = on_a4();
+            draft.orientation = orientation;
+            draft.paper_overridden = false;
+            draft.pending_setup_paper = Some(("Office".into(), "Setup".into()));
+            let papers = draft.papers.len();
+            properties(&mut draft, Some(A3), Some((60.0, 40.0)));
+            assert_eq!(draft.paper_size(), A4);
+            assert_eq!(draft.orientation, orientation);
+            assert_eq!(draft.papers.len(), papers);
+            assert!(!draft.paper_overridden);
+            assert!(draft.pending_setup_paper.is_some());
+        }
     }
 
     #[test]

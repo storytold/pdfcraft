@@ -56,8 +56,9 @@ impl super::draft::PrintDraft {
         match chosen {
             Some(Chosen::Paper((name, size), turned)) => {
                 let before = self.orientation;
-                self.apply_driver_paper(name, size);
-                self.orientation = turned.unwrap_or(before);
+                if self.apply_driver_paper(name, size) {
+                    self.orientation = turned.unwrap_or(before);
+                }
             }
             Some(Chosen::Landscape) => self.orientation = Orientation::Landscape,
             Some(Chosen::Portrait) => self.orientation = Orientation::Portrait,
