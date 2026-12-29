@@ -430,6 +430,75 @@ fn crls_verify_and_report_revocation() {
     );
 }
 
+/// A self-signed CA for a fresh P-256 key, with a `keyUsage` extension of the given usage-bit
+/// byte (omit the extension with `None`), valid 2020–2040. Mirrors the proven `issue()` builder
+/// in chain.rs: the certificate's subject is its own issuer, and its public key is the key's.
+fn self_signed_crl_issuer(usage: Option<u8>) -> pkcs12::DigitalId {
+    let key = pdfcraft_sign::PrivateKey::generate_p256().unwrap();
+    let name = Name::build("CRL Test CA", "", "Craft PDF", "", "us");
+    let time = |year: u32| Time { year, month: 6, day: 1, hour: 12, minute: 0, second: 0 };
+    let alg = key.preferred_digest();
+    let sig_alg = key.signature_algorithm(alg);
+    let mut fields: Vec<Vec<u8>> = Vec::new();
+    if usage.is_some() {
+        fields.push(der::explicit(0, &der::int(2))); // v3 when there are extensions.
+    }
+    fields.extend([
+        der::uint(&[7]),
+        sig_alg.clone(),
+        name.raw.clone(),
+        der::seq(&[&time(2020).encode(), &time(2040).encode()]),
+        name.raw.clone(),
+        key.public_key().spki(),
+    ]);
+    if let Some(bits) = usage {
+        let key_usage = der::seq(&[
+            &der::oid("2.5.29.15"),
+            &der::boolean(true),
+            &der::octets(&der::tlv(tag::BIT_STRING, &[1, bits])),
+        ]);
+        fields.push(der::explicit(3, &der::seq(&[&key_usage])));
+    }
+    let refs: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
+    let tbs = der::seq(&refs);
+    let signature = key.sign(alg, &tbs).unwrap();
+    let certificate = Certificate::parse(&der::seq(&[&tbs, &sig_alg, &der::bit_string(&signature)])).unwrap();
+    pkcs12::DigitalId { key, certificate, chain: Vec::new(), friendly_name: None }
+}
+
+/// Issue #11413: an issuer that may sign certificates (`keyCertSign`) but not CRLs (`cRLSign`)
+/// may not sign a CRL (RFC 5280 §6.1) — its list proves nothing and reads "unknown", never a
+/// false "good". An issuer with `cRLSign`, or with no `keyUsage` extension, still signs CRLs.
+#[test]
+fn a_crl_issuer_must_carry_crl_sign() {
+    let at = mid_june();
+    let (this, next) = (mid_june(), Time { year: 2026, month: 7, day: 15, hour: 12, minute: 0, second: 0 });
+    // keyUsage bit byte: 0x04 = keyCertSign (bit 5), 0x02 = cRLSign (bit 6). The parser maps
+    // those to u16 bits 5 (0x20) and 6 (0x40).
+    // keyCertSign alone (no cRLSign): must NOT prove the CRL good.
+    let keycertsign_only = self_signed_crl_issuer(Some(0x04));
+    assert_eq!(keycertsign_only.certificate.key_usage, Some(0x20));
+    assert_ne!(
+        CertificateList::parse(&crl(&keycertsign_only, None, this, next)).unwrap().check(&keycertsign_only.certificate, &keycertsign_only.certificate, at),
+        RevocationStatus::Good,
+        "an issuer without cRLSign must not prove its CRL 'good'"
+    );
+    // With `cRLSign` the list is accepted and reads good.
+    let crl_sign = self_signed_crl_issuer(Some(0x04 | 0x02));
+    assert_eq!(crl_sign.certificate.key_usage, Some(0x60));
+    assert_eq!(
+        CertificateList::parse(&crl(&crl_sign, None, this, next)).unwrap().check(&crl_sign.certificate, &crl_sign.certificate, at),
+        RevocationStatus::Good
+    );
+    // No `keyUsage` extension at all: stays accepted.
+    let no_key_usage = self_signed_crl_issuer(None);
+    assert!(no_key_usage.certificate.key_usage.is_none());
+    assert_eq!(
+        CertificateList::parse(&crl(&no_key_usage, None, this, next)).unwrap().check(&no_key_usage.certificate, &no_key_usage.certificate, at),
+        RevocationStatus::Good
+    );
+}
+
 /// Issue #7928: evidence issued after the validation time (the usual long-term validation
 /// case) still revokes when it dates the revocation at or before that time; a later
 /// revocation, or a "good", from outside the window proves nothing.

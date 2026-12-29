@@ -219,6 +219,11 @@ impl CertificateList {
         if self.issuer_raw != issuer.subject.raw || issuer.subject.raw != cert.issuer.raw {
             return RevocationStatus::Unknown;
         }
+        // RFC 5280 §6.1: a CRL signer carries the `cRLSign` key usage. An issuer that may issue but
+        // may not sign CRLs proves nothing, so it reads "unknown" — never a false "good".
+        if !issuer.may_sign_crls() {
+            return RevocationStatus::Unknown;
+        }
         if !verify_signature(&self.tbs, &self.sig_alg, &self.signature, &issuer.public_key) {
             return RevocationStatus::Unknown;
         }
@@ -263,7 +268,9 @@ impl ResponderCrls {
     /// Keep `list`'s revoked serials when `issuer` issued and signed it, so a caller can drop
     /// the list itself before reading the next.
     pub fn add(&mut self, list: &CertificateList, issuer: &Certificate) {
-        if list.issuer_raw == issuer.subject.raw && verify_signature(&list.tbs, &list.sig_alg, &list.signature, &issuer.public_key) {
+        // RFC 5280 §6.1: a CRL signer carries the `cRLSign` key usage; an issuer that may issue
+        // but may not sign CRLs is inert evidence, so its serials are not kept.
+        if list.issuer_raw == issuer.subject.raw && issuer.may_sign_crls() && verify_signature(&list.tbs, &list.sig_alg, &list.signature, &issuer.public_key) {
             self.serials.extend(list.revoked.iter().map(|(serial, _)| strip(serial).to_vec()));
         }
     }

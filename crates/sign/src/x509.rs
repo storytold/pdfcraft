@@ -491,6 +491,15 @@ impl Certificate {
         (self.is_ca || old_root) && self.key_usage.is_none_or(|u| u & KEY_CERT_SIGN != 0)
     }
 
+    /// Whether this certificate may sign certificate lists (RFC 5280 §4.2.1.9, §4.2.1.3): a
+    /// CRL signer carries the `cRLSign` key usage. A certificate with no `keyUsage` extension
+    /// (an older root, a self-test, a fixture) stays accepted.
+    pub fn may_sign_crls(&self) -> bool {
+        /// keyUsage bit 6.
+        const CRL_SIGN: u16 = 1 << 6;
+        self.key_usage.is_none_or(|u| u & CRL_SIGN != 0)
+    }
+
     /// Valid at `t`.
     pub fn valid_at(&self, t: Time) -> bool {
         self.not_before <= t && t <= self.not_after
