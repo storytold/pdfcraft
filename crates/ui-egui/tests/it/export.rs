@@ -19,7 +19,7 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn simulated_scan_previews_and_exports_without_replacing_the_document() {
-    let files = export_scan(false);
+    let files = export_scan(false, false);
     let scan = files.file(Path::new("/out/scan.pdf")).expect("a new file is written");
     let doc = pdfcraft_render::PageRenderer::new(Arc::new(scan), Default::default());
     assert_eq!(doc.page_count(), 2);
@@ -27,11 +27,17 @@ fn simulated_scan_previews_and_exports_without_replacing_the_document() {
 
 #[test]
 fn simulated_scan_preserves_a_destination_opened_during_rendering() {
-    let files = export_scan(true);
+    let files = export_scan(true, false);
     assert_eq!(files.file(Path::new("/out/scan.pdf")).as_deref(), Some(FIXTURE));
 }
 
-fn export_scan(open_destination: bool) -> Arc<ScriptedFiles> {
+#[test]
+fn simulated_scan_preserves_a_file_created_during_rendering() {
+    let files = export_scan(false, true);
+    assert_eq!(files.file(Path::new("/out/scan.pdf")).as_deref(), Some(FIXTURE));
+}
+
+fn export_scan(open_destination: bool, create_destination: bool) -> Arc<ScriptedFiles> {
     let mut files = ScriptedFiles::answering([Picked::Paths(vec!["/out/scan.pdf".into()])]);
     if open_destination {
         files = files.with_file("/out/scan.pdf", FIXTURE);
@@ -55,6 +61,10 @@ fn export_scan(open_destination: bool) -> Arc<ScriptedFiles> {
     h.get_by_role_and_label(egui::accesskit::Role::Slider, "Intensity");
     h.get_by_label("Export").click();
     h.run_steps(4);
+    if create_destination {
+        use craft::host::{Files, WriteIntent};
+        files.write(Path::new("/out/scan.pdf"), FIXTURE, WriteIntent::SaveAs).unwrap();
+    }
     if open_destination {
         h.state_mut().open_bytes(&egui::Context::default(), "scan.pdf", Some("/out/scan.pdf".into()), FIXTURE.to_vec()).unwrap();
     }

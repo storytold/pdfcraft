@@ -333,6 +333,9 @@ impl ScanPreview {
         if r.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated) {
             return Err(format!("page {page}: the renderer left out part of the content"));
         }
+        if r.warnings.contains(&pdfcraft_render::RenderWarning::MalformedIndexedImage) {
+            return Err(format!("page {page}: an invalid indexed image may be missing or drawn incorrectly"));
+        }
         check_raster(r.width, r.height, &r.rgba)?;
         Ok(ScanPreview { width: r.width, height: r.height, rgba: r.rgba.to_vec() })
     }
@@ -418,7 +421,14 @@ impl Exporter {
             images.push((format!("page-{}.jpg", page + 1), jpeg));
             progress(page + 1, self.pages);
         }
-        let doc = pdfcraft_create::from_images_with_resolution(&images, pdfcraft_create::ImageResolution::Dpi(DPI)).map_err(|e| e.to_string())?;
+        let mut doc = pdfcraft_create::from_images_with_resolution(&images, pdfcraft_create::ImageResolution::Dpi(DPI)).map_err(|e| e.to_string())?;
+        // The intermediate image names do not describe the exported document.
+        if let Some(info) = doc.trailer().reference(b"Info") {
+            doc.update_dict(info, |dict| {
+                dict.remove(b"Title");
+            })
+            .map_err(|e| e.to_string())?;
+        }
         pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
     }
 }
@@ -552,18 +562,20 @@ mod image_name_tests {
 
     #[test]
     fn a_partial_render_cannot_be_used_for_a_scan() {
-        let render = pdfcraft_render::RenderedPage {
-            request: pdfcraft_render::RenderRequest { page: 1, ..Default::default() },
-            width: 1,
-            height: 1,
-            rgba: vec![u32::MAX].into(),
-            error: None,
-            text: None,
-            warnings: vec![pdfcraft_render::RenderWarning::ContentTruncated],
-            millis: 0,
-        };
-        let error = ScanPreview::from_render(render).err().expect("a scan must include the whole page");
-        assert!(error.contains("page 2"));
+        for warning in [pdfcraft_render::RenderWarning::ContentTruncated, pdfcraft_render::RenderWarning::MalformedIndexedImage] {
+            let render = pdfcraft_render::RenderedPage {
+                request: pdfcraft_render::RenderRequest { page: 1, ..Default::default() },
+                width: 1,
+                height: 1,
+                rgba: vec![u32::MAX].into(),
+                error: None,
+                text: None,
+                warnings: vec![warning],
+                millis: 0,
+            };
+            let error = ScanPreview::from_render(render).err().expect("a scan must include the whole page");
+            assert!(error.contains("page 2"));
+        }
     }
 
     #[test]

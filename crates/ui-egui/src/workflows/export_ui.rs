@@ -31,7 +31,7 @@ pub(crate) type ExportJobs = craft::host::queue::JobQueue<crate::DocId, ExportRe
 pub(crate) enum ExportResult {
     Message(String),
     ScanError(String),
-    Scan { path: PathBuf, bytes: Vec<u8> },
+    Scan { path: PathBuf, bytes: Vec<u8>, existed: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +208,9 @@ const SCAN: &str = "export.scan";
 
 /// Render one small preview at open. The intensity changes the cached image, not the document.
 pub(crate) fn open_scan(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    if app.export_status.is_some() {
+        return app.notify_tr("Wait for the current export to finish.");
+    }
     let Some((view, id)) = app.active_ids() else { return };
     if !app.commit_typing_in(ctx, id) || !app.may_copy(id) {
         return;
@@ -249,7 +252,7 @@ pub(crate) fn open_scan(app: &mut PdfCraftApp, ctx: &egui::Context) {
             .shaped(|dialog| dialog.roomy(true))
             .ok_label(tl!("Export").into())
             .footer_note(
-                tl!("All pages become pictures at 150 dpi. Text, links, fields and signatures lose their function. At 0 the colours stay.")
+                tl!("All pages become pictures at 150 dpi. The copy has no password protection. Text, links, fields and signatures lose their function. At 0 the colours stay. The preview approximates grain and blur.")
                     .to_string(),
             )
     });
@@ -297,8 +300,11 @@ fn scan_pass(app: &mut PdfCraftApp) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scan_destination_in_use(app: &PdfCraftApp, path: &Path) -> bool {
-    let path = path.to_string_lossy();
-    app.tab_showing(&path).is_some() || app.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|p| crate::same_file(p, &path)))
+    let canonical = std::fs::canonicalize(path).ok();
+    let matches = |p: &str| craft::platform::open::same_file(Path::new(p), path, canonical.as_deref());
+    app.views.iter().any(|v| app.session.get(v.id).and_then(|d| d.path.as_deref()).is_some_and(matches))
+        || app.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(matches))
+        || app.password_prompt.as_ref().and_then(|prompt| prompt.path.as_deref()).is_some_and(matches)
 }
 
 fn submit_scan(app: &mut PdfCraftApp, id: crate::DocId, strength: u8, path: PathBuf) {
@@ -312,9 +318,12 @@ fn submit_scan(app: &mut PdfCraftApp, id: crate::DocId, strength: u8, path: Path
     let source = doc.export_source();
     let count = Arc::new(JobCount::default());
     let status = Arc::clone(&count);
+    let lang = crate::i18n::current();
+    let existed = app.host.files().exists(&path);
     app.export_jobs.submit(id, Priority::VISIBLE, move |_| {
+        crate::i18n::set_current(lang);
         match pdfcraft_engine::guard(|| Exporter::from_source(source).scanned_pdf(strength, |done, total| status.set(done, total))).and_then(|r| r) {
-            Ok(bytes) => ExportResult::Scan { path, bytes },
+            Ok(bytes) => ExportResult::Scan { path, bytes, existed },
             Err(e) => ExportResult::ScanError(e),
         }
     });
@@ -546,7 +555,7 @@ impl PdfCraftApp {
             match finished.result {
                 ExportResult::Message(message) => self.notify(message),
                 ExportResult::ScanError(e) => self.notify(crate::i18n::fmt(tl!("Couldn’t export the scan: {e}"), &[("e", &e)])),
-                ExportResult::Scan { path, bytes } => self.finish_scan(&path, &bytes),
+                ExportResult::Scan { path, bytes, existed } => self.finish_scan(&path, &bytes, existed),
             }
             return;
         }
@@ -558,7 +567,10 @@ impl PdfCraftApp {
     }
 
     // Keep the final check and synchronous write in one UI pass, between opens and saves.
-    fn finish_scan(&mut self, path: &Path, bytes: &[u8]) {
+    fn finish_scan(&mut self, path: &Path, bytes: &[u8], existed: bool) {
+        if !cfg!(target_arch = "wasm32") && !existed && self.host.files().exists(path) {
+            return self.notify_tr("A file appeared at the scan destination. Choose a different file.");
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if scan_destination_in_use(self, path) {
             return self.notify_tr("Choose a different file for the scan.");
@@ -614,6 +626,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_export_recognizes_an_open_document_through_a_directory_alias() {
+        let root = TempDir::new("scan-alias");
+        let docs = root.subdir("docs");
+        let alias = root.0.join("alias");
+        std::os::unix::fs::symlink(&docs, &alias).unwrap();
+        let original = docs.join("source.pdf");
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        std::fs::write(&original, &*bytes).unwrap();
+        app.open_bytes(&egui::Context::default(), "source.pdf", Some(original.to_string_lossy().into_owned()), bytes.to_vec()).unwrap();
+        assert!(super::scan_destination_in_use(&app, &alias.join("source.pdf")));
+        assert!(!super::scan_destination_in_use(&app, &alias.join("copy.pdf")));
     }
 
     #[test]
