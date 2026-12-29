@@ -46,8 +46,8 @@ fn edges((width, height): (u32, u32), side: u32, fill_edges: bool) -> ((u32, u32
     let page = renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale, tag: 0, preview: false });
     assert!(page.error.is_none(), "{:?}", page.error);
     let row = page.width as usize * 4;
-    let bottom = page.rgba.chunks_exact(row).next_back().into_iter().flat_map(|r| r.chunks_exact(4));
-    let right = page.rgba.chunks_exact(row).filter_map(|r| r.chunks_exact(4).next_back());
+    let bottom = page.rgba.chunks_exact(row).next_back().into_iter().flat_map(|r| r.as_chunks::<4>().0);
+    let right = page.rgba.chunks_exact(row).filter_map(|r| r.as_chunks::<4>().0.last());
     let brightest = bottom.chain(right).map(|p| p[0]).max();
     ((page.width, page.height), brightest.unwrap_or(u8::MAX))
 }

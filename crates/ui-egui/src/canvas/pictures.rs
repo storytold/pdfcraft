@@ -387,8 +387,8 @@ mod tests {
                 let out = renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
                 assert!(out.error.is_none(), "{:?}", out.error);
                 let row = out.width as usize * 4;
-                let bottom = out.rgba.chunks_exact(row).next_back().into_iter().flat_map(|r| r.chunks_exact(4));
-                let right = out.rgba.chunks_exact(row).filter_map(|r| r.chunks_exact(4).next_back());
+                let bottom = out.rgba.chunks_exact(row).next_back().into_iter().flat_map(|r| r.as_chunks::<4>().0);
+                let right = out.rgba.chunks_exact(row).filter_map(|r| r.as_chunks::<4>().0.last());
                 let brightest = bottom.chain(right).map(|p| p[0]).max();
                 ((out.width, out.height), brightest.unwrap_or(u8::MAX))
             };
