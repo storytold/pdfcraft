@@ -1075,9 +1075,7 @@ fn xfdf_with_pdf_header_in_a_value_is_still_xfdf() {
 #[test]
 fn xfdf_with_pdf_header_after_bom_and_space_is_still_xfdf() {
     let mut xml = b"\xef\xbb\xbf  ".to_vec();
-    xml.extend_from_slice(
-        br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="note"><value>%PDF-1.7</value></field></fields></xfdf>"#,
-    );
+    xml.extend_from_slice(br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="note"><value>%PDF-1.7</value></field></fields></xfdf>"#);
     assert_eq!(data_values(&xml), Ok(vec![("note".to_string(), vec!["%PDF-1.7".to_string()])]));
 }
 
