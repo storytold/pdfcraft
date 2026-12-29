@@ -1000,13 +1000,20 @@ fn german_preferences_and_search_keep_command_ids() {
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
+    h.run_steps(2);
+    // Preferences is staged: the pick previews the interface and Apply takes it, keeping the window open.
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "en", "the pick previews English");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de", "the pick waits for Apply");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Apply" }));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "en");
     let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "English" }));
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "Deutsch" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "de", "the pick previews German");
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
     for query in ["Dokument teilen", "Split document", "page.split"] {
         ok(&mut h, &c, "ui.command", json!({ "id": "view.palette" }));
         ok(&mut h, &c, "ui.type", json!({ "text": query }));
@@ -1017,6 +1024,34 @@ fn german_preferences_and_search_keep_command_ids() {
         ok(&mut h, &c, "ui.key", json!({ "key": "Escape" }));
     }
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["name"], "doc.pdf");
+}
+
+/// Cancel after a language pick puts back the language that was drawn before and the fonts it
+/// was drawn with, not only the saved language code.
+#[test]
+fn cancel_after_a_language_pick_restores_the_language_and_its_fonts() {
+    if crate::support::skip_without_catalogs("cancel_after_a_language_pick_restores_the_language_and_its_fonts") {
+        return;
+    }
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "ja" }));
+    h.run_steps(2);
+    let stack = |h: &Harness<'static, PdfCraftApp>| h.ctx.fonts(|fonts| fonts.definitions().families[&egui::FontFamily::Proportional].clone());
+    let before = stack(&h);
+    ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
+    h.run_steps(2);
+    let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "日本語" }));
+    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
+    click_center(&mut h, &c, combo);
+    scroll_list_to(&mut h, "English");
+    ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "en", "the pick previews English");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Cancel" }));
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "ja", "Cancel draws the earlier language again");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja", "the saved language never changed");
+    assert_eq!(stack(&h), before, "the earlier language's font order is back");
 }
 
 /// In a Ukrainian interface, Preferences and dialogs show Ukrainian labels, the command palette
@@ -1109,18 +1144,20 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
         click_center(&mut h, &c, combo);
         scroll_list_to(&mut h, next);
         ok(&mut h, &c, "ui.click", json!({ "label": next }));
-        assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
+        h.run_steps(2);
+        // Preferences is staged: each pick previews the interface; OK takes the last one.
+        assert_eq!(pdfcraft_ui_egui::i18n::current().code(), code);
         if code == "zh-hans" {
-            h.run_steps(2);
             h.ctx.fonts(|fonts| {
                 let stack = &fonts.definitions().families[&egui::FontFamily::Proportional];
                 let hans = stack.iter().position(|name| chinese.contains(name)).expect("Chinese fallback");
                 let jpan = stack.iter().position(|name| name.starts_with("BIZ UDPGothic")).expect("Japanese fallback");
-                assert!(hans < jpan, "the new interface language leads the font fallback order: {stack:?}");
+                assert!(hans < jpan, "the previewed interface language leads the font fallback order: {stack:?}");
             });
         }
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja");
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "表示言語" }));
     assert!(prefs["count"].as_u64().unwrap() > 0, "{prefs}");
@@ -1364,7 +1401,8 @@ fn the_navigation_rail_and_modes_align_with_neighboring_controls() {
     let (h, _) = harness();
     let midpoint = |role, name| h.get_by_role_and_label(role, name).rect().center();
     let menu = midpoint(Role::MenuItem, "File");
-    let mode = midpoint(Role::Tab, "All tools");
+    // The Tools panel's title is a tab of the same name.
+    let mode = h.get_by_role_and_label(Role::TabList, "Modes").get_by_role_and_label(Role::Tab, "All tools").rect().center();
     assert!((menu.y - mode.y).abs() <= 2.0, "the modes and menus share a line: {menu:?}, {mode:?}");
     let pages = midpoint(Role::Button, "Page thumbnails");
     let zoom = midpoint(Role::Button, "Zoom in");
@@ -1674,6 +1712,35 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
     h.run_steps(2);
     assert_ne!(read(&h), before);
+}
+
+#[test]
+fn plan_ratios_keep_the_selected_millimetres_and_page_length() {
+    use pdfcraft_engine::measure::PageUnit;
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let m = &mut h.state_mut().views[0].session.measure;
+    m.unit = "mm".into();
+    m.page_unit = Some(PageUnit::Cm);
+    m.drawing_points = 2.0;
+    h.run_steps(2);
+    let scale = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(doc).unwrap().measurement_scale(0, [20.0, 20.0]).unwrap();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Common scales").click();
+    h.run_steps(2);
+    h.get_by_label("1:50").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(scale(&h).ratio, "2 cm = 1000 mm");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").click();
+    h.run_steps(1);
+    h.state_mut().views[0].session.measure.ratio_text.clear();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").type_text("1:1");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(scale(&h).ratio, "2 cm = 20 mm");
+    assert_eq!(h.state().views[0].session.measure.ratio_text, "1:1");
 }
 
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
@@ -2247,4 +2314,99 @@ fn format_text_size_field_keeps_room_for_its_value() {
     assert!(size.width() >= 64.0, "the size field is {} wide: {size:?}", size.width());
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
+}
+
+#[test]
+fn one_control_escape_closes_a_focused_find_query() {
+    let (mut h, c) = harness();
+    h.set_option("quick", "crop").unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    assert!(h.ctx.text_edit_focused(), "Find owns keyboard focus");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(4);
+    assert!(
+        h.state().views[0].find.is_none(),
+        "one delivered Escape closes Find; query left: {:?}",
+        h.state().views[0].find.as_ref().map(|f| &f.query)
+    );
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop, "closing Find must not also leave the active tool for Select");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_none());
+}
+
+/// Clearing Find by editing is not the Escape that closes it.
+#[test]
+fn find_query_can_be_deleted_without_closing_the_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    ok(&mut h, &c, "ui.key", json!({"key": "A", "modifiers": {"command": true}}));
+    ok(&mut h, &c, "ui.key", json!({"key": "Backspace"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some(""));
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_some());
+}
+
+/// The options menu owns its Escape; its opener's typed query is not cancelled.
+#[test]
+fn find_options_escape_keeps_the_typed_query_and_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.get_by_label("Find options").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Case-sensitive").is_some(), "the actual Find options menu opened");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert!(h.query_by_label("Case-sensitive").is_none(), "Escape dismissed the options menu");
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+}
+
+/// A synthetic IME preedit exercises composition routing, not any OS input method.
+#[test]
+fn find_escape_cancels_composition_before_closing_the_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.run_steps(3);
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "ka".to_owned(), active_range_chars: Some(0..2) }));
+    h.run_steps(3);
+    assert!(
+        h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("helloka")),
+        "the focused field shows its composition"
+    );
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    // While composing the IME owns Escape; its native integration reports the cancelled
+    // preedit separately. Supply that report rather than treating ui.key as an OS IME.
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }));
+    h.run_steps(3);
+    assert!(h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("hello")), "only the preedit was cancelled");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none(), "the next Escape closes Find");
+}
+
+#[test]
+fn a_refused_picker_request_leaves_save_as_waiting_for_the_person() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, control) = harness_with_files(1, files.clone());
+    let refused = call(&mut h, &control, "ui.pick", json!({"cancel": true})).expect_err("queueing must be refused");
+    assert!(refused.contains("picker answers cannot be queued"), "{refused}");
+    assert!(files.requests().is_empty());
+
+    assert!(h.execute("file.save_as"));
+    h.run_steps(3);
+    assert_eq!(files.open(), 1, "Save As still waits for the person's answer");
+    assert!(matches!(files.requests().as_slice(), [request] if request.kind == craft::host::PickKind::Save));
 }
