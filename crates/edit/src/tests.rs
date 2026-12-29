@@ -3774,6 +3774,8 @@ fn styled_fallback_batches_keep_face_choices_and_range_styles() {
     let range = |range, family, bold| text::RangeStyle {
         range,
         family: Some((family, bold, false)),
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: None,
@@ -4699,6 +4701,8 @@ fn a_row_restyled_into_another_face_is_measured_in_that_face() {
         char_spacing: None,
         scale: None,
         rise: None,
+        bold: None,
+        italic: None,
     };
     let style = text::BlockStyle { bold: Some(true), ranges: vec![range], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Hello world"), &style).unwrap();
@@ -5940,6 +5944,73 @@ fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
     let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
     assert_eq!(direct.len(), 1);
     assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
+}
+
+/// A page-sized Form contains a sheared Form; an optional third Form keeps the shear as an
+/// ancestor clip. Both pictures intersect the BBox's bounds, but the first is outside its shape.
+fn pictures_inside_sheared_form(nested: bool, page_clip: &str) -> Document {
+    let art = "q 20 0 -15 15 -75 80 cm /Photo Do Q q 20 0 0 15 10 40 cm /Photo Do Q";
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Outer 5 0 R >> >> >>",
+        &stream("", &format!("{page_clip} /Outer Do")),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /XObject << /Nested 6 0 R >> >>", "/Nested Do"),
+        &stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 1 1 100 100] /Resources << /XObject << /Inner 7 0 R /Photo 8 0 R >> >>",
+            if nested { "/Inner Do" } else { art },
+        ),
+        &stream("/Type /XObject /Subtype /Form /BBox [-100 -100 200 200] /Resources << /XObject << /Photo 8 0 R >> >>", art),
+        &stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "A"),
+    ])
+}
+
+/// #10318: the corner of a sheared Form's bounding rectangle is not part of its BBox clip.
+#[test]
+fn reading_images_form_bbox_rejects_a_clipped_away_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "the bounds alone do not reject this picture");
+        // This maps to [-80, 90] in the sheared Form: outside [0, 0, 100, 100].
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an invisible picture is not selectable");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_keeps_a_visible_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: a visible photo inside every Form remains selectable");
+        assert!(pictures.iter().all(|picture| !picture.has_editor_crop()), "a Form BBox is not an editor crop");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_preserves_an_exact_ancestor_clip() {
+    let pictures = images::reading_images(&pictures_inside_sheared_form(true, "0 0 600 800 re 160 140 10 15 re W* n"), 0).unwrap();
+    assert_eq!(pictures.len(), 2);
+    assert!(!pictures[1].contains([165.0, 147.0]), "the ancestor's even-odd hole still clips the photo");
+    assert!(pictures[1].contains([156.0, 142.0]), "a visible corner outside the hole remains selectable");
+}
+
+/// #10318: resolving the BBox array is not enough; each coordinate may also be indirect.
+#[test]
+fn reading_images_form_bbox_resolves_indirect_coordinates() {
+    for nested in [false, true] {
+        let mut doc = pictures_inside_sheared_form(nested, "");
+        let zero = Object::Ref(doc.add(Object::Int(0)));
+        let hundred = Object::Ref(doc.add(Object::Int(100)));
+        let bbox = Object::Array(vec![zero.clone(), zero, hundred.clone(), hundred]);
+        let bbox = Object::Ref(doc.add(bbox));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"BBox".to_vec(), bbox)).unwrap();
+        let pictures = images::reading_images(&reopen(&doc), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "indirect coordinates keep the bounding clip");
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an indirect BBox keeps its exact clip too");
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: the visible photo stays selectable");
+    }
 }
 
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
@@ -9726,8 +9797,39 @@ fn fill_sign_flatten_bakes_marks_keeps_other_comments_and_does_not_reuse_pcfl0()
     assert_eq!(summaries(&doc).iter().filter(|s| s.intent.as_deref() == Some("FreeTextTypeWriter")).count(), 1);
 }
 
+/// TeX draws "different" as `di`, the `ff` ligature and `erent`, often with the ligature in a
+/// subset of its own whose `/Differences` names it `ff` (no `/ToUnicode`). The name was unknown,
+/// so the paragraph read "dierent", and any edit of it wrote "dierent" back: the ligature was
+/// lost from the page. `ffi` and `ffl` are named the same way.
+#[test]
+fn an_ff_ligature_named_in_the_differences_reads_and_survives_an_edit() {
+    for (name, ligature) in [("ff", "\u{fb00}"), ("ffi", "\u{fb03}"), ("ffl", "\u{fb04}")] {
+        let content = "BT /F1 12 Tf 40 400 Td (The standard permits di) Tj /F2 12 Tf (!) Tj /F1 12 Tf (erent behavior.) Tj ET";
+        let ligature_font = format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+CMR10 /FirstChar 33 /LastChar 33 /Widths [583] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [33 /{name}] >> >>"
+        );
+        let page = stream("", content);
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
+            &page,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>",
+            &ligature_font,
+        ]);
+        let read = format!("The standard permits di{ligature}erent behavior.");
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), [read.as_str()], "/{name}");
+        text::replace_block(&mut doc, 0, 0, &read.replace("behavior", "behaviour")).unwrap();
+        let after = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(after.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), [read.replace("behavior", "behaviour").as_str()], "/{name} kept");
+        let written = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(written.contains("/F2"), "the ligature is drawn from its own font: {written}");
+    }
+}
+
 /// A one-page document from its objects (object 1 is the catalog).
-fn build(objs: &[&str]) -> Document {
+pub(crate) fn build(objs: &[&str]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -9743,7 +9845,7 @@ fn build(objs: &[&str]) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
-fn stream(dict: &str, data: &str) -> String {
+pub(crate) fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
 
@@ -10801,6 +10903,8 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
     let range = text::RangeStyle {
         range: 0..2,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: Some(120.0),
         color: None,
@@ -11281,6 +11385,8 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
             RangeStyle {
                 range: a..a + 5,
                 family: None,
+                bold: None,
+                italic: None,
                 resource: None,
                 size: Some(15.0),
                 color: Some([0.8, 0.1, 0.2]),
@@ -11292,6 +11398,8 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
             RangeStyle {
                 range: b..b + 4,
                 family: Some((Family::Courier, false, true)),
+                bold: None,
+                italic: None,
                 resource: None,
                 size: None,
                 color: None,
@@ -11322,6 +11430,8 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
         ranges: vec![RangeStyle {
             range: 1..2,
             family: None,
+            bold: None,
+            italic: None,
             resource: None,
             size: Some(12.0),
             color: None,
@@ -11349,6 +11459,681 @@ fn centered_mixed_size_title_keeps_three_rows_when_changed() {
     for row in &blocks[0].rows {
         let line = &lines[row[0]];
         assert!(((line.rect[0] + line.rect[2]) / 2.0 - 150.0).abs() < 0.01);
+    }
+}
+
+/// #7275: a range's weight or slant with no family keeps the source's family, which only a face
+/// the document really names can give it. "Georgia" only hints at Times, so the range is refused
+/// rather than saving the word in Times-Bold; an accepted alias such as Arial is that family.
+#[test]
+fn a_range_weight_without_a_family_keeps_the_source_family_or_is_refused() {
+    let range = |range| RangeStyle {
+        range,
+        family: None,
+        bold: Some(true),
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    let mut doc = styled_text_page("Georgia");
+    let before = page_content_bytes(&doc, 0);
+    let guessed = BlockStyle { ranges: vec![range(0..4)], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed) else {
+        panic!("a guessed family is refused, not saved in another typeface");
+    };
+    assert!(message.contains("Georgia"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    // Naming the family is the explicit way, and it is unchanged.
+    let named = BlockStyle { ranges: vec![RangeStyle { family: Some((Family::Times, true, false)), ..range(0..4) }], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &named).unwrap();
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].base_font, "Times-Bold");
+    // Arial is Helvetica, so a bold variant of it keeps the family the document asked for.
+    let mut doc = styled_text_page("Arial");
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+    // A name that only contains a family name is another typeface, so it is refused too.
+    for look_alike in ["HelveticaNeue", "ArialNarrow", "TimesTen-Roman", "CourierPrime"] {
+        let mut doc = styled_text_page(look_alike);
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed) else {
+            panic!("{look_alike} is not a standard family and is refused");
+        };
+        assert!(message.contains(look_alike), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before);
+    }
+    // The usual spellings of the standard families are kept.
+    for spelling in ["ABCDEF+Arial-BoldMT", "TimesNewRomanPSMT", "Times-Roman", "CourierNewPS-ItalicMT"] {
+        let mut doc = styled_text_page(spelling);
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
+    }
+    // A subset tag is not part of the family: `MONOAA+Arial` is Arial, not a monospaced hint.
+    let mut doc = styled_text_page("MONOAA+Arial");
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+}
+
+/// #7275 review: a range that selects a face an earlier edit added (`PCRange…`) by name keeps that
+/// resource as it is, so neither the range nor the earlier text it shares it with turns regular.
+#[test]
+fn a_range_selecting_an_earlier_range_face_keeps_that_resource() {
+    let mut doc = styled_text_page("Helvetica");
+    let first = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &first).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let bold = lines.iter().find(|line| line.text == "Orig").map(|line| line.font.clone()).unwrap();
+    assert!(bold.starts_with("PCRange"), "{lines:?}");
+    let mut doc = doc;
+    let second = BlockStyle { ranges: vec![RangeStyle { range: 4..8, ..weight_range(Some(true), None, Some(&bold)) }], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &second).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    for word in ["Orig", "inal"] {
+        assert!(lines.iter().any(|line| line.text.contains(word) && line.base_font == "Helvetica-Bold"), "{word}: {lines:?}");
+    }
+}
+
+/// #7275 review: a paragraph in a visual-order font is rewritten without part-of-the-text
+/// formatting, so a range on it is refused rather than saved without its style.
+#[test]
+fn a_range_on_a_visual_order_paragraph_is_refused() {
+    let mut doc = devanagari_page("KrutiDev010", "BT /F1 12 Tf 40 500 Td (ABCDE) Tj ET");
+    let before = page_content_bytes(&doc, 0);
+    let style = BlockStyle { ranges: vec![RangeStyle { range: 0..3, ..weight_range(Some(true), None, None) }], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, None, &style) else {
+        panic!("a range on a visual-order paragraph must not be dropped");
+    };
+    assert!(message.contains("visual-order"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+}
+
+#[test]
+fn range_noop_weight_preserves_calibration_while_face_change_resets_it() {
+    let base_range = |bold| RangeStyle {
+        range: 0..8,
+        family: None,
+        bold: Some(bold),
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    let content = "BT /F1 12 Tf 72 700 Td [(O) 80 (r) 80 (i) 80 (g) 80 (i) 80 (n) 80 (a) 80 (l)] TJ ET";
+    let mut doc = text_page(content);
+    let original = text::text_lines(&doc, 0).unwrap()[0].clone();
+    let original_width = original.rect[2] - original.rect[0];
+
+    // No-op override (bold: false on upright Helvetica) keeps the face and the source's calibration.
+    let noop = BlockStyle { ranges: vec![base_range(false)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &noop).unwrap();
+    let reopened = reopen(&doc);
+    let lines = text::text_lines(&reopened, 0).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].font, "F1");
+    assert_eq!(lines[0].base_font, "Helvetica");
+    let noop_width = lines[0].rect[2] - lines[0].rect[0];
+    assert!((noop_width - original_width).abs() < 0.1, "expected calibrated width {original_width}, got {noop_width}");
+
+    // An actual face change (bold: true on upright Helvetica) resets calibration to 1.0.
+    let mut doc = text_page(content);
+    let bold = BlockStyle { ranges: vec![base_range(true)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let reopened = reopen(&doc);
+    let lines = text::text_lines(&reopened, 0).unwrap();
+    assert_eq!(lines[0].base_font, "Helvetica-Bold");
+    let rewritten = String::from_utf8_lossy(&page_content_bytes(&reopened, 0)).into_owned();
+    let scales: Vec<&str> = rewritten.lines().filter(|l| l.ends_with(" Tz")).collect();
+    assert!(scales.iter().all(|s| *s == "100 Tz"), "{scales:?}: {rewritten}");
+}
+
+#[test]
+fn paragraph_font_resource_does_not_satisfy_range_italic_on_non_standard_face() {
+    let mut doc = styled_text_page("Georgia");
+    let before = page_content_bytes(&doc, 0);
+    let range = RangeStyle {
+        range: 0..4,
+        family: None,
+        bold: None,
+        italic: Some(true),
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    // A paragraph-level font_resource is a single concrete font, so it cannot supply an italic
+    // variant for a range on a non-standard face; the refusal directs callers to the range.
+    let paragraph_only = BlockStyle { resource: Some("F4".into()), ranges: vec![range.clone()], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &paragraph_only) else {
+        panic!("paragraph font_resource alone must not silently ignore range italic on Georgia");
+    };
+    assert!(message.contains("F4") && message.contains("font_resource on the range"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+
+    // Setting font_resource on the range itself to an italic font supplies that range's face
+    // without adding PCRange*.
+    let mut doc = styled_text_page_with_f4("Georgia", type1_font("Helvetica-Oblique"));
+    let range_resource = BlockStyle { ranges: vec![RangeStyle { resource: Some("F4".into()), ..range }], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &range_resource).unwrap();
+    let reopened = reopen(&doc);
+    let lines = text::text_lines(&reopened, 0).unwrap();
+    assert!(lines.iter().any(|l| l.text == "Orig" && l.font == "F4"), "{lines:?}");
+    let page = pdfcraft_model::pages(&reopened)[0].clone();
+    let res = reopened.resolve(page.dict.get(b"Resources").unwrap()).as_dict().unwrap().clone();
+    let fonts = reopened.resolve(res.get(b"Font").unwrap()).as_dict().unwrap().clone();
+    assert!(!fonts.iter().any(|(name, _)| name.starts_with(b"PCRange")), "unexpected synthetic PCRange font: {fonts:?}");
+}
+
+/// #7275 review: calibration fits a run to the source box at the source's own scale and spacing,
+/// so a range's scale or spacing must reach the page at its full value instead of being shrunk by
+/// the very factor that fits it to that box.
+#[test]
+fn a_range_scale_and_spacing_reach_the_page_at_their_full_value() {
+    let range = |char_spacing, scale| RangeStyle {
+        range: 0..9,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing,
+        scale,
+        rise: None,
+    };
+    let content = "BT /F1 10 Tf 100 700 Td (Wide text) Tj ET";
+    let width = |style: BlockStyle| {
+        let mut doc = text_page(content);
+        let before = text::text_lines(&doc, 0).unwrap()[0].rect;
+        text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap();
+        let after = text::text_lines(&reopen(&doc), 0).unwrap()[0].rect;
+        (before[2] - before[0], after[2] - after[0])
+    };
+    let (before, doubled) = width(BlockStyle { ranges: vec![range(None, Some(200.0))], ..Default::default() });
+    assert!((doubled - 2.0 * before).abs() < 0.1, "200%: {before} → {doubled}");
+    // Nine characters take 18 more points of spacing, as the paragraph-level setting does.
+    let (before, spaced) = width(BlockStyle { ranges: vec![range(Some(2.0), None)], ..Default::default() });
+    assert!((spaced - before - 18.0).abs() < 0.1, "2 pt spacing: {before} → {spaced}");
+}
+
+/// #7275 review: the paragraph's `font_resource` is the concrete font every glyph is asked of, so a
+/// range's weight or slant asked of it was silently dropped. It is refused, and changes nothing.
+#[test]
+fn a_range_weight_with_a_paragraph_font_resource_is_refused() {
+    let range = |bold, italic| RangeStyle {
+        range: 0..4,
+        family: None,
+        bold,
+        italic,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    for style in [
+        BlockStyle { resource: Some("F4".into()), ranges: vec![range(Some(true), None)], ..Default::default() },
+        BlockStyle { resource: Some("F4".into()), ranges: vec![range(None, Some(true))], ..Default::default() },
+    ] {
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style) else {
+            panic!("a range's weight or slant must not be accepted and dropped for the paragraph resource");
+        };
+        assert!(message.contains("F4") && message.contains("font_resource on the range"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    }
+    // A weight the resource already has draws as asked, so the resource still applies.
+    let noop = BlockStyle { resource: Some("F4".into()), ranges: vec![range(Some(false), None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &noop).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{lines:?}");
+}
+
+/// #7275 review: a range's face is checked against the paragraph's resource, which draws every
+/// glyph, not against the source run: on a bold source, `bold: true` asked of a regular resource
+/// is refused, and a range font is refused the same way unless the resource is that face.
+#[test]
+fn a_range_face_is_checked_against_the_paragraph_resource_not_the_source() {
+    let range = |family, bold| RangeStyle {
+        range: 0..4,
+        family,
+        bold,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    // F1 is Helvetica-Bold here; F4 is regular Helvetica.
+    let with_f4 = |range| BlockStyle { resource: Some("F4".into()), ranges: vec![range], ..Default::default() };
+    for refused in [range(None, Some(true)), range(Some((added::Family::Helvetica, false, true)), None)] {
+        let mut doc = styled_text_page("Helvetica-Bold");
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &with_f4(refused.clone())) else {
+            panic!("{refused:?} must not be accepted and drawn in the paragraph's regular resource");
+        };
+        assert!(message.contains("F4") && message.contains("font_resource on the range"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    }
+    // A face the resource already is draws as asked.
+    for kept in [range(None, Some(false)), range(Some((added::Family::Helvetica, false, false)), None)] {
+        let mut doc = styled_text_page("Helvetica-Bold");
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &with_f4(kept.clone())).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{kept:?}: {lines:?}");
+    }
+}
+
+/// #7275 review: a range that names a font gets that standard face even when the source already
+/// names the same face, as it did before range-only weights; the source's own widths may differ.
+#[test]
+fn a_range_naming_the_source_face_still_gets_the_standard_face() {
+    let mut doc = text_page("BT /F1 10 Tf 100 700 Td (Wide text) Tj ET");
+    let range = RangeStyle {
+        range: 0..4,
+        family: Some((added::Family::Helvetica, false, false)),
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text.starts_with("Wide") && line.font != "F1"), "{lines:?}");
+}
+
+/// A `styled_text_page` whose `/F4` is `font`.
+fn styled_text_page_with_f4(source: &str, font: Dict) -> Document {
+    let mut doc = styled_text_page(source);
+    doc.set(pdfcraft_cos::ObjRef::new(8, 0), Object::Dict(font));
+    doc
+}
+
+fn type1_font(base: &str) -> Dict {
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name(base));
+    font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    font
+}
+
+fn weight_range(bold: Option<bool>, italic: Option<bool>, resource: Option<&str>) -> RangeStyle {
+    RangeStyle {
+        range: 0..4,
+        family: None,
+        bold,
+        italic,
+        resource: resource.map(str::to_owned),
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    }
+}
+
+/// #7275 review: an upright resource whose descriptor sets the Italic flag (`/Flags 96`,
+/// `/ItalicAngle 0`) does not satisfy a range's `italic: true`; an oblique resource does.
+#[test]
+fn a_range_italic_needs_a_slanted_resource_not_the_descriptor_flag() {
+    let mut flagged = type1_font("Helvetica");
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+    descriptor.set(b"Flags".to_vec(), Object::Int(96));
+    descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
+    flagged.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+    let italic = BlockStyle { resource: Some("F4".into()), ranges: vec![weight_range(None, Some(true), None)], ..Default::default() };
+    let mut doc = styled_text_page_with_f4("Helvetica", flagged);
+    let before = page_content_bytes(&doc, 0);
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &italic) else {
+        panic!("an upright resource must not be taken for italic from its descriptor flag");
+    };
+    assert!(message.contains("F4"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+
+    let mut doc = styled_text_page_with_f4("Helvetica", type1_font("Helvetica-Oblique"));
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &italic).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{lines:?}");
+}
+
+/// #7275 review: a range's own `font_resource` draws it, so a weight or slant it lacks is refused
+/// instead of saved as the resource's face; a matching flag, or none, still draws in it.
+#[test]
+fn a_range_weight_is_checked_against_the_range_resource() {
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    for refused in [weight_range(Some(true), None, Some("F4")), weight_range(None, Some(true), Some("F4"))] {
+        let style = BlockStyle { ranges: vec![refused.clone()], ..Default::default() };
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style) else {
+            panic!("{refused:?} must not be drawn in the regular F4");
+        };
+        assert!(message.contains("F4"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    }
+    for kept in [weight_range(Some(false), Some(false), Some("F4")), weight_range(None, None, Some("F4"))] {
+        let mut doc = styled_text_page("Helvetica");
+        let style = BlockStyle { ranges: vec![kept.clone()], ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text.starts_with("Orig") && line.font == "F4"), "{kept:?}: {lines:?}");
+    }
+}
+
+/// #7275 review: when the paragraph's resource already has the weight a range asks for, the
+/// source's non-standard family plays no part; a resource without it is still refused.
+#[test]
+fn a_paragraph_resource_with_the_face_serves_a_range_on_a_non_standard_source() {
+    let bold = BlockStyle { resource: Some("F4".into()), ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    let mut doc = styled_text_page_with_f4("Georgia", type1_font("Helvetica-Bold"));
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{lines:?}");
+
+    let mut doc = styled_text_page("Georgia");
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).is_err(), "a regular F4 cannot be bold");
+}
+
+/// #7275 review: the bundled Thai choice is not a page font, so it is checked as drawing resolves
+/// it: its upright regular face satisfies `italic: false` when the build has it, and nothing does
+/// when it does not.
+#[test]
+fn a_range_flag_is_checked_against_the_bundled_thai_choice() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (A) Tj ET");
+    let range = |italic| RangeStyle { range: 0..3, ..weight_range(None, Some(italic), Some("builtin:thai")) };
+    let upright = BlockStyle { ranges: vec![range(false)], ..Default::default() };
+    let slanted = BlockStyle { ranges: vec![range(true)], ..Default::default() };
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("ก"), &slanted).is_err(), "the bundled Thai face is upright");
+    let result = text::rewrite_block(&mut doc, 0, 0, Some("ก"), &upright);
+    assert_eq!(result.is_ok(), pdfcraft_fonts::document_thai_font().is_some(), "{result:?}");
+}
+
+/// #7275 review: an upright source whose descriptor sets the Italic flag (`/Flags 96`,
+/// `/ItalicAngle 0`) is still upright: `italic: true` switches the range to `Helvetica-Oblique`,
+/// `bold: true` switches it to `Helvetica-Bold` (not bold-oblique), and `italic: false` is a no-op.
+#[test]
+fn a_range_italic_on_an_upright_source_ignores_the_descriptor_italic_flag() {
+    let flagged_helvetica = || {
+        let mut flagged = type1_font("Helvetica");
+        let mut descriptor = Dict::new();
+        descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+        descriptor.set(b"Flags".to_vec(), Object::Int(96));
+        descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
+        flagged.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        let mut doc = styled_text_page("Helvetica");
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(flagged));
+        doc
+    };
+
+    let mut doc = flagged_helvetica();
+    let italic = BlockStyle { ranges: vec![weight_range(None, Some(true), None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &italic).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.font != "F1" && line.base_font == "Helvetica-Oblique"), "{lines:?}");
+    assert!(lines.iter().any(|line| line.text == "inal" && line.font == "F1" && line.base_font == "Helvetica"), "{lines:?}");
+
+    let mut doc = flagged_helvetica();
+    let bold = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.font != "F1" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+
+    let mut doc = flagged_helvetica();
+    let upright = BlockStyle { ranges: vec![weight_range(None, Some(false), None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &upright).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F1" && line.base_font == "Helvetica"), "{lines:?}");
+}
+
+/// #7275 review: a range carrying only `font_resource` (no weight or slant) reaches resource
+/// resolution instead of failing the face check with a misleading "cannot change the range's font
+/// resource" message when the name is unknown or when the build has no bundled Thai face.
+#[test]
+fn a_range_with_only_font_resource_reaches_resource_resolution() {
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    let unknown = BlockStyle { ranges: vec![weight_range(None, None, Some("Nope"))], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &unknown) else {
+        panic!("unknown font_resource must be refused");
+    };
+    assert!(message.contains("Nope") && message.contains("cannot show"), "{message}");
+    assert!(!message.contains("cannot change"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (A) Tj ET");
+    let thai = BlockStyle { ranges: vec![RangeStyle { range: 0..3, ..weight_range(None, None, Some("builtin:thai")) }], ..Default::default() };
+    let result = text::rewrite_block(&mut doc, 0, 0, Some("ก"), &thai);
+    match pdfcraft_fonts::document_thai_font() {
+        Some(_) => assert!(result.is_ok(), "{result:?}"),
+        None => {
+            let Err(EditError::Invalid(message)) = result else {
+                panic!("missing bundled Thai font must be refused: {result:?}");
+            };
+            assert!(message.contains("the bundled Thai font"), "{message}");
+            assert!(!message.contains("cannot change"), "{message}");
+        }
+    }
+}
+
+/// Adds `fonts` to the first page's `/Font` dictionary, after the ones it lists.
+fn add_page_fonts(doc: &mut Document, fonts: impl IntoIterator<Item = (String, Object)>) {
+    let page = pdfcraft_model::pages(doc)[0].clone();
+    let mut resources = doc.resolve(page.dict.get(b"Resources").unwrap()).as_dict().unwrap().clone();
+    let mut listed = doc.resolve(resources.get(b"Font").unwrap()).as_dict().unwrap().clone();
+    for (name, font) in fonts {
+        listed.set(name.into_bytes(), font);
+    }
+    resources.set(b"Font".to_vec(), Object::Dict(listed));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+}
+
+/// #7275 review: a font resource that can't be drawn with is refused as that, not as a face the
+/// range can't change on it, whether the range or the paragraph selects it.
+#[test]
+fn an_unknown_resource_is_named_as_such_when_a_range_asks_for_a_face() {
+    let range_resource = BlockStyle { ranges: vec![weight_range(Some(true), None, Some("Nope"))], ..Default::default() };
+    let paragraph_resource = BlockStyle { resource: Some("Nope".into()), ranges: vec![weight_range(None, Some(true), None)], ..Default::default() };
+    for style in [range_resource, paragraph_resource] {
+        let mut doc = styled_text_page("Helvetica");
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style) else {
+            panic!("an unknown font_resource must be refused");
+        };
+        assert!(message.contains("Nope") && message.contains("not one of the page's fonts"), "{message}");
+    }
+}
+
+/// #7275 review: the generated fallback glyphs are upright, so a range without a font that asks for
+/// italic on a character only they have is refused; the bundled Latin face does have a bold.
+#[test]
+fn a_range_italic_that_the_fallback_glyphs_cannot_draw_is_refused() {
+    let style = |range| BlockStyle { ranges: vec![range], ..Default::default() };
+    let refused = weight_range(None, Some(true), None);
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(refused)) else {
+        panic!("an upright fallback glyph must not stand in for italic");
+    };
+    assert!(message.contains("italic") && message.contains("U+049B"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    // A range that names a font keeps drawing the fallback glyphs, as it did before.
+    let named = |bold, italic| RangeStyle { family: Some((Family::Helvetica, bold, italic)), ..weight_range(None, None, None) };
+    for kept in [weight_range(Some(true), None, None), weight_range(None, Some(false), None), named(false, true), named(true, true)] {
+        let mut doc = styled_text_page("Helvetica");
+        text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(kept)).unwrap();
+    }
+}
+
+/// #7275 review: a paragraph refused after one of its spans has embedded a font leaves no trace of
+/// that font in the document, whether it is rewritten directly or committed by a session.
+#[test]
+fn a_rewrite_refused_after_embedding_a_font_leaves_the_document_as_it_was() {
+    let italic = BlockStyle {
+        ranges: vec![RangeStyle { range: 8..13, ..weight_range(None, Some(true), None) }],
+        sources: vec![(0..8, 0), (8..13, 1)],
+        ..Default::default()
+    };
+    // The Inter word embeds the whole Inter for its new letter; what follows is refused.
+    let cases = [("St\u{151}ble te\u{49b}t", italic, "italic can't be drawn"), ("St\u{151}ble te\u{fdfd}t", BlockStyle::default(), "FDFD")];
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Stable ) Tj /F4 12 Tf (text) Tj ET", "Inter-Regular");
+    let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let objects = doc.object_numbers();
+    for (draft, style, reason) in cases {
+        let session = text::TextSession::open(&doc, 0, 0).unwrap();
+        for refused in [text::rewrite_block(&mut doc, 0, 0, Some(draft), &style), session.commit(&mut doc, Some(draft), &style)] {
+            assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains(reason)), "{refused:?}");
+            assert_eq!(doc.object_numbers(), objects, "{reason}: no embedded font is left behind");
+            assert!(!doc.is_modified() && session.is_current(&doc), "{reason}");
+            assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before, "{reason}");
+        }
+    }
+    // The first word alone does embed the font, so the refusals above came after it.
+    text::rewrite_block(&mut doc, 0, 0, Some("St\u{151}ble text"), &BlockStyle::default()).unwrap();
+    assert!(doc.object_numbers().len() > objects.len());
+}
+
+/// #7275 review: a range that sets only bold keeps its text's slant, so a character the source's
+/// italic face draws and only upright fallback glyphs could draw in bold is refused as well.
+#[test]
+fn a_range_bold_does_not_drop_the_slant_of_text_its_source_could_draw() {
+    let page = |base: &str| {
+        let mut doc = styled_text_page(base);
+        let mut encoding = Dict::new();
+        encoding.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        // The source's `O` is a қ, which the standard faces don't encode.
+        encoding.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(79), Object::name("uni049B")]));
+        let mut font = type1_font(base);
+        font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        doc
+    };
+    let bold = |italic| BlockStyle { ranges: vec![weight_range(Some(true), italic, None)], ..Default::default() };
+    let refused = text::rewrite_block(&mut page("Helvetica-Oblique"), 0, 0, None, &bold(None));
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("italic") && m.contains("U+049B")), "{refused:?}");
+    // Upright text has no slant to lose, and a range may ask for upright.
+    text::rewrite_block(&mut page("Helvetica"), 0, 0, None, &bold(None)).unwrap();
+    text::rewrite_block(&mut page("Helvetica-Oblique"), 0, 0, None, &bold(Some(false))).unwrap();
+}
+
+/// #7275 review: a range that sets no weight or slant (a color, size, underline) over a character
+/// the source's own font draws and only upright fallback glyphs can draw in the paragraph's bold is
+/// drawn as it always was: the paragraph's bold and the source's slant are not the range's.
+#[test]
+fn a_range_without_bold_or_italic_still_draws_fallback_glyphs() {
+    let page = || {
+        let mut doc = styled_text_page("Helvetica-Oblique");
+        let mut encoding = Dict::new();
+        encoding.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        // The source's `O` is a қ, which the standard faces don't encode.
+        encoding.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(79), Object::name("uni049B")]));
+        let mut font = type1_font("Helvetica-Oblique");
+        font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        doc
+    };
+    let colored = RangeStyle { color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };
+    let paragraph_bold = BlockStyle { bold: Some(true), ranges: vec![colored], ..Default::default() };
+    text::rewrite_block(&mut page(), 0, 0, None, &paragraph_bold).unwrap();
+    // The same source under a range that does set bold is still refused: the character is drawn.
+    let bold_range = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    let refused = text::rewrite_block(&mut page(), 0, 0, None, &bold_range);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("italic") && m.contains("U+049B")), "{refused:?}");
+}
+
+/// #7275 review: text an upright font draws slanted by its text matrix is italic already: a range's
+/// italic keeps its face (it would be slanted twice on the Oblique one), and a range's upright is
+/// refused, since no face takes the lean from the matrix.
+#[test]
+fn a_range_italic_on_text_slanted_by_its_matrix_keeps_the_face_or_is_refused() {
+    let page = || text_page("BT /F1 12 Tf 1 0 0.268 1 72 700 Tm (Original) Tj ET");
+    let style = |bold, italic| BlockStyle { ranges: vec![weight_range(bold, italic, None)], ..Default::default() };
+    let before = page_content_bytes(&page(), 0);
+    let mut doc = page();
+    let refused = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style(None, Some(false)));
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("text matrix")), "{refused:?}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    let mut doc = page();
+    let refused = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style(Some(true), Some(false)));
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("text matrix")), "{refused:?}");
+    for (bold, face) in [(None, "Helvetica"), (Some(true), "Helvetica-Bold")] {
+        let mut doc = page();
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style(bold, Some(true))).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text.starts_with("Orig") && line.base_font == face), "{face}: {lines:?}");
+        assert!(lines.iter().all(|line| !line.base_font.contains("Oblique")), "{face}: {lines:?}");
+    }
+    // A range that leaves italic alone is not affected by the matrix.
+    text::rewrite_block(&mut page(), 0, 0, Some("Original"), &style(Some(true), None)).unwrap();
+}
+
+/// #7275 review: a subset tag that spells "italic" does not make an upright face italic, so a
+/// range's bold on it keeps the upright family.
+#[test]
+fn a_subset_tag_does_not_make_an_upright_face_italic() {
+    let mut doc = styled_text_page("ITALIC+Helvetica");
+    let bold = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+}
+
+/// #7275 review: a page may already use the name a range's face would take for another font,
+/// which other text on the page may be drawn with: that entry is left as it is.
+#[test]
+fn a_range_face_does_not_replace_a_font_the_page_already_names() {
+    let mut doc = styled_text_page("Helvetica");
+    add_page_fonts(&mut doc, [("PCRangeHelveticaBold".to_owned(), Object::Dict(type1_font("Courier")))]);
+    let bold = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+    let fonts = page_fonts(&doc, &pdfcraft_model::pages(&doc)[0]);
+    let kept = doc.resolve(fonts.get(b"PCRangeHelveticaBold").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(kept, type1_font("Courier"));
+}
+
+/// #7275 review: a selected resource and a range's face are drawn with however many fonts the
+/// page lists before them.
+#[test]
+fn a_range_face_is_drawn_on_a_page_that_lists_many_fonts() {
+    let many = || {
+        let mut doc = styled_text_page("Helvetica");
+        let filler = (0..300).map(|i| (format!("X{i}"), Object::Ref(pdfcraft_cos::ObjRef::new(6, 0))));
+        add_page_fonts(&mut doc, filler.chain([("Late".to_owned(), Object::Dict(type1_font("Courier-Bold")))]));
+        doc
+    };
+    for (range, face) in [(weight_range(None, None, Some("Late")), "Courier-Bold"), (weight_range(Some(true), None, None), "Helvetica-Bold")] {
+        let mut doc = many();
+        let style = BlockStyle { ranges: vec![range], ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text.starts_with("Orig") && line.base_font == face), "{face}: {lines:?}");
     }
 }
 
@@ -11712,6 +12497,527 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
     assert_eq!(lines[0].text, "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}");
 }
 
+/// One page in a Unicode font named `base_font` (not a legacy visual-order name) whose ToUnicode
+/// maps one glyph per code the way a shaping producer writes it: pre-base vowel signs, reph and
+/// conjunct glyphs each map to the text they stand for (#2509).
+///
+/// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न,
+/// O त् (half form), P क्त, Q ् (virama), R र, and the comma ।; from a range, S क ऻ and T क़.
+/// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
+fn shaped_indic_page(base_font: &str, content: &str) -> Document {
+    let [font, cmap] = shaped_indic_font(base_font, 6);
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", content),
+        &font,
+        &cmap,
+    ])
+}
+
+/// The font of [`shaped_indic_page`], and its ToUnicode stream, which is object `to_unicode`.
+fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
+    let map: [(u8, &str); 29] = [
+        (b' ', " "),
+        (b',', "\u{0964}"),
+        (b'A', "\u{092C}"),
+        (b'B', "\u{093F}"),
+        (b'C', "\u{0922}\u{093C}"),
+        (b'D', "\u{092F}"),
+        (b'E', "\u{093E}"),
+        (b'F', "\u{0915}"),
+        (b'G', "\u{0924}"),
+        (b'H', "\u{0927}"),
+        (b'I', "\u{092E}"),
+        (b'J', "\u{0930}\u{094D}"),
+        (b'K', "\u{0915}\u{094D}\u{0937}"),
+        (b'L', "\u{0940}"),
+        (b'M', "\u{0926}"),
+        (b'N', "\u{0928}"),
+        (b'O', "\u{0924}\u{094D}"),
+        (b'P', "\u{0915}\u{094D}\u{0924}"),
+        (b'Q', "\u{094D}"),
+        (b'R', "\u{0930}"),
+        (b'a', "\u{0A95}"),
+        (b'b', "\u{0ABF}"),
+        (b'c', "\u{0AA4}"),
+        (b'd', "\u{0ABE}"),
+        (b'e', "\u{0AAC}"),
+        (b'f', "\u{0AA7}"),
+        (b'g', "\u{0AAE}"),
+        (b'h', "\u{0AB0}\u{0ACD}"),
+        (b'i', "\u{0A95}\u{0ACD}\u{0AB7}"),
+    ];
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(code, text)| {
+            let units: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            format!("<{code:02X}> <{units}>")
+        })
+        .collect();
+    let cmap = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+         1 begincodespacerange <00> <FF> endcodespacerange {} beginbfchar {} endbfchar \
+         1 beginbfrange <53> <54> <0915093B> endbfrange endcmap \
+         CMapName currentdict /CMap defineresource pop end end",
+        entries.len(),
+        entries.join(" ")
+    );
+    let widths: Vec<&str> = (32..=122u8)
+        .map(|c| {
+            if c == b' ' {
+                "250"
+            } else if matches!(c, b'S' | b'T') || map.iter().any(|(m, _)| *m == c) {
+                "500"
+            } else {
+                "0"
+            }
+        })
+        .collect();
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /FirstChar 32 /LastChar 122 /Widths [{}] /ToUnicode {to_unicode} 0 R >>",
+        widths.join(" ")
+    );
+    [font, stream("", &cmap)]
+}
+
+/// A Unicode font drawn in visual order (a pre-base vowel sign begins a word, which typing order
+/// never does) is read in typing order, and so is every other line in that font on the page,
+/// where the order alone doesn't show it: "बढ़िया" must not stay "बिढ़या" (#2509).
+#[test]
+fn unicode_indic_font_drawn_in_visual_order_reads_in_typing_order() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj 0 -20 Td (ABCDE) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}", "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}"]);
+    assert!(lines.iter().all(|l| l.visual_order));
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(texts.iter().all(|t| reading.contains(t)), "{reading:?}");
+}
+
+/// A reph is drawn after the syllable it sits on; it is read back before it, in Devanagari and
+/// Gujarati, also with a pre-base vowel sign in the same syllable: धर्म, कीर्ति, ધર્મ (#2509).
+#[test]
+fn reph_drawn_after_its_syllable_reads_before_it() {
+    // ध म र्  |  क ी ि त र्  |  ધ મ ર્
+    let doc = shaped_indic_page("ABCDEF+NirmalaUI", "BT /F1 12 Tf 40 500 Td (HIJ) Tj 0 -20 Td (FLBGJ) Tj 0 -20 Td (fgh) Tj ET");
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["\u{0927}\u{0930}\u{094D}\u{092E}", "\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}",]);
+}
+
+/// Gujarati in a Unicode font drawn in visual order: "કિતાબ" is drawn િ ક ત ા બ.
+#[test]
+fn gujarati_drawn_in_visual_order_reads_in_typing_order() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansGujarati-Regular", "BT /F1 12 Tf 40 500 Td (bacde) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "\u{0A95}\u{0ABF}\u{0AA4}\u{0ABE}\u{0AAC}");
+}
+
+/// An edited line in a Unicode font drawn in visual order is written in that order with the
+/// font's own conjunct and reph glyphs, and reads back as typed: no stray ि after its consonant,
+/// no क ् ष for क्ष (#2509).
+#[test]
+fn edited_line_in_a_visual_order_unicode_font_keeps_matras_reph_and_conjuncts() {
+    let devanagari = [
+        // दिन: ि is drawn first.
+        ("\u{0926}\u{093F}\u{0928}", "(BMN)"),
+        // क्षमा: one conjunct glyph.
+        ("\u{0915}\u{094D}\u{0937}\u{092E}\u{093E}", "(KIE)"),
+        // धर्म: the reph after the syllable.
+        ("\u{0927}\u{0930}\u{094D}\u{092E}", "(HIJ)"),
+        // कीर्ति: pre-base vowel sign and reph in one syllable.
+        ("\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "(FLBGJ)"),
+    ];
+    for (typed, drawn) in devanagari {
+        let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+        assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None, "{typed}");
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains(drawn), "{typed}: {content}");
+        assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed, "{content}");
+    }
+    // ક્ષ and ધર્મ in Gujarati, in a line whose page shows visual order (િ first).
+    for (typed, drawn) in [("\u{0A95}\u{0ACD}\u{0AB7}\u{0ABE}", "(id)"), ("\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}", "(fgh)")] {
+        let mut doc = shaped_indic_page("ABCDEF+NotoSansGujarati-Regular", "BT /F1 12 Tf 40 500 Td (bacde) Tj ET");
+        assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None, "{typed}");
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains(drawn), "{typed}: {content}");
+        assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    }
+}
+
+/// The page's only visual-order evidence is the line being edited, and the new text shows none
+/// ("बढ़िया" drawn ब ि ढ़ या reads as valid text): it still reads back as typed, and a second edit
+/// is still written in visual order (#2509).
+#[test]
+fn visual_order_survives_an_edit_that_removes_its_evidence() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let badhiya = "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}";
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, badhiya);
+    // दिन: ि is drawn before द.
+    text::replace_line(&mut doc, 0, 0, "\u{0926}\u{093F}\u{0928}").unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(BMN)"), "{content}");
+}
+
+/// A word ending in a dead RA (नर् drawn as typed) looks like a reph drawn after its syllable, so
+/// it is no sign that the font is drawn in visual order: the font's other lines are left in
+/// typing order, and "दिन" does not read "दनि" (#2509).
+#[test]
+fn word_ending_in_a_dead_ra_does_not_flag_its_font() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj 0 -20 Td (NJ) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "\u{0926}\u{093F}\u{0928}");
+    assert!(lines.iter().all(|l| !l.visual_order));
+}
+
+/// A typed word ending in a dead RA, edited in a font drawn in visual order, is drawn with RA and
+/// virama, not the reph glyph, and reads back as typed: reading would otherwise move its RA
+/// before the syllable, as for a reph (#2509).
+#[test]
+fn typed_dead_ra_in_a_visual_order_font_is_drawn_and_read_back_as_typed() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0928}\u{0930}\u{094D}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(NRQ)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    // A reph in another word of the same line keeps its glyph: र्क is drawn क र्.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0930}\u{094D}\u{0915} \u{0928}\u{0930}\u{094D}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(FJ NRQ)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    // र्न and नर् are drawn as the same text, न र्: each keeps its own glyphs, in either order and
+    // whether the line or the paragraph is rewritten.
+    let (reph, dead) = ("\u{0930}\u{094D}\u{0928}", "\u{0928}\u{0930}\u{094D}");
+    for (typed, codes) in [(format!("{reph} {dead}"), "(NJ NRQ)"), (format!("{dead} {reph}"), "(NRQ NJ)")] {
+        for paragraph in [false, true] {
+            let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+            if paragraph {
+                text::rewrite_block(&mut doc, 0, 0, Some(&typed), &text::BlockStyle::default()).unwrap();
+            } else {
+                text::replace_line(&mut doc, 0, 0, &typed).unwrap();
+            }
+            let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+            assert!(content.contains(codes), "{codes} in {content}");
+            assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+        }
+    }
+}
+
+/// The syllable after a reph keeps its own ि: धर्मनि is drawn ध म र् ि न, not with the ि before the reph.
+#[test]
+fn a_reph_stays_out_of_the_next_syllable() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0927}\u{0930}\u{094D}\u{092E}\u{0928}\u{093F}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(HIJBN)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+}
+
+/// One font object under two resource names is one font: an `/ActualText` span that draws किताब
+/// through both shows that the font is drawn in visual order (#2509).
+#[test]
+fn a_span_through_two_names_of_one_font_shows_its_order() {
+    let [font, cmap] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 5 0 R >> >> >>",
+        &stream(
+            "",
+            "BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF0915093F0924093E092C> >> BDC (B) Tj /F2 12 Tf (FGEA) Tj EMC ET \
+             BT /F1 12 Tf 40 300 Td (ABCDE) Tj ET",
+        ),
+        &font,
+        &cmap,
+    ]);
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["किताब", "बढ़िया"]);
+}
+
+/// Two forms each have an `/F1` with the same `/BaseFont` and a different font: one drawn in
+/// visual order (किताब drawn ि first), the other in typing order (दिन). Only the first is read in
+/// typing order, before and after a save (#2509).
+#[test]
+fn visual_order_stays_with_its_own_font_object() {
+    let [visual, visual_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 8);
+    let [typed, typed_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 10);
+    let form = |font: usize, text: &str| {
+        stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R >> >>"),
+            &format!("BT /F1 12 Tf 40 500 Td ({text}) Tj ET"),
+        )
+    };
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X1 5 0 R /X2 6 0 R >> >> >>",
+        &stream("", "q /X1 Do Q q 1 0 0 1 0 -100 cm /X2 Do Q"),
+        &form(7, "BFGEA"),
+        &form(9, "MBN"),
+        &visual,
+        &visual_map,
+        &typed,
+        &typed_map,
+    ]);
+    let kitab = "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}";
+    let din = "\u{0926}\u{093F}\u{0928}";
+    for doc in [doc.clone(), reopen(&doc)] {
+        let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        let reading = reading.join("\n");
+        assert!(reading.contains(kitab) && reading.contains(din), "{reading:?}");
+    }
+}
+
+/// An edit whose text is the same in both orders (कम, or no Indic text) replaces the page's only
+/// sign of visual order. After a reopen the font's other line still reads in typing order, and a
+/// second edit is still written ि-first, for a line and for a paragraph (#2509).
+#[test]
+fn visual_order_survives_an_edit_that_reads_the_same_in_both_orders() {
+    let badhiya = "बढ़िया";
+    for neutral in ["कम", "क", "कम मन"] {
+        for paragraph in [false, true] {
+            let edit = |doc: &mut Document, text: &str| {
+                if paragraph {
+                    text::rewrite_block(doc, 0, 0, Some(text), &text::BlockStyle::default()).unwrap();
+                } else {
+                    text::replace_line(doc, 0, 0, text).unwrap();
+                }
+            };
+            let mut doc =
+                shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET BT /F1 12 Tf 40 300 Td (ABCDE) Tj ET");
+            edit(&mut doc, neutral);
+            let mut doc = reopen(&doc);
+            let lines = text::text_lines(&doc, 0).unwrap();
+            assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [neutral, badhiya]);
+            assert!(lines.iter().all(|l| l.visual_order), "{neutral}");
+            // दिन: ि is drawn before द. The first edit's span goes with its text.
+            edit(&mut doc, "दिन");
+            let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+            assert!(content.contains("(BMN)"), "{content}");
+            assert_eq!(content.matches("PCVisualOrder").count(), 1, "{content}");
+            let texts: Vec<String> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect();
+            assert_eq!(texts, ["दिन", badhiya]);
+        }
+    }
+}
+
+/// A line that joins `/ActualText` and plain glyphs of a font drawn in visual order: the plain
+/// glyphs are put into typing order, and the `/ActualText` stays as it is (#2509).
+#[test]
+fn plain_glyphs_beside_actual_text_read_in_typing_order() {
+    let read = |content: &str| {
+        let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", content);
+        text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>()
+    };
+    // कि with its text, then दिन in the same line: another word, and the same word.
+    let ki = "/Span << /ActualText <FEFF0915093F> >> BDC (BF) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {ki} ( BMN) Tj ET")), ["कि दिन"]);
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {ki} (BMN) Tj ET")), ["किदिन"]);
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (BMN) Tj {ki} ET")), ["दिनकि"]);
+    // The plain word alone shows the font's order; नर् in `/ActualText` is no र्न.
+    assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC ( BMN) Tj ET"), ["नर् दिन"]);
+    // The same word: the ि after नर् follows no consonant, so its glyphs still show the order.
+    assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC (BMN) Tj ET"), ["नर्दिन"]);
+    // In typing order र्कि can be split the same way, and is no evidence.
+    let rka = "/Span << /ActualText <FEFF0930094D0915> >> BDC (RQF) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {rka} (BN) Tj ET BT /F1 12 Tf 40 300 Td (MBN) Tj ET")), ["र्किन", "दिन"]);
+    // Which box a word of `/ActualText` is in isn't known, so its run is not cut between words, and
+    // the runs stay as drawn.
+    let doc = shaped_indic_page(
+        "ABCDEF+NotoSansDevanagari-Regular",
+        "BT /F1 12 Tf 40 500 Td (B) Tj /Span << /ActualText <FEFF0915092E002009150928> >> BDC (FN) Tj ( F) Tj EMC ET",
+    );
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].runs().map(|(text, ink, _)| (text, ink.len())).collect::<Vec<_>>(), [("\u{093F}", 1), ("कम कन", 2)]);
+    // A conjunct with its text in the middle of a word takes the ि drawn before it: क्षि.
+    let ksha = "/Span << /ActualText <FEFF0915094D0937> >> BDC (K) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (B) Tj {ksha} (N) Tj ET")), ["क्षिन"]);
+}
+
+/// Two font objects with one `/BaseFont` join into a line, F1 in typing order and F2 in visual order. What
+/// F2's words show does not count for F1: दिन in F1 stays as it is, and an edit of the joined line
+/// is written in F1's typing order. A word drawn in both fonts is one word in visual order (#2509).
+#[test]
+fn a_joined_line_keeps_each_fonts_own_order() {
+    let page = |content: &str| {
+        let [typed, typed_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+        let [visual, visual_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 8);
+        build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>",
+            &stream("", content),
+            &typed,
+            &typed_map,
+            &visual,
+            &visual_map,
+        ])
+    };
+    // For editing, and for reading.
+    let read = |doc: &Document| -> [Vec<String>; 2] {
+        [
+            text::text_lines(doc, 0).unwrap().into_iter().map(|l| l.text).collect(),
+            text::reading_blocks(doc, 0).unwrap().iter().flat_map(|b| b.text.lines().map(str::to_owned)).collect(),
+        ]
+    };
+    let kitab = "किताब";
+    let din = "दिन";
+    let badhiya = "बढ़िया";
+
+    let mut doc = page("BT /F1 12 Tf 40 500 Td (I ) Tj /F2 12 Tf (BFGEA) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
+    let joined = format!("म {kitab}");
+    for lines in read(&doc) {
+        assert_eq!(lines, [joined.as_str(), din]);
+    }
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(ACBDE)"), "{content}");
+    for lines in read(&reopen(&doc)) {
+        assert_eq!(lines, [badhiya, din]);
+    }
+
+    // F1 draws only the danda (।) of a word in F2: that shows nothing about F1.
+    let doc = page("BT /F2 12 Tf 40 500 Td (BFGEA) Tj /F1 12 Tf (,) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
+    for lines in read(&doc) {
+        assert_eq!(lines, [format!("{kitab}\u{0964}").as_str(), din]);
+    }
+
+    // F1's `/ActualText` कि in a word with F2's plain िदन shows F2's order, not F1's: दिन in F1 stays.
+    let ki = "/Span << /ActualText <FEFF0915093F> >> BDC (FB) Tj EMC";
+    let doc =
+        page(&format!("BT /F1 12 Tf 40 500 Td {ki} /F2 12 Tf (BMN) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET BT /F2 12 Tf 40 300 Td (BMN) Tj ET"));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| (l.text.as_str(), l.visual_order)).collect::<Vec<_>>(), [("किदिन", false), (din, false), (din, true)]);
+
+    // One word in two fonts, and F2's own line that shows nothing by itself.
+    let doc = page("BT /F1 12 Tf 40 500 Td (B) Tj /F2 12 Tf (FGEA) Tj ET BT /F2 12 Tf 40 400 Td (ABCDE) Tj ET");
+    for lines in read(&doc) {
+        assert_eq!(lines, [kitab, badhiya]);
+    }
+}
+
+/// The font's own glyphs for a reph and a half form are used only where they belong: the reph
+/// glyph in text not drawn in visual order would sit on the consonant before it, and a half form
+/// at the end of a word drops its halant. A conjunct the ToUnicode maps with a range is the
+/// font's own glyph too (#2509).
+#[test]
+fn reph_and_half_form_glyphs_only_where_they_belong() {
+    // No sign of visual order on the page: धर्म is not drawn with the reph glyph after ध.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    // Without a substitute font (no craft-fonts in the build) the edit is refused, which is fine.
+    let _ = text::replace_line(&mut doc, 0, 0, "\u{0927}\u{0930}\u{094D}\u{092E}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("(HJI)"), "{content}");
+    // मत्: the half form त् does not end a word.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    let _ = text::replace_line(&mut doc, 0, 0, "\u{092E}\u{0924}\u{094D}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("(IO)"), "{content}");
+    // क़ from the second code of a bfrange whose first code (क ऻ) is no cluster.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    let typed = "\u{0915}\u{093C}";
+    assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(T)"), "{content}");
+}
+
+/// An edit on a page whose font is drawn in typing order, while a form on the same page draws a
+/// different `/F1` of the same `/BaseFont` in visual order: the edit is written in typing order,
+/// and after a save the form's text still reads as before (#2509).
+#[test]
+fn edit_beside_a_form_in_a_visual_order_font_of_the_same_name_keeps_typing_order() {
+    let [page_font, page_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 7);
+    let [form_font, form_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 9);
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /X1 5 0 R >> >> >>",
+        &stream("", "BT /F1 12 Tf 40 600 Td (MBN) Tj ET q 1 0 0 1 0 -100 cm /X1 Do Q"),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 8 0 R >> >>", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET"),
+        &page_font,
+        &page_map,
+        &form_font,
+        &form_map,
+    ]);
+    // बढ़िया typed: in typing order ब ढ़ ि य ा; in visual order it would be ब ि ढ़ य ा.
+    let badhiya = "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}";
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(ACBDE)") && !content.contains("(ABCDE)"), "{content}");
+    let doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, badhiya);
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(reading.contains(badhiya) && reading.contains("\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}"), "{reading:?}");
+}
+
+/// Formatting part of a paragraph in a font drawn in visual order is refused, not dropped (#2509).
+#[test]
+fn formatting_visual_order_indic_text_is_refused() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let style = text::BlockStyle { resource: Some("F1".into()), ..text::BlockStyle::default() };
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("\u{0926}\u{093F}\u{0928}"), &style).is_err());
+}
+
+/// A paragraph in a font drawn in visual order, rewritten with a conjunct, is measured by the glyphs
+/// it is drawn with, three for the five characters of क्षमा, and keeps its whole text (#2509).
+#[test]
+fn a_rewritten_visual_order_paragraph_is_measured_by_its_conjunct_glyphs() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0915}\u{094D}\u{0937}\u{092E}\u{093E}";
+    let style = text::BlockStyle { width: Some(300.0), align: Some(added::Align::Right), ..Default::default() };
+    assert_eq!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).unwrap().substituted, None);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(KIE)"), "{content}");
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.len(), 1, "{content}");
+    assert_eq!(lines[0].text, typed, "{content}");
+    // Right-aligned in 40..340: three glyphs of 500/1000 at 12 pt are 18 pt wide.
+    assert!((lines[0].rect[0] - 322.0).abs() < 0.1 && (lines[0].rect[2] - 340.0).abs() < 0.1, "{:?} {content}", lines[0].rect);
+}
+
+/// A paragraph in a font drawn in visual order whose lines differ in colour is refused, not
+/// written back in its first line's colour (#2509).
+#[test]
+fn rewriting_mixed_formatting_in_visual_order_indic_text_is_refused() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj 0 -14 Td 1 0 0 rg (MBN) Tj ET");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].lines.len(), 2);
+    let before = page_content_bytes(&doc, 0);
+    let typed = "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}\n\u{0926}\u{093F}\u{0928}";
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &text::BlockStyle::default()).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// An inline font dictionary has the same identity on every read, and in a form that inherits the
+/// page's resources: lines of two reads compare equal, and the page's visual-order evidence reaches
+/// the form's line in that font (बढ़िया drawn ब ि ढ़ य ा, which also reads as text) (#2509).
+#[test]
+fn an_inline_font_is_one_font_across_reads_and_inheriting_forms() {
+    let [font, cmap] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 {font} >> /XObject << /X1 5 0 R >> >> >>"
+        ),
+        &stream("", "BT /F1 12 Tf 40 600 Td (BFGEA) Tj ET q 1 0 0 1 0 -100 cm /X1 Do Q"),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800]", "BT /F1 12 Tf 40 600 Td (ABCDE) Tj ET"),
+        &cmap,
+    ]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap());
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(reading.contains("\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}"), "{reading:?}");
+}
+
 /// Lines of a paragraph drawn turned on the page (a landscape page drawn a quarter turn round)
 /// are separate rows, and adding a word keeps them apart (#1443).
 #[test]
@@ -11745,6 +13051,8 @@ fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
     let range = text::RangeStyle {
         range: 0..4,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: Some(20.0),
         color: None,
@@ -12053,6 +13361,8 @@ fn rows_the_edit_does_not_reach_keep_their_source_operators() {
     let range = text::RangeStyle {
         range: at..at + 4,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: Some([1.0, 0.0, 0.0]),
@@ -12138,6 +13448,20 @@ fn page_font_programs(doc: &Document) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         .filter_map(|(_, f)| doc.resolve(f).as_dict().cloned())
         .map(|f| (f.name(b"Subtype").unwrap_or_default().to_vec(), pdfcraft_fonts::pdf::embedded_sfnt(doc, &f)))
         .collect()
+}
+
+#[test]
+fn selected_program_shapes_a_combining_mark_outside_the_pdf_encoding() {
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Cafe) Tj ET", "Inter-Regular");
+    let style = BlockStyle { resource: Some("F1".into()), ..Default::default() };
+    let typed = "Cafe\u{301}";
+    text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, typed);
+
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Cafe) Tj ET", "ABCDEF+Inter-Regular");
+    let before = page_content_bytes(&doc, 0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
 #[test]
@@ -13306,6 +14630,38 @@ fn vertical_text_lines_are_columns_and_editing_one_keeps_its_neighbour() {
         assert!(texts.contains(&(470.0, "ABCDEF")), "{texts:?}");
         assert!(texts.contains(&(300.0, "ABCD")), "{texts:?}");
     }
+}
+
+/// Colouring part of a vertical column is refused before anything changes: the styled layout
+/// set the column out as a squeezed row on one baseline (#7280). Colouring all of it still works.
+#[test]
+fn formatting_part_of_a_vertical_column_is_refused_and_keeps_it() {
+    let mut doc = vertical_page("BT /V1 20 Tf 500 720 Td <004100420043> Tj ET");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let range = text::RangeStyle {
+        range: 1..2,
+        family: None,
+        resource: None,
+        bold: None,
+        italic: None,
+        size: None,
+        color: Some([0.8, 0.0, 0.0]),
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
+    let error = text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap_err();
+    assert!(error.to_string().contains("vertical text"), "{error}");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "the refused edit changed the document");
+    let whole = text::BlockStyle { color: Some([0.8, 0.0, 0.0]), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, None, &whole).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let r = lines[0].rect;
+    assert!((r[0] - 490.0).abs() < 0.5 && (r[2] - 510.0).abs() < 0.5, "{r:?}");
+    assert!((r[1] - 660.0).abs() < 0.5 && (r[3] - 720.0).abs() < 0.5, "{r:?}");
 }
 
 /// Gives `/V1` an embedded CMap that uses itself: which way its glyphs advance can't be known.
@@ -15164,6 +16520,8 @@ fn carriage_returns_break_rows_on_the_styled_path() {
     let red = text::RangeStyle {
         range: 0..3,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: Some([1.0, 0.0, 0.0]),
@@ -15269,6 +16627,8 @@ fn spaces_and_indents_in_a_subset_without_a_space_glyph_round_trip_across_edits(
         ranges: vec![text::RangeStyle {
             range: 2..5,
             family: None,
+            bold: None,
+            italic: None,
             resource: None,
             size: None,
             color: Some([1.0, 0.0, 0.0]),
@@ -15293,6 +16653,8 @@ fn a_reassigned_subset_space_keeps_its_own_underline() {
         ranges: vec![text::RangeStyle {
             range: 2..5,
             family: None,
+            bold: None,
+            italic: None,
             resource: None,
             size: None,
             color: None,
@@ -17628,6 +18990,8 @@ fn explicit_builtin_thai_replaces_an_unavailable_source_without_installing_a_fon
             range: 0..1,
             resource: Some("builtin:thai".into()),
             family: None,
+            bold: None,
+            italic: None,
             size: None,
             color: None,
             underline: None,
@@ -18739,6 +20103,8 @@ fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
     let red = text::RangeStyle {
         range: 0..3,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: Some([1.0, 0.0, 0.0]),
@@ -19348,4 +20714,176 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     .unwrap();
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
+}
+
+/// A Macintosh Roman (1, 0) format 6 subtable over codes 0..=255.
+fn mac_format6(entries: &[(u8, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut ids = [0u16; 256];
+    for &(code, gid) in entries {
+        ids[usize::from(code)] = gid;
+    }
+    let mut sub = Vec::new();
+    for n in [6u16, 10 + 2 * 256, 0, 0, 256] {
+        be16(&mut sub, n);
+    }
+    for id in ids {
+        be16(&mut sub, id);
+    }
+    sub
+}
+
+fn mac_only_mono_program(entries: &[(u8, u16)]) -> Vec<u8> {
+    let mut cmap: Vec<u8> = [0u16, 1, 1, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend(mac_format6(entries));
+    mono_program(cmap)
+}
+
+/// The bundled JetBrains Mono program with its cmap replaced.
+fn mono_program(cmap: Vec<u8>) -> Vec<u8> {
+    let mut bytes = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf").to_vec();
+    let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &bytes[*i..*i + 4] == b"cmap").unwrap();
+    let offset = bytes.len() as u32;
+    bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+    bytes[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    bytes
+}
+
+/// A synthetic one-line page whose `/F1` is a Mac-only TrueType subset of bundled JetBrains Mono.
+/// The glyph ids are those of `assets/fonts/JetBrainsMono-Regular.ttf`: C 0x1B, a 0xC6, f 0xFE,
+/// ! 0x391, é 0xEB, È 0x32.
+fn mac_only_mono_page(entries: &[(u8, u16)], content: &str) -> Document {
+    mono_subset_page(mac_only_mono_program(entries), content)
+}
+
+/// A synthetic one-line page whose `/F1` is the non-symbolic WinAnsi TrueType subset `program`.
+fn mono_subset_page(program: Vec<u8>, content: &str) -> Document {
+    mono_subset_page_with_encoding(program, content, Object::name("WinAnsiEncoding"))
+}
+
+fn mono_subset_page_with_encoding(program: Vec<u8>, content: &str, encoding: Object) -> Document {
+    let mut doc = text_page(content);
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("ABCDEF+JetBrainsMono-Regular")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("TrueType")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+JetBrainsMono-Regular")),
+        (b"FirstChar".to_vec(), Object::Int(0)),
+        (b"LastChar".to_vec(), Object::Int(255)),
+        (b"Widths".to_vec(), Object::Array(vec![Object::Int(600); 256])),
+        (b"Encoding".to_vec(), encoding),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    doc
+}
+
+#[test]
+fn editing_a_word_with_eacute_keeps_a_mac_roman_only_subset_font() {
+    // Mac Roman 0x8E is é; WinAnsi 0xE9 is the PDF code for it.
+    let entries = [(0x21, 0x391), (0x43, 0x1B), (0x61, 0xC6), (0x66, 0xFE), (0x8E, 0xEB)];
+    let mut doc = mac_only_mono_page(&entries, "BT /F1 24 Tf 72 700 Td (Caf\\351) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "Café!").unwrap();
+    assert_eq!(edit.substituted, None, "the source subset has the glyph for every edited character");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("Café!", "F1"));
+    assert!(lines[0].base_font.contains("JetBrainsMono"), "{}", lines[0].base_font);
+}
+
+#[test]
+fn editing_to_eacute_uses_the_fallback_when_only_mac_egrave_is_kept() {
+    // Mac Roman 0xE9 is È; the WinAnsi code of È (0xC8) still draws it through the renderer's
+    // glyph-name mapping, while WinAnsi é (0xE9) is not in the subset.
+    let entries = [(0x21, 0x391), (0x43, 0x1B), (0x61, 0xC6), (0x66, 0xFE), (0xE9, 0x32)];
+    let mut doc = mac_only_mono_page(&entries, "BT /F1 24 Tf 72 700 Td (Caf\\310) Tj ET");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "CafÈ");
+    let edit = text::replace_line(&mut doc, 0, 0, "Café").unwrap();
+    assert!(edit.substituted.is_some(), "WinAnsi é is absent and must use the fallback font: {edit:?}");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "Café");
+    assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}
+
+#[test]
+fn editing_uses_the_fallback_when_no_code_finds_a_glyph_in_a_mac_roman_only_subset() {
+    // WinAnsi 0xBD is ½, which Mac Roman lacks; the (1, 0) table's one entry, Mac Roman 0xBD, is Ω.
+    // No code finds a glyph there, which doesn't show that the subset holds the glyph for A.
+    let mut doc = mac_only_mono_page(&[(0xBD, 0x1B)], "BT /F1 24 Tf 72 700 Td (\\275) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "A").unwrap();
+    assert!(edit.substituted.is_some(), "A must use the fallback font: {edit:?}");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "A");
+    assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}
+
+/// `program` with its `post` table set to format 3, which names no glyph: the renderer then finds
+/// a glyph only through the cmap.
+fn without_glyph_names(mut program: Vec<u8>) -> Vec<u8> {
+    let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &program[*i..*i + 4] == b"post").unwrap();
+    let offset = u32::from_be_bytes(program[entry + 8..entry + 12].try_into().unwrap()) as usize;
+    program[offset..offset + 4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    program
+}
+
+/// ISO 32000 Annex D also encodes the space as WinAnsi 0xA0, the nonbreaking space, which Mac OS
+/// Roman keeps at 0xCA. A subset may keep its space glyph only there; code 0x20 then draws the
+/// `.notdef` box, so a typed space is written with 0xA0.
+#[test]
+fn typing_a_space_uses_a_space_glyph_kept_only_at_mac_roman_0xca() {
+    // JetBrains Mono: A is glyph 1, the space glyph 821.
+    let page = |space: u8, content: &str| mono_subset_page(without_glyph_names(mac_only_mono_program(&[(0x41, 1), (space, 821)])), content);
+    let mut doc = page(0xCA, "BT /F1 48 Tf 72 600 Td (AA) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "A A").unwrap();
+    assert_eq!(edit.substituted, None, "the subset has the space");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("A A", "F1"));
+    // The subset's own space, 600 wide as at 0x20: nothing drawn in it, and the second A after it.
+    let kept_at_0x20 = page(0x20, "BT /F1 48 Tf 72 600 Td (A A) Tj ET");
+    let (space, second) = ([101.0, 585.0, 129.0, 650.0], [130.0, 585.0, 158.0, 650.0]);
+    assert_eq!(ink_in(&doc, space), 0, "no .notdef box, and no letter pulled into the space");
+    assert_eq!(ink_in(&doc, second), ink_in(&kept_at_0x20, second));
+}
+
+#[test]
+fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
+    // JetBrains Mono: Mac Roman keeps only A. The (3, 1) format 4 subtable has just one
+    // mapping to the space glyph, and there are no `post` names to rescue the other space.
+    for (space, expected) in [(0x20u16, &b"AA"[..]), (0xA0, &b"A\xA0A"[..])] {
+        let mac = mac_format6(&[(0x41, 1)]);
+        let mut cmap: Vec<u8> = [0u16, 2, 1, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+        cmap.extend(20u32.to_be_bytes());
+        cmap.extend([0, 3, 0, 1]);
+        cmap.extend((20 + mac.len() as u32).to_be_bytes());
+        cmap.extend(mac);
+        let unicode = [4, 32, 0, 4, 4, 1, 0, space, 0xFFFF, 0, space, 0xFFFF, 821 - space, 1, 0, 0];
+        cmap.extend(unicode.into_iter().flat_map(u16::to_be_bytes));
+        let encoding = Dict::from_iter([
+            (b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding")),
+            (b"Differences".to_vec(), Object::Array(vec![Object::Int(32), Object::name("B")])),
+        ]);
+        let program = without_glyph_names(mono_program(cmap));
+        let mut doc = mono_subset_page_with_encoding(program, "BT /F1 48 Tf 72 600 Td (AA) Tj ET", Object::Dict(encoding));
+        assert_eq!(text::replace_line(&mut doc, 0, 0, "A A").unwrap().substituted, None);
+        let doc = reopen(&doc);
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("A A", "F1"));
+        let shown: Vec<_> = shown_codes(&doc).into_iter().flat_map(|(_, bytes)| bytes).collect();
+        assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
+    }
 }

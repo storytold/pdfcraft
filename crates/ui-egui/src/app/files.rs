@@ -3,6 +3,8 @@ use super::{DocId, DocView, LeftPanel, Mode, PasswordPrompt, PdfCraftApp, Recent
 use super::{OpenOutcome, OpenRequest, PendingOpen, open_worker};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::OpeningNotice;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::LaunchView;
 use craft::docpath::names::safe_file_name;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::Priority;
@@ -275,7 +277,7 @@ impl PdfCraftApp {
                 Some(Err(error)) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
                 None => {}
             },
-            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created) {
+            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created, false) {
                 Ok(()) => {
                     if let Some(idx) = self.active {
                         self.attach_tab_to_target_group(idx, pending.target_group);
@@ -289,9 +291,6 @@ impl PdfCraftApp {
             open_worker::ResultKind::Prepared { bytes, result, named } => match *result {
                 Ok(prepared) => match self.finish_open(ctx, &pending.name, pending.path.clone(), bytes.len(), prepared, pending.activate) {
                     Ok(id) => {
-                        if let Some(idx) = self.views.iter().position(|v| v.id == id) {
-                            self.attach_tab_to_target_group(idx, pending.target_group);
-                        }
                         if let Some(path) = pending.path.as_deref() {
                             self.watch.known_as(id, std::path::Path::new(path), pending.stamp);
                             if pending.reopen {
@@ -307,11 +306,13 @@ impl PdfCraftApp {
                             (Some(destination), _) => self.apply_remote_destination(destination),
                             (None, _) => {}
                         }
-                        if let Some((layout, continuous)) = pending.display_override
-                            && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
-                        {
-                            (view.view.display, view.view.continuous) = (layout, continuous);
-                            self.launch_display_target = Some(id);
+                        // Destinations above address the newly appended tab. Joining a group
+                        // can move it, so attach only after its destination has been installed.
+                        if let Some(idx) = self.views.iter().position(|v| v.id == id) {
+                            self.attach_tab_to_target_group(idx, pending.target_group);
+                        }
+                        if let Some(launch) = pending.display_override {
+                            self.apply_launch(id, launch);
                         }
                         if let Some(meta) = &pending.recovered {
                             self.finish_recovery(meta);
@@ -378,6 +379,8 @@ impl PdfCraftApp {
                     after_open: None,
                     display_override: None,
                     target_group: None,
+                    #[cfg(target_arch = "wasm32")]
+                    attachment: false,
                 });
                 return Ok(());
             }
@@ -626,6 +629,7 @@ impl PdfCraftApp {
         let _ = doc;
         let before = self.views.len();
         self.open_bytes(ctx, name, None, bytes)?;
+        self.note_attachment_tab(before);
         // Opening bytes adds their tab at once (unless a password is asked for first).
         if self.views.len() <= before {
             return Ok(None);
@@ -636,6 +640,22 @@ impl PdfCraftApp {
             self.attachment_zones.insert(id, zone);
         }
         Ok(Some(id))
+    }
+
+    /// Record the tab an attachment's bytes just opened in, `before` being the number of tabs
+    /// there were; when a password is asked for first, the prompt remembers it (web only: only
+    /// an embedding page is told).
+    pub(super) fn note_attachment_tab(&mut self, before: usize) {
+        if self.views.len() <= before {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(prompt) = self.password_prompt.as_mut() {
+                prompt.attachment = true;
+            }
+            return;
+        }
+        if let Some(id) = self.views.last().map(|v| v.id) {
+            self.attachment_tabs.insert(id);
+        }
     }
 
     /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
@@ -851,13 +871,16 @@ impl PdfCraftApp {
             Err(e) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &p.name), ("e", &e.to_string())]),
             // A recovered encrypted document is open once its prompt is gone.
             Ok(()) if self.password_prompt.is_none() => {
+                if p.attachment {
+                    self.note_attachment_tab(before);
+                }
                 if self.views.len() > before {
                     self.attach_tab_to_target_group(self.views.len() - 1, target_group);
                 }
                 if let Some(destination) = after_open {
                     self.apply_remote_destination(destination);
                 }
-                if let Some((layout, continuous)) = p.display_override
+                if let Some((layout, continuous)) = p.display_override.and_then(|launch| launch.display)
                     && let Some(view) = self.views.last_mut()
                 {
                     (view.view.display, view.view.continuous) = (layout, continuous);
@@ -875,6 +898,7 @@ impl PdfCraftApp {
                     prompt.after_open = after_open;
                     prompt.display_override = p.display_override;
                     prompt.target_group = target_group;
+                    prompt.attachment = p.attachment;
                 }
             }
         }
@@ -949,7 +973,7 @@ impl PdfCraftApp {
         path: &str,
         group_target: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
-        self.open_path_request(path, None, None, group_target)
+        self.open_path_request(path, None, None, group_target.map(crate::last_session::OpenGroup::Existing))
     }
 
     /// Keep a chosen tool with its file until preparation and any password entry finish. The
@@ -970,10 +994,9 @@ impl PdfCraftApp {
         &mut self,
         path: &str,
         then: Option<&'static str>,
-        display_override: Option<(canvas::PageDisplay, bool)>,
-        target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+        display_override: Option<LaunchView>,
+        target_group: Option<crate::last_session::OpenGroup>,
     ) -> OpenOutcome {
-        let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
@@ -990,7 +1013,7 @@ impl PdfCraftApp {
         path: &str,
         after_open: Option<pdfcraft_render::RemoteDestination>,
         then: Option<&'static str>,
-        display_override: Option<(canvas::PageDisplay, bool)>,
+        display_override: Option<LaunchView>,
         target_group: Option<crate::last_session::OpenGroup>,
     ) -> OpenOutcome {
         // An agent in the open window opens only from its read folder (`agent_scope`).
@@ -1002,14 +1025,13 @@ impl PdfCraftApp {
         if let Some(i) = self.tab_showing(path) {
             self.startup_superseded = true;
             self.active = Some(i);
-            if let Some((layout, continuous)) = display_override
-                && let Some(view) = self.views.get_mut(i)
-            {
-                (view.view.display, view.view.continuous) = (layout, continuous);
-                self.launch_display_target = Some(view.id);
-            }
             if let Some(destination) = after_open {
                 self.apply_destination_at(i, destination);
+            }
+            if let Some(launch) = display_override
+                && let Some(id) = self.views.get(i).map(|view| view.id)
+            {
+                self.apply_launch(id, launch);
             }
             self.attach_tab_to_target_group(i, target_group);
             return OpenOutcome::Focused;
@@ -1097,6 +1119,20 @@ impl PdfCraftApp {
         Ok(())
     }
 
+    /// Gives launch document `id` its own display and zoom, once, over the zoom of the place it opens at. A zoom chosen
+    /// afterwards stays, whatever the launch's other files do.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_launch(&mut self, id: DocId, launch: LaunchView) {
+        let Some(view) = self.views.iter_mut().find(|view| view.id == id) else { return };
+        view.apply_launch_view(launch.display, launch.zoom);
+        if launch.zoom.is_some()
+            && let Some(pending) = self.pending_destinations.iter_mut().find(|pending| pending.doc == id)
+        {
+            pending.keep_zoom = true;
+        }
+        self.launch_display_target = Some(id);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn settle_launch_layout(&mut self) {
         if self.pending_opens.iter().any(|open| open.display_override.is_some())
@@ -1106,18 +1142,35 @@ impl PdfCraftApp {
         }
         // Follow the existing completion/activation order, not a guessed tab index or path.
         // Failed or cancelled opens cannot cause the layout to land on a restored document.
-        if let Some((layout, continuous)) = self.launch_layout.take()
-            && let Some(id) = self.launch_display_target
+        let layout = self.launch_layout.take();
+        let Some(id) = self.launch_display_target else { return };
+        if layout.is_some()
             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
         {
-            (view.view.display, view.view.continuous) = (layout, continuous);
+            view.apply_launch_view(layout, None);
         }
     }
 
     /// Open one native file with a transient display override, including after a password prompt.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path_with_display(&mut self, path: &str, layout: canvas::PageDisplay, continuous: bool) {
-        self.open_path_request(path, None, Some((layout, continuous)), None);
+        self.open_launch_path(path, Some((layout, continuous)), None);
+    }
+
+    /// Open a command-line PDF with its transient display and zoom, after its own initial view.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_launch_path(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
+        let launch = (display.is_some() || zoom.is_some()).then_some(LaunchView { display, zoom });
+        let group = self.take_launch_group(path);
+        self.open_path_request(path, None, launch, group);
+    }
+
+    /// Track a command-line PDF for an explicit layout, even without a display or zoom override.
+    /// The layout itself is applied once the named opens settle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_launch_path_for_layout(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
+        let group = self.take_launch_group(path);
+        self.open_path_request(path, None, Some(LaunchView { display, zoom }), group);
     }
 
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.
@@ -1238,6 +1291,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }
