@@ -336,10 +336,14 @@ fn a_survivor_in_a_compressed_object_stream_is_found() {
 fn a_survivor_in_a_page_thumbnail_is_found() {
     // The page's /Thumb holds a picture of the page as it was, secret included (uncompressed
     // pixels, so the stored bytes are the pixels). A thumbnail is not page content, so only
-    // the object sweep can find it.
+    // the object sweep can find it. Applying removes it (#6749), so the test puts it back afterwards,
+    // as a redaction that missed it would have left it.
     let thumb = stream("/Type /XObject /Subtype /Image /Width 7 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8", b"junk SECRETVALUE junk");
     let mut doc = marked(Spec { page: "/Thumb 7 0 R", extra: vec![thumb], ..Spec::default() });
-    let (_, proof) = run(&mut doc);
+    let mut snap = Snapshot::capture(&doc, None).unwrap();
+    applied(&mut doc, &mut snap).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Thumb".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+    let proof = snap.prove(&doc, None, &ProofOptions::default());
     let s = surface(&proof, Surface::DecodedStreams);
     assert_eq!(s.verdict, Verdict::Survivor, "{}", proof.to_text());
     assert!(s.locations.iter().any(|l| l.contains("(raw)")), "{:?}", s.locations);
@@ -1050,6 +1054,52 @@ fn an_image_a_type3_glyph_draws_after_a_surplus_operand_is_found() {
     assert_eq!(proof.entries[0].status, Status::Unverifiable, "{}", proof.to_text());
 }
 
+/// The proof's text reader lays out text in a vertical CMap as a column, as the renderer does and
+/// as the redaction walk asks: the predefined `V`, Identity-V, and an embedded CMap whose program
+/// says `/WMode 1` and whose dictionary does too, directly or by reference. Their glyphs, shown down from (100, 200), reach a region
+/// below the start, which the same glyphs laid out as a row would miss; text in `H` does.
+#[test]
+fn the_proofs_text_reader_lays_out_vertical_cmaps_as_a_column() {
+    // 7: the font; 8: an embedded CMap, when the row has one; 9: the number 1; 10: its /ToUnicode.
+    let cmap = |wmode: &str| {
+        stream(
+            &format!("/Type /CMap /WMode {wmode}"),
+            b"/WMode 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange",
+        )
+    };
+    let to_unicode = stream(
+        "",
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 4 beginbfchar <3021> <0041> <3022> <0042> <3023> <0043> <3024> <0044> endbfchar",
+    );
+    for (encoding, embedded, vertical) in [
+        ("/V", b"null".to_vec(), true),
+        ("/Identity-V", b"null".to_vec(), true),
+        ("8 0 R", cmap("1"), true),
+        ("8 0 R", cmap("9 0 R"), true),
+        ("/H", b"null".to_vec(), false),
+    ] {
+        let font = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding {encoding} /ToUnicode 10 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>"
+        );
+        let spec = Spec {
+            resources: "/Font << /F1 5 0 R /F2 7 0 R >>",
+            extra: vec![font.into_bytes(), embedded.clone(), b"1".to_vec(), to_unicode.clone()],
+            ..Spec::default()
+        };
+        let mut doc = open(build_with(b"BT /F1 10 Tf 10 250 Td (Public) Tj ET BT /F2 10 Tf 1 0 0 1 100 200 Tm <3021302230233024> Tj ET", spec));
+        mark(&mut doc, &[[90.0, 150.0, 110.0, 196.0]]);
+        let proof = prove_unapplied(&mut doc);
+        let expected = if vertical { Status::Failed } else { Status::VerifiedNoTextInRegion };
+        assert_eq!(
+            proof.entries[0].status,
+            expected,
+            "{encoding} {}: {}",
+            String::from_utf8_lossy(&embedded[..embedded.len().min(30)]),
+            proof.to_text()
+        );
+    }
+}
+
 #[test]
 fn an_ambiguous_needle_is_still_swept_outside_page_content() {
     // The word also stays on the page legitimately (so page text, the raw file and decoded
@@ -1619,4 +1669,27 @@ fn page_content(doc: &Document) -> String {
     let p = &pdfcraft_model::pages(doc)[0];
     let (_, data) = page_streams(doc, &p.dict, 0).unwrap();
     data.iter().map(|d| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>().join("\n")
+}
+
+/// Six thin lines wandering down a 400 x 400 one-bit image: Group 4 codes it smaller than Flate.
+#[test]
+fn a_cleared_one_bit_image_written_as_group_4_passes_the_proof() {
+    let mut data = vec![0u8; 50 * 400];
+    let mut x = 12345u32;
+    let mut pos = [30i32, 90, 150, 210, 270, 330];
+    for r in 0..400usize {
+        for p in pos.iter_mut() {
+            x = x.wrapping_mul(1103515245).wrapping_add(12345);
+            *p = (*p + ((x >> 16) % 3) as i32 - 1).clamp(2, 390);
+            for b in *p as usize..*p as usize + 3 {
+                data[r * 50 + b / 8] |= 0x80 >> (b % 8);
+            }
+        }
+    }
+    let image = stream("/Type /XObject /Subtype /Image /Width 400 /Height 400 /ColorSpace /DeviceGray /BitsPerComponent 1", &data);
+    let spec = Spec { resources: "/XObject << /Im1 7 0 R >>", extra: vec![image], ..Spec::default() };
+    let mut doc = marked_region(b"q 100 0 0 100 100 100 cm /Im1 Do Q", spec);
+    let (r, proof) = run(&mut doc);
+    assert_eq!(r.unwrap().images_cleared, 1);
+    assert!(proof.passed(), "{}", proof.to_text());
 }

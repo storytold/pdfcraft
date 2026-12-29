@@ -940,19 +940,8 @@ impl OcrVerify {
         // PLAN: assumed `PdfCraftApp::verify_jobs: JobQueue<VerifyJob, VerifyDone>` and `PdfCraftApp::wake: craft_host::Wake` (pdf-hub-w1).
         let wake = app.wake.clone();
         app.verify_jobs.submit(VerifyJob::Reread(ticket), Priority::default(), move |cancel| {
-            let result = pdfcraft_engine::ocr::recognizers(&job.settings).and_then(|r| {
-                let found = job.run(&r, |_, _| !cancel.is_cancelled());
-                let words: Vec<PlacedWord> = found.into_iter().flat_map(|pg| pg.words).collect();
-                if words.is_empty() {
-                    Err(if is_region {
-                        "the region re-read found no text; the existing words are unchanged".into()
-                    } else {
-                        "the re-read found no text; the existing words are unchanged".into()
-                    })
-                } else {
-                    Ok(words)
-                }
-            });
+            let settings = job.settings.clone();
+            let result = reread_job(|| pdfcraft_engine::ocr::recognizers(&settings), job, is_region, || !cancel.is_cancelled());
             wake.wake();
             VerifyDone::Reread(result)
         });
@@ -1192,13 +1181,15 @@ impl OcrVerify {
         self.ticket = self.ticket.wrapping_add(1);
         let ticket = self.ticket;
         app.verify_jobs.submit(VerifyJob::Run(ticket), Priority::default(), move |_| {
-            let result = pdfcraft_engine::ocr::recognizers(&settings).map(|r| {
-                job.run(&r, |done, total| {
+            let result = run_job(
+                || pdfcraft_engine::ocr::recognizers(&settings),
+                job,
+                |done, total| {
                     reporting.set(done, total);
                     wake.wake();
                     !reporting.cancelled()
-                })
-            });
+                },
+            );
             wake.wake();
             VerifyDone::Run(result)
         });
@@ -1256,6 +1247,45 @@ impl OcrVerify {
             Err(why) => self.failed(&why),
         }
     }
+}
+
+/// `recognize`, with a panic in it (a damaged model, a page the recognizer can't take) turned into
+/// the job's error, as `ocr_ui`'s recognition is (#3919). The queue delivers nothing for a
+/// panicked job, so the run or re-read would stay out for good and refuse every later one (#10332).
+fn guarded<T>(recognize: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    pdfcraft_engine::guard(recognize).unwrap_or_else(|panic| Err(super::ocr_ui::failed(&panic)))
+}
+
+/// The work of a Run: the pages of `job` read with the engines `make` builds, guarded.
+fn run_job(
+    make: impl FnOnce() -> Result<pdfcraft_engine::ocr::Recognizers, String>,
+    job: pdfcraft_engine::ocr::OcrJob,
+    progress: impl FnMut(usize, usize) -> bool,
+) -> Result<Vec<OcrPage>, String> {
+    guarded(|| make().map(|r| job.run(&r, progress)))
+}
+
+/// The work of a Re-read: the words of `job`'s page (or region), guarded. No words is an error,
+/// which keeps the words the review has.
+fn reread_job(
+    make: impl FnOnce() -> Result<pdfcraft_engine::ocr::Recognizers, String>,
+    job: pdfcraft_engine::ocr::OcrJob,
+    is_region: bool,
+    keep_going: impl Fn() -> bool,
+) -> Result<Vec<PlacedWord>, String> {
+    guarded(|| {
+        let r = make()?;
+        let words: Vec<PlacedWord> = job.run(&r, |_, _| keep_going()).into_iter().flat_map(|pg| pg.words).collect();
+        if words.is_empty() {
+            Err(if is_region {
+                "the region re-read found no text; the existing words are unchanged".into()
+            } else {
+                "the re-read found no text; the existing words are unchanged".into()
+            })
+        } else {
+            Ok(words)
+        }
+    })
 }
 
 /// Run `f` with the screen's state moved out of the app (a step that needs both the state and
@@ -1493,6 +1523,25 @@ mod tests {
         let mut v = OcrVerify::default();
         v.load(id, job.guard.clone(), vec![page]);
         (id, v)
+    }
+
+    /// #10332: a recognizer that panics ends a Run with an error, and landing it leaves Running,
+    /// so Run works again; a Re-read ends with an error too. Unguarded, the queue delivered
+    /// nothing and the screen stayed Running for the rest of the session.
+    #[test]
+    fn a_panicking_recognizer_ends_the_run_and_the_reread() {
+        let mut session = Session::new();
+        let text = session.create_from_text("t", "Recognize these scanned words").expect("fixture");
+        let id = session.open("t.pdf", None, text, None).expect("fixture");
+        let job = || session.ocr_job(id, &[0], OcrSettings::default()).expect("fixture");
+        let result = run_job(|| panic!("the model file is damaged"), job(), |_, _| true);
+        assert!(result.as_ref().is_err_and(|e| e.contains("the model file is damaged")), "{result:?}");
+        let mut v = OcrVerify { phase: Phase::Running, run: Some((7, Arc::new(JobCount::default()))), ..OcrVerify::default() };
+        v.land_run(7, result);
+        assert!(v.run.is_none(), "the run is over");
+        assert_ne!(v.phase, Phase::Running, "the screen leaves Running: {:?}", v.phase);
+        let reread = reread_job(|| panic!("the page can't be read"), job(), false, || true);
+        assert!(reread.is_err_and(|e| e.contains("the page can't be read")));
     }
 
     /// F8/Shift+F8 walk the uncertain words: wrap around, skip removed words, and a page
