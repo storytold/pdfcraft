@@ -35,6 +35,7 @@ pub mod export;
 pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
+mod guide_targets;
 mod history;
 mod image_alpha;
 pub mod js;
@@ -130,6 +131,11 @@ pub use pdfcraft_xfa::Report as XfaLayout;
 
 pub use object_clip::{ObjectClip, ObjectClipboard};
 pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
+
+pub use guide_targets::{GuideSource, GuideTargets};
+/// Smart-guide snapping (`snap`, in displayed points); [`Document::guide_targets`] lists a page's
+/// targets for it.
+pub use pdfcraft_geom::snap as guides;
 
 pub use pdfcraft_fonts::{MAX_SIGNATURE_CHARS, ScriptOutline, script_missing, script_outline, undrawable_message};
 

@@ -322,6 +322,20 @@ fn the_view_says_which_fields_the_scripts_show() {
     assert_eq!((doc.shown_by_scripts("f0"), doc.shown_by_scripts("f1"), doc.shown_by_scripts("anim")), (Some(false), Some(true), None));
 }
 
+/// Smart guides line up with the fields the page's scripts show, not with the ones they hid.
+#[test]
+fn guides_follow_the_fields_the_scripts_show() {
+    let mut s = Session::new();
+    let id = s.open("animation.pdf", None, Arc::new(animation_pdf()), None).unwrap();
+    s.show_page(id, 0, 0.0);
+    s.run_timers(id, 100.0);
+    let t = s.get(id).unwrap().guide_targets(0).unwrap();
+    let field = |n: &str| crate::GuideSource::Field { name: n.into(), widget: 0 };
+    assert!(t.boxes.iter().any(|(g, _)| *g == field("f1")), "f1 is hidden by its flags and shown by the scripts");
+    assert!(t.hidden.contains(&field("f0")), "f0 is shown by its flags and hidden by the scripts");
+    assert!(!t.boxes.iter().any(|(g, _)| *g == field("f0")));
+}
+
 /// With a cap of none, timers due only move the clock on; they run at the next call.
 #[test]
 fn a_cap_of_no_timer_runs_only_moves_the_clock() {
