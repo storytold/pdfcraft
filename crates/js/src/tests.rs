@@ -1111,6 +1111,9 @@ mod xfa_model {
         let out = run_xfa(script, &ev, &XfaDoc::default(), &root, Limits::default());
         assert_eq!(out.error, None);
         assert_eq!(out.result.as_deref(), Some("NotSupportedError|kept"));
+        let update = r#"Collab.rawValue = "edited"; xfa.resolveNode("form1[0].page1[0].Collab[0]").rawValue + "|" + Collab.rawValue"#;
+        let out = run_xfa(update, &ev, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.result.as_deref(), Some("edited|edited"), "{out:?}");
     }
 
     #[test]

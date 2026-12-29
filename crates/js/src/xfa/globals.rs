@@ -209,7 +209,7 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 /// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
 /// `numPages` and `exportDataObject`, `app`, `console`, `util`, `Collab`, and the nodes in scope
-/// by name (except one called `Collab`), with `_name` for each repeatable one's instance manager.
+/// by name, with `_name` for each repeatable one's instance manager.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
@@ -350,7 +350,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
-    crate::globals::install_collab(ctx)?;
+    let mut collab_node = None;
     // Unqualified names: the current node's children, its siblings, then each ancestor's
     // children, the nearest first. Instance managers as `_name`.
     let scopes: Vec<usize> = {
@@ -423,9 +423,6 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "Intl",
     ];
     // Bare names the host owns, whose `_name` instance manager is still free: a node called
-    // `Collab` is not bound as `Collab`, which stays the refusal object, but a repeatable one
-    // still gets `_Collab` under the same nearest-first rule as any other name.
-    const HOST_BARE: &[&str] = &["Collab"];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
         let kids: Vec<(usize, String, bool)> = {
@@ -439,8 +436,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             if !is_identifier(&name) || defined.contains(&name) {
                 continue;
             }
-            if !HOST_BARE.contains(&name.as_str()) {
-                let obj = node_object(ctx, c)?;
+            let obj = node_object(ctx, c)?;
+            if name == "Collab" {
+                collab_node = Some(obj.to_object(ctx)?);
+            } else {
                 ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
             }
             // The instance manager's name is resolved nearest first too: a nearer `_name`
@@ -454,7 +453,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             defined.insert(name);
         }
     }
-    Ok(())
+    crate::globals::install_collab(ctx, collab_node)
 }
 
 /// A name a script can write bare. JavaScript names take any Unicode letter, and forms name

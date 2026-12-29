@@ -16,7 +16,7 @@ use super::{
 
 /// The Collab methods in the JavaScript for Acrobat API Reference. A script can fall
 /// back without handing the host review settings or the document to serialize.
-pub(crate) fn install_collab(ctx: &mut Context) -> JsResult<()> {
+pub(crate) fn install_collab(ctx: &mut Context, form_node: Option<JsObject>) -> JsResult<()> {
     let mut collab = ObjectInitializer::new(ctx);
     for (method, arity) in [("addStateModel", 3), ("removeStateModel", 1), ("documentToStream", 1)] {
         let refuse = NativeFunction::from_copy_closure(move |_, _, ctx| {
@@ -28,6 +28,11 @@ pub(crate) fn install_collab(ctx: &mut Context) -> JsResult<()> {
         collab.function(refuse, JsString::from(method), arity);
     }
     let object = collab.build();
+    // In XFA a same-named field remains reachable through the bare name. Own
+    // methods handle the three API calls before other properties reach the node.
+    if let Some(node) = form_node {
+        object.set_prototype(Some(node));
+    }
     ctx.register_global_property(js_string!("Collab"), object, Attribute::WRITABLE | Attribute::CONFIGURABLE)
 }
 
@@ -673,7 +678,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("display"), display, rw)?;
     let color = color_object(ctx);
     ctx.register_global_property(js_string!("color"), color, rw)?;
-    install_collab(ctx)?;
+    install_collab(ctx, None)?;
     crate::source::install(ctx)?;
     Ok(())
 }
