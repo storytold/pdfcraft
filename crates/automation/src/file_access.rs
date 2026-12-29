@@ -157,6 +157,14 @@ pub(crate) enum Toward {
 /// parent folders (all with their links followed already, so `..` means what it means to the file
 /// system).
 pub(crate) fn follow(shown: &str, path: &Path, root: &Path) -> Toward {
+    follow_with(shown, path, root, |p| std::fs::canonicalize(p))
+}
+
+/// How many times [`follow`] looks up a name that keeps turning up between its looks.
+const LOOKS: u32 = 3;
+
+/// [`follow`], resolving each name with `canonicalize` (a test stands in for the file system).
+fn follow_with(shown: &str, path: &Path, root: &Path, canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>) -> Toward {
     // Another network share or a device is refused by name, as `--root` refuses it: even looking
     // it up would contact the host (#4003).
     if foreign_share(path, root) {
@@ -180,26 +188,37 @@ pub(crate) fn follow(shown: &str, path: &Path, root: &Path) -> Toward {
             Component::Prefix(_) | Component::RootDir => return Toward::Outside,
         };
         let next = at.join(name);
-        match std::fs::canonicalize(&next) {
-            Ok(found) if near(&found) => at = found,
-            Ok(_) => return Toward::Outside,
-            // Not even there yet: only inside the root does it matter why.
-            Err(_) if !inside(&at, root) => return Toward::Outside,
-            Err(e) => {
-                return match std::fs::symlink_metadata(&next) {
-                    Ok(m) if m.file_type().is_symlink() => Toward::Refused(format!("automation path rejected: a link that leads nowhere: {shown}")),
+        let mut looks = 0;
+        let found = loop {
+            looks += 1;
+            match canonicalize(&next) {
+                Ok(found) => break found,
+                // Not even there yet: only inside the root does it matter why.
+                Err(_) if !inside(&at, root) => return Toward::Outside,
+                Err(e) => match std::fs::symlink_metadata(&next) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Toward::Refused(format!("automation path rejected: a link that leads nowhere: {shown}"));
+                    }
+                    // Missing a moment ago and there now, not a link: another run made it in between
+                    // (concurrent batches into one new folder, #10167). Look it up again; what that
+                    // finds is held to the root like any other name.
+                    Ok(_) if e.kind() == std::io::ErrorKind::NotFound && looks < LOOKS => {}
                     // There, yet its real path can't be had (no permission): nothing to compare.
-                    Ok(_) => Toward::Refused(format!("automation path rejected: cannot resolve {shown}: {e}")),
+                    Ok(_) => return Toward::Refused(format!("automation path rejected: cannot resolve {shown}: {e}")),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         if parts.any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
                             return Toward::Refused(format!("automation path rejected: parent traversal below a folder that doesn't exist: {shown}"));
                         }
-                        Toward::Inside
+                        return Toward::Inside;
                     }
-                    Err(e) => Toward::Refused(format!("automation path rejected: cannot resolve {shown}: {e}")),
-                };
+                    Err(e) => return Toward::Refused(format!("automation path rejected: cannot resolve {shown}: {e}")),
+                },
             }
+        };
+        if !near(&found) {
+            return Toward::Outside;
         }
+        at = found;
     }
     if inside(&at, root) { Toward::Inside } else { Toward::Outside }
 }
@@ -388,6 +407,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// Follows `out/new/page.pdf` toward the write root, where `out/new` exists but `lookup` stands
+    /// in for resolving it (another run creates a folder between the two looks at it, #10167).
+    fn follow_new(name: &str, lookup: impl Fn(&Path, &Path) -> std::io::Result<PathBuf>) -> Toward {
+        let (base, _) = folders(name);
+        std::fs::create_dir(base.join("out/new")).unwrap();
+        let root = std::fs::canonicalize(base.join("out")).unwrap();
+        let path = base.join("out/new/page.pdf");
+        let toward = follow_with(&s(path.clone()), &path, &root, |p| if p.ends_with("new") { lookup(p, &base) } else { std::fs::canonicalize(p) });
+        let _ = std::fs::remove_dir_all(base);
+        toward
+    }
+
+    #[test]
+    fn a_folder_another_run_just_created_is_followed() {
+        let missed = std::cell::Cell::new(false);
+        let late = |p: &Path, _: &Path| if missed.replace(true) { std::fs::canonicalize(p) } else { Err(std::io::ErrorKind::NotFound.into()) };
+        assert!(matches!(follow_new("late", late), Toward::Inside), "a folder made between the two looks is inside");
+    }
+
+    #[test]
+    fn a_folder_looked_up_again_is_still_held_to_the_root() {
+        let missed = std::cell::Cell::new(false);
+        let away = |_: &Path, base: &Path| {
+            if missed.replace(true) { std::fs::canonicalize(base.join("outside")) } else { Err(std::io::ErrorKind::NotFound.into()) }
+        };
+        assert!(matches!(follow_new("away", away), Toward::Outside), "the second look leads outside the root");
+    }
+
+    #[test]
+    fn a_folder_that_never_resolves_is_still_refused() {
+        for kind in [std::io::ErrorKind::NotFound, std::io::ErrorKind::PermissionDenied] {
+            let toward = follow_new("never", |_, _| Err(kind.into()));
+            assert!(matches!(toward, Toward::Refused(ref why) if why.contains("cannot resolve")), "{kind:?}");
+        }
+    }
+
     #[test]
     fn relative_paths_resolve_against_the_working_directory() {
         let (base, roots) = folders("relative");
@@ -510,7 +565,6 @@ mod tests {
         // resolves its paths before checking output collisions and using the probe helpers.
         const RESOLVED_BY_CALLER: &[&str] = &[
             "write_atomic",
-            "write_atomic_with",
             "read_input",
             "read_input_bytes",
             "read_model",
