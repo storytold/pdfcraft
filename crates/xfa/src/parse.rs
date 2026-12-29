@@ -1483,19 +1483,25 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded,
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
+        defaulted_paths: Default::default(),
         cache: Default::default(),
     };
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
+    let mut defaulted = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        if !embedded && !f.draws_data_as_text() {
+        let has_default = f.binds_data() && crate::script::shows_default(f);
+        if !embedded && !f.draws_data_as_text() && !has_default {
             continue;
         }
         let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
         if embedded {
             paths.insert(path.clone());
+        }
+        if has_default {
+            defaulted.insert(path.clone());
         }
         if f.draws_data_as_text() {
             drawn.insert(path);
@@ -1503,6 +1509,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     }
     tpl.embedded_paths = paths;
     tpl.drawn_paths = drawn;
+    tpl.defaulted_paths = defaulted;
     Ok((tpl, warnings))
 }
 

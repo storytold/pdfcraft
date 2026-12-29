@@ -244,11 +244,19 @@ struct Layouter<'t> {
     preferred_area: Option<usize>,
     /// Bumped when an explicit break selects [`Self::preferred_area`].
     preferred_epoch: u64,
-    /// What scripts set on page-master content, applied to each page's copy by its own SOM path.
+    /// What scripts set on page-master content, applied to each page's copy by its own SOM path,
+    /// and the values they cleared.
     overrides: Option<&'t crate::script::Overrides>,
     /// The pages' copies of master content that overrides changed, kept for the whole layout so
     /// their addresses stay unique (the measurement cache keys on them).
     master_copies: Vec<Rc<Vec<Node>>>,
+}
+
+impl Layouter<'_> {
+    /// Whether a script cleared the data at `path`: the template's default doesn't show there.
+    fn cleared(&self, path: &[(String, usize)]) -> bool {
+        self.overrides.is_some_and(|ov| ov.cleared.contains(path))
+    }
 }
 
 /// How many instances of a repeating subform to lay out: what the data holds once it holds
@@ -276,8 +284,8 @@ pub fn layout(tpl: &Template, data: Option<&DataNode>) -> Result<Form, XfaError>
 }
 
 /// [`layout`], with what scripts set (`ov`) applied to page-master content page by page: a
-/// field hidden on the second page made from a page area is hidden there only. The rest of the
-/// template takes `ov` before this ([`crate::script::apply_overrides`]).
+/// field hidden on the second page made from a page area is hidden there only; and with no
+/// template default where they cleared a value. The rest of the template takes `ov` before this ([`crate::script::apply_overrides`]).
 pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate::script::Overrides) -> Result<Form, XfaError> {
     layout_inner(tpl, data, Some(ov))
 }
@@ -297,7 +305,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
             occur_min: 0,
         }],
     };
-    let values = collect_values(tpl, data);
+    let values = collect_values(tpl, data, overrides);
     // One copy of the root for the whole layout: measurements are cached by node address.
     let root_node = Node::Subform(Box::new(tpl.root.clone()));
     let mut template_names = HashSet::new();

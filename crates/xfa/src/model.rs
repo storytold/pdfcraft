@@ -710,14 +710,15 @@ impl Field {
         self.common.name.is_some() && !self.data_unbound
     }
 
-    /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
-    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
-    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
-    /// in the clear.
+    /// Whether the page can draw this field's data as text. A growable text field can
+    /// outgrow its widget and span pages. Like the height measurement, count a named
+    /// interactive field even with `match="none"`: its widget still shows the data.
     pub(crate) fn draws_data_as_text(&self) -> bool {
-        self.access == Access::NonInteractive
-            && self.binds_data()
-            && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+        if self.access != Access::NonInteractive {
+            return self.grows_with_text() && self.common.name.is_some();
+        }
+        // Images draw their picture and passwords must never be shown in the clear.
+        self.binds_data() && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
     }
 
     /// Whether the text can determine this field's height.
@@ -935,9 +936,11 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
-    /// The data paths of fields whose data the page draws as text, not in a widget
-    /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
+    /// The data paths of fields the page can draw as text ([`Field::draws_data_as_text`]),
+    /// by name alone. A write there can change the page layout.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
+    /// Data paths whose bound fields can show a default even without a widget.
+    pub defaulted_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

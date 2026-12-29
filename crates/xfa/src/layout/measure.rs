@@ -24,9 +24,9 @@ impl Layouter<'_> {
         }
         let own = ctx.with_som(c, index);
         // Only containers recurse; their addresses are stable for the whole layout (the
-        // template is borrowed, the root and page areas are held by the layouter). Without data
-        // every instance is alike, so one measurement serves them all.
-        let som = || if self.data.is_some() { own.som.clone() } else { String::new() };
+        // template is borrowed, the root and page areas are held by the layouter). Even
+        // without datasets, a script can clear a default in just one instance.
+        let som = || if self.data.is_some() || self.overrides.is_some_and(|ov| !ov.cleared.is_empty()) { own.som.clone() } else { String::new() };
         let key = match node {
             Node::Subform(s) => Some((&**s as *const Subform as usize, avail_w.to_bits(), depth, som())),
             Node::Area(a) => Some((&**a as *const Area as usize, avail_w.to_bits(), depth, som())),
@@ -73,7 +73,7 @@ impl Layouter<'_> {
                 }
                 Node::Draw(d) => match &d.value {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
-                    _ => self.natural_width(&d.value, &ctx.font, &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
+                    _ => self.natural_width(&d.value, &ctx.font, &ctx.para, &ctx.som).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
                 },
                 // A button keeps its caption's width even where less is available (a table
                 // column narrower than the cell holding it), as other viewers draw it: squeezed,
@@ -81,7 +81,7 @@ impl Layouter<'_> {
                 Node::Field(f) if f.ui == Ui::Button => f
                     .caption
                     .as_ref()
-                    .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)))
+                    .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para), &ctx.som))
                     .map_or(avail_w, |t| t + c.margin.horizontal() + f.ui_margin.horizontal()),
                 Node::Field(f) if f.ui == Ui::CheckButton => (self.check_width(f, ctx) + c.margin.horizontal()).min(avail_w),
                 Node::Field(_) => avail_w,
@@ -208,7 +208,7 @@ impl Layouter<'_> {
             return check;
         };
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
-        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
+        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para), &ctx.som).map_or(0.0, |t| t + 2.0);
         match cap.placement {
             Placement::Top | Placement::Bottom => check.max(text()),
             _ => check + cap.reserve.unwrap_or_else(text),
@@ -218,14 +218,14 @@ impl Layouter<'_> {
     /// How wide text `v` is unwrapped, in `font` and `para`, with a hair to spare so that laying
     /// it out at that width keeps it on its lines; `None` for what isn't text, or text that draws
     /// nothing.
-    fn natural_width(&self, v: &Value, font: &Font, para: &Para) -> Option<f64> {
+    fn natural_width(&self, v: &Value, font: &Font, para: &Para, scope: &str) -> Option<f64> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
             _ => return None,
         };
         // No text (a bordered spacer or rule): nothing to size to, so it keeps what it has room for.
-        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed(id, max));
+        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed_in(id, max, scope));
         (w > 0.0).then_some(w + 0.01)
     }
 
@@ -233,8 +233,8 @@ impl Layouter<'_> {
     /// an image at its aspect ratio, and nothing for lines, rectangles and empty values.
     fn value_height(&self, v: &Value, w: f64, ctx: &Ctx) -> f64 {
         match v {
-            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
-            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
+            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, &ctx.som)),
+            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, &ctx.som)),
             Value::Image { data, .. } => crate::image::size(data).map_or(w, |(iw, ih)| if iw > 0 { w * ih as f64 / iw as f64 } else { w }),
             Value::Line { .. } | Value::Rectangle(_) | Value::Empty => 0.0,
         }
@@ -267,7 +267,7 @@ impl Layouter<'_> {
                     Value::Rich(r) => r.clone(),
                     other => text::plain(&other.plain().unwrap_or_default()),
                 };
-                text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed(id, max))
+                text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed_in(id, max, &ctx.som))
             }
             _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * 0.6),
         });
@@ -294,7 +294,9 @@ impl Layouter<'_> {
                         other => text::plain(&other.plain().unwrap_or_default()),
                     };
                     let w = (inner_w - f.ui_margin.horizontal()).max(1.0);
-                    text::measure_height(&rich, w, &outer_para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| self.embed(id, max))
+                    text::measure_height(&rich, w, &outer_para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| {
+                        self.embed_in(id, max, &ctx.som)
+                    })
                 });
                 cap + f.ui_margin.vertical()
             }
@@ -316,7 +318,7 @@ impl Layouter<'_> {
                         other => text::plain(&other.plain().unwrap_or_default()),
                     };
                     text::measure_height(&rich, w.max(1.0), &outer_para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| {
-                        self.embed(id, max)
+                        self.embed_in(id, max, &ctx.som)
                     })
                 });
                 ui.max(cap.unwrap_or(0.0))
@@ -344,7 +346,12 @@ impl Layouter<'_> {
             return 0.0;
         }
         let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+        let path = data_path(self.tpl, &ctx.som);
+        // A field the layout reads no data for has its template's text, cleared or not.
+        let value = bound
+            .and_then(|d| d.value_at(&path))
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| if (f.access != Access::NonInteractive || f.binds_data()) && self.cleared(&path) { None } else { f.value.plain() });
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps

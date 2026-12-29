@@ -248,6 +248,12 @@ pub fn import_data(doc: &mut Document, text: &str, expect_root: Option<&str>, re
     if !r.written {
         return Err(XfaError::Malformed(r.warnings.first().cloned().unwrap_or_else(|| "the data could not be written".into())));
     }
+    // What scripts cleared was in the data just replaced: the new data's gaps take defaults.
+    let mut ov = crate::overrides(doc);
+    if !ov.cleared.is_empty() {
+        ov.cleared.clear();
+        crate::set_overrides(doc, &ov)?;
+    }
     Ok(DataImport { nodes: count(&nodes), warnings: r.warnings, stream: r.stream })
 }
 

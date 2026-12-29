@@ -108,11 +108,12 @@ impl Layouter<'_> {
             Ui::Barcode => {
                 // The value as text, where the bars would be.
                 self.warn_once("barcode fields show their value as text, not as bars");
+                let path = data_path(self.tpl, &som_path());
                 let value = self
                     .data
-                    .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
+                    .and_then(|d| d.text_at(&path))
                     .map(str::to_string)
-                    .or_else(|| f.value.plain())
+                    .or_else(|| if self.cleared(&path) { None } else { f.value.plain() })
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
                     let mut para = fctx.para.clone();
@@ -153,6 +154,9 @@ impl Layouter<'_> {
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
+            if data_value.is_none() && f.draws_data_as_text() && self.cleared(&data_path(self.tpl, &som_path())) {
+                return Ok(());
+            }
             // A list's default is a saved value, shown by its label. A time default is
             // canonical, shown in the time's pattern. A date default is already canonical,
             // so it takes the display picture directly, without the data picture.
@@ -173,8 +177,12 @@ impl Layouter<'_> {
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+            let path = data_path(self.tpl, &som_path());
+            let value = self
+                .data
+                .and_then(|d| d.value_at(&path))
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| if self.cleared(&path) { None } else { f.value.plain() });
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -203,12 +211,12 @@ impl Layouter<'_> {
         let name = self.unique_name(f.common.name.as_deref().unwrap_or("field"), f.common.name.is_none());
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
-        // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // The data's value wins over the template's default, and so does a script's clearing it.
+        let path = data_path(self.tpl, &som);
+        let data_value: Option<String> = self.data.and_then(|d| d.value_at(&path)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
-        let plain_value = data_value.clone().or_else(|| template_default.clone());
+        let plain_value = data_value.clone().or_else(|| template_default.clone().filter(|_| !self.cleared(&path)));
         let (kind, rect, border, value, tooltip) = match f.ui {
             Ui::CheckButton => {
                 let s = f.check_size.unwrap_or(10.0).min(ui.w.max(1.0)).min(ui.h.max(1.0));

@@ -2,12 +2,12 @@
 //! events a template declares, the presence overrides scripts make (kept in the PDF so they
 //! survive undo and reopening), and laying the form out again after scripts changed it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
-use crate::data::{DataNode, data_path, parse_datasets};
+use crate::data::{DataNode, DataPath, data_path, parse_datasets};
 use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template};
 use crate::{Report, XfaError};
 
@@ -89,17 +89,64 @@ pub struct LiveForm {
     pub pictures_left_out: bool,
 }
 
-/// What scripts changed about the template's objects, by SOM path.
+/// What scripts changed about the template's objects, by SOM path, and the values they cleared.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    /// Data paths a script emptied of a value the template has a default for: while the data
+    /// there stays blank, the default doesn't come back.
+    pub cleared: BTreeSet<DataPath>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.cleared.is_empty()
     }
+
+    /// Record whether a script left the data at `path` cleared. Returns whether that changed
+    /// anything; no more than [`MAX_OVERRIDES`] paths are kept.
+    pub fn set_cleared(&mut self, path: &[(String, usize)], cleared: bool) -> bool {
+        if !cleared {
+            return self.cleared.remove(path);
+        }
+        self.cleared.len() < MAX_OVERRIDES && self.cleared.insert(path.to_vec())
+    }
+
+    /// The data node at `removed` (a row) is taken out: forget what was cleared in it, and
+    /// renumber what was cleared in the rows after it. Returns whether that changed anything.
+    pub fn remove_cleared(&mut self, removed: &[(String, usize)]) -> bool {
+        let Some(((name, index), parent)) = removed.split_last() else { return false };
+        let at = parent.len();
+        let moved: Vec<DataPath> =
+            self.cleared.iter().filter(|p| p.starts_with(parent) && p.get(at).is_some_and(|(n, i)| n == name && i >= index)).cloned().collect();
+        for path in &moved {
+            self.cleared.remove(path);
+        }
+        for mut path in moved.iter().cloned() {
+            if let Some((_, i)) = path.get_mut(at)
+                && *i > *index
+            {
+                *i -= 1;
+                self.cleared.insert(path);
+            }
+        }
+        !moved.is_empty()
+    }
+}
+
+/// A cleared data path as the overrides store it: `name/index` pairs (`/` can't be in a name).
+fn cleared_key(path: &DataPath) -> String {
+    path.iter().map(|(name, index)| format!("{name}/{index}")).collect::<Vec<_>>().join("/")
+}
+
+fn cleared_path(key: &str) -> Option<DataPath> {
+    let mut parts = key.split('/');
+    let mut path = DataPath::new();
+    while let Some(name) = parts.next() {
+        path.push((name.to_string(), parts.next()?.parse().ok()?));
+    }
+    Some(path)
 }
 
 fn presence_name(p: Presence) -> &'static str {
@@ -145,6 +192,11 @@ pub fn overrides(doc: &Document) -> Overrides {
             }
         }
     }
+    if let Some(list) = d.get(b"Cleared").map(|l| doc.resolve(l))
+        && let Some(list) = list.as_array()
+    {
+        out.cleared = list.iter().take(MAX_OVERRIDES).filter_map(Object::as_string).filter_map(|s| cleared_path(&s.to_text())).collect();
+    }
     out
 }
 
@@ -165,6 +217,10 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
                 m.set(k.as_bytes().to_vec(), Object::String(PdfString::text(v)));
             }
             d.set(which.as_bytes().to_vec(), Object::Dict(m));
+        }
+        if !ov.cleared.is_empty() {
+            let list = ov.cleared.iter().take(MAX_OVERRIDES).map(|p| Object::String(PdfString::text(&cleared_key(p)))).collect();
+            d.set(b"Cleared".to_vec(), Object::Array(list));
         }
         acro.set(OVERRIDES_KEY.to_vec(), Object::Dict(d));
     }
@@ -276,11 +332,13 @@ impl<'a> Walker<'a> {
 
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
-    /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
+    /// else empty; elsewhere it is its data value (as saved, as scripts read it) or, unless a script
+    /// cleared it, its template default.
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let path = data_path(self.tpl, &som);
+        let data_value = self.data.and_then(|d| d.value_at(&path)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -288,6 +346,7 @@ impl<'a> Walker<'a> {
                 if selected == on { on } else { String::new() }
             }
             (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
+            (None, None) if self.ov.cleared.contains(&path) => String::new(),
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
         let value = self.keep_value(value);
@@ -352,11 +411,13 @@ impl<'a> Walker<'a> {
     }
 
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
-    /// as scripts read it) or its template default.
-    fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        let data_value = data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    /// as scripts read it) or, unless a script cleared it, its template default.
+    fn plain_field_value(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, f: &Field, som: &str) -> String {
+        let path = data_path(tpl, som);
+        let data_value = data.and_then(|d| d.value_at(&path)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         match data_value {
             Some(v) => f.saved_value(&Walker::as_scripts_read(f, &v)),
+            None if ov.cleared.contains(&path) => String::new(),
             None => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         }
     }
@@ -781,6 +842,24 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
     }
 }
 
+/// Whether an empty value at `som` would show the template's default instead, so a script's
+/// clearing it has to be remembered ([`Overrides::cleared`]): a field with a default of its own,
+/// a check box only when that default checks it.
+pub fn empty_shows_default(tpl: &Template, som: &str) -> bool {
+    crate::data::template_field(tpl, som).is_some_and(shows_default)
+}
+
+pub(crate) fn shows_default(f: &Field) -> bool {
+    if matches!(f.ui, crate::model::Ui::Button | crate::model::Ui::Signature | crate::model::Ui::ImageEdit) {
+        return false;
+    }
+    f.value.plain().is_some_and(|v| {
+        let v = v.trim();
+        let on = f.items.first().map(String::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("1");
+        !v.is_empty() && (f.ui != crate::model::Ui::CheckButton || crate::data::is_on(v, on))
+    })
+}
+
 /// How many pages the layout made from each named page area of `tpl`: the master content of the
 /// n-th page from area `master` is `master[n-1]`. Each page the layout wrote names its area
 /// ([`crate::AREA_KEY`]), so a page whose master fields are all hidden still counts; a file laid
@@ -931,7 +1010,7 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
-/// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
+/// Does `path` supply text to a non-interactive field or a field that grows with its value,
 /// in any instance of a repeating subform? A new value there needs the form laid out again.
 pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
@@ -959,7 +1038,7 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// object the template doesn't have), or the new output of a picture does not fit in what is
 /// left, or some picture was left out for want of room and the value, or its output under the
 /// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
-pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
+pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, ov: &Overrides, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
     if path.is_empty() {
@@ -969,6 +1048,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
     struct Refresh<'a> {
         tpl: &'a Template,
         data: Option<&'a DataNode>,
+        ov: &'a Overrides,
         path: &'a [(String, usize)],
         changed: bool,
         /// The live form's remaining allowance.
@@ -1002,7 +1082,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
                 return None;
             }
             let f = crate::data::template_field(cx.tpl, &c.som)?;
-            let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
+            let value = Walker::plain_field_value(cx.tpl, cx.data, cx.ov, f, &c.som);
             if c.value != value {
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).
@@ -1038,7 +1118,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
     if rest.is_empty() {
         return None;
     }
-    let mut cx = Refresh { tpl, data, path: &path, changed: false, bytes_left: &mut live.bytes_left, left_out: live.pictures_left_out };
+    let mut cx = Refresh { tpl, data, ov, path: &path, changed: false, bytes_left: &mut live.bytes_left, left_out: live.pictures_left_out };
     walk(&mut live.root, &mut cx, 1, 0)?;
     Some(cx.changed)
 }

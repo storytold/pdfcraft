@@ -447,7 +447,7 @@ fn a_label_cut_inside_a_letter_is_made_again_for_a_larger_ask() {
 <field id="pick" presence="hidden"><ui><choiceList/></ui><items><text>é</text></items><items save="1"><text>E</text></items><value><text>E</text></value></field>
 </subform></template>"#;
     let (tpl, _) = parse(xml).unwrap();
-    let values = crate::layout::common::collect_values(&tpl, None);
+    let values = crate::layout::common::collect_values(&tpl, None, None);
     let pick = &values["pick"];
     let kept = std::cell::Cell::new(0);
     assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""), "`é` is two bytes");
@@ -2249,7 +2249,7 @@ fn a_refreshed_field_takes_its_value_from_its_own_template_field() {
     let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
     let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"));
-    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].x[1]"), Some(false), "nothing to change");
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), &Overrides::default(), "form[0].x[1]"), Some(false), "nothing to change");
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"), "not the first x's default");
 }
 
@@ -2267,7 +2267,7 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-18"));
     assert_eq!(value(&live, "form[0].page[0].when[0]").as_deref(), Some("2026-10-18"));
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
-    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&later), "form[0].page[0].due[0]"), Some(true));
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&later), &Overrides::default(), "form[0].page[0].due[0]"), Some(true));
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-19"));
 }
 
@@ -2709,6 +2709,7 @@ fn overrides_live_in_the_acroform_and_hide_objects_in_the_layout() {
     let mut ov = Overrides::default();
     ov.presence.insert("form[0].page1[0].details[0]".into(), "visible".into());
     ov.access.insert("form[0].page1[0].qty[0]".into(), "readOnly".into());
+    ov.set_cleared(&som_to_path("form[0].page1[0].a.b[1]"), true);
     set_overrides(&mut doc, &ov).unwrap();
     assert_eq!(overrides(&doc), ov);
     let (tpl, _) = parse(&scripted_template()).unwrap();
@@ -2732,6 +2733,18 @@ fn overrides_live_in_the_acroform_and_hide_objects_in_the_layout() {
     let mut doc = doc;
     set_overrides(&mut doc, &Overrides::default()).unwrap();
     assert!(overrides(&doc).is_empty());
+}
+
+/// Taking a row out renumbers the cleared values of the rows after it with their data.
+#[test]
+fn removing_a_row_moves_the_cleared_values_up_with_their_rows() {
+    let path = |row: usize| som_to_path(&format!("form[0].row[{row}].note[0]"));
+    let mut ov = Overrides::default();
+    for row in [1, 2, 4] {
+        ov.set_cleared(&path(row), true);
+    }
+    assert!(ov.remove_cleared(&som_to_path("form[0].row[1]")));
+    assert_eq!(ov.cleared.into_iter().collect::<Vec<_>>(), [path(1), path(3)]);
 }
 
 /// Showing a hidden subform through an override leaves its unnamed hidden draw and subform hidden,
@@ -9634,33 +9647,80 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     // Room for the longer output: refreshed in place, and charged.
     let mut live = build(&early, usize::MAX);
     let before = live.bytes_left;
-    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&late), som), Some(true));
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&late), &Overrides::default(), som), Some(true));
     assert_eq!(shown(&live).as_deref(), Some(long.as_str()));
     assert_eq!(live.bytes_left, before - 1);
     // Shrinking gives the bytes back.
-    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&early), som), Some(true));
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&early), &Overrides::default(), som), Some(true));
     assert_eq!(live.bytes_left, before);
 
     // Exactly at the limit the new output does not fit: rebuild.
     let used = usize::MAX - before;
     let mut full = build(&early, used);
     assert_eq!((full.bytes_left, full.pictures_left_out), (0, false));
-    assert_eq!(crate::script::refresh_value(&mut full, &tpl, Some(&late), som), None);
+    assert_eq!(crate::script::refresh_value(&mut full, &tpl, Some(&late), &Overrides::default(), som), None);
     // One byte of room is enough.
     let mut spare = build(&early, used + 1);
-    assert_eq!(crate::script::refresh_value(&mut spare, &tpl, Some(&late), som), Some(true));
+    assert_eq!(crate::script::refresh_value(&mut spare, &tpl, Some(&late), &Overrides::default(), som), Some(true));
 
     // A picture left out for want of room: a value that shrinks may let it in, so rebuild;
     // one that does not shrink changes in place.
     let mut left_out = build(&late, used - 1);
     assert!(left_out.pictures_left_out && left_out.root.children[0].display_picture.is_none());
     // The left-out picture's own field: same raw length, shorter output.
-    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&early), som), None);
-    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("09:05")), som), None);
-    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("11:05:00")), som), Some(true));
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&early), &Overrides::default(), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("09:05")), &Overrides::default(), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("11:05:00")), &Overrides::default(), som), Some(true));
 
     // An event lookup reserves no pictures and finds the same events.
     let events_only = crate::form_events_paged(&tpl, Some(&early), &Overrides::default(), &Default::default());
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
+}
+
+#[test]
+fn cleared_repeating_fields_use_their_own_height_even_without_datasets() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <subform name="row" w="180pt"><occur initial="2" max="2"/>
+          <field name="note" w="90pt" minH="10pt"><ui><textEdit multiLine="1"/></ui>
+            <value><text>Several words that fill multiple lines in a narrow field in this repeating row</text></value>
+          </field>
+        </subform>
+        <field name="after" w="100pt" h="15pt"><ui><textEdit/></ui></field>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let mut ov = Overrides::default();
+    ov.set_cleared(&data_path(&tpl, "form[0].row[0].note[0]"), true);
+    let form = crate::layout::layout_with_overrides(&tpl, None, &ov).unwrap();
+    let fields = widgets(&form.pages[0]);
+    assert!(fields[0].rect.h < fields[1].rect.h);
+    assert!(fields[1].rect.bottom() <= fields[2].rect.y);
+}
+
+#[test]
+fn embedded_text_reserves_space_only_in_rows_that_show_it() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <subform name="row" layout="tb" w="180pt"><occur initial="2" max="2"/>
+          <field name="note" id="note" presence="hidden" w="90pt"><ui><textEdit/></ui>
+            <value><text>Several words that fill multiple lines in a narrow field in this repeating row</text></value>
+          </field>
+          <draw w="90pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Note <span xfa:embed="#note" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p>
+          </body></exData></value></draw>
+          <field name="end" w="100pt" h="15pt"><ui><textEdit/></ui></field>
+        </subform>"##,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let second_y = |ov: &Overrides| {
+        let form = crate::layout::layout_with_overrides(&tpl, None, ov).unwrap();
+        widgets(&form.pages[0])[1].rect.y
+    };
+    let mut ov = Overrides::default();
+    let before = second_y(&ov);
+    ov.set_cleared(&data_path(&tpl, "form[0].row[1].note[0]"), true);
+    assert!(second_y(&ov) < before);
 }

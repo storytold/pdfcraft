@@ -2,7 +2,8 @@
 //! exit, validate and calculate after a field changes, click for buttons) run through
 //! [`pdfcraft_js::xfa`] over the live form tree [`pdfcraft_xfa::form_tree`] builds, and what
 //! they change or ask for is applied here: values go to the fields (and so to the datasets),
-//! presence and access changes become overrides kept in the PDF, added or removed rows change
+//! presence and access changes, and values scripts cleared that the template has a default for,
+//! become overrides kept in the PDF, added or removed rows change
 //! the datasets, and any of those lays the form out again.
 
 use std::collections::{HashMap, HashSet};
@@ -575,6 +576,49 @@ fn data_text(info: &FieldInfo) -> String {
     }
 }
 
+/// Scripts see removals immediately. The packet writer can skip individual
+/// removals, so retain the previous markers and any intervening edits until
+/// it tells us which rows actually moved.
+#[derive(Default)]
+struct PendingRows {
+    before: Option<std::collections::BTreeSet<pdfcraft_xfa::DataPath>>,
+    removals: Vec<PendingRemoval>,
+}
+
+struct PendingRemoval {
+    path: pdfcraft_xfa::DataPath,
+    som: String,
+    edits: Vec<(pdfcraft_xfa::DataPath, bool)>,
+}
+
+impl PendingRows {
+    fn remove(&mut self, ov: &mut pdfcraft_xfa::Overrides, path: pdfcraft_xfa::DataPath, som: String) -> bool {
+        self.before.get_or_insert_with(|| ov.cleared.clone());
+        let changed = ov.remove_cleared(&path);
+        self.removals.push(PendingRemoval { path, som, edits: Vec::new() });
+        changed
+    }
+
+    fn finish(self, ov: &mut pdfcraft_xfa::Overrides, removed: &[pdfcraft_xfa::DataPath]) -> Vec<String> {
+        let Some(before) = self.before else { return Vec::new() };
+        if removed.len() == self.removals.len() {
+            return self.removals.into_iter().map(|r| r.som).collect();
+        }
+        ov.cleared = before;
+        let mut saved = Vec::new();
+        for r in self.removals {
+            if removed.get(saved.len()) == Some(&r.path) {
+                ov.remove_cleared(&r.path);
+                saved.push(r.som);
+            }
+            for (path, cleared) in r.edits {
+                ov.set_cleared(&path, cleared);
+            }
+        }
+        saved
+    }
+}
+
 /// Runs the scripts of one event (opening, a change, a click) against one document: what
 /// they change is kept in memory (data, field values, overrides) and written once, when the
 /// event ends or the form has to be laid out again.
@@ -603,7 +647,7 @@ struct Runner<'a, 'b> {
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
-    pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
+    pending_rows: PendingRows,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -656,7 +700,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov,
             ov_dirty: false,
             pending: Vec::new(),
-            pending_removals: Vec::new(),
+            pending_rows: PendingRows::default(),
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -703,10 +747,15 @@ impl<'a, 'b> Runner<'a, 'b> {
         let op = pdfcraft_xfa::DataOp::Value { path, text };
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
+        self.refresh_live(som);
+    }
+
+    /// Bring the value of the object at `som` up to date in the live form, or drop the form.
+    fn refresh_live(&mut self, som: &str) {
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
-            Some(live) => pdfcraft_xfa::refresh_value(live, self.tpl, self.data.as_ref(), som).is_some(),
+            Some(live) => pdfcraft_xfa::refresh_value(live, self.tpl, self.data.as_ref(), &self.ov, som).is_some(),
             None => true,
         };
         if !refreshed {
@@ -740,7 +789,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
             for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                let path = pdfcraft_xfa::data_path(self.tpl, som);
+                by_path.entry(path).or_default().push(name.clone());
             }
             for names in by_path.values_mut() {
                 names.sort();
@@ -808,8 +858,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
-        // A bound non-interactive field draws its data as text, with no widget to update: a new
-        // value there is drawn only by laying the form out again.
+        // Non-interactive fields and growable text fields taller than a page draw their
+        // values without widgets. Only a new layout can update that text.
         let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
@@ -854,8 +904,23 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
+        // A value the script cleared must not come back as the template's default at the next
+        // layout, even where the data never held it (nothing to write there).
+        let empty = text.trim().is_empty();
+        let remember = !empty
+            || self.tpl.defaulted_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+            || pdfcraft_xfa::empty_shows_default(self.tpl, som);
+        if remember && let Some(row) = self.pending_rows.removals.last_mut() {
+            row.edits.push((path.clone(), empty));
+        }
+        let updated = remember && self.ov.set_cleared(&path, empty);
+        let marked = empty && updated;
+        self.ov_dirty |= updated;
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
             self.value_op(som, path, text);
+            changed = true;
+        } else if marked {
+            self.refresh_live(som);
             changed = true;
         }
         if changed {
@@ -875,12 +940,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
-            let mut candidates = std::mem::take(&mut self.pending_removals).into_iter();
-            for path in r.removed {
-                if let Some((_, som)) = candidates.find(|(candidate, _)| *candidate == path) {
-                    self.run.instances_removed.push(som);
-                }
-            }
+            let rows = std::mem::take(&mut self.pending_rows);
+            self.run.instances_removed.extend(rows.finish(&mut self.ov, &r.removed));
             self.console(r.warnings);
             wrote = true;
         }
@@ -997,8 +1058,17 @@ impl<'a, 'b> Runner<'a, 'b> {
             if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
-            // Every row that holds it, not only the first.
+            // Every row that holds it, not only the first: the cleared ones too, which may have
+            // no data node.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
+            let cleared: Vec<pdfcraft_xfa::DataPath> =
+                self.ov.cleared.iter().filter(|p| p.iter().map(|(name, _)| name).eq(names.iter())).cloned().collect();
+            for path in cleared {
+                if self.unmark_cleared(&path) {
+                    self.embedded_changed = true;
+                    self.changes.values += 1;
+                }
+            }
             let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
@@ -1012,10 +1082,18 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
+    /// A reset: the data at `path` is no longer one a script cleared. Returns whether it was.
+    fn unmark_cleared(&mut self, path: &[(String, usize)]) -> bool {
+        let unmarked = self.ov.set_cleared(path, false);
+        self.ov_dirty |= unmarked;
+        unmarked
+    }
+
     /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
-        if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
+        let unmarked = self.unmark_cleared(&path);
+        if unmarked || self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
             self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
@@ -1094,7 +1172,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         }
                         let mut path = parent;
                         path.push((name, index));
-                        self.pending_removals.push((path.clone(), som.clone()));
+                        self.ov_dirty |= self.pending_rows.remove(&mut self.ov, path.clone(), som.clone());
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;
@@ -1782,6 +1860,20 @@ pub(crate) fn mark_script_buttons(doc: &pdfcraft_cos::Document, fields: &mut [pd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_removals_written_to_the_packet_shift_cleared_fields() {
+        let row = |index| vec![("row".to_owned(), index)];
+        let field = |index| vec![("row".to_owned(), index), ("note".to_owned(), 0)];
+        let mut ov = pdfcraft_xfa::Overrides::default();
+        ov.set_cleared(&field(1), true);
+        ov.set_cleared(&field(3), true);
+        let mut rows = PendingRows::default();
+        rows.remove(&mut ov, row(0), "row[0]".into());
+        rows.remove(&mut ov, row(2), "row[2]".into());
+        assert_eq!(rows.finish(&mut ov, &[row(2)]), ["row[2]"]);
+        assert_eq!(ov.cleared, [field(1), field(2)].into());
+    }
 
     /// A run of resets keeps each name once, in the order first given, and a reset of the whole
     /// form takes in the rest, before or after it.
