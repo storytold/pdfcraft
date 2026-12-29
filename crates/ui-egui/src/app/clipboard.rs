@@ -251,7 +251,8 @@ impl PdfCraftApp {
             rgba.extend(img.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied));
             Some(ClipboardImage { width, height, rgba })
         });
-        let received = delivered_text.is_some() || delivered_image.is_some();
+        let image_delivered = delivered_image.is_some();
+        let received = delivered_text.is_some() || image_delivered;
         let text = delivered_text.or_else(|| {
             if !received && self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None }
         });
@@ -261,8 +262,9 @@ impl PdfCraftApp {
             self.paste_fields(i, text.as_deref());
             return;
         }
-        // Image files the app copied are asked for first: some platforms also offer copied files as text (their paths).
-        let files_held = self.holds_copied_files();
+        // Image files the app copied are asked for before text: some platforms also offer copied files as text (their
+        // paths). A picture the paste itself brings is newer.
+        let files_held = !image_delivered && self.holds_copied_files();
         let objects_held = if files_held || self.object_clip_mark == ObjectClipMark::Files {
             files_held && self.object_clip_mark == ObjectClipMark::Files
         } else {
@@ -399,8 +401,10 @@ impl PdfCraftApp {
         if !self.apply_edit(ctx, edit) {
             return false;
         }
-        if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
-            view.session.objects.select_pasted(page, &before, after);
+        if let (Some((generation, Ok(after))), Some(view)) =
+            (self.session.get(id).map(|d| (d.edit_generation(), d.editable_objects(page))), self.views.get_mut(i))
+        {
+            view.session.objects.select_pasted(page, generation, &before, after);
         }
         true
     }

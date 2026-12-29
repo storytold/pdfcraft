@@ -402,8 +402,8 @@ pub struct PageSession {
     pub(crate) image_serials: craft::ui::primitives::Serials,
     /// Select tool: the pictures clicked, to copy in their original formats.
     pub picked_images: Vec<crate::image_pick::PickedImage>,
-    /// A click whose picture is still being looked for.
-    pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
+    /// The clicks whose pictures are still being looked for, oldest first.
+    pub(crate) pending_picks: Vec<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
     pub(crate) pictures: crate::image_pick::PagePictures,
     /// Commenting state: selected comment, the comments tool, composer.
@@ -496,7 +496,7 @@ impl PageSession {
             image_selection: None,
             image_serials: Default::default(),
             picked_images: Vec::new(),
-            pending_pick: None,
+            pending_picks: Vec::new(),
             pictures: Default::default(),
             comments: crate::comments::CommentView::from_info(info),
             measure: Default::default(),
@@ -1467,7 +1467,7 @@ fn route_press(
     }
     let clicked = matches!(press.phase, PressPhase::Release { click: true, .. });
     // A press a part takes is no picture pick, and takes back an earlier click whose picture is still being found.
-    session.pending_pick = None;
+    session.pending_picks.clear();
     // A press on anything but a comment (a field, added text, a link) leaves the selected comments unselected, as a
     // press on the page does: the part takes it, so the comments tool never sees it.
     let primary = pressed_by(&press.phase, PointerButton::Primary);

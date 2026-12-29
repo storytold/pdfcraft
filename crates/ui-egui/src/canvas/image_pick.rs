@@ -30,16 +30,6 @@ pub struct PickedImage {
     pub generation: u64,
 }
 
-/// How a click updates the selected pictures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PickMode {
-    /// Plain click: replace any prior selection with the clicked picture (or clear if none).
-    Replace,
-    /// Ctrl/Cmd-click or Shift-click: toggle the clicked picture in or out of the selection,
-    /// leaving existing selections intact when clicking empty space.
-    Toggle,
-}
-
 /// Keep the press location and intent even when finding the pictures takes several frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PendingPick {
@@ -47,11 +37,11 @@ pub(crate) struct PendingPick {
     pub at: [f64; 2],
     pub generation: u64,
     pub explicit_picture: bool,
-    pub mode: PickMode,
 }
 
-/// The picture a click asked for ([`PageSession::pending_pick`]), once the page's pictures are known: the window stays live
-/// until then. A click made before an edit asks for nothing.
+/// The pictures the clicks asked for ([`PageSession::pending_picks`]), once their pages' pictures are known: the window
+/// stays live until then. Each click takes its picture into the selection, or out of it when it is there; a plain click
+/// emptied the selection when it was pressed. A click made before an edit asks for nothing.
 pub(crate) fn resolve_pending(
     session: &mut PageSession,
     geo: PageGeometry<'_>,
@@ -60,56 +50,49 @@ pub(crate) fn resolve_pending(
     jobs: &Arc<dyn Jobs>,
     wake: &Wake,
 ) {
-    let Some(PendingPick { page, at, generation: clicked_in, explicit_picture, mode }) = session.pending_pick else { return };
     let generation = doc.edit_generation();
-    if clicked_in != generation {
-        session.pending_pick = None;
-        return;
-    }
-    // A page not drawn keeps the click waiting.
-    let Some(xf) = session.page_xform(page, geo) else { return };
-    let answer = session.pictures.get(jobs, wake, doc, page).map(|pictures| {
-        // Where the click was on the page now: the view may have moved while the page was read.
-        let point = xf.user_rect_f64(info, page, [at[0], at[1], at[0], at[1]]).center();
-        pdfcraft_engine::picture_at(pictures, at).and_then(|(index, hit)| {
-            let (_, whole) = pictures.iter().find(|(n, _)| n == index)?;
-            let mut rect = crate::canvas::image_selectable_bounds(whole);
-            // A scan is the reading surface, including its gaps, margins and OCR-free areas.
-            // Ignore printer margins of up to 10% at each edge in page coordinates, not viewport
-            // pixels. Cmd/Ctrl-click can still pick the scan; Copy Image on the menu is independent.
-            let reading_area = xf.rect.shrink2(xf.rect.size() * 0.1);
-            let fills_page = |r: [f64; 4]| xf.user_rect_f64(info, page, r).contains_rect(reading_area);
-            if !explicit_picture && fills_page(rect) {
-                // Form artwork of that size can hold a smaller picture: the click picks that one, not the page.
-                rect = hit.visible_rect.filter(|r| !fills_page(*r))?;
-            }
-            let screen_rect = xf.user_rect_f64(info, page, rect);
-            (screen_rect.is_positive() && screen_rect.contains(point)).then_some(PickedImage { page, index: *index, rect, generation })
-        })
-    });
-    let Some(picked) = answer else { return };
-    if picked.is_some() {
+    let mut clicks = std::mem::take(&mut session.pending_picks).into_iter().filter(|p| p.generation == generation);
+    while let Some(click) = clicks.next() {
+        let PendingPick { page, at, explicit_picture, .. } = click;
+        // A page not drawn keeps its clicks waiting.
+        let Some(xf) = session.page_xform(page, geo) else {
+            session.pending_picks.push(click);
+            continue;
+        };
+        let answer = session.pictures.get(jobs, wake, doc, page).map(|pictures| {
+            // Where the click was on the page now: the view may have moved while the page was read.
+            let point = xf.user_rect_f64(info, page, [at[0], at[1], at[0], at[1]]).center();
+            pdfcraft_engine::picture_at(pictures, at).and_then(|(index, hit)| {
+                let (_, whole) = pictures.iter().find(|(n, _)| n == index)?;
+                let mut rect = crate::canvas::image_selectable_bounds(whole);
+                // A scan is the reading surface, including its gaps, margins and OCR-free areas.
+                // Ignore printer margins of up to 10% at each edge in page coordinates, not viewport
+                // pixels. Cmd/Ctrl-click can still pick the scan; Copy Image on the menu is independent.
+                let reading_area = xf.rect.shrink2(xf.rect.size() * 0.1);
+                let fills_page = |r: [f64; 4]| xf.user_rect_f64(info, page, r).contains_rect(reading_area);
+                if !explicit_picture && fills_page(rect) {
+                    // Form artwork of that size can hold a smaller picture: the click picks that one, not the page.
+                    rect = hit.visible_rect.filter(|r| !fills_page(*r))?;
+                }
+                let screen_rect = xf.user_rect_f64(info, page, rect);
+                (screen_rect.is_positive() && screen_rect.contains(point)).then_some(PickedImage { page, index: *index, rect, generation })
+            })
+        });
+        let Some(picked) = answer else {
+            // Only one page is read at a time: the clicks after this one wait their turn.
+            session.pending_picks.push(click);
+            session.pending_picks.extend(clicks);
+            return;
+        };
+        let Some(picked) = picked else { continue };
         session.text.selection = None;
-    }
-    match (mode, picked) {
-        (PickMode::Replace, Some(picked)) => {
-            session.picked_images.clear();
+        session.picked_images.retain(|p| p.generation == generation);
+        if let Some(pos) = session.picked_images.iter().position(|p| (p.page, p.index) == (picked.page, picked.index)) {
+            session.picked_images.remove(pos);
+        } else {
             session.picked_images.push(picked);
         }
-        (PickMode::Replace, None) => {
-            session.picked_images.clear();
-        }
-        (PickMode::Toggle, Some(picked)) => {
-            session.picked_images.retain(|p| p.generation == generation);
-            if let Some(pos) = session.picked_images.iter().position(|p| p.page == picked.page && p.index == picked.index) {
-                session.picked_images.remove(pos);
-            } else {
-                session.picked_images.push(picked);
-            }
-        }
-        (PickMode::Toggle, None) => {}
     }
-    session.pending_pick = None;
 }
 
 /// Page and document generation.
@@ -269,7 +252,7 @@ mod picture_tests {
         h.run_steps(2);
         let _test = std::thread::current().name().and_then(|n| n.rsplit("::").next()).unwrap_or_default().to_owned();
         let _s = h.state();
-        assert!(h.state().views[0].session.pending_pick.is_some(), "the click waits for its page");
+        assert!(!h.state().views[0].session.pending_picks.is_empty(), "the click waits for its page");
     }
 
     /// A search that takes its time doesn't hold the window: the click returns before the search runs, and its answer is
@@ -283,7 +266,7 @@ mod picture_tests {
         assert!(h.state().views[0].session.picked_images.is_empty());
         jobs.run_all();
         h.run_steps(3);
-        assert_eq!(h.state().views[0].session.pending_pick, None, "the answer came: no picture there");
+        assert!(h.state().views[0].session.pending_picks.is_empty(), "the answer came: no picture there");
     }
 
     /// Escape takes back a click whose picture isn't known yet: it isn't selected when it is.
@@ -294,7 +277,7 @@ mod picture_tests {
         click_still_being_looked_into(&mut h, &at);
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        assert_eq!(h.state().views[0].session.pending_pick, None);
+        assert!(h.state().views[0].session.pending_picks.is_empty());
     }
 
     /// Another tool lets go of the click, even while its page isn't drawn (Organize pages).
@@ -306,12 +289,12 @@ mod picture_tests {
         let ctx = h.ctx.clone();
         assert!(h.state_mut().execute(&ctx, "page.organize"));
         h.run_steps(2);
-        assert!(h.state().views[0].session.pending_pick.is_some(), "the click waits while the page isn't drawn");
+        assert!(!h.state().views[0].session.pending_picks.is_empty(), "the click waits while the page isn't drawn");
         h.state_mut().quick_tool = crate::QuickTool::Hand;
         h.run_steps(1);
         h.state_mut().quick_tool = crate::QuickTool::Select;
         h.run_steps(1);
-        assert_eq!(h.state().views[0].session.pending_pick, None);
+        assert!(h.state().views[0].session.pending_picks.is_empty());
     }
 
     /// A click a comment takes lets go of the earlier click: its picture isn't picked after the
@@ -324,7 +307,7 @@ mod picture_tests {
         h.run_steps(30);
         click(&mut h, at(50.0, 50.0));
         assert!(h.state().views[0].session.comments.primary().is_some(), "the comment is selected");
-        assert_eq!(h.state().views[0].session.pending_pick, None);
+        assert!(h.state().views[0].session.pending_picks.is_empty());
     }
 
     /// A click on a link follows it and lets go of the earlier click too.
@@ -336,7 +319,7 @@ mod picture_tests {
         h.run_steps(30);
         click(&mut h, at(150.0, 250.0));
         assert!(h.state().pending_link.is_some(), "the link is followed");
-        assert_eq!(h.state().views[0].session.pending_pick, None);
+        assert!(h.state().views[0].session.pending_picks.is_empty());
     }
 }
 
@@ -484,6 +467,16 @@ fn write_clipboard_files(dir: &std::path::Path, files: &[(String, Vec<u8>)]) -> 
     Ok(paths)
 }
 
+/// Whether the files at `paths` are still the copy `files` wrote. Another PdfCraft window shares the folder and may
+/// have copied other pictures under the same names; a file cleared away since was not replaced by one.
+#[cfg(not(target_arch = "wasm32"))]
+fn files_unchanged(paths: &[std::path::PathBuf], files: &[(String, Vec<u8>)]) -> bool {
+    paths.iter().zip(files).all(|(path, (_, bytes))| match std::fs::metadata(path) {
+        Ok(meta) => meta.len() == bytes.len() as u64 && std::fs::read(path).is_ok_and(|now| now == *bytes),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
     write_clipboard_files(dir, &[(name.to_owned(), bytes.to_vec())]).map(|mut paths| paths.remove(0))
@@ -589,7 +582,7 @@ impl PdfCraftApp {
         }
         let Some(dir) = clipboard_dir() else { return false };
         let ours: Vec<_> = self.last_copied_files.iter().map(|(name, _)| dir.join(name)).collect();
-        self.clipboard.read_files().ok().flatten().is_some_and(|held| held == ours)
+        self.clipboard.read_files().ok().flatten().is_some_and(|held| held == ours) && files_unchanged(&ours, &self.last_copied_files)
     }
 
     /// The web version puts no files on the clipboard.
@@ -607,7 +600,8 @@ impl PdfCraftApp {
         let paths = write_clipboard_files(&dir, files)?;
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
         self.clipboard.write(&[Flavor::files(&paths)]).map(|_| ()).map_err(|e| e.to_string())?;
-        // Newer than objects copied in Edit a PDF, unless their copy wrote these files (it sets the mark after).
+        // Newer than objects copied in Edit a PDF, unless their copy wrote these files (it sets both after).
+        self.object_clipboard = None;
         self.object_clip_mark = crate::app::ObjectClipMark::None;
         if let Some(clip) = &mut self.page_clipboard {
             clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(paths));
@@ -625,7 +619,7 @@ impl PdfCraftApp {
 mod tests {
     use super::safe_name;
     #[cfg(not(target_arch = "wasm32"))]
-    use super::{is_copied_image_name, write_clipboard_file, write_clipboard_files};
+    use super::{files_unchanged, is_copied_image_name, write_clipboard_file, write_clipboard_files};
 
     #[test]
     fn file_names_are_safe() {
@@ -695,6 +689,12 @@ mod tests {
         assert_eq!(std::fs::read(&paths[1]).unwrap(), b"second");
         assert!(!dir.join("Old p1 img1.png").exists(), "previous copy is removed once before writing the batch");
         assert!(write_clipboard_files(&dir, &[]).is_err());
+        // Another window's copy under the same names is not this one; files cleared away are not another copy.
+        assert!(files_unchanged(&paths, &batch));
+        std::fs::write(&paths[1], b"others").unwrap();
+        assert!(!files_unchanged(&paths, &batch));
+        std::fs::remove_file(&paths[1]).unwrap();
+        assert!(files_unchanged(&paths, &batch));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -972,7 +972,7 @@ impl PdfCraftApp {
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {
             for view in &mut self.views {
-                view.session.pending_pick = None;
+                view.session.pending_picks.clear();
             }
         }
         // Forms' scripts read Highlight fields as `app.runtimeHighlight`.

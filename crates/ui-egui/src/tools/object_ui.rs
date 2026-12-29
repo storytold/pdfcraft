@@ -27,6 +27,8 @@ pub(crate) struct ObjectSelection {
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
+    /// The document generation `pending` was listed in, when it is a paste's: its references are exact there.
+    pasted_in: Option<u64>,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -60,8 +62,8 @@ impl ObjectSelection {
 
     /// Select what a paste added to `page`, as Acrobat selects pasted objects: the objects of
     /// `after` (the page's inventory with the paste) that `before` (without it) didn't have. They
-    /// are taken at the next `prepare`, which sees the new document generation.
-    pub(crate) fn select_pasted(&mut self, page: usize, before: &[EditableObject], after: Vec<EditableObject>) {
+    /// are taken at the next `prepare`, which sees the new document `generation`.
+    pub(crate) fn select_pasted(&mut self, page: usize, generation: u64, before: &[EditableObject], after: Vec<EditableObject>) {
         let same = |a: &EditableObject, b: &EditableObject| {
             a.target.kind == b.target.kind
                 && a.content_type == b.content_type
@@ -83,6 +85,7 @@ impl ObjectSelection {
         if !added.is_empty() && added.len() <= MAX_MOVE_OBJECTS {
             self.page = Some(page);
             self.pending = Some(added);
+            self.pasted_in = Some(generation);
         }
     }
 
@@ -107,6 +110,7 @@ impl ObjectSelection {
         self.page = None;
         self.selected.clear();
         self.pending = None;
+        self.pasted_in = None;
         self.select_paragraph = None;
     }
 
@@ -126,7 +130,12 @@ impl ObjectSelection {
         if self.generation != Some(generation) {
             self.cache.clear();
             let expected = self.pending.take();
+            let exact = self.pasted_in.take() == Some(generation);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
+                // A paste can land exactly on an earlier one: geometry can't tell them apart, the references can.
+                if exact {
+                    return Some(expected);
+                }
                 let inventory = doc.editable_objects(page).ok()?;
                 let mut out = Vec::new();
                 for old in expected {
@@ -153,6 +162,7 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.pasted_in = None;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)

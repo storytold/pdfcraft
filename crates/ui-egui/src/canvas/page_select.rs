@@ -7,29 +7,29 @@ use craft::ui::primitives::Draw;
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::PageXform;
-use crate::canvas::image_pick::{PendingPick, PickMode, PickedImage};
+use crate::canvas::image_pick::{PendingPick, PickedImage};
 
-/// What a press on the page sets or lets go: the click whose picture is still being looked for, the pictures found,
+/// What a press on the page sets or lets go: the clicks whose pictures are still being looked for, the pictures found,
 /// and the selection whose action bar Copy closed.
 pub(crate) struct PickSlots<'a> {
-    pending: &'a mut Option<PendingPick>,
+    pending: &'a mut Vec<PendingPick>,
     picked: &'a mut Vec<PickedImage>,
     dismissed: &'a mut Option<TextSelection>,
 }
 
 impl<'a> PickSlots<'a> {
-    /// The slots over the view's `pending_pick`, `picked_images` and `actions_dismissed`.
-    pub(crate) fn new(pending: &'a mut Option<PendingPick>, picked: &'a mut Vec<PickedImage>, dismissed: &'a mut Option<TextSelection>) -> Self {
+    /// The slots over the view's `pending_picks`, `picked_images` and `actions_dismissed`.
+    pub(crate) fn new(pending: &'a mut Vec<PendingPick>, picked: &'a mut Vec<PickedImage>, dismissed: &'a mut Option<TextSelection>) -> Self {
         Self { pending, picked, dismissed }
     }
 
     fn let_go(&mut self) {
         self.picked.clear();
-        *self.pending = None;
+        self.pending.clear();
     }
 
     fn held(&self) -> bool {
-        !self.picked.is_empty() || self.pending.is_some()
+        !self.picked.is_empty() || !self.pending.is_empty()
     }
 }
 
@@ -61,7 +61,7 @@ impl<'a> PageSelectTool<'a> {
     /// The tool over the placed `pages` and their `xforms` (the pages as the view shows them), reading text from
     /// `texts`, keeping its gesture in `text`; `generation` is the document's edit generation, which a pick carries.
     // PLAN: the decisions give no `info`; the view-to-user mapping of the pick needs it (pdf-canvas-w9's arm passes it,
-    // and the two pick fields as `PickSlots::new(&mut pending_pick, &mut picked_images)`).
+    // and the two pick fields as `PickSlots::new(&mut pending_picks, &mut picked_images)`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         pages: &'a [PlacedPage],
@@ -109,27 +109,22 @@ impl<'a> PageSelectTool<'a> {
             return;
         }
         let multi = pointer.mods.cmd || pointer.mods.shift;
-        if !multi {
+        // A click that adds keeps the earlier ones, found or still being looked for.
+        if !multi || pointer.clicks >= 2 {
             self.picks.let_go();
-        } else {
-            *self.picks.pending = None;
         }
         if pointer.clicks >= 2 {
-            if multi {
-                self.picks.let_go();
-            }
             return;
         }
         let Some((page, xf)) = self.xforms.iter().find(|(_, xf)| xf.rect.contains(pointer.pos)) else { return };
         let Some(info_page) = self.info.pages.get(*page) else { return };
         let (vx, vy) = xf.screen_to_view(pointer.pos);
         let u = info_page.view_to_user(vx, vy);
-        *self.picks.pending = Some(PendingPick {
+        self.picks.pending.push(PendingPick {
             page: *page,
             at: [f64::from(u[0]), f64::from(u[1])],
             generation: self.generation,
             explicit_picture: pointer.mods.cmd,
-            mode: if multi { PickMode::Toggle } else { PickMode::Replace },
         });
     }
 }
@@ -147,7 +142,7 @@ impl CanvasTool for PageSelectTool<'_> {
         let capped = if self.cap_clicks && pointer.clicks > 2 { pointer.clicks(1) } else { *pointer };
         let action = self.text.press(&capped, cx);
         self.pick(&capped);
-        if action == ToolAction::Done && self.picks.pending.is_some() { ToolAction::Claimed } else { action }
+        if action == ToolAction::Done && !self.picks.pending.is_empty() { ToolAction::Claimed } else { action }
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -184,7 +179,7 @@ impl CanvasTool for PageSelectTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         // A plain press has an anchor, not a selection yet. The first drag drops the pending pick.
-        let holding = cx.gesture_id().is_some() && self.picks.pending.is_some();
+        let holding = cx.gesture_id().is_some() && !self.picks.pending.is_empty();
         if holding && !self.column && !self.cap_clicks && !cx.mods.alt && !cx.mods.shift {
             return;
         }

@@ -1571,17 +1571,27 @@ impl crate::PdfCraftApp {
         });
         let before = doc.editable_objects(page).unwrap_or_default();
         let count = files.len();
+        let sizes: Vec<(f64, f64)> = files
+            .iter()
+            .map(|(_, bytes)| {
+                let (raw_w, raw_h) = pdfcraft_engine::image_dimensions(bytes).map_or((100.0, 100.0), |(w, h)| (f64::from(w), f64::from(h)));
+                let k = ((pw * 0.8) / raw_w.max(1.0)).min((ph * 0.8) / raw_h.max(1.0)).min(1.0);
+                (raw_w * k, raw_h * k)
+            })
+            .collect();
+        // Each picture takes at most 80% of the page, so the steps have room; many large ones take smaller steps.
+        let steps = (count - 1) as f64;
+        let room = sizes.iter().fold((pw, ph), |(x, y), (w, h)| (x.min(pw - w), y.min(ph - h)));
+        let step = (CASCADE.min(room.0 / steps), CASCADE.min(room.1 / steps));
         let edits = files
             .into_iter()
+            .zip(sizes)
             .enumerate()
-            .map(|(n, (name, bytes))| {
-                let (raw_w, raw_h) = pdfcraft_engine::image_dimensions(&bytes).map_or((100.0, 100.0), |(w, h)| (f64::from(w), f64::from(h)));
-                let k = ((pw * 0.8) / raw_w.max(1.0)).min((ph * 0.8) / raw_h.max(1.0)).min(1.0);
-                let (w, h) = (raw_w * k, raw_h * k);
-                let step = n as f64 * CASCADE;
-                // At most 80% of the page each way, so a picture always fits on it.
-                let x = (centre[0] - w / 2.0 + step).min(pw - w).max(0.0);
-                let y = (centre[1] - h / 2.0 - step).min(ph - h).max(0.0);
+            .map(|(n, ((name, bytes), (w, h)))| {
+                // The whole cascade is moved onto the page, not each picture, which would stack them at its edge.
+                let left = (centre[0] - w / 2.0).min(pw - w - steps * step.0).max(0.0);
+                let bottom = (centre[1] - h / 2.0).min(ph - h).max(steps * step.1);
+                let (x, y) = (left + n as f64 * step.0, bottom - n as f64 * step.1);
                 pdfcraft_engine::Edit::AddImage { page, rect: Some([x, y, x + w, y + h]), name, bytes: std::sync::Arc::new(bytes) }
             })
             .collect();
@@ -1589,11 +1599,13 @@ impl crate::PdfCraftApp {
             return false;
         }
         self.quick_tool = crate::QuickTool::EditText;
-        if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
+        if let (Some((generation, Ok(after))), Some(view)) =
+            (self.session.get(id).map(|d| (d.edit_generation(), d.editable_objects(page))), self.views.get_mut(i))
+        {
             view.go_to_page(page);
             view.session.content.selected = None;
             view.session.image_selection = None;
-            view.session.objects.select_pasted(page, &before, after);
+            view.session.objects.select_pasted(page, generation, &before, after);
         }
         self.notify_fmt("{count} images pasted", &[("count", &count.to_string())]);
         true

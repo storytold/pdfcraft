@@ -3014,6 +3014,11 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
 
 /// A 200×300 page with two 60×60 pictures of one pixel each: red on the left, blue on the right.
 fn two_pictures_pdf() -> Vec<u8> {
+    two_pictures_pdf_of(0)
+}
+
+/// [`two_pictures_pdf`] with a comment of `padding` bytes, to make the file large.
+fn two_pictures_pdf_of(padding: usize) -> Vec<u8> {
     let stream = |dict: &str, data: &[u8]| {
         let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
         o.extend_from_slice(data);
@@ -3029,6 +3034,9 @@ fn two_pictures_pdf() -> Vec<u8> {
         stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[0, 0, 255]),
     ];
     let mut pdf = b"%PDF-1.7\n".to_vec();
+    pdf.push(b'%');
+    pdf.extend(std::iter::repeat_n(b'x', padding));
+    pdf.push(b'\n');
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
         offsets.push(pdf.len());
@@ -3239,6 +3247,122 @@ fn pictures_copied_together_in_edit_mode_are_all_copied_as_files() {
     let rects = image_rects(&h);
     assert_eq!(rects.len(), 4);
     assert!(width(&rects[3]) < width(&rects[0]), "the files, at their own size: {rects:?}");
+}
+
+/// Selects both pictures as objects in Edit a PDF and copies them.
+fn copy_both_as_objects(h: &mut Harness<'_, PdfCraftApp>) {
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(3);
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    assert_eq!(h.state().last_copied_files.len(), 2);
+}
+
+/// Picks both pictures with the Select tool and copies them.
+fn copy_both_picked(h: &mut Harness<'_, PdfCraftApp>) {
+    for index in [0, 1] {
+        let at = picture_centre(h, index);
+        crate::support::pick_page_picture(h, at);
+    }
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    assert_eq!(h.state().last_copied_files.len(), 2);
+}
+
+/// A picture the paste itself brings is newer than the files copied before it, and than the objects copied before them.
+#[test]
+fn a_delivered_picture_wins_over_copied_files_and_older_objects() {
+    let mut h = two_pictures_with_files("delivered.pdf");
+    copy_both_as_objects(&mut h);
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+    h.run_steps(3);
+    copy_both_picked(&mut h);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    h.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([5, 5], egui::Color32::GREEN))));
+    h.run_steps(4);
+    assert_eq!(image_rects(&h).len(), 3, "the delivered picture alone");
+}
+
+/// Copied pictures pasted at the corner of a page stay on it, as far apart as in the middle.
+#[test]
+fn pictures_pasted_at_a_page_corner_do_not_cover_each_other() {
+    let mut h = two_pictures_with_files("corner.pdf");
+    copy_both_picked(&mut h);
+    let mut apart = None;
+    for at in [[100.0, 150.0], [199.0, 1.0], [1.0, 299.0], [1.0, 1.0]] {
+        let before = image_rects(&h).len();
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().paste_image_at(&ctx, 0, at));
+        h.run_steps(3);
+        let rects = image_rects(&h);
+        let pasted = &rects[before..];
+        assert_eq!(pasted.len(), 2);
+        let offset = [pasted[1][0] - pasted[0][0], pasted[1][1] - pasted[0][1]];
+        let middle = *apart.get_or_insert(offset);
+        assert!(offset.iter().zip(middle).all(|(a, b)| (a - b).abs() < 0.01), "at {at:?}: {offset:?}, in the middle {middle:?}");
+        for r in pasted {
+            assert!(r[0] >= -0.01 && r[1] >= -0.01 && r[2] <= 200.01 && r[3] <= 300.01, "on the page: {r:?}");
+        }
+    }
+}
+
+/// Pasting the same pictures again puts them exactly over the first ones: the new ones are selected all the same.
+#[test]
+fn pictures_pasted_again_in_the_same_place_are_selected() {
+    let mut h = two_pictures_with_files("again.pdf");
+    copy_both_picked(&mut h);
+    paste_files(&mut h);
+    paste_files(&mut h);
+    assert_eq!(image_rects(&h).len(), 6);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(image_rects(&h).len(), 4, "Delete takes the two just pasted");
+}
+
+/// Create ▸ Clipboard takes the pictures copied together in Edit a PDF, a page each.
+#[test]
+fn create_from_clipboard_takes_pictures_copied_together_in_edit_mode() {
+    let mut h = two_pictures_with_files("create-many.pdf");
+    copy_both_as_objects(&mut h);
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 2, "a new document opened");
+    let id = h.state().views[1].id;
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 2);
+}
+
+/// On a large file a page's pictures are found on a job: a click made meanwhile is kept when the next one adds to it.
+#[test]
+fn clicks_made_while_the_pictures_are_being_found_all_count() {
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let host = crate::support::host_with(jobs.clone(), Arc::new(ScriptedFiles::new()));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "large.pdf", None, two_pictures_pdf_of(8 * 1024 * 1024)).unwrap();
+        app
+    });
+    for _ in 0..600 {
+        jobs.run_all();
+        h.run_steps(2);
+        if h.state().views[0].page_screen_rect(0).is_some() {
+            break;
+        }
+    }
+    for index in [0, 1] {
+        let at = picture_centre(&h, index);
+        crate::support::pick_page_picture(&mut h, at);
+    }
+    assert!(h.state().views[0].session.picked_images.is_empty(), "the pictures are not known yet");
+    for _ in 0..5 {
+        jobs.run_all();
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().views[0].session.picked_images.iter().map(|p| p.index).collect::<Vec<_>>(), vec![0, 1]);
 }
 
 /// A picture in Edit text & images, right-clicked so its menu is open (in a tall window, so the
