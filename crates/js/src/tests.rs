@@ -509,32 +509,25 @@ fn app_alert_falls_back_on_bad_icon_and_button_numbers() {
     assert_eq!(o.value, "1");
 }
 
-/// A title is cut to a message's length like the text, and both are charged to the run's byte
-/// budget: titles can't carry more text out than messages can.
-#[test]
-fn app_alert_titles_are_clipped_and_charged() {
+fn test_host(event: &str, doc: DocInfo, fields: Vec<FieldState>, initial_work: usize) -> crate::host::Shared {
     use crate::host::Host;
-    let m = alerted("'Hi', 0, 0, new Array(100000).join('t')");
-    assert!(m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097), "{:?}", m.title.as_ref().map(String::len));
-    // The title's bytes count against the budget with the text's, and a message the budget
-    // has no room for is left out and counted.
-    let mut h = Host {
-        event_name: "Open".into(),
+    let h = Host {
+        event_name: event.into(),
         icons: Vec::new(),
         objects: Default::default(),
         field_keys: Default::default(),
-        fields: Arc::new(Vec::new()),
+        fields: Arc::new(fields),
         changed: BTreeSet::new(),
         formatted: BTreeSet::new(),
         alerts: Vec::new(),
         console: Vec::new(),
         requests: Vec::new(),
-        doc: doc(),
+        doc,
         calculations: Vec::new(),
         calculate_depth: 0,
         calculation_evaluations: 0,
         calculation_limit_exceeded: false,
-        calculation_work: 0,
+        calculation_work: initial_work,
         current_event: JsValue::undefined(),
         reset_calls: 0,
         reset_limit_exceeded: false,
@@ -543,6 +536,18 @@ fn app_alert_titles_are_clipped_and_charged() {
         dropped: 0,
         layers_changed: Default::default(),
     };
+    RefCell::new(h)
+}
+
+/// A title is cut to a message's length like the text, and both are charged to the run's byte
+/// budget: titles can't carry more text out than messages can.
+#[test]
+fn app_alert_titles_are_clipped_and_charged() {
+    let m = alerted("'Hi', 0, 0, new Array(100000).join('t')");
+    assert!(m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097), "{:?}", m.title.as_ref().map(String::len));
+    // The title's bytes count against the budget with the text's, and a message the budget
+    // has no room for is left out and counted.
+    let mut h = test_host("Open", doc(), Vec::new(), 0).into_inner();
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());
     h.kept = crate::xfa::MAX_PAYLOAD - "Saved".len();
@@ -2977,36 +2982,10 @@ mod af_simple_calculate {
         initial_work: usize,
         script: &str,
     ) -> (Result<String, String>, usize, bool, String, bool) {
-        use boa_engine::{Context, JsValue, Source, js_string};
-        use std::cell::RefCell;
-        use std::collections::BTreeSet;
+        use boa_engine::{Context, Source, js_string};
 
         let mut ctx = Context::default();
-        ctx.insert_data(RefCell::new(crate::host::Host {
-            event_name: "Calculate".into(),
-            fields: Arc::new(host_fields),
-            icons: Vec::new(),
-            objects: Default::default(),
-            field_keys: Default::default(),
-            changed: BTreeSet::new(),
-            formatted: BTreeSet::new(),
-            alerts: Vec::new(),
-            console: Vec::new(),
-            requests: Vec::new(),
-            doc: DocInfo::default(),
-            calculations: Vec::new(),
-            calculate_depth: 0,
-            calculation_evaluations: 0,
-            calculation_limit_exceeded: false,
-            calculation_work: initial_work,
-            current_event: JsValue::undefined(),
-            reset_calls: 0,
-            reset_limit_exceeded: false,
-            kept: 0,
-            retained: 0,
-            dropped: 0,
-            layers_changed: BTreeSet::new(),
-        }));
+        ctx.insert_data(super::test_host("Calculate", DocInfo::default(), host_fields, initial_work));
         crate::globals::install(&mut ctx).unwrap();
         let (event, store) = crate::globals::event_object(&mut ctx, &Event::field("Calculate", "total", "old")).unwrap();
         ctx.global_object().set(js_string!("event"), event.clone(), true, &mut ctx).unwrap();
