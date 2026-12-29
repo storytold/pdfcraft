@@ -13770,7 +13770,7 @@ fn js_run_answers_an_xfa_text_prompt_in_order_with_message_boxes() {
             var first = xfa.host.response("Quantity");
             var ok = app.alert("Apply?", 2, 2);
             var second = app.response({cQuestion:"Extra"});
-            if (ok == 4) qty.rawValue = Number(first) + Number(second);
+            if (ok == 4) qty.rawValue = 10 * Number(first) + Number(second);
         "#,
         )
         .replace(
@@ -13787,7 +13787,7 @@ fn js_run_answers_an_xfa_text_prompt_in_order_with_message_boxes() {
         let fields = ok(&mut a, "form_fields", json!({"doc":doc}));
         fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "qty").unwrap()["value"].clone()
     };
-    assert_eq!(click("hello", json!(["11", "4", "5"])), "16");
+    assert_eq!(click("hello", json!(["11", "4", "5"])), "115");
     assert_eq!(click("legacy", json!(["23"])), "23");
     assert_eq!(click("legacy", json!([null])), "9");
 }

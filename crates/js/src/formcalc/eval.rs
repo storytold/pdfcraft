@@ -257,13 +257,13 @@ impl Interp<'_> {
     fn prompt<T>(&mut self, ask: impl FnOnce(&mut super::XHost) -> R<T>) -> R<T> {
         #[cfg(not(target_arch = "wasm32"))]
         let asked = std::time::Instant::now();
-        let reply = ask(self.h)?;
+        let reply = ask(self.h);
         #[cfg(not(target_arch = "wasm32"))]
         if crate::interaction::has_host() {
             let waited = asked.elapsed();
             self.deadline = self.deadline.and_then(|d| d.checked_add(waited));
         }
-        Ok(reply)
+        reply
     }
 
     /// Call `method` on `base` (`$host`, a form object, an instance manager…) with `args`.
