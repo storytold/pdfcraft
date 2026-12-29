@@ -654,6 +654,24 @@ fn printd_rejects_invalid_months_without_panicking() {
     assert_eq!(o.result.as_deref(), Some("5|12"));
 }
 
+#[test]
+fn printd_rejects_bad_weekdays_and_clock_values_before_formatting() {
+    let o = go(
+        "var d = new Date(2024, 11, 31, 23, 59, 59), rejected = 0;
+         for (var pair of [['getDay', 7], ['getDay', -1], ['getDate', 0], ['getDate', 32],
+                            ['getHours', 24], ['getMinutes', 60], ['getSeconds', -1], ['getSeconds', 1.5]]) {
+             d[pair[0]] = function () { return pair[1]; };
+             try { util.printd(pair[0] === 'getDay' ? 'dddd' : 0, d); }
+             catch (e) { if (String(e).includes('invalid date')) rejected++; }
+             delete d[pair[0]];
+         }
+         [rejected, util.printd(1, d), util.printd('h:MM:ss tt', new Date(2024, 0, 7))].join('|');",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("8|2024.12.31 23:59:59|12:00:00 am"));
+}
+
 /// The numeric PDF format includes the time zone of the supplied date (#8708).
 #[test]
 fn printd_pdf_format_preserves_timezone_offsets() {

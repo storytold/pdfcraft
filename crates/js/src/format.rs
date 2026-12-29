@@ -332,8 +332,20 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         let func = date.get(JsString::from(m), ctx)?;
         let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
         let v = func.call(&d, &[], ctx)?.to_number(ctx)?;
-        // Scripts can override Date methods. Check the month before casting and adding one.
-        if !v.is_finite() || (m == "getTimezoneOffset" && v.abs() >= 1440.0) || (m == "getMonth" && (v.fract() != 0.0 || !(0.0..12.0).contains(&v))) {
+        // A script can override Date methods. Reject impossible components before
+        // truncating them or wrapping them into a weekday name. Historical zone
+        // offsets, unlike the calendar and clock fields, can contain fractions.
+        let in_range = |lo, hi| v.fract() == 0.0 && (lo..hi).contains(&v);
+        let valid = match m {
+            "getMonth" => in_range(0.0, 12.0),
+            "getDay" => in_range(0.0, 7.0),
+            "getDate" => in_range(1.0, 32.0),
+            "getHours" => in_range(0.0, 24.0),
+            "getMinutes" | "getSeconds" => in_range(0.0, 60.0),
+            "getTimezoneOffset" => v.abs() < 1440.0,
+            _ => v.is_finite(),
+        };
+        if !valid {
             return Err(error("invalid date"));
         }
         Ok(v as i64)
