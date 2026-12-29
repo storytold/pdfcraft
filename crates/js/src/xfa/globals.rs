@@ -267,6 +267,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // function.
     let page_count = function(ctx, NativeFunction::from_fn_ptr(layout_page_count));
     let acrobat_doc = ObjectInitializer::new(ctx)
+        .property(js_string!("permStatusReady"), true, Attribute::READONLY)
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
         .build();

@@ -28,6 +28,17 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn permission_readiness_survives_writes_through_both_document_handles() {
+    let check = "!Reflect.set(owner, 'permStatusReady', false) && owner.permStatusReady === true";
+    let field = go(&format!("var owner = event.target.doc; {check}"), &Event::field("Mouse Up", "qty", ""));
+    assert_eq!(field.result.as_deref(), Some("true"), "{field:?}");
+
+    let event = xfa::XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+    let form = xfa::run_xfa(&format!("var owner = event.target; {check}"), &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(form.result.as_deref(), Some("true"), "{form:?}");
+}
+
+#[test]
 fn calculate_now_reports_errors_and_continues() {
     let calculations = vec![(0, "getField('price').value = 'partial'; throw new Error('broken');".into()), (1, "event.value = 'ok';".into())];
     let state = Arc::new(vec![
