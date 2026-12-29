@@ -1921,6 +1921,7 @@ fn a_folder_adds_its_pdfs_images_and_text_in_order_and_optionally_its_subfolders
     queue_pick(&[dir.as_path()]);
     h.get_by_label("More ways to add files").click();
     h.run_steps(2);
+    assert_eq!(combine_names(&h).len(), 3, "the arrow opens the menu alone, not the file picker");
     h.get_by_label("Add folder and subfolders…").click();
     h.run_steps(4);
     assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf", "notes.txt", "page2.PDF", "page10.pdf", "inner.pdf"]);
@@ -2360,7 +2361,7 @@ fn files_dropped_on_the_pages_panel_are_inserted_there() {
     h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
     h.run_steps(2);
     h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("extra.pdf".into()), mime: String::new() }];
-    h.step();
+    h.run_steps(2);
     assert_eq!(h.state().views[0].panel_gap, Some(1));
     drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
     h.run_steps(4);
@@ -2501,6 +2502,27 @@ fn save_pages_writes_what_the_grid_shows() {
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     app.open_bytes(&egui::Context::default(), "saved.pdf", None, saved_file(&path)).unwrap();
     assert_eq!(texts_of(&app, 0), ["Page 1", "Page 3"]);
+}
+
+/// Split keeps the accepting action at the trailing edge even on Windows, where
+/// the platform order would put it before Cancel (#9258).
+#[test]
+fn split_keeps_cancel_before_the_action_on_windows() {
+    let mut h = organize(3);
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
+    assert!(h.execute("page.split"));
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Split document");
+    let cancel = dialog.get_by_role_and_label(Role::Button, "Cancel").rect();
+    let split = dialog.get_by_role_and_label(Role::Button, "Split").rect();
+    assert!(cancel.right() <= split.left() && split.center().x > dialog.rect().center().x, "{cancel:?} {split:?}");
+    dialog.get_by_label("File size").click();
+    h.run_steps(2);
+    type_spin(&mut h, "At most", "0.05");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let size = h.get_by_role_and_label(Role::SpinButton, "At most").value().expect("the size limit is a number field");
+    assert!(size.contains("0.05") && size.contains("MB"), "the limit keeps its hundredths and its unit: {size}");
 }
 
 #[test]
@@ -3116,10 +3138,11 @@ fn the_security_notice_can_be_turned_off_for_good() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
     h.run_steps(2);
-    assert!(h.state().show_secured_notice);
-    h.key_press(Key::Escape);
+    assert!(!h.state().show_secured_notice, "the row waits for OK");
+    h.get_by_label("OK").click();
     h.run_steps(2);
-    assert!(h.state().dialogs.is_empty(), "Escape closes Preferences");
+    assert!(h.state().show_secured_notice);
+    assert!(h.state().dialogs.is_empty(), "OK closes Preferences");
     h.get_by_label_contains("This document is secured");
     // Scriptable, with a clear refusal for anything else.
     let app = h.state_mut();
@@ -5187,14 +5210,12 @@ fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
 
 #[test]
 fn image_right_click_context_menu_items_and_actions() {
-    let mut png = Vec::new();
-    image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "picture.png", None, png.clone()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "picture.pdf", None, crate::object_properties::picture_page()).expect("opens");
             app
         }
     });
