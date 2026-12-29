@@ -220,6 +220,46 @@ fn a_timer_giving_a_button_another_icon_draws_that_icon_in_its_place() {
 }
 
 #[test]
+fn script_layer_defaults_are_distinct_from_the_view_and_survive_reopening() {
+    // Two identically named groups, an indirect configuration and a mark on the first layer.
+    let mark = "/OC /L1 BDC 1 0 0 rg 0 0 200 300 re f EMC";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D 6 0 R >> /OpenAction << /S /JavaScript /JS (this.getOCGs\\(\\)[0].initState=false) >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Properties << /L1 4 0 R >> >> >>".into(),
+        "<< /Type /OCG /Name (Details) >>".into(),
+        "<< /Type /OCG /Name (Details) >>".into(),
+        "<< /BaseState /OFF /Order [4 0 R 5 0 R] /ON 7 0 R /OFF [5 0 R] >>".into(),
+        "[4 0 R]".into(),
+        format!("<< /Length {} >>\nstream\n{mark}\nendstream",mark.len()),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(bytes), None).unwrap();
+    let states = |s: &Session, id| s.get(id).unwrap().info.layers.iter().map(|l| (l.initial, l.visible)).collect::<Vec<_>>();
+    let before = states(&s, id);
+    assert_eq!(before, [(true, true), (false, false)]);
+    assert!(!s.get(id).unwrap().dirty);
+    let out = s
+        .run_javascript(
+            id,
+            "var l=getOCGs(); l[0].initState=false; l[1].initState=true; console.println(l[0].initState + '/' + getOCGs()[1].initState);",
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.console, ["false/true"]);
+    assert_eq!(states(&s, id), [(false, true), (true, false)]);
+    assert_eq!(shown(&s, id, 0, 100, 150), RED);
+    s.undo(id).unwrap();
+    assert_eq!(states(&s, id), before);
+    s.redo(id).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let next = s.open("changed.pdf", None, saved, None).unwrap();
+    assert_eq!(states(&s, next), [(false, false), (true, true)]);
+    assert_ne!(shown(&s, next, 0, 100, 150), RED);
+}
+
+#[test]
 fn get_ocgs_turns_a_layer_in_the_view() {
     let open = "this.getOCGs()[0].state = false;";
     let out = pdf(&[

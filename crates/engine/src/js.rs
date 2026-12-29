@@ -1319,6 +1319,7 @@ impl Session {
     ) -> Result<Outcome, EditError> {
         if o.execution_refused {
             o.changed.clear();
+            o.layer_defaults.clear();
             o.requests.clear();
             return Ok(o);
         }
@@ -1409,9 +1410,33 @@ impl Session {
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
+        if !o.layer_defaults.is_empty() && (!may_change_pages || opening) {
+            o.console.push("initState needs a button or the console".into());
+            o.layer_defaults.clear();
+        }
+        if !o.layer_defaults.is_empty() {
+            let current = &self.get(id).ok_or(EditError::NoDocument)?.info.layers;
+            let mut layers = Vec::new();
+            for &(i, on) in &o.layer_defaults {
+                let layer = current.get(i).ok_or_else(|| EditError::Invalid("the layer is no longer available".into()))?;
+                if layer.initial != on {
+                    layers.push((pdfcraft_cos::ObjRef::new(layer.id.0, layer.id.1), on));
+                }
+            }
+            if !layers.is_empty() {
+                edits.push(Edit::SetLayerDefaults { layers });
+            }
+        }
         edits.extend(pages);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
+        }
+        // View usage rules can take precedence over a saved ON or OFF switch.
+        if !o.layer_defaults.is_empty()
+            && let Some(doc) = self.get(id)
+            && o.layer_defaults.iter().any(|&(i, on)| doc.info.layers.get(i).is_some_and(|l| l.initial != on))
+        {
+            o.console.push("The document's layer rules override a requested initState".into());
         }
         // The timers the script left, the layers it turned, and how fields show (#169).
         self.after_script(id, &o, &written);

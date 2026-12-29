@@ -62,16 +62,29 @@ fn ocg(ctx: &mut Context, index: usize) -> JsValue {
         h.layers_changed.insert(*i as usize);
         Ok(JsValue::undefined())
     }
+    fn set_initial(_: &JsValue, args: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
+        let mut h = host(c)?.borrow_mut();
+        if !h.allow_layer_defaults || h.calculate_depth != 0 {
+            h.print("initState is writable only from a button or the console".into());
+            return Ok(JsValue::undefined());
+        }
+        let visible = arg(args, 0).as_boolean().ok_or_else(|| error("initState needs a Boolean"))?;
+        let layer = h.doc.layers.get_mut(*i as usize).ok_or_else(|| error("the layer is no longer available"))?;
+        layer.initial = visible;
+        h.layer_defaults.insert(*i as usize);
+        Ok(JsValue::undefined())
+    }
     let i = u32::try_from(index).unwrap_or(u32::MAX);
     let name = function(ctx, NativeFunction::from_copy_closure_with_captures(name, i));
     let state = function(ctx, NativeFunction::from_copy_closure_with_captures(state, i));
     let set_state = function(ctx, NativeFunction::from_copy_closure_with_captures(set_state, i));
+    let set_initial = function(ctx, NativeFunction::from_copy_closure_with_captures(set_initial, i));
     let initial = function(ctx, NativeFunction::from_copy_closure_with_captures(initial, i));
     let rw = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
     ObjectInitializer::new(ctx)
         .accessor(js_string!("name"), Some(name), None, rw)
         .accessor(js_string!("state"), Some(state), Some(set_state), rw)
-        .accessor(js_string!("initState"), Some(initial), None, rw)
+        .accessor(js_string!("initState"), Some(initial), Some(set_initial), rw)
         .build()
         .into()
 }

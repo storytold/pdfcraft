@@ -96,6 +96,39 @@ pub(crate) fn print_layer_states(cos: &pdfcraft_cos::Document, layers: &[Layer])
     printing.then(|| layers.iter().map(|l| Layer { visible: recommended.get(&l.id).copied().unwrap_or(l.visible), ..l.clone() }).collect())
 }
 
+/// Change the document's default switches in one pass per array. Preserve shared
+/// configuration objects and leave usage rules (including print and export) alone.
+pub(crate) fn edit_layer_defaults(doc: &mut pdfcraft_cos::Document, layers: &[(pdfcraft_cos::ObjRef, bool)]) -> Result<(), crate::EditError> {
+    use pdfcraft_cos::{Dict, Object};
+    let invalid = || crate::EditError::Invalid("cannot edit this layer configuration".into());
+    let root = doc.root().ok_or_else(invalid)?;
+    let mut catalog = doc.get(root).as_dict().cloned().ok_or_else(invalid)?;
+    let mut props = doc.dict(catalog.get(b"OCProperties").ok_or_else(invalid)?).ok_or_else(invalid)?;
+    let groups = doc.resolve(props.get(b"OCGs").ok_or_else(invalid)?);
+    let known: std::collections::HashSet<_> = groups.as_array().ok_or_else(invalid)?.iter().filter_map(Object::as_ref).collect();
+    let mut changed = std::collections::HashSet::new();
+    if layers.iter().any(|(id, _)| !known.contains(id) || !changed.insert(*id)) {
+        return Err(invalid());
+    }
+    let mut config = match props.get(b"D") {
+        Some(d) => doc.dict(d).ok_or_else(invalid)?,
+        None => Dict::new(),
+    };
+    for (key, on) in [(&b"ON"[..], true), (&b"OFF"[..], false)] {
+        let mut list = match config.get(key) {
+            Some(a) => doc.resolve(a).as_array().cloned().ok_or_else(invalid)?,
+            None => Vec::new(),
+        };
+        list.retain(|v| !v.as_ref().is_some_and(|id| changed.contains(&id)));
+        list.extend(layers.iter().filter(|(_, state)| *state == on).map(|(id, _)| Object::Ref(*id)));
+        config.set(key.to_vec(), Object::Array(list));
+    }
+    props.set(b"D".to_vec(), Object::Dict(config));
+    catalog.set(b"OCProperties".to_vec(), Object::Dict(props));
+    doc.set(root, Object::Dict(catalog));
+    Ok(())
+}
+
 /// Write `layers`' visibility into the default optional-content configuration of `cos` (a copy
 /// made for printing): `/BaseState /ON`, `/ON` the visible layers, `/OFF` the hidden ones. The
 /// states written are final, so what would set them again goes: the auto state (`/AS`), and the

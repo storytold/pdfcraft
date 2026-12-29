@@ -646,6 +646,8 @@ fn app_alert_titles_are_clipped_and_charged() {
         kept: 0,
         retained: 0,
         dropped: 0,
+        allow_layer_defaults: false,
+        layer_defaults: Default::default(),
         layers_changed: Default::default(),
         ocg_filter_noticed: false,
     };

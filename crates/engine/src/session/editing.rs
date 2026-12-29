@@ -1021,16 +1021,17 @@ impl Session {
         let mut info = info;
         if renumbered {
             carry_renumbered_layer_choices(&doc.info.layers, &mut info.layers);
-            // The renderer's overrides name the layers by their numbers too.
-            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
-                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
-            }
         } else {
             for l in &mut info.layers {
                 if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
                     l.visible = old.visible;
                 }
             }
+        }
+        // Renumbered objects need new override IDs. Changing a default can also
+        // make the current view differ from the file for the first time.
+        if (renumbered && !doc.config.layers.is_empty()) || info.layers.iter().any(|l| l.visible != l.initial) {
+            doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
         // As in `build_document`: the inspection reads only `/Info`, so fields stated only in XMP
