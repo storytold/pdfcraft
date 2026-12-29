@@ -69,6 +69,8 @@ winsafe = { version = "0.0.29", default-features = false, features = ["user", "a
 # socket. `std` has no Unix sockets on Windows, and calling Winsock directly needs unsafe, which
 # our workspace forbids. Already in the lockfile through zbus; pinned exactly, review before bumping.
 uds_windows = "=1.2.1"
+# User-protected handoff frames through the existing safe WinRT bindings.
+windows = { version = "0.62", default-features = false, features = ["std", "Security_Cryptography_DataProtection", "Storage_Streams"] }
 # Full-resolution taskbar and Alt+Tab icon (`ICON_BIG`, issue #3818). Set both window icons
 # directly so eframe cannot replace ICON_BIG with a system-sized copy. Already in the tree
 # through eframe and covered by the workspace's winit patch.

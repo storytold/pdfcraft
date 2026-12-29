@@ -777,7 +777,13 @@ fn app_creator<'a>(
         #[cfg(target_os = "macos")]
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         startup_stage(startup_time, "initializing application and recovery");
+        #[cfg(windows)]
+        let handoffs = instance.map(|server| server.poll(intake.sender()));
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        #[cfg(windows)]
+        {
+            app.os_events = handoffs;
+        }
         app.requires_native_frame = requires_native_frame;
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
