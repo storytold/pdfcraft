@@ -140,10 +140,11 @@ impl Layouter<'_> {
             let date_picture = f.display_picture.as_deref().or(f.picture.as_deref());
             let months = date_picture.filter(|p| p.len() <= 1024 && p.contains("MMMM")).and_then(|picture| {
                 let locale = picture
-                    .trim()
-                    .strip_prefix("date(")
-                    .and_then(|s| s.split_once("){"))
-                    .map(|(name, _)| name)
+                    .split_once('{')
+                    .and_then(|(head, _)| head.trim().split_once('('))
+                    .filter(|(category, _)| category.trim().eq_ignore_ascii_case("date"))
+                    .and_then(|(_, locale)| locale.strip_suffix(')'))
+                    .map(str::trim)
                     .or_else(|| f.common.props.attrs.iter().find(|(k, _)| k == "locale").map(|(_, v)| v.as_str()))?;
                 self.tpl.month_names.get(locale)
             });

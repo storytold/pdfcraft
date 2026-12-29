@@ -2139,7 +2139,9 @@ fn drawn_dates_use_the_selected_locales_full_month_names() {
     let fields = r#"<field name="due" locale="en_US" access="nonInteractive" w="4in" h="0.4in">
         <ui><dateTimeEdit/></ui><value><date>2024-01-01</date></value><format><picture>date(fr_FR){D MMMM YYYY}</picture></format></field>
         <field name="start" locale="fr_FR" access="nonInteractive" w="4in" h="0.4in">
-        <ui><dateTimeEdit/></ui><value><date>20240802</date></value><format><picture>date{D MMMM YYYY}</picture></format></field>"#;
+        <ui><dateTimeEdit/></ui><value><date>20240802</date></value><format><picture>date{D MMMM YYYY}</picture></format></field>
+        <field name="end" locale="fr_FR" access="nonInteractive" w="4in" h="0.4in">
+        <ui><dateTimeEdit/></ui><value><date>20240803</date></value><format><picture>date(en_US) {D MMMM YYYY}</picture></format></field>"#;
     let draw = |names: &str| {
         let packets = format!(
             r#"<localeSet xmlns="http://www.xfa.org/schema/xfa-locale-set/2.7/"><locale name="fr_FR"><calendarSymbols name="gregorian">
@@ -2149,8 +2151,8 @@ fn drawn_dates_use_the_selected_locales_full_month_names() {
         let xdp = one_area_form(r#"layout="tb""#, fields).replace("</xdp:xdp>", &packets);
         texts(&layout_xml(&xdp).unwrap().pages[0])
     };
-    assert_eq!(draw(&months), ["29 février 2024", "2 août 2024"]);
-    assert_eq!(draw("<month>incomplete</month>"), ["29 February 2024", "2 August 2024"]);
+    assert_eq!(draw(&months), ["29 février 2024", "2 août 2024", "3 August 2024"]);
+    assert_eq!(draw("<month>incomplete</month>"), ["29 February 2024", "2 August 2024", "3 August 2024"]);
 }
 
 #[test]
