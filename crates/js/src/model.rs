@@ -354,6 +354,8 @@ pub enum Request {
     Beep,
     Zoom(f64),
     Highlight(bool),
+    /// Show or hide the JavaScript console, keeping its input and history.
+    ConsoleVisible(bool),
     /// `app.execMenuItem("SaveAs")` (XFA forms' Save buttons).
     SaveAs,
     /// `app.openDoc(cPath)`: the path as the script gave it (relative to this document's

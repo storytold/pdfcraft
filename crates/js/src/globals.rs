@@ -300,6 +300,17 @@ fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     Ok(JsArray::from_iter(rotated.into_iter().map(JsValue::from), ctx).into())
 }
 
+fn console_visible<const SHOW: bool>(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let mut h = host(ctx)?.borrow_mut();
+    // Initializers and nested calculations can run during a deliberate action.
+    if h.calculate_depth == 0 && matches!(h.event_name.as_str(), "Mouse Up" | "Mouse Down" | "Console") {
+        h.request(Request::ConsoleVisible(SHOW));
+    } else {
+        h.notice("Changing the console window needs a click or console input.");
+    }
+    Ok(JsValue::undefined())
+}
+
 /// Write a bounded line to the script console.
 fn println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let m = text_line(&arg(args, 0), ctx)?;
@@ -679,8 +690,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("util"), util, rw)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(println), js_string!("println"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("hide"), 0)
+        .function(NativeFunction::from_fn_ptr(console_visible::<true>), js_string!("show"), 0)
+        .function(NativeFunction::from_fn_ptr(console_visible::<false>), js_string!("hide"), 0)
         .function(NativeFunction::from_fn_ptr(console_clear), js_string!("clear"), 0)
         .build();
     ctx.register_global_property(js_string!("console"), console, rw)?;

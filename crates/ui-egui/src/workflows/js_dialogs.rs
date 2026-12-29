@@ -40,22 +40,19 @@ pub(crate) fn open_document_scripts(app: &mut PdfCraftApp) {
 
 /// Shows the open JavaScript dialog, if any, and carries out the button it was closed or answered with.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    // Taken out so the body may borrow the app; put back below unless the dialog closed.
-    let Some(dialog) = app.js_dialog.take() else { return };
     let mut open = true;
-    let dialog = match dialog {
-        JsDialog::Console => {
-            console(app, ui, &mut open);
-            JsDialog::Console
+    // Keep the console visible to the command it runs. Restoring it afterwards
+    // would undo a console.hide() entered at its own prompt.
+    if app.js_dialog == Some(JsDialog::Console) {
+        console(app, ui, &mut open);
+        if !open && app.js_dialog == Some(JsDialog::Console) {
+            app.js_dialog = None;
         }
-        JsDialog::DocumentScripts(mut draft) => {
-            document_scripts(app, ui, &mut open, &mut draft);
-            JsDialog::DocumentScripts(draft)
+    } else if let Some(JsDialog::DocumentScripts(mut draft)) = app.js_dialog.take() {
+        document_scripts(app, ui, &mut open, &mut draft);
+        if open && app.js_dialog.is_none() {
+            app.js_dialog = Some(JsDialog::DocumentScripts(draft));
         }
-    };
-    // A run may have opened a dialog of its own; that one wins.
-    if open && app.js_dialog.is_none() {
-        app.js_dialog = Some(dialog);
     }
 }
 

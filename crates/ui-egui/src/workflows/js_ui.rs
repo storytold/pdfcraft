@@ -192,6 +192,18 @@ impl PdfCraftApp {
                     "The form asks to be submitted to {u}; PdfCraft doesn't send form data. Save the document to keep your entries.",
                     &[("u", &u)],
                 ),
+                Request::ConsoleVisible(show) => {
+                    // A worker can finish after a tab switch or after another dialog has opened.
+                    if !by_user || view.is_none() || view != self.active {
+                        self.js_console.log.push(tl!("Changing the console requires a user action in the active document.").to_string());
+                    } else if self.js_dialog == Some(crate::JsDialog::Console) {
+                        if !show {
+                            self.js_dialog = None;
+                        }
+                    } else if show && (self.modal_open() || !self.execute(ctx, "tools.js_console")) {
+                        self.js_console.log.push(tl!("The JavaScript console could not open right now.").to_string());
+                    }
+                }
                 Request::SaveAs => {
                     if let Some(i) = view {
                         self.save_view(ctx, i, crate::SaveTarget::As);

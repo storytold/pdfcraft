@@ -2540,6 +2540,27 @@ fn a_combo_box_without_edit_takes_no_typing() {
     assert_eq!(value(&h, "veg"), ["Apple"], "its list still picks");
 }
 
+#[test]
+fn a_form_button_opens_the_console_and_it_can_hide_itself() {
+    let mut h = harness();
+    let id = h.state().views[0].id;
+    run_button_script(&mut h, id, "size", "console.println('from the form'); console.show(); console.show();");
+    crate::support::wait_until(&mut h, "the console to open", |app| app.js_dialog == Some(pdfcraft_ui_egui::JsDialog::Console));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "JavaScript Console");
+    h.state_mut().js_console.input = "console.hide();".into();
+    h.get_by_label("Run").click();
+    h.run_steps(3);
+    assert!(h.state().js_dialog.is_none());
+    assert!(h.execute("tools.js_console"));
+    h.run_steps(3);
+    assert_eq!(h.state().js_console.input, "console.hide();");
+    assert!(h.state().js_console.log.iter().any(|line| line == "from the form"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().js_dialog.is_none());
+}
+
 /// A button script's `ShowHideFileAttachment` opens the attachments panel, and running it again
 /// closes it.
 #[test]

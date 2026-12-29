@@ -15,6 +15,7 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
         R::Zoom(z) => json!({"zoom":z}),
         R::Beep => json!({ "beep": true }),
         R::Highlight(on) => json!({ "highlight": on }),
+        R::ConsoleVisible(show) => json!({ "console_visible": show }),
         R::SaveAs => json!({ "save_as": true }),
         R::OpenDoc(path) => json!({ "open_doc": path }),
         R::OpenAttachment { name, open } => json!({ "attachment": name, "open": open }),

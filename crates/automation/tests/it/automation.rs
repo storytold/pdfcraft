@@ -11570,6 +11570,8 @@ fn javascript_through_tools() {
         ])
     );
     assert_eq!(r["requests"][0]["page"], 2);
+    let visibility = ok(&mut a, "js_run", json!({ "doc": doc, "script": "console.show(); console.hide();" }));
+    assert_eq!(visibility["requests"], json!([{ "console_visible":true }, { "console_visible":false }]));
     let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "JSON.stringify(this.getPageBox())" }));
     assert_eq!(r["result"], "[0,300,200,0]");
     ok(&mut a, "page_set_box", json!({ "doc":doc, "pages":[1], "box":"crop", "margins":[10,20,30,40] }));
