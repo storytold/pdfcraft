@@ -15,7 +15,8 @@ pub enum Family {
 
 impl Family {
     pub fn of(typeface: &str) -> Family {
-        let t = typeface.to_ascii_lowercase();
+        let (name, _, _) = Font::named_style(typeface);
+        let t = name.to_ascii_lowercase();
         // Preserve the pitch of common form fonts, including PostScript family
         // names with a style suffix. Both line breaking and drawing use this face.
         let family = t.split_once('-').map_or(t.as_str(), |(name, _)| name);

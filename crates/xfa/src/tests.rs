@@ -98,6 +98,13 @@ fn named_typeface_styles_measure_and_draw_like_explicit_styles() {
     assert_eq!(face("Helvetica-BoldOblique", r#"weight="normal""#), face("Helvetica", r#"posture="italic""#));
     assert_eq!(face("Arial-BoldItalicMT", r#"weight="normal" posture="normal""#), normal);
     assert_eq!(face("Example-Boldness", ""), normal);
+    let columns = face("Consolas Bold", "");
+    assert_eq!(columns.width("iiii"), columns.width("WWWW"));
+    assert_eq!(columns, face("Courier", r#"weight="bold""#));
+    assert_eq!(face("Palatino Linotype Bold Italic", ""), face("Times", r#"weight="bold" posture="italic""#));
+    assert_eq!(face("Cambria Italic", r#"posture="normal""#), face("Cambria", ""));
+    assert_eq!(face("Bold Example", ""), normal);
+    assert_eq!(face("Example Semibold", ""), normal);
 }
 
 /// Template `<font size="1"/>` is a 1-inch (72 pt) font per XFA 3.3 §Measurements Example 2.5,

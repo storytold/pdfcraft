@@ -200,17 +200,25 @@ impl Default for Font {
 }
 
 impl Font {
-    /// A named PostScript variant can supply a style that the template omits.
-    /// Only match whole suffixes, so a word in the family name cannot change the style.
+    /// The family and implied styles in a full face name or PostScript name.
+    /// Match whole trailing words so that e.g. "Bold Example" stays a family.
+    pub(crate) fn named_style(name: &str) -> (&str, bool, bool) {
+        let Some((family, suffix)) = name.rsplit_once([' ', '-']) else { return (name, false, false) };
+        match suffix.strip_suffix("MT").unwrap_or(suffix) {
+            "Bold" => (family, true, false),
+            "Italic" | "Oblique" => match family.strip_suffix(" Bold") {
+                Some(base) => (base, true, true),
+                None => (family, false, true),
+            },
+            "BoldItalic" | "BoldOblique" => (family, true, true),
+            "Regular" => (family, false, false),
+            _ => (name, false, false),
+        }
+    }
+
     /// Explicit weight and posture win, and unspecified properties still inherit.
     pub fn apply(&self, spec: &FontSpec) -> Font {
-        let suffix = spec.typeface.as_deref().and_then(|name| name.rsplit_once('-')).map(|(_, style)| style);
-        let (bold, italic) = match suffix.map(|s| s.strip_suffix("MT").unwrap_or(s)) {
-            Some("Bold") => (true, false),
-            Some("Italic" | "Oblique") => (false, true),
-            Some("BoldItalic" | "BoldOblique") => (true, true),
-            _ => (false, false),
-        };
+        let (_, bold, italic) = Self::named_style(spec.typeface.as_deref().unwrap_or_default());
         Font {
             typeface: spec.typeface.clone().unwrap_or_else(|| self.typeface.clone()),
             size: spec.size.unwrap_or(self.size),
