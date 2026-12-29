@@ -740,7 +740,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
             for (som, name) in &by_som {
-                if !self.ov.unbound_radios.contains_key(som) {
+                if !self.ov.unbound_radios.contains_key(som) && !pdfcraft_xfa::data::unbound_radio(self.tpl, som) {
                     by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
                 }
             }
@@ -813,7 +813,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
         let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
-        let unbound = self.ov.unbound_radios.contains_key(som);
+        let unbound = self.ov.unbound_radios.contains_key(som) || pdfcraft_xfa::data::unbound_radio(self.tpl, som);
         let names = if unbound { self.by_som().get(som).cloned().into_iter().collect() } else { self.widgets_at(&path) };
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -858,6 +858,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             changed = true;
         }
         if unbound {
+            if names.is_empty() {
+                changed = self.ov.unbound_radios.get(som) != Some(&text);
+            }
             if changed {
                 self.ov.unbound_radios.insert(som.to_string(), text);
                 self.invalidate();
@@ -929,7 +932,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let report = pdfcraft_xfa::rerender_with_overrides(self.doc, self.tpl, &self.ov).map_err(|e| e.to_string())?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -977,6 +980,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
+            if pdfcraft_xfa::data::unbound_radio(self.tpl, &som) {
+                self.ov.unbound_radios.insert(som, text);
+                continue;
+            }
             let path = pdfcraft_xfa::data_path(self.tpl, &som);
             self.reset_data(path, text);
         }
@@ -996,8 +1003,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             if matches!(info.kind, pdfcraft_forms::FieldKind::PushButton | pdfcraft_forms::FieldKind::Signature) {
                 continue;
             }
-            if let Some(choice) = self.ov.unbound_radios.get_mut(som) {
-                *choice = data_text(info);
+            if self.ov.unbound_radios.contains_key(som) || pdfcraft_xfa::data::unbound_radio(self.tpl, som) {
+                let value = pdfcraft_xfa::reset_default(self.tpl, som).unwrap_or_else(|| data_text(info));
+                self.ov.unbound_radios.insert(som.clone(), value);
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
@@ -1100,6 +1108,14 @@ impl<'a, 'b> Runner<'a, 'b> {
                         // SOM indexes after the removed instance shift down. A focus on
                         // the deleted instance itself must never reach its replacement.
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
+                            let choices = std::mem::take(&mut self.ov.unbound_radios);
+                            for (path, choice) in choices {
+                                let mut target = Some(path);
+                                shift_som_after_removal(&mut target, prefix, removed);
+                                if let Some(path) = target {
+                                    self.ov.unbound_radios.insert(path, choice);
+                                }
+                            }
                             for (_, target) in &mut self.focus_requests {
                                 shift_som_after_removal(target, prefix, removed);
                             }

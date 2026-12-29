@@ -9907,6 +9907,34 @@ fn xfa_data_import_on_a_static_form_replaces_every_value_and_pictures_reach_its_
     assert!(xml.contains("<name>Bob</name>") && !xml.contains("<agree>1</agree>"), "{xml}");
 }
 
+/// Original variation of the toggle form. A hidden group has no generated parent to mark its binding.
+#[test]
+fn hidden_unbound_radio_scripts_leave_existing_data_alone() {
+    let xml = pdfcraft_xfa::fixtures::toggle_template()
+        .replace(
+            r#"<exclGroup name="answer" layout="lr-tb">"#,
+            r#"<exclGroup name="answer" layout="lr-tb" presence="hidden"><bind match="none"/>
+        <event activity="initialize"><script contentType="application/x-javascript">this.rawValue = "N";</script></event>"#,
+        )
+        .replace(
+            r#"<field name="log" w="4in" h="0.3in" access="protected"><ui><textEdit/></ui>"#,
+            r#"<field name="log" w="4in" h="0.3in" access="protected"><ui><textEdit/></ui>
+        <calculate><script contentType="application/x-javascript">answer.rawValue</script></calculate>"#,
+        )
+        .replace(
+            "</xdp:xdp>",
+            r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><page1><answer>external</answer></page1></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+        );
+    let mut session = Session::new();
+    let id = session.open("hidden.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    let log = session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap();
+    assert_eq!(log.value, ["N"]);
+    let doc = pdfcraft_cos::Document::open(session.save_bytes(id).unwrap()).unwrap();
+    let data = pdfcraft_xfa::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.page1.answer")), Some("external"));
+}
+
 /// A click on an XFA check box or radio button runs its change scripts, then its click scripts,
 /// which read the new value, show messages and may ask for the focus; a radio group's run before
 /// those of the button now on. All as one undo step. A text field's click script doesn't run when

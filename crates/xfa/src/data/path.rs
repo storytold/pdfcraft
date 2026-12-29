@@ -206,11 +206,16 @@ pub(crate) fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Fie
 pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a Node> {
     let path = som_to_path(som);
     let ((root, _), rest) = path.split_first()?;
-    if tpl.root.common.name.as_deref() != Some(root.as_str()) {
+    let (mut children, remaining) = if tpl.root.common.name.as_deref() == Some(root.as_str()) {
+        (&tpl.root.children, rest)
+    } else if let Some(area) = tpl.root.page_set.as_ref().and_then(|pages| pages.areas.iter().find(|a| a.name.as_ref() == Some(root))) {
+        (&area.items, rest)
+    } else if tpl.root.common.name.is_none() {
+        (&tpl.root.children, path.as_slice())
+    } else {
         return None;
-    }
-    let ((last, last_index), inner) = rest.split_last()?;
-    let mut children: &[Node] = &tpl.root.children;
+    };
+    let ((last, last_index), inner) = remaining.split_last()?;
     for (name, index) in inner {
         children = match named_at(children, name, *index, 0)? {
             Node::Subform(sf) => &sf.children,

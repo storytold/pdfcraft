@@ -123,31 +123,58 @@ fn acroform(doc: &Document) -> Option<(Option<pdfcraft_cos::ObjRef>, Dict)> {
     Some((o.as_ref(), d))
 }
 
+/// Decode only the selected item's original text. Generated buttons identify their states in
+/// AP/N. Neither unselected items nor repeated widget references need a list of decoded strings.
+fn live_radio_value(doc: &Document, group: &Dict, remaining: &mut usize, steps: &mut usize) -> Option<String> {
+    let Some(state) = group.name(b"V").filter(|s| !s.is_empty() && *s != b"Off") else { return Some(String::new()) };
+    let kids = group.get(b"Kids").map(|o| doc.resolve(o));
+    for kid in kids.as_deref().and_then(Object::as_array).into_iter().flatten() {
+        *steps = steps.checked_sub(1)?;
+        let widget = doc.resolve(kid);
+        let Some(widget) = widget.as_dict() else { continue };
+        let Some(ap) = widget.get(b"AP").map(|o| doc.resolve(o)) else { continue };
+        let Some(normal) = ap.as_dict().and_then(|d| d.get(b"N")).map(|o| doc.resolve(o)) else { continue };
+        if !normal.as_dict().is_some_and(|d| d.contains(state)) {
+            continue;
+        }
+        let Some(item) = widget.get(b"PCOn").map(|o| doc.resolve(o)) else { break };
+        if let Some(text) = item.as_string() {
+            return live_text(text, remaining);
+        }
+    }
+    if state.len() > *remaining {
+        return None;
+    }
+    let value = crate::data::name_text(state);
+    *remaining = remaining.checked_sub(value.len())?;
+    Some(value)
+}
+
+fn live_text(text: &PdfString, remaining: &mut usize) -> Option<String> {
+    if text.bytes.len() > *remaining {
+        return None;
+    }
+    let value = text.to_text();
+    *remaining = remaining.checked_sub(value.len())?;
+    Some(value)
+}
+
 /// Generated radio parents are top-level fields. Read the current choice before
 /// rebuilding the script tree or replacing the widgets in a layout pass.
 fn live_radio_choices(doc: &Document, fields: &[Object]) -> BTreeMap<String, String> {
     let mut choices = BTreeMap::new();
     let mut remaining = MAX_LIVE_FORM_BYTES;
     let mut steps = MAX_FIELD_STEPS;
-    for obj in fields.iter().take(MAX_FORM_NODES).filter_map(Object::as_ref) {
+    let mut seen = std::collections::HashSet::new();
+    for obj in fields.iter().take(MAX_FORM_NODES).filter_map(Object::as_ref).filter(|obj| seen.insert(*obj)) {
         let field = doc.get(obj);
         let Some(d) = field.as_dict() else { continue };
         if !matches!(d.get(crate::pdf::UNBOUND_KEY), Some(Object::Bool(true))) {
             continue;
         }
         let Some(som) = d.get(crate::pdf::SOM_KEY).and_then(Object::as_string) else { continue };
-        for key in [b"Kids".as_slice(), b"Opt"] {
-            if let Some(array) = d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().map(Vec::len)) {
-                let Some(left) = steps.checked_sub(array) else { return choices };
-                steps = left;
-            }
-        }
-        let som = som.to_text();
-        let state = d.name(b"V").map(crate::data::name_text);
-        let datum = crate::FieldDatum { obj, name: String::new(), data: crate::FieldData::Radio(None) };
-        let value = crate::radio_dataset_value(doc, &datum, &state);
-        let Some(left) = remaining.checked_sub(value.len() + som.len()) else { break };
-        remaining = left;
+        let Some(som) = live_text(som, &mut remaining) else { break };
+        let Some(value) = live_radio_value(doc, d, &mut remaining, &mut steps) else { break };
         choices.insert(som, value);
     }
     choices
@@ -778,11 +805,16 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
 /// Lay the form out again from its template, data and overrides, replacing the pages and the
 /// generated fields (a script added a row or hid a subform).
 pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> {
+    let ov = overrides(doc);
+    rerender_with_overrides(doc, tpl, &ov)
+}
+
+/// Lay out the script session's current choices, including changes to the order of repeat rows.
+pub fn rerender_with_overrides(doc: &mut Document, tpl: &Template, ov: &Overrides) -> Result<Report, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;
     let data = parse_datasets(&packets.xdp);
-    let ov = overrides(doc);
-    let laid = apply_overrides(tpl, &ov);
-    let form = crate::layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
+    let laid = apply_overrides(tpl, ov);
+    let form = crate::layout::layout_with_overrides(&laid, data.as_ref(), ov)?;
     if form.pages.is_empty() {
         return Err(XfaError::Malformed("the template laid out to no pages".into()));
     }
@@ -956,7 +988,9 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
     // The root subform is the path's first segment.
     let (first, rest) = path.split_first()?;
     if live.name != first.0 || live.index != first.1 {
-        return Some(false);
+        // Master fields and unnamed roots fall outside the named root walk.
+        // Rebuild the live form so every affected widget sees the edit.
+        return None;
     }
     if rest.is_empty() {
         return None;

@@ -269,7 +269,11 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
     // emptied, so the data replaced is the data shown.
     if cx.xfa.is_none() && calculate {
         let data = xfa_field_data(doc);
-        let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
+        let tpl = pdfcraft_xfa::template_of(doc).ok();
+        let mut present: std::collections::HashSet<String> =
+            pdfcraft_xfa::read_values_with(doc, tpl.as_ref(), &data).into_iter().map(|(n, _)| n).collect();
+        // Form-only controls do not take part in an import, even without a generated marker.
+        present.extend(data.iter().filter(|f| pdfcraft_xfa::data::unbound_radio_field(doc, tpl.as_ref(), f)).map(|f| f.name.clone()));
         for f in pdfcraft_forms::fields(doc) {
             if present.contains(&f.name) || f.value.is_empty() {
                 continue;
@@ -278,8 +282,6 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             let empty = match f.kind {
                 K::Text => FieldValue::Text(String::new()),
                 K::CheckBox => FieldValue::Check(false),
-                // An unbound group is absent from every import by design.
-                K::Radio if doc.get(f.obj).as_dict().is_some_and(|d| d.contains(pdfcraft_xfa::pdf::UNBOUND_KEY)) => continue,
                 K::Radio => FieldValue::Radio(None),
                 K::Combo | K::List => FieldValue::Choice(Vec::new()),
                 K::PushButton | K::Signature => continue,

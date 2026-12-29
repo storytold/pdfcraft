@@ -200,10 +200,19 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 }
 
 /// A template exclusion group can be a form-only control even when a data node has the same name.
+pub fn unbound_radio(tpl: &Template, som: &str) -> bool {
+    matches!(super::path::template_object(tpl, som), Some(crate::model::Node::ExclGroup(g)) if g.data_unbound)
+}
+
+/// Whether this form field has no binding, including original fields without a generated marker.
+pub fn unbound_radio_field(doc: &Document, tpl: Option<&Template>, field: &FieldDatum) -> bool {
+    unbound_group(doc, tpl, &som_of(doc, field), field)
+}
+
 fn unbound_group(doc: &Document, tpl: Option<&Template>, som: &str, field: &FieldDatum) -> bool {
     matches!(field.data, FieldData::Radio(_))
         && (doc.get(field.obj).as_dict().is_some_and(|d| matches!(d.get(crate::pdf::UNBOUND_KEY), Some(Object::Bool(true))))
-            || matches!(tpl.and_then(|t| super::path::template_object(t, som)), Some(crate::model::Node::ExclGroup(g)) if g.data_unbound))
+            || tpl.is_some_and(|t| unbound_radio(t, som)))
 }
 
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data

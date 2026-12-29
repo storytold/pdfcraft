@@ -293,6 +293,18 @@ impl Emitter<'_> {
         Ok(p)
     }
 
+    /// The unbound group's default is independent of the current selection on relayout.
+    fn radio_default(&mut self, w: &Widget, parent: ObjRef, on: &str, state: &str) -> Result<(), XfaError> {
+        if matches!(w.kind, WidgetKind::Radio { unbound: true, .. }) && w.default.as_deref().is_some_and(|v| v.trim() == on.trim()) {
+            self.doc.update_dict(parent, |d| {
+                if !d.contains(b"DV") {
+                    d.set(b"DV".to_vec(), Object::name(state));
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     /// Fill in widget `w`'s field by its kind (field type, flags, value, appearance states, items,
     /// action) in `d` and `mk`. Returns its field flags, whether it is a top-level field (not a kid
     /// of its radio group's field, nor a signature field under the fields generated for its SOM
@@ -466,6 +478,7 @@ impl Emitter<'_> {
                 // still hold the template's text (`/PCOn`); writing the name back would drop the selection.
                 d.set(b"PCOn".to_vec(), Object::String(PdfString::text(on)));
                 let state = state_name(on);
+                self.radio_default(w, parent, on, &state)?;
                 let chosen = w.value.is_some();
                 d.set(b"AS".to_vec(), Object::name(if chosen { &state } else { "Off" }));
                 if chosen {

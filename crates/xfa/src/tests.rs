@@ -2109,10 +2109,14 @@ fn unbound_radio_groups_use_their_default_and_leave_data_alone() {
             assert_eq!(live.root.children[0].value, expected);
             assert_eq!(live.root.children[0].children[0].value, expected);
         }
+        let unnamed = xml.replace(r#"<subform name="form""#, "<subform");
+        let (unnamed, _) = parse(&unnamed).unwrap();
+        assert!(crate::data::unbound_radio(&unnamed, "pick[0]"));
         let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
         render_into(&mut doc).unwrap();
         let mut fields = field_data(&doc);
         let group = fields.iter_mut().find(|f| f.name == "pick").unwrap();
+        assert_eq!(doc.get(group.obj).as_dict().unwrap().name(b"DV"), Some(b"yes".as_slice()));
         assert_eq!(group.data, FieldData::Radio(Some("yes".into())));
         group.data = FieldData::Radio(Some("no".into()));
         doc.update_dict(group.obj, |d| d.set(b"V".to_vec(), Object::name("no"))).unwrap();
