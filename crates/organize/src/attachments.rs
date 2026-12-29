@@ -40,7 +40,8 @@ pub fn attachment_metadata(doc: &Document) -> Option<Vec<AttachmentMetadata>> {
     let mut budget = MAX_METADATA_BYTES;
     let mut count = 0;
     let mut out = Vec::new();
-    visit_name_tree_entries(doc, &tree, 0, &mut std::collections::HashSet::new(), &mut |key, spec| {
+    let mut remaining = Some(MAX_METADATA_ENTRIES * 4);
+    visit_name_tree_entries(doc, &tree, 0, &mut std::collections::HashSet::new(), &mut remaining, &mut |key, spec| {
         count += 1;
         if count > MAX_METADATA_ENTRIES {
             return None;
@@ -87,7 +88,7 @@ fn read_attachment_metadata(doc: &Document, key: &PdfString, spec: &Object, budg
     };
     // A stored, unfiltered stream has its actual size. For a filtered stream use the
     // declared decoded size, if present, instead of mistaking compressed bytes for it.
-    let size = if unfiltered {
+    let size = if unfiltered && !doc.embedded_files_locked() {
         Some(stream.raw.len() as u64)
     } else {
         params

@@ -503,7 +503,7 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
 
 /// All (key, value) pairs of a name tree, in order, each node read once.
 pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, out: &mut Vec<(Vec<u8>, Object)>) {
-    let _ = visit_name_tree_entries(src, node, depth, seen, &mut |key, value| {
+    let _ = visit_name_tree_entries(src, node, depth, seen, &mut None, &mut |key, value| {
         out.push((key.bytes.clone(), value.clone()));
         Some(())
     });
@@ -515,8 +515,17 @@ pub(crate) fn visit_name_tree_entries(
     node: &Object,
     depth: u8,
     seen: &mut HashSet<ObjRef>,
+    remaining: &mut Option<usize>,
     visit: &mut impl FnMut(&PdfString, &Object) -> Option<()>,
 ) -> Option<()> {
+    // Charge every child slot, including repeated references. Ordinary callers
+    // skip deep branches, but a bounded snapshot must never return a partial list.
+    if let Some(left) = remaining {
+        *left = left.checked_sub(1)?;
+        if depth > 32 {
+            return None;
+        }
+    }
     if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
         return Some(());
     }
@@ -527,6 +536,9 @@ pub(crate) fn visit_name_tree_entries(
     if let Some(names) = d.get(b"Names").map(|n| src.resolve(n))
         && let Some(names) = names.as_array()
     {
+        if let Some(left) = remaining {
+            *left = left.checked_sub(names.len().div_ceil(2))?;
+        }
         for pair in names.chunks(2) {
             if let [k, v] = pair
                 && let Some(k) = src.resolve(k).as_string()
@@ -539,7 +551,7 @@ pub(crate) fn visit_name_tree_entries(
         && let Some(kids) = kids.as_array()
     {
         for kid in kids {
-            visit_name_tree_entries(src, kid, depth + 1, seen, visit)?;
+            visit_name_tree_entries(src, kid, depth + 1, seen, remaining, visit)?;
         }
     }
     Some(())

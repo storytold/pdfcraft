@@ -18076,6 +18076,42 @@ fn save_as_pdfa_saves_a_compliant_file_header() {
 }
 
 #[test]
+fn attachment_dates_reject_invalid_offsets_and_partial_digits() {
+    let parse = |s: &str| crate::js::attachment_date(Some(s.into()));
+    let utc = parse("D:20261219090000Z");
+    assert!(utc.is_some());
+    assert_eq!(parse("D:20261219113000+02'30'"), utc);
+    for invalid in ["D:20261219090000+24'00'", "D:20261219090000-02'60", "D:20261219090000Zbogus", "D:202612190"] {
+        assert!(parse(invalid).is_none());
+    }
+}
+
+#[test]
+fn xfa_click_can_find_an_embedded_file_by_name_before_requesting_it() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+    <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+      <subform name="form" layout="tb">
+        <field name="guide" w="2in" h="0.3in"><ui><button/></ui>
+          <event activity="click"><script contentType="application/x-javascript">
+            var list = event.target.dataObjects;
+            if (list === null) app.alert("No attachments");
+            else if (list[0].size === 3) event.target.exportDataObject({cName:list[0].name, nLaunch:2});
+          </script></event>
+        </field>
+      </subform>
+    </template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("list.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    s.take_js_output(id);
+    let absent = s.run_javascript(id, "", Some("guide")).unwrap();
+    assert!(absent.requests.is_empty());
+    assert!(absent.alerts.iter().any(|m| m.text == "No attachments"), "{absent:?}");
+    s.apply(id, Edit::AddAttachment { name: "Guide.txt".into(), bytes: b"one".to_vec(), description: None, mime: None }).unwrap();
+    let present = s.run_javascript(id, "", Some("guide")).unwrap();
+    assert_eq!(present.requests, [pdfcraft_js::Request::OpenAttachment { name: "Guide.txt".into(), open: true }], "{present:?}");
+}
+
+#[test]
 fn scripts_read_current_document_data_object_metadata() {
     let mut session = Session::new().with_clock(|| 1_700_000_000);
     let id = session.open("attachments.pdf", None, Arc::new(fixture(1)), None).unwrap();
@@ -18161,6 +18197,7 @@ fn a_document_encrypting_only_its_embedded_files_opens_and_saves_without_a_passw
     let saved = s.save_bytes(id).unwrap();
     let reopened = pdfcraft_cos::Document::open(saved).unwrap();
     assert!(reopened.embedded_files_locked(), "the attachment stays encrypted");
+    assert_eq!(pdfcraft_organize::attachment_metadata(&reopened).unwrap()[0].size, None);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

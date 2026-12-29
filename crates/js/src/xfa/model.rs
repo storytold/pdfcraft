@@ -75,6 +75,9 @@ pub struct XfaEvent {
 /// About the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
+    /// Embedded-file metadata for the document exposed on event.target.
+    pub data_objects: std::sync::Arc<[crate::DataObjectInfo]>,
+    pub data_objects_refused: bool,
     pub file_name: String,
     /// The current page, 0-based.
     pub page: usize,

@@ -671,6 +671,23 @@ fn a_document_script_too_big_to_run_is_skipped_and_reported() {
 }
 
 #[test]
+fn missing_data_object_name_does_not_match_an_empty_tree_key() {
+    let item = DataObjectInfo {
+        name: String::new(),
+        path: "note.txt".into(),
+        size: Some(3),
+        description: None,
+        mime_type: None,
+        creation_date: None,
+        mod_date: None,
+    };
+    let doc = DocInfo { data_objects: vec![item].into(), ..doc() };
+    let script = "[this.getDataObject(), this.getDataObject(null), this.getDataObject({}), this.getDataObject('')].every(x => x === null)";
+    let out = run(script, &Event::doc("Console"), &doc, &fields(), &[], Limits::default());
+    assert_eq!(out.result.as_deref(), Some("true"), "{out:?}");
+}
+
+#[test]
 fn data_object_metadata_refusal_is_reported_instead_of_an_empty_list() {
     let doc = DocInfo { data_objects_refused: true, ..doc() };
     for script in ["this.dataObjects", "this.getDataObject('item')"] {

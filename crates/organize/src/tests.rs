@@ -4741,6 +4741,25 @@ fn embedded_file_metadata_uses_the_tree_key_and_never_decodes_the_stream() {
 }
 
 #[test]
+fn script_name_tree_budget_counts_repeated_children_and_refuses_deep_branches() {
+    use pdfcraft_cos::Dict;
+    let mut doc = open(fixture());
+    let walk = |doc: &Document, tree: &Object| {
+        crate::import::visit_name_tree_entries(doc, tree, 0, &mut Default::default(), &mut Some(100), &mut |_, _| Some(()))
+    };
+    let parent = |children| {
+        let mut d = Dict::new();
+        d.set(b"Kids".to_vec(), Object::Array(children));
+        Object::Dict(d)
+    };
+    let leaf = Object::Ref(doc.add(Object::Dict(Dict::new())));
+    assert!(walk(&doc, &parent(vec![leaf.clone(); 3])).is_some());
+    assert!(walk(&doc, &parent(vec![leaf.clone(); 101])).is_none());
+    let deep = (0..40).fold(leaf, |node, _| parent(vec![node]));
+    assert!(walk(&doc, &deep).is_none());
+}
+
+#[test]
 fn embedded_file_metadata_refuses_an_enormous_name_tree_without_truncating_the_normal_list() {
     let mut doc = open(fixture());
     add_attachment(&mut doc, "item", b"one", None, None, None).unwrap();

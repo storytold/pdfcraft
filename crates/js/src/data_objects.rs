@@ -38,7 +38,10 @@ fn object(data: &DataObjectInfo, ctx: &mut Context) -> JsResult<JsValue> {
 }
 
 pub(crate) fn all(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let items = snapshot(ctx)?;
+    list(&snapshot(ctx)?, ctx)
+}
+
+pub(crate) fn list(items: &[DataObjectInfo], ctx: &mut Context) -> JsResult<JsValue> {
     if items.is_empty() {
         return Ok(JsValue::null());
     }
@@ -52,6 +55,9 @@ pub(crate) fn get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
         Some(named) => text(&named.get(js_string!("cName"), ctx)?, ctx)?,
         None => text(&first, ctx)?,
     };
+    if name.is_empty() {
+        return Ok(JsValue::null());
+    }
     let items = snapshot(ctx)?;
     match items.iter().find(|data| data.name == name) {
         Some(data) => object(data, ctx),
