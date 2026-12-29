@@ -2015,6 +2015,29 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
 }
 
 #[test]
+fn time_displays_keep_explicit_iso_offsets_without_inventing_a_zone() {
+    let shown = crate::formatted_value;
+    assert_eq!(shown("time{HH:MMz}", "14:30:01+05:45").as_deref(), Some("14:30+0545"));
+    assert_eq!(shown("time{h:MM A zz}", "143001.250-0330").as_deref(), Some("2:30 PM -03:30"));
+    assert_eq!(shown("time{HH:MMzz}", "14:30:01Z").as_deref(), Some("14:30Z"));
+    assert_eq!(shown("time{HH:MM z}", "14:30:01-08").as_deref(), Some("14:30 -08"));
+    for raw in ["14:30:01", "14:30:01+05:60", "25:01:00Z"] {
+        assert_eq!(shown("time{HH:MM zz}", raw), None);
+    }
+    let body = r##"<field name="at" id="at" access="nonInteractive" w="4in" h="20pt">
+        <ui><dateTimeEdit/></ui><value><time>14:30:01+0545</time></value><format><picture>time{HH:MM zz}</picture></format></field>
+        <draw w="4in" h="20pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p>Start <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#at"/></p></body></exData></value></draw>"##;
+    let xml = one_area_form(r#"layout="tb""#, body);
+    assert_eq!(texts(&layout_xml(&xml).unwrap().pages[0]), ["14:30 +05:45", "Start 14:30 +05:45"]);
+    let (tpl, _) = parse(&xml).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let field = node_at(&live.root, "form[0].at[0]").unwrap();
+    assert_eq!(shown(field.display_picture.as_deref().unwrap(), &field.value).as_deref(), Some("14:30 +05:45"));
+    assert_eq!(crate::data::time_letters("time{HH:MM zz}"), None);
+}
+
+#[test]
 fn formatted_values_follow_time_display_pictures() {
     let shown = crate::formatted_value;
     assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));
