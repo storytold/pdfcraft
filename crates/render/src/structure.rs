@@ -1,6 +1,7 @@
 //! Read-only structure inspection backed by the lazy COS reader. Keep the existing
 //! inspector's lopdf object vocabulary while loading only the objects its queries use.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{
     Arc, OnceLock,
@@ -31,6 +32,19 @@ pub(crate) trait Structure {
 
     fn get_dictionary(&self, id: ObjectId) -> Result<&Dictionary> {
         self.get_object(id).and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_dict())
+    }
+
+    /// The dictionary of the form XObject `id`; `None` for an image or anything else.
+    fn form_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
+        let dict = &self.get_object(id).ok()?.as_stream().ok()?.dict;
+        let subtype = dict.get(b"Subtype").and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_name());
+        subtype.is_ok_and(|n| n == b"Form").then_some(Cow::Borrowed(dict))
+    }
+
+    /// The dictionary of the stream object `id`, whatever the stream is; `None` for anything else. A
+    /// reader that keeps what it reads may answer without keeping the stream's data.
+    fn stream_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
+        Some(Cow::Borrowed(&self.get_object(id).ok()?.as_stream().ok()?.dict))
     }
 
     fn catalog(&self) -> Result<&Dictionary> {
@@ -144,12 +158,32 @@ pub(crate) struct LazyStructure {
 impl LazyStructure {
     pub(crate) fn new(bytes: Arc<Vec<u8>>, password: Option<&str>) -> std::result::Result<Self, String> {
         let source = Document::open_with_stream_limit(bytes, password, 256 << 20).map_err(|e| e.to_string())?;
-        if !source.repair_log().is_empty() {
+        // A file rebuilt because its last update has no `/Prev` is read here as rebuilt: the
+        // renderer rebuilds it too, and the fallback reader would follow the cut-off chain.
+        if source.structure_repaired() && !source.rebuilt_unlinked_update() {
             return Err("the structure requires compatibility repair".into());
         }
+        Self::from_source(source)
+    }
+
+    /// Compare a repaired source with the fallback without changing the production repair policy.
+    #[cfg(test)]
+    pub(crate) fn repaired_for_test(bytes: Arc<Vec<u8>>) -> Self {
+        let source = Document::open_with_stream_limit(bytes, None, 256 << 20).unwrap();
+        assert!(source.structure_repaired() && !source.rebuilt_unlinked_update());
+        Self::from_source(source).unwrap()
+    }
+
+    fn from_source(source: Document) -> std::result::Result<Self, String> {
         let trailer = convert_dict(source.trailer(), 0).map_err(|e| e.to_string())?;
         let objects = source.object_numbers().into_iter().map(|n| (n, OnceLock::new())).collect();
         Ok(Self { source, trailer, objects, failed: AtomicBool::new(false) })
+    }
+
+    /// Whether object `id` was converted and kept.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, id: ObjectId) -> bool {
+        self.objects.iter().any(|(n, slot)| *n == id.0 && slot.get().is_some())
     }
 
     pub(crate) fn failed(&self) -> bool {
@@ -164,6 +198,8 @@ impl Structure for LazyStructure {
     fn encrypted(&self) -> bool {
         self.source.security().is_some() || self.trailer.has(b"Encrypt")
     }
+    /// The object `id`, read from the lazy source and converted once, then kept; a failed
+    /// conversion marks the structure so the caller can fall back to the eager loader.
     fn get_object(&self, id: ObjectId) -> Result<&Object> {
         let missing = || Error::ObjectNotFound(id);
         let slot = self.objects.binary_search_by_key(&id.0, |(n, _)| *n).ok().and_then(|i| self.objects.get(i)).ok_or_else(missing)?;
@@ -181,10 +217,42 @@ impl Structure for LazyStructure {
             .as_deref()
             .ok_or_else(missing)
     }
+    /// Reads the source without filling a slot: `get_object` would copy the data of every image
+    /// asked about and keep it as long as this reader. The source still reads the whole object, and
+    /// decrypts it in an encrypted file, so only the font list read on demand asks.
+    fn form_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
+        if self.source.generation(id.0) != id.1 {
+            return None;
+        }
+        let object = self.source.try_get(id.0).ok()?;
+        let CosObject::Stream(stream) = &*object else { return None };
+        let subtype = stream.dict.get(b"Subtype").map(|o| self.source.resolve(o));
+        if subtype.as_ref().and_then(|o| o.as_name()) != Some(b"Form") {
+            return None;
+        }
+        convert_dict(&stream.dict, 0).ok().map(Cow::Owned)
+    }
+    /// Like `form_dict`, for any stream: a 3D model's data is not copied and kept as long as this
+    /// reader (the source still reads the whole object, and decrypts it in an encrypted file).
+    fn stream_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
+        if self.source.generation(id.0) != id.1 {
+            return None;
+        }
+        let object = self.source.try_get(id.0).ok()?;
+        let CosObject::Stream(stream) = &*object else { return None };
+        convert_dict(&stream.dict, 0).ok().map(Cow::Owned)
+    }
 }
 
+/// Nesting `convert` accepts: the same as `pdfcraft_cos`'s parser (each array or dictionary
+/// one level), so every object cos parsed converts. A lower limit would turn deep but valid
+/// nesting into a lazy-reader failure and force the eager lopdf fallback.
+const CONVERT_DEPTH: usize = 128;
+
+/// Convert a cos dictionary to lopdf's, without `/PieceInfo`. `depth` is the nesting level of
+/// the dictionary itself; its values sit one level deeper.
 fn convert_dict(dict: &pdfcraft_cos::Dict, depth: usize) -> Result<Dictionary> {
-    if depth > 100 {
+    if depth > CONVERT_DEPTH {
         return Err(Error::RecursionLimit);
     }
     dict.iter()
@@ -201,8 +269,10 @@ fn convert_dict(dict: &pdfcraft_cos::Dict, depth: usize) -> Result<Dictionary> {
 /// untouched; this is the read-only view inspection walks.
 const PRIVATE_DATA: &[u8] = b"PieceInfo";
 
+/// Convert a cos object to lopdf's, failing past [`CONVERT_DEPTH`] levels of arrays and
+/// dictionaries.
 fn convert(object: &CosObject, depth: usize) -> Result<Object> {
-    if depth > 100 {
+    if depth > CONVERT_DEPTH {
         return Err(Error::RecursionLimit);
     }
     Ok(match object {
@@ -216,8 +286,8 @@ fn convert(object: &CosObject, depth: usize) -> Result<Object> {
         }
         CosObject::Ref(value) => Object::Reference((value.num, value.generation)),
         CosObject::Array(value) => Object::Array(value.iter().map(|o| convert(o, depth + 1)).collect::<Result<_>>()?),
-        CosObject::Dict(value) => Object::Dictionary(convert_dict(value, depth + 1)?),
-        CosObject::Stream(value) => Object::Stream(lopdf::Stream::new(convert_dict(&value.dict, depth + 1)?, value.raw.to_vec())),
+        CosObject::Dict(value) => Object::Dictionary(convert_dict(value, depth)?),
+        CosObject::Stream(value) => Object::Stream(lopdf::Stream::new(convert_dict(&value.dict, depth)?, value.raw.to_vec())),
     })
 }
 

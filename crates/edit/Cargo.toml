@@ -10,6 +10,9 @@ workspace = true
 
 [dependencies]
 pdfcraft-annot = { workspace = true }
+# Tint transforms are evaluated by the renderer's own function evaluator (spots_to_process), so a
+# spot converted to process gets the CMYK the page shows on screen; already in the tree via render.
+craft-pdf = { workspace = true, features = ["interpret"] }
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-fonts = { workspace = true }
@@ -21,6 +24,9 @@ kurbo = { workspace = true }
 # Display order of right-to-left lines in added text, and reading and writing order in Edit text;
 # already in the tree via the interface.
 unicode-bidi = "0.3"
+# Thai word boundaries for rewrapping and Add text (dictionary data compiled in, no LSTM model);
+# the ICU4X 2.3 crates it builds on are already in the tree.
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 hayro-syntax = { workspace = true }
