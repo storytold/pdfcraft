@@ -453,3 +453,59 @@ fn a_form_whose_content_does_not_decode_is_outlined_whole() {
     );
     assert_eq!(boxes(&doc, 10), [TagBox { page: 0, rect: [100.0, 100.0, 130.0, 130.0] }]);
 }
+
+/// A form placed at (100, 100) whose `/BBox` and `/Matrix` are written `bbox` and `matrix`; the tag
+/// reaches it by `k`.
+fn placed_form(bbox: &str, matrix: &str, k: &str) -> Document {
+    one_tag(
+        "q 1 0 0 1 100 100 cm /Fm1 Do Q",
+        "/XObject << /Fm1 21 0 R >>",
+        &format!("<< /S /Figure /Pg 3 0 R /K {k} >>"),
+        vec![
+            (21, stream(&format!("/Type /XObject /Subtype /Form /BBox {bbox} /Matrix {matrix}"), "/P << /MCID 0 >> BDC 0 0 10 10 re f EMC")),
+            (22, "[2 0 0 2 0 0]".into()),
+            (23, "2".into()),
+            (24, "[0 0 30 30]".into()),
+            (25, "30".into()),
+        ],
+    )
+}
+
+#[test]
+fn a_whole_form_and_a_form_object_reference_read_indirect_geometry() {
+    let ways = ["<< /Type /MCR /Stm 21 0 R >>", "<< /Type /OBJR /Obj 21 0 R >>"];
+    for k in ways {
+        let direct = boxes(&placed_form("[0 0 30 30]", "[2 0 0 2 0 0]", k), 10);
+        assert_eq!(direct, [TagBox { page: 0, rect: [100.0, 100.0, 160.0, 160.0] }], "{k}");
+        for (bbox, matrix) in [("24 0 R", "22 0 R"), ("[0 0 25 0 R 30]", "[23 0 R 0 0 2 0 0]"), ("24 0 R", "[2 0 0 2 0 0]")] {
+            assert_eq!(boxes(&placed_form(bbox, matrix, k), 10), direct, "{k} {bbox} {matrix}");
+        }
+    }
+}
+
+#[test]
+fn indirect_form_geometry_places_and_clips_content_found_by_mcid() {
+    let direct = boxes(&placed_form("[0 0 30 30]", "[2 0 0 2 0 0]", "<< /Type /MCR /Stm 21 0 R /MCID 0 >>"), 10);
+    assert_eq!(direct, [TagBox { page: 0, rect: [100.0, 100.0, 120.0, 120.0] }]);
+    assert_eq!(boxes(&placed_form("24 0 R", "22 0 R", "<< /Type /MCR /Stm 21 0 R /MCID 0 >>"), 10), direct);
+}
+
+/// A page whose own content (object 5) holds MCID 0 at 50 50, with the tag's MCR `mcr`.
+fn own_content(mcr: &str) -> Document {
+    one_tag("/P << /MCID 0 >> BDC 50 50 40 20 re f EMC", "", &format!("<< /S /P /Pg 3 0 R /K {mcr} >>"), vec![(30, "<< /Kind /NotAStream >>".into())])
+}
+
+#[test]
+fn an_mcr_naming_the_pages_own_contents_keeps_the_page_outline() {
+    let want = [TagBox { page: 0, rect: [50.0, 50.0, 90.0, 70.0] }];
+    assert_eq!(boxes(&own_content("<< /Type /MCR /MCID 0 >>"), 10), want);
+    assert_eq!(boxes(&own_content("<< /Type /MCR /Stm 5 0 R /MCID 0 >>"), 10), want);
+}
+
+#[test]
+fn an_mcr_with_an_unreadable_stm_outlines_nothing() {
+    for stm in ["5", "null", "/Name", "[5 0 R]", "<< >>", "30 0 R", "99 0 R"] {
+        let doc = own_content(&format!("<< /Type /MCR /Stm {stm} /MCID 0 >>"));
+        assert!(boxes(&doc, 10).is_empty(), "{stm}");
+    }
+}

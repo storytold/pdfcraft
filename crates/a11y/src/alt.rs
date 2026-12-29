@@ -422,9 +422,8 @@ fn intersect(a: [f64; 4], clip: Option<[f64; 4]>) -> Option<[f64; 4]> {
 }
 
 /// The box a form's `/BBox` clips its content to, transformed by the form's `/Matrix` and `top`.
-fn form_bbox(d: &Dict, m: &Matrix, top: &Matrix) -> Option<[f64; 4]> {
-    let bb: Vec<f64> = d.get(b"BBox").and_then(|b| b.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect())).unwrap_or_default();
-    match bb[..] {
+fn form_bbox(doc: &Document, d: &Dict, m: &Matrix, top: &Matrix) -> Option<[f64; 4]> {
+    match numbers(doc, d, b"BBox")[..] {
         [a, b, c, d] => Some(m.then(top).bbox([a, b, c, d])),
         _ => None,
     }
@@ -481,11 +480,7 @@ pub(crate) fn form_matrix(doc: &Document, d: &Dict) -> Matrix {
 pub(crate) fn xobject_bbox(doc: &Document, xobjects: &Dict, op: &pdfcraft_content::Op, top: &Matrix) -> Option<[f64; 4]> {
     let r = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref)?;
     Some(match &*doc.get(r) {
-        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => {
-            let m =
-                Matrix::from_operands(s.dict.get(b"Matrix").and_then(|m| m.as_array()).map(Vec::as_slice).unwrap_or(&[])).unwrap_or(Matrix::IDENTITY);
-            form_bbox(&s.dict, &m, top)?
-        }
+        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => form_bbox(doc, &s.dict, &form_matrix(doc, &s.dict), top)?,
         _ => top.bbox([0.0, 0.0, 1.0, 1.0]),
     })
 }
@@ -628,8 +623,8 @@ impl Bounds<'_> {
         if s.dict.name(b"Subtype") != Some(b"Form") || !self.budget.enter_form() {
             return;
         }
-        let m = Matrix::from_operands(s.dict.get(b"Matrix").and_then(|m| m.as_array()).map(Vec::as_slice).unwrap_or(&[])).unwrap_or(Matrix::IDENTITY);
-        let clip = match form_bbox(&s.dict, &m, top) {
+        let m = form_matrix(self.doc, &s.dict);
+        let clip = match form_bbox(self.doc, &s.dict, &m, top) {
             Some(bb) => match intersect(bb, clip) {
                 Some(c) => Some(c),
                 None => return,

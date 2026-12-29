@@ -158,11 +158,19 @@ fn subtree_items(doc: &Document, root: ObjRef, dict: &Dict, page: Option<ObjRef>
     Ok(out)
 }
 
-/// A marked-content reference: in the page's content, or in the form XObject `/Stm` names.
+/// A marked-content reference: in the page's content (no `/Stm`, or one naming a stream of the
+/// page's own `/Contents`), or in the stream `/Stm` names. A `/Stm` that is not a reference, or
+/// names no stream, outlines nothing.
 fn mcr_item(doc: &Document, d: &Dict, pg: Option<ObjRef>) -> Option<Item> {
-    let page = d.get(b"Pg").and_then(Object::as_ref).or(pg)?;
-    match d.get(b"Stm").and_then(Object::as_ref) {
-        Some(stream) => Some(Item::Stream { page, stream, mcid: mcid(doc, d) }),
+    let page = alt::mcr_page(d, pg)?;
+    let stm = alt::mcr_stm(d);
+    if alt::stm_unreadable(stm) {
+        return None;
+    }
+    let own = alt::page_streams(doc, doc.get(page).as_dict());
+    match alt::content_stream(stm, &own) {
+        Some(stream) if matches!(&*doc.get(stream), Object::Stream(_)) => Some(Item::Stream { page, stream, mcid: mcid(doc, d) }),
+        Some(_) => None,
         None => mcid(doc, d).map(|mcid| Item::Mark { page, mcid }),
     }
 }
