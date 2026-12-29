@@ -15,6 +15,7 @@
 //! a blank page, or a score without a clear margin is a no-op, never a guess.
 
 use crate::{MAX_PIXELS, MAX_SIDE, OcrError, OcrImage};
+use std::ops::Range;
 
 /// The four opt-in steps. All off by default: a scan is passed through as rendered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,12 +76,13 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
     let mut median = noisy;
     if options.denoise && !noisy {
         current = match dust {
-            // The end pixels of strokes one pixel wide go with the specks of two pixels. Under 150 dpi
-            // ordinary type has many such strokes. The limit is 149 because a 150 dpi scan measures a
-            // little less when its page box was rounded up to whole points.
-            Some(Dust::Fine) if dpi >= 149.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
-            // Under 300 dpi the dots and broken strokes of ordinary type are as small as this dust.
+            // At 300 dpi ordinary type is larger than dust, and dense dust would spoil the letters more
+            // than taking the end pixels of thin strokes does.
+            Some(kind) if kind == Dust::Dense || (kind == Dust::Fine && dpi >= 300.0) => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
             Some(Dust::Coarse) if dpi >= 300.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1) || in_small_group(&gray, w, h, x, y, 2)),
+            // Under 300 dpi decimal points, dots and broken strokes are as small as dust.
+            // The marks of 8 point type are a single pixel at 150 dpi and more at 200.
+            Some(Dust::Fine) => median3(&current, |x, y| is_fine_dust(&gray, w, h, x, y, dpi < 175.0)),
             // The specks clear of the type go, and the median smooths what is left.
             Some(_) => {
                 median = true;
@@ -532,6 +534,8 @@ fn is_noisy(gray: &[u8], w: usize, h: usize) -> bool {
 enum Dust {
     /// Nearly all of one or two pixels.
     Fine,
+    /// The same, with one on 50 pixels or more: so close that many touch and pass for strokes.
+    Dense,
     /// Many of three or four pixels too, which take the dots of small letters with them.
     Coarse,
     /// Some larger than 2×2 pixels, or the type itself has parts as small as the specks.
@@ -612,18 +616,46 @@ fn find_dust(gray: &[u8], w: usize, h: usize) -> Option<Dust> {
         Dust::Mixed
     } else if many(on_bare().filter(|&(x, y)| area(x, y) >= 3).count()) {
         Dust::Coarse
+    } else if count * 50 >= gray.len() {
+        Dust::Dense
     } else {
         Dust::Fine
     })
 }
 
-/// Whether the pixel at `x`, `y` belongs to a speck of up to 2×2 pixels with no stroke within three
-/// pixels, or five below it, where the stem of an "i" would be. Other specks nearby don't count.
+/// Whether the pixel at `x`, `y` belongs to a speck of up to 2×2 pixels with no stroke near: five
+/// pixels to each side, where the digits around a decimal point would be, three above, and five below,
+/// where the stem of an "i" would be. Other specks nearby don't count.
 fn stands_clear(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
-    let Some(&g) = gray.get(y * w + x) else { return false };
-    let is_stroke = |nx: usize, ny: usize| gray.get(ny * w + nx).is_some_and(|v| v.saturating_sub(g) < 64) && !in_small_group(gray, w, h, nx, ny, 2);
-    in_small_group(gray, w, h, x, y, 2)
-        && !(y.saturating_sub(3)..(y + 6).min(h)).any(|ny| (x.saturating_sub(3)..(x + 4).min(w)).any(|nx| is_stroke(nx, ny)))
+    in_small_group(gray, w, h, x, y, 2) && !has_stroke(gray, w, (x, y), x.saturating_sub(5)..(x + 6).min(w), y.saturating_sub(3)..(y + 6).min(h))
+}
+
+/// Whether the pixel at `x`, `y` is fine dust: in a speck of two pixels that stands clear, or a single
+/// pixel, but not where a decimal point would be: with strokes within five pixels to its left and
+/// right, and none reaching below it. With `tiny` marks, which can be a single pixel each, a stroke on
+/// one side is enough, for a full stop, and so is a mark that stays right below, for a colon.
+fn is_fine_dust(gray: &[u8], w: usize, h: usize, x: usize, y: usize, tiny: bool) -> bool {
+    let needed = if tiny { 1 } else { 2 };
+    let goes = |x: usize, y: usize| {
+        if !in_small_group(gray, w, h, x, y, 1) {
+            return is_speck(gray, w, h, x, y, 1) && stands_clear(gray, w, h, x, y);
+        }
+        let beside = |columns: Range<usize>| usize::from(has_stroke(gray, w, (x, y), columns, y.saturating_sub(5)..y + 1));
+        let sides = beside(x.saturating_sub(5)..x) + beside(x + 1..(x + 6).min(w));
+        sides < needed || has_stroke(gray, w, (x, y), x.saturating_sub(5)..(x + 6).min(w), y + 1..(y + 5).min(h))
+    };
+    let stays = |x: usize, y: usize| in_small_group(gray, w, h, x, y, 2) && !goes(x, y);
+    let above_a_mark = || (y + 3..y + 9).any(|ny| (x.saturating_sub(1)..(x + 2).min(w)).any(|nx| stays(nx, ny)));
+    goes(x, y) && !(tiny && in_small_group(gray, w, h, x, y, 1) && above_a_mark())
+}
+
+/// Whether a pixel in these columns and rows belongs to a stroke: about as dark as the speck at `at`,
+/// or darker, and in no speck of up to 2×2 pixels.
+fn has_stroke(gray: &[u8], w: usize, at: (usize, usize), columns: Range<usize>, mut rows: Range<usize>) -> bool {
+    let h = gray.len() / w.max(1);
+    let Some(&g) = gray.get(at.1 * w + at.0) else { return false };
+    let is_stroke = |x: usize, y: usize| gray.get(y * w + x).is_some_and(|v| v.saturating_sub(g) < 64) && !in_small_group(gray, w, h, x, y, 2);
+    rows.any(|y| columns.clone().any(|x| is_stroke(x, y)))
 }
 
 /// Whether the pixel at `x`, `y` is dark and belongs to a group of pixels that fits in a square of
@@ -1338,6 +1370,80 @@ mod tests {
             let (before, after) = (dark(&src, 320) * (scale * scale) as usize, dark(&p.image, 320 * scale));
             assert!(after * 10 < before, "side {side}, scale {scale}: {after} from {before}");
         }
+    }
+
+    /// A page of numbers, each a pair of stems with a point of `side` pixels a side between them, `apart`
+    /// pixels from both, and dust as large as the points below them. Returns the points too.
+    fn dusty_numbers(side: u32, apart: u32) -> (OcrImage, Vec<(u32, u32)>) {
+        let mut src = white(600, 600);
+        let mut points = Vec::new();
+        for i in 0..400u32 {
+            let (x, y) = (20 + i % 20 * 28, 20 + i / 20 * 14);
+            fill(&mut src, x, y, 2, 10);
+            fill(&mut src, x + side + 2 * apart, y, 2, 10);
+            fill(&mut src, x + 1 + apart, y + 10 - side, side, side);
+            points.push((x + 1 + apart, y + 10 - side));
+        }
+        let mut seed = 7u64;
+        for _ in 0..700 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let at = (seed >> 33) as u32;
+            fill(&mut src, at % 599, 310 + at / 599 % 289, 1 + (seed >> 62) as u32 % side, 1 + (seed >> 63) as u32 % side);
+        }
+        (src, points)
+    }
+
+    /// A decimal point stands by itself between two digits, a few pixels from both: "23.20" must not
+    /// turn into "23 20", on a page with coarse dust or with fine dust.
+    #[test]
+    fn denoise_keeps_decimal_points_on_a_dusty_150_dpi_scan() {
+        for (side, apart) in [(2, 4), (2, 5), (1, 4), (1, 5)] {
+            let (src, points) = dusty_numbers(side, apart);
+            let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            let kept = points.iter().filter(|&&(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128).count();
+            assert_eq!(kept, points.len(), "side {side}, {apart} pixels apart");
+        }
+    }
+
+    /// The full stops and colons of small type are single pixels at 150 dpi, with a letter on one side
+    /// only: "12:30" must not turn into "1230".
+    #[test]
+    fn denoise_keeps_full_stops_and_colons_on_a_dusty_150_dpi_scan() {
+        let mut src = white(600, 600);
+        let mut marks = Vec::new();
+        for i in (0..400u32).filter(|i| i % 4 < 3) {
+            let (x, y) = (20 + i % 20 * 28, 20 + i / 20 * 14);
+            fill(&mut src, x, y, 2, 10);
+            marks.push((x + 4, y + 9));
+            if i % 4 == 0 {
+                marks.push((x + 4, y + 4));
+            }
+        }
+        for &(x, y) in &marks {
+            fill(&mut src, x, y, 1, 1);
+        }
+        let mut seed = 7u64;
+        for _ in 0..700 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let at = (seed >> 33) as u32;
+            fill(&mut src, at % 599, 310 + at / 599 % 289, 1, 1);
+        }
+        let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(marks.iter().all(|&(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128));
+    }
+
+    /// A single pixel of dust beside a digit is too near to be taken as a speck: the median after that
+    /// wipes it out.
+    #[test]
+    fn denoise_smooths_the_specks_left_beside_strokes() {
+        let (mut src, points) = dusty_numbers(2, 5);
+        let beside = || points.iter().step_by(3).map(|&(x, y)| (x - 9, y - 4));
+        for (x, y) in beside() {
+            fill(&mut src, x, y, 1, 1);
+        }
+        let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        let dark = |x: u32, y: u32| (0..2).any(|dy| (0..2).any(|dx| p.image.byte(f64::from(x * 2 + dx), f64::from(y * 2 + dy), 0) < 128));
+        assert!(beside().all(|(x, y)| !dark(x, y)));
     }
 
     /// Dust with specks of up to three pixels a side is seen too, and loses its smaller specks.
