@@ -21,6 +21,8 @@ mod marks;
 mod refusal;
 mod setups;
 mod sheet;
+#[cfg(any(target_arch = "wasm32", test))]
+mod web_jobs;
 
 pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 pub use marks::MarkChoices;
@@ -128,17 +130,13 @@ pub(crate) struct PrintTasks {
     pub(crate) wake: Wake,
     /// The browser print being drawn, a sheet a frame (`web_print`).
     #[cfg(target_arch = "wasm32")]
-    web_job: Option<crate::web_print::WebPrintJob>,
-    /// What went wrong after the browser print page was handed over, with the print-ready PDF
-    /// to download instead.
+    web_job: Option<(u64, crate::web_print::WebPrintJob)>,
+    /// What went wrong after a browser print page was handed over, with the id of the print it was.
     #[cfg(target_arch = "wasm32")]
-    web_failed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// The last browser print's PDF and name, for that fallback.
+    web_failed: std::sync::Arc<std::sync::Mutex<Vec<(u64, String)>>>,
+    /// Each browser print's own action flag and fallback PDF, by id.
     #[cfg(target_arch = "wasm32")]
-    web_last: Option<(String, std::sync::Arc<Vec<u8>>)>,
-    /// Whether the document's own print action had run before the browser print was started.
-    #[cfg(target_arch = "wasm32")]
-    web_action_ran: bool,
+    web_jobs: web_jobs::WebJobs,
 }
 
 impl PrintTasks {
@@ -175,9 +173,8 @@ impl PrintTasks {
                 wake,
                 web_job: None,
                 web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-                web_last: None,
+                web_jobs: web_jobs::WebJobs::default(),
                 last_failure: None,
-                web_action_ran: false,
             }
         }
     }
@@ -716,8 +713,11 @@ impl PdfCraftApp {
     fn print_in_browser(&mut self, name: String, bytes: Vec<u8>, sheets: Vec<(f64, f64)>, action_ran: bool) -> Result<PrintStart, String> {
         let job = crate::web_print::WebPrintJob::new(bytes, sheets, name)?;
         let n = job.total().to_string();
-        self.print_tasks.web_job = Some(job);
-        self.print_tasks.web_action_ran = action_ran;
+        if let Some((old, _)) = self.print_tasks.web_job.take() {
+            self.print_tasks.web_jobs.finish(old);
+        }
+        let id = self.print_tasks.web_jobs.start(action_ran);
+        self.print_tasks.web_job = Some((id, job));
         self.notify_fmt("Preparing {n} sheets for printing…", &[("n", &n)]);
         self.print_tasks.wake.wake();
         Ok(PrintStart::Sent)
@@ -726,15 +726,17 @@ impl PdfCraftApp {
     /// Draw the next sheet of the browser print, and hand the finished page to the browser.
     #[cfg(target_arch = "wasm32")]
     fn poll_web_print(&mut self) {
-        let failed: Vec<String> = self.print_tasks.web_failed.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        if let Some(e) = failed.into_iter().next() {
-            self.web_print_failed(&e);
+        let failed: Vec<(u64, String)> = self.print_tasks.web_failed.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for (id, e) in failed {
+            self.web_print_failed(id, e);
         }
-        let Some(job) = self.print_tasks.web_job.as_mut() else { return };
+        let Some((id, job)) = self.print_tasks.web_job.as_mut() else { return };
+        let id = *id;
         if !job.finished() {
             if let Err(e) = job.step(&mut crate::web_print::blob_url) {
                 self.print_tasks.web_job = None;
-                let e = self.note_failure(PrintRefusal::after(e, self.print_tasks.web_action_ran));
+                let failure = self.print_tasks.web_jobs.fail(id, e);
+                let e = self.note_failure(failure.refusal);
                 self.notify_error(e);
                 return;
             }
@@ -743,22 +745,23 @@ impl PdfCraftApp {
             self.print_tasks.wake.wake();
             return;
         }
-        let Some(mut job) = self.print_tasks.web_job.take() else { return };
+        let Some((id, mut job)) = self.print_tasks.web_job.take() else { return };
         let html = job.html();
         let urls = job.take_urls();
-        self.print_tasks.web_last = Some((job.name.clone(), job.pdf.clone()));
-        match crate::web_print::print_in_iframe(&html, urls, self.print_tasks.web_failed.clone(), self.wake.clone()) {
+        self.print_tasks.web_jobs.set_fallback(id, (job.name.clone(), job.pdf.clone()));
+        match crate::web_print::print_in_iframe(&html, urls, id, self.print_tasks.web_failed.clone(), self.wake.clone()) {
             Ok(()) => self.notify_tr("Opening the browser's print dialog…"),
-            Err(e) => self.web_print_failed(&e),
+            Err(e) => self.web_print_failed(id, e),
         }
     }
 
     /// The browser wouldn't print (a sandboxed frame, a picture it couldn't decode): offer the
     /// print-ready PDF as a download instead, so the work isn't lost.
     #[cfg(target_arch = "wasm32")]
-    fn web_print_failed(&mut self, error: &str) {
-        let error = &self.note_failure(PrintRefusal::after(error.to_string(), self.print_tasks.web_action_ran));
-        let Some((name, pdf)) = self.print_tasks.web_last.take() else {
+    fn web_print_failed(&mut self, id: u64, error: String) {
+        let failure = self.print_tasks.web_jobs.fail(id, error);
+        let error = &self.note_failure(failure.refusal);
+        let Some((name, pdf)) = failure.fallback else {
             self.notify_error(error);
             return;
         };
