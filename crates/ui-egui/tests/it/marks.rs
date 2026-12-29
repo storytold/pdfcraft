@@ -378,6 +378,38 @@ fn watermark_presets_survive_restart_with_source_and_appearance() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-watermark-presets-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let store = || pdfcraft_ui_egui::settings::Store::open_with(craft::settings::OpenOptions::new(craft::settings::Location::Dir(dir.clone()))).0;
+    let (png, source_pdf) = save_watermark_presets(store());
+    let kind = MarkKind::Watermark;
+
+    // Reopen with an empty file picker and a different target range.
+    let mut h = harness();
+    h.state_mut().attach_settings(store());
+    assert!(h.execute("edit.watermark"));
+    h.steps(3);
+    let range = PageRange { scope: PageScope::Range, from: 2, to: Some(2), subset: Subset::All };
+    set_range(&mut h, kind, range);
+    set_field(&mut h, kind, "preset", json!("Review"));
+    let f = fields(&h, kind);
+    assert_eq!(f.text("source"), Some("text"));
+    assert_eq!(f.text("wm.text"), Some("Review copy"));
+    assert_eq!(f.bool("wm.fit"), Some(false));
+    assert_eq!(f.number("wm.size"), Some(42.0));
+    assert_eq!(f.number("wm.rotation"), Some(-45.0));
+    assert!((f.number("wm.opacity").unwrap() - 55.0).abs() < 1e-8);
+    assert_eq!(f.number("wm.offset.0"), Some(15.0));
+    assert_eq!(f.number("wm.offset.1"), Some(-10.0));
+    assert_eq!(h.state().marks_draft.wm.color, [1.0, 0.0, 0.0]);
+    assert_eq!(PageRangeOptions::value(&f, "range"), Some(range));
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert!(!is_open(&h));
+    assert_eq!(marks(&h), [kind]);
+    check_watermark_files(&mut h, &png, &source_pdf);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn save_watermark_presets(store: pdfcraft_ui_egui::settings::Store) -> (Vec<u8>, Vec<u8>) {
     let mut image = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])))
         .write_to(&mut image, image::ImageFormat::Png)
@@ -389,7 +421,7 @@ fn watermark_presets_survive_restart_with_source_and_appearance() {
         craft::host::Picked::Contents(vec![("source.pdf".into(), source_pdf.clone())]),
     ]));
     let mut h = harness_with_files(FIXTURE.to_vec(), files);
-    h.state_mut().attach_settings(store());
+    h.state_mut().attach_settings(store);
     assert!(h.execute("edit.watermark"));
     h.steps(2);
     let kind = MarkKind::Watermark;
@@ -418,51 +450,34 @@ fn watermark_presets_survive_restart_with_source_and_appearance() {
     h.steps(3);
     set_field(&mut h, kind, "file.page", json!(2));
     name_watermark_preset(&mut h, "Save preset…", "Letterhead");
+    assert_eq!(fields(&h, kind).text("wm.text"), Some("Review copy"));
+    set_field(&mut h, kind, "preset", json!("Review"));
+    assert_eq!(fields(&h, kind).int("file.page"), Some(2));
+    assert_eq!(h.state().marks_draft.file.as_ref().unwrap().1.as_slice(), source_pdf);
     h.get_by_label("Cancel").click();
     h.steps(3);
     assert!(marks(&h).is_empty(), "saving a preset does not edit the document");
-    drop(h);
+    (png, source_pdf)
+}
 
-    // Reopen with an empty file picker and a different target range.
-    let mut h = harness();
-    h.state_mut().attach_settings(store());
-    assert!(h.execute("edit.watermark"));
-    h.steps(3);
-    let range = PageRange { scope: PageScope::Range, from: 2, to: Some(2), subset: Subset::All };
-    set_range(&mut h, kind, range.clone());
-    set_field(&mut h, kind, "preset", json!("Review"));
-    let f = fields(&h, kind);
-    assert_eq!(f.text("source"), Some("text"));
-    assert_eq!(f.text("wm.text"), Some("Review copy"));
-    assert_eq!(f.bool("wm.fit"), Some(false));
-    assert_eq!(f.number("wm.size"), Some(42.0));
-    assert_eq!(f.number("wm.rotation"), Some(-45.0));
-    assert!((f.number("wm.opacity").unwrap() - 55.0).abs() < 1e-8);
-    assert_eq!(f.number("wm.offset.0"), Some(15.0));
-    assert_eq!(f.number("wm.offset.1"), Some(-10.0));
-    assert_eq!(h.state().marks_draft.wm.color, [1.0, 0.0, 0.0]);
-    assert_eq!(PageRangeOptions::value(&f, "range"), Some(range));
-    h.get_by_label("OK").click();
-    h.steps(4);
-    assert!(!is_open(&h));
-    assert_eq!(marks(&h), [kind]);
-
+fn check_watermark_files(h: &mut Rig, png: &[u8], source_pdf: &[u8]) {
+    let kind = MarkKind::Watermark;
     assert!(h.execute("edit.watermark.update"));
     h.steps(3);
-    set_field(&mut h, kind, "preset", json!("Letterhead"));
-    let f = fields(&h, kind);
+    set_field(h, kind, "preset", json!("Letterhead"));
+    let f = fields(h, kind);
     assert_eq!(f.bool("file.is_pdf"), Some(true));
     assert_eq!(f.int("file.page"), Some(2));
     assert_eq!(h.state().marks_draft.file.as_ref().unwrap().1.as_slice(), source_pdf);
-    name_watermark_preset(&mut h, "Rename preset…", "Second page");
-    assert_eq!(fields(&h, kind).text("preset"), Some("Second page"));
+    name_watermark_preset(h, "Rename preset…", "Second page");
+    assert_eq!(fields(h, kind).text("preset"), Some("Second page"));
     h.get_by_label("Delete preset").click();
     h.steps(3);
     assert_eq!(h.state().marks_draft.file.as_ref().unwrap().1.as_slice(), source_pdf, "deleting a preset keeps the current draft");
     let ctx = h.ctx.clone();
     assert!(h.state_mut().dialogs.set_json_field(&ctx, dialog_of(kind), "preset", json!("Second page")).is_err());
-    set_field(&mut h, kind, "preset", json!("Small seal"));
-    let f = fields(&h, kind);
+    set_field(h, kind, "preset", json!("Small seal"));
+    let f = fields(h, kind);
     assert_eq!(f.text("source"), Some("file"));
     assert_eq!(f.text("file.path"), Some("seal.png"));
     assert_eq!(f.bool("file.is_pdf"), Some(false));
@@ -471,15 +486,13 @@ fn watermark_presets_survive_restart_with_source_and_appearance() {
     let (name, bytes) = h.state().marks_draft.file.as_ref().unwrap();
     assert_eq!(name, "seal.png");
     assert_eq!(bytes.as_slice(), png);
-    wait_for(&mut h, "the saved seal", one_mark);
+    wait_for(h, "the saved seal", one_mark);
     h.get_by_label("OK").click();
     h.steps(4);
-    assert!(!is_open(&h));
-    assert_eq!(marks(&h), [kind]);
+    assert!(!is_open(h));
+    assert_eq!(marks(h), [kind]);
     let app = h.state();
     assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Update watermark"));
-    drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

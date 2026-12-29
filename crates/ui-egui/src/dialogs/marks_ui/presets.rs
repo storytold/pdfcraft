@@ -3,7 +3,7 @@ use super::{MAX_OFFSET, MarginUnits, MarksDraft, opening_fields};
 use crate::PdfCraftApp;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use craft::host::SectionStore;
-use craft::settings::presets::{PRESETS_SECTION, PresetFolder};
+use craft::settings::presets::{PRESETS_SECTION, PresetFolder, PresetFolderError};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
@@ -189,7 +189,18 @@ impl WatermarkPresets {
                 let draft = folder.load(&name).ok()?.draft().ok()?;
                 let mut fields = opening_fields(&draft, MarkKind::Watermark, units);
                 fields.remove("range");
-                fields.set(SOURCE_KEY, FieldValue::Text(preset_key(&name)));
+                // Selecting a preset should leave the inactive source available when
+                // the user switches back, just like switching the radio buttons.
+                if draft.use_file {
+                    fields.set(SOURCE_KEY, FieldValue::Text(preset_key(&name)));
+                    for key in [super::WATERMARK_TEXT_KEY, "wm.fit", "wm.size", "marks.wm.colour"] {
+                        fields.remove(key);
+                    }
+                } else {
+                    for key in ["file.path", "file.is_pdf", "file.page", "file.scale"] {
+                        fields.remove(key);
+                    }
+                }
                 fields.set("preset", FieldValue::Text(name.clone()));
                 Some(Entry { name, fields, source: draft.file })
             })
@@ -270,6 +281,19 @@ impl WatermarkPresets {
         let Some(edit) = edit else { return };
         let folder = app.watermark_preset_folder();
         if let Err(error) = app.change_watermark_preset(&folder, &edit) {
+            // A native rename can fail after moving the file. Reconcile the list
+            // with disk, retaining the current file even if its old key is gone.
+            self.refresh(&folder, units);
+            if !self.entries.iter().any(|entry| entry.name == self.selected) {
+                self.selected.clear();
+                fields.set("preset", FieldValue::Text(String::new()));
+            }
+            if let Some(key) = fields.text(SOURCE_KEY).filter(|key| key.starts_with("preset:"))
+                && !self.entries.iter().any(|entry| entry.fields.text(SOURCE_KEY) == Some(key))
+            {
+                self.picked = app.marks_draft.file.clone();
+                fields.set(SOURCE_KEY, FieldValue::Text(PICKED.into()));
+            }
             app.notify_fmt("Could not change watermark preset: {error}", &[("error", &error)]);
             return;
         }
@@ -297,12 +321,21 @@ impl WatermarkPresets {
             NameAction::Create => String::new(),
             NameAction::Rename(name) => name.clone(),
         };
-        let names = self.names.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let folder = app.watermark_preset_folder();
+        // Validate against the same rules as Save, including unreadable entries.
+        // Recheck only when the name changes, not on every preview frame.
+        let checked = Mutex::new((String::new(), false));
         let title = if original.is_empty() { tl!("Save watermark preset") } else { tl!("Rename watermark preset") }.to_string();
         let fields = DialogFields::from_pairs([("name", FieldValue::Text(original.clone()))]);
         let dialog = HostedParamDialog::new(ctx, NAME_DIALOG, fields, move |fields| {
             let name = fields.text("name").unwrap_or_default().trim();
-            let available = !name.is_empty() && !names.iter().any(|existing| existing != &original && existing.to_lowercase() == name.to_lowercase());
+            let mut last = checked.lock().unwrap_or_else(|e| e.into_inner());
+            if last.0 != name {
+                let available = (!original.is_empty() && original.to_lowercase() == name.to_lowercase())
+                    || matches!(folder.load(name), Err(PresetFolderError::NotFound));
+                *last = (name.to_owned(), available);
+            }
+            let available = last.1;
             ParamDialog::new(
                 NAME_DIALOG,
                 title.clone(),
@@ -343,6 +376,13 @@ impl PdfCraftApp {
         };
         match event {
             PresetEdit::Create(name) => {
+                // A preset may have appeared since the prompt was opened. Only a
+                // confirmed missing entry is safe for the folder's replacing save.
+                match folder.load(name) {
+                    Err(PresetFolderError::NotFound) => {}
+                    Ok(_) => return Err(tl!("A watermark preset with this name already exists").to_string()),
+                    Err(error) => return Err(error.to_string()),
+                }
                 let recipe = Recipe::capture(&self.marks_draft)?;
                 // Check the aggregate section size before the shared store accepts the entry.
                 if folder.dir().is_none() {
