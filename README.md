@@ -515,7 +515,7 @@ on the command line for everyone). An upgrade keeps the folder the installed ver
 the command line gives another one.
 
 If Windows or the ArtCraft Launcher still lists PdfCraft after you lose a USB drive, see
-[Reinstalling after a drive goes missing](docs/windows-missing-drive.md).
+[Reinstalling after a drive goes missing](https://github.com/storytold/pdfcraft/blob/main/docs/windows-missing-drive.md).
 
 **Pin the checksum, not just the version.** Release candidates of a version share its MSI version
 (MSI versions are numbers only, so 1.2.3-rc.1 and 1.2.3 are both 1.2.3), and the installer lets an
