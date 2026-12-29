@@ -1615,6 +1615,9 @@ fn editor_session(
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
         (output, host.galley())
     };
+    if fresh {
+        session.line_editor_focus = ctx.memory(|m| m.focused());
+    }
     ed.follow_selection(selection_before, selection);
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
