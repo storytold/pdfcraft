@@ -8768,6 +8768,39 @@ fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
 
+#[test]
+fn object_data_resolves_indirect_keys_clips_forms_and_rejects_damaged_content() {
+    let inspect = |page_filter: &str, form_filter: &str| {
+        let page = stream(page_filter, "/Figure << /MCID 0 >> BDC 30 30 10 10 re f q 5 0 0 1 0 0 cm 2 w [2 2] 0 d 0 70 m 18 70 l S Q EMC /Art Do");
+        let form = stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix [1 0 1 1 0 0] /StructParents 10 0 R {form_filter}"),
+            "/Figure << /MCID 0 >> BDC -20 -20 40 40 re f EMC",
+        );
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /UserProperties true >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /StructParents 9 0 R /Resources << /XObject << /Art 6 0 R >> >> >>",
+            &page,
+            "<< /Type /StructTreeRoot /ParentTree << /Nums [3 [7 0 R] 4 [8 0 R]] >> >>",
+            &form,
+            "<< /Type /StructElem /T (Page) /A << /O /UserProperties /P [<< /N (Width) /V 10 >>] >> >>",
+            "<< /Type /StructElem /T (Form) /A << /O /UserProperties /P [<< /N (Width) /V 20 >>] >> >>",
+            "3",
+            "4",
+        ]);
+        images::object_data::page_object_data(&doc, 0)
+    };
+    let data = inspect("", "").unwrap();
+    assert_eq!(data.objects[data.hit([35., 35.]).unwrap()].title, "Page");
+    assert_eq!(data.objects[data.hit([10., 5.]).unwrap()].title, "Form");
+    assert!(data.hit([1., 9.]).is_none());
+    assert!(data.hit([5., 70.]).is_some());
+    assert!(data.hit([15., 70.]).is_none(), "dash gap");
+    assert!(data.hit([5., 73.]).is_none(), "horizontal scaling leaves the thickness unchanged");
+    assert!(inspect("/Filter /Unknown", "").is_err());
+    assert!(inspect("", "/Filter /Unknown").is_err());
+}
+
 /// A painted triangle inherits its group's user properties. Its empty bounds corner,
 /// and the hole in the lower shape are unselectable.
 #[test]

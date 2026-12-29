@@ -761,6 +761,8 @@ impl FormBudget {
 /// CTM at the `Do`, and the clip its `/BBox` makes (page space, under that same matrix, so a
 /// turned form keeps its turned box; a box of no area hides everything) if it has a valid one.
 pub(crate) struct FormCall {
+    /// Whether the content decoded, including a successfully decoded empty stream.
+    pub(crate) decoded: bool,
     pub(crate) obj: Option<pdfcraft_cos::ObjRef>,
     pub(crate) data: Vec<u8>,
     /// The form, and its `/Resources` when they are an object of their own, which is what
@@ -844,17 +846,25 @@ pub(crate) fn form_call(
         let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
         <[f64; 4]>::try_from(values).ok()
     });
-    let data = match budget.decode.decode(s) {
-        Ok(data) => data,
+    let (data, decoded) = match budget.decode.decode(s) {
+        Ok(data) => (data, true),
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;
         }
-        Err(_) => Vec::new(),
+        Err(_) => (Vec::new(), false),
     };
     budget.visits = budget.visits.saturating_add(1);
     let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));
-    Some(FormCall { obj, data, form, own, ctm, bbox: bbox.and_then(|b| region(&ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] }) })
+    Some(FormCall {
+        decoded,
+        obj,
+        data,
+        form,
+        own,
+        ctm,
+        bbox: bbox.and_then(|b| region(&ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] }),
+    })
 }
 
 /// The lines a page shows as it reads, including text drawn by form XObjects (which

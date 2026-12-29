@@ -390,7 +390,7 @@ type Dash = (Vec<f64>, f64);
 const MAX_DASH: usize = 32;
 
 /// The dash pattern `array phase`, as `d` takes it and an ExtGState's `/D` holds it.
-fn dash_pattern(doc: &Document, array: Option<&Object>, phase: Option<&Object>) -> Option<Dash> {
+pub(crate) fn dash_pattern(doc: &Document, array: Option<&Object>, phase: Option<&Object>) -> Option<Dash> {
     let array = doc.resolve(array?);
     let items = array.as_array().filter(|a| a.len() <= MAX_DASH)?;
     let finite = |o: &Object| doc.resolve(o).as_f64().filter(|v| v.is_finite());

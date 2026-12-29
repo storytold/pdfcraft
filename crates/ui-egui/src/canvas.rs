@@ -1006,6 +1006,9 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
         return parts;
     }
     if cx.inspecting {
+        if matches!(cx.chosen, QuickTool::Hand | QuickTool::MarqueeZoom) {
+            return parts;
+        }
         return body
             .pages
             .iter()
@@ -1773,7 +1776,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let editing_content = !inspecting
         && (crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit"))
             || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText));
-    let chosen = if inspecting { QuickTool::Select } else { app.quick_tool };
+    let chosen = if inspecting && !matches!(app.quick_tool, QuickTool::Hand | QuickTool::MarqueeZoom) { QuickTool::Select } else { app.quick_tool };
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
     let allowed = doc.allows_annotation();
@@ -1946,8 +1949,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     {
         focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
     }
-    if view.view.continuous
-        && let Some(page) = body_out.pressed_page
+    if let Some(page) = body_out.pressed_page
+        && (view.view.continuous || inspecting && view.session.object_data.pick.is_some_and(|(picked, _, _)| picked == page))
     {
         view.view.current = page;
     }

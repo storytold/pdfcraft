@@ -534,12 +534,13 @@ impl Automation {
         if !doc.allows_copying() {
             return Err(failed("the document does not allow copying object data"));
         }
-        let data = doc.object_data_job(page)().map_err(failed)?;
-        let picked = match (a.opt_num("x")?, a.opt_num("y")?) {
-            (Some(x), Some(y)) => data.hit([x, y]),
+        let point = match (a.opt_num("x")?, a.opt_num("y")?) {
+            (Some(x), Some(y)) => Some([x, y]),
             (None, None) => None,
             _ => return Err(ToolError::InvalidArgs("give both x and y to select an object".into())),
         };
+        let data = doc.object_data_job(page)().map_err(failed)?;
+        let picked = point.and_then(|p| data.hit(p));
         let objects: Vec<_> = data
             .objects
             .iter()

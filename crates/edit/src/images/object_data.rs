@@ -2,7 +2,7 @@
 use super::{ClipPath, ImageState, intersection, page_of};
 use crate::EditError;
 use crate::text::{content_streams_within, joined};
-use kurbo::{BezPath, ParamCurveNearest, Point, Shape};
+use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, ParamCurveNearest, PathEl, Point, Shape};
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use std::collections::{HashMap, HashSet};
@@ -27,8 +27,66 @@ struct Paint {
     bounds: [f64; 4],
     path: BezPath,
     fill: Option<bool>,
-    stroke_radius: Option<f64>,
+    stroke: Option<(Pen, Affine)>,
     clips: Vec<ClipPath>,
+}
+
+#[derive(Clone, Debug)]
+struct Pen {
+    width: f64,
+    dash: Arc<[f64]>,
+    phase: f64,
+}
+
+impl Pen {
+    fn set_dash(&mut self, pattern: Option<(Vec<f64>, f64)>) {
+        if let Some((mut dash, phase)) = pattern
+            && dash.iter().all(|v| *v >= 0.)
+        {
+            if dash.len() % 2 != 0 {
+                dash.extend_from_within(..);
+            }
+            self.dash = dash.into();
+            self.phase = phase;
+        }
+    }
+
+    /// Check the nearest point in stroke space. Measure distance along the
+    /// subpath without expanding a short repeating dash into unbounded geometry.
+    fn hit(&self, path: &BezPath, point: Point, inverse: Affine) -> bool {
+        let p = inverse * point;
+        let cycle: f64 = self.dash.iter().sum();
+        let mut rest = path.elements();
+        while !rest.is_empty() {
+            let end = rest.iter().skip(1).position(|e| matches!(e, PathEl::MoveTo(_))).map_or(rest.len(), |i| i + 1);
+            let (subpath, next) = rest.split_at(end);
+            rest = next;
+            let mut distance = self.phase;
+            for segment in kurbo::segments(subpath.iter().copied()) {
+                let segment = inverse * segment;
+                let near = segment.nearest(p, 0.1);
+                if near.distance_sq <= self.width * self.width * 0.25 {
+                    if cycle == 0. {
+                        return true;
+                    }
+                    let mut at = (distance + segment.subsegment(0.0..near.t).arclen(0.1)).rem_euclid(cycle);
+                    for (i, length) in self.dash.iter().enumerate() {
+                        if at < *length {
+                            if i % 2 == 0 {
+                                return true;
+                            }
+                            break;
+                        }
+                        at -= length;
+                    }
+                }
+                if cycle > 0. {
+                    distance += segment.arclen(0.1);
+                }
+            }
+        }
+        false
+    }
 }
 
 impl PageObjectData {
@@ -49,7 +107,7 @@ impl PageObjectData {
                 };
                 paint.clips.iter().all(|c| fill(&c.path, c.even_odd))
                     && (paint.fill.is_some_and(|even| fill(&paint.path, even))
-                        || paint.stroke_radius.is_some_and(|radius| paint.path.segments().any(|s| s.nearest(p, 0.1).distance_sq <= radius * radius)))
+                        || paint.stroke.as_ref().is_some_and(|(pen, inverse)| pen.hit(&paint.path, p, *inverse)))
             })
             .map(|p| p.owner)
     }
@@ -249,19 +307,30 @@ impl Walk<'_> {
         Ok(index)
     }
 
-    fn paint(&mut self, owner: usize, path: BezPath, fill: Option<bool>, stroke: Option<f64>, state: &ImageState) -> Result<(), EditError> {
+    fn paint(&mut self, owner: usize, path: BezPath, fill: Option<bool>, stroke: Option<Pen>, state: &ImageState) -> Result<(), EditError> {
         if path.is_empty() {
             return Ok(());
         }
+        let [a, b, c, d, _, _] = state.placement.matrix.0;
+        let pad = stroke.as_ref().map_or(0., |pen| (pen.width * 0.5 * a.hypot(c).max(b.hypot(d))).max(0.5));
+        let stroke = stroke.map(|mut pen| {
+            let transform = Affine::new(state.placement.matrix.0);
+            let inverse = if pen.width == 0. || transform.determinant() == 0. {
+                pen.width = 1.;
+                Affine::IDENTITY
+            } else {
+                transform.inverse()
+            };
+            (pen, inverse)
+        });
         let b = path.bounding_box();
-        let pad = stroke.unwrap_or_default();
         let Some(bounds) = intersection([b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad], state.placement.clip) else { return Ok(()) };
         self.geometry_left = self.geometry_left.checked_sub(1 + path.elements().len() + state.placement.clips.len()).ok_or_else(limit)?;
         if let Some(o) = self.page.objects.get_mut(owner) {
             let b = &mut o.bounds;
             *b = [b[0].min(bounds[0]), b[1].min(bounds[1]), b[2].max(bounds[2]), b[3].max(bounds[3])];
         }
-        self.page.paints.push(Paint { owner, bounds, path, fill, stroke_radius: stroke, clips: state.placement.clips.clone() });
+        self.page.paints.push(Paint { owner, bounds, path, fill, stroke, clips: state.placement.clips.clone() });
         Ok(())
     }
 
@@ -272,9 +341,9 @@ impl Walk<'_> {
         parents: Option<&[Object]>,
         inherited: Option<usize>,
         state: &mut ImageState,
-        mut width: f64,
+        mut pen: Pen,
     ) -> Result<(), EditError> {
-        let mut widths = Vec::new();
+        let mut pens = Vec::new();
         let mut marks = Vec::new();
         let mut owner = inherited;
         let mut held = None;
@@ -300,22 +369,30 @@ impl Walk<'_> {
                     }
                 }
                 b"EMC" => owner = marks.pop().unwrap_or(inherited),
-                b"w" | b"gs" => {
-                    let line_width = if op.op == b"w" {
-                        op.num(0)
-                    } else {
-                        op.name(0)
-                            .and_then(|n| ext_states?.get(n))
-                            .and_then(|o| self.doc.resolve(o).as_dict()?.get(b"LW").and_then(|w| self.doc.resolve(w).as_f64()))
-                    };
-                    if let Some(w) = line_width.filter(|w| w.is_finite() && *w >= 0.) {
-                        width = w
+                b"w" => {
+                    if let Some(w) = op.num(0).filter(|w| w.is_finite() && *w >= 0.) {
+                        pen.width = w;
                     }
                 }
-                b"q" => widths.push(width),
+                b"d" => pen.set_dash(crate::text::dash_pattern(self.doc, op.operands.first(), op.operands.get(1))),
+                b"gs" => {
+                    if let Some(raw) = op.name(0).and_then(|n| ext_states?.get(n))
+                        && let Some(gs) = self.doc.resolve(raw).as_dict()
+                    {
+                        if let Some(w) = gs.get(b"LW").and_then(|v| self.doc.resolve(v).as_f64()).filter(|w| w.is_finite() && *w >= 0.) {
+                            pen.width = w;
+                        }
+                        if let Some(d) = gs.get(b"D").map(|v| self.doc.resolve(v))
+                            && let Some(d) = d.as_array()
+                        {
+                            pen.set_dash(crate::text::dash_pattern(self.doc, d.first(), d.get(1)));
+                        }
+                    }
+                }
+                b"q" => pens.push(pen.clone()),
                 b"Q" => {
-                    if let Some(w) = widths.pop() {
-                        width = w
+                    if let Some(saved) = pens.pop() {
+                        pen = saved;
                     }
                 }
                 b"Do" => {
@@ -324,9 +401,22 @@ impl Walk<'_> {
                             crate::text::form_call(self.doc, resources, name, state.placement.matrix, &self.call_stack, &mut self.forms)
                         && let Some(r) = form.obj
                     {
-                        let stream = self.doc.get(r);
+                        if !form.decoded {
+                            return Err(EditError::Invalid("could not decode a form for object inspection".into()));
+                        }
+                        let content = pdfcraft_content::parse(&form.data);
+                        if content.skipped != 0 || content.ambiguous_images != 0 {
+                            return Err(EditError::Invalid("could not read a form for object inspection".into()));
+                        }
+                        let stream = self.doc.resolve(&Object::Ref(r));
                         let d = stream.as_dict();
-                        let parents = d.and_then(|d| d.int(b"StructParents")).map(|k| parent_array(self.doc, &self.tree, k)).transpose()?.flatten();
+                        let parents = d
+                            .and_then(|d| d.get(b"StructParents"))
+                            .and_then(|v| self.doc.resolve(v).as_int())
+                            .map(|k| parent_array(self.doc, &self.tree, k))
+                            .transpose()?
+                            .flatten();
+                        let mut clips = state.placement.clips.clone();
                         let clip = d
                             .and_then(|d| d.get(b"BBox"))
                             .map(|o| self.doc.resolve(o))
@@ -334,18 +424,29 @@ impl Walk<'_> {
                                 let [a, b, c, d] = a.as_array()?.as_slice() else {
                                     return None;
                                 };
-                                Some(form.ctm.bbox([a.as_f64()?, b.as_f64()?, c.as_f64()?, d.as_f64()?]))
+                                let number = |n: &Object| self.doc.resolve(n).as_f64().filter(|v| v.is_finite());
+                                let (l, b, r, t) = (number(a)?, number(b)?, number(c)?, number(d)?);
+                                // The axis-aligned bounds alone include unpainted corners of a
+                                // rotated or sheared form. Keep its actual outline for hit testing.
+                                let mut path = BezPath::new();
+                                path.move_to(form.ctm.apply(l, b));
+                                path.line_to(form.ctm.apply(r, b));
+                                path.line_to(form.ctm.apply(r, t));
+                                path.line_to(form.ctm.apply(l, t));
+                                path.close_path();
+                                clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
+                                Some(form.ctm.bbox([l, b, r, t]))
                             })
                             .map_or(state.placement.clip, |b| intersection(state.placement.clip, b).unwrap_or_default());
-                        let mut inner = ImageState::new(form.ctm, clip, state.placement.clips.clone());
+                        let mut inner = ImageState::new(form.ctm, clip, clips);
                         self.call_stack.push(r);
                         self.walk(
-                            &pdfcraft_content::parse(&form.data).ops,
+                            &content.ops,
                             form.resources(resources),
                             parents.as_deref().and_then(Object::as_array).map(Vec::as_slice),
                             owner,
                             &mut inner,
-                            width,
+                            pen.clone(),
                         )?;
                         self.call_stack.pop();
                     }
@@ -357,8 +458,7 @@ impl Walk<'_> {
                         if matches!(op.op.as_slice(), b"s" | b"b" | b"b*") && !path.is_empty() {
                             path.close_path()
                         }
-                        let [a, b, c, d, _, _] = state.placement.matrix.0;
-                        let stroke = (!matches!(op.op.as_slice(), b"f" | b"F" | b"f*")).then(|| (width * 0.5 * a.hypot(b).max(c.hypot(d))).max(0.5));
+                        let stroke = (!matches!(op.op.as_slice(), b"f" | b"F" | b"f*")).then(|| pen.clone());
                         self.paint(owner, path, fill, stroke, state)?;
                     }
                 }
@@ -381,11 +481,15 @@ pub fn page_object_data(doc: &Document, page: usize) -> Result<PageObjectData, E
     let Some(tree) = tree.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"ParentTree")).map(|r| doc.resolve(r)) else {
         return Ok(PageObjectData::default());
     };
-    let parents = page.dict.int(b"StructParents").map(|k| parent_array(doc, &tree, k)).transpose()?.flatten();
+    let parents = page.dict.get(b"StructParents").and_then(|v| doc.resolve(v).as_int()).map(|k| parent_array(doc, &tree, k)).transpose()?.flatten();
     let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r));
     let empty = Dict::new();
     let mut decode = pdfcraft_cos::DecodeBudget::page();
-    let content = joined(&content_streams_within(doc, &page.dict, &mut decode)?).parse();
+    let streams = content_streams_within(doc, &page.dict, &mut decode)?;
+    if streams.iter().any(|s| s.read != crate::text::Read::Whole) {
+        return Err(EditError::Invalid("could not decode all page content for object inspection".into()));
+    }
+    let content = joined(&streams).parse();
     if content.skipped != 0 || content.ambiguous_images != 0 {
         return Err(EditError::Invalid("could not read the page content for object inspection".into()));
     }
@@ -406,7 +510,7 @@ pub fn page_object_data(doc: &Document, page: usize) -> Result<PageObjectData, E
         parents.as_deref().and_then(Object::as_array).map(Vec::as_slice),
         None,
         &mut state,
-        1.,
+        Pen { width: 1., dash: Arc::default(), phase: 0. },
     )?;
     if walk.forms.truncated {
         return Err(limit());
