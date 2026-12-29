@@ -75,6 +75,7 @@ impl Default for FieldTableDraft {
 #[derive(Debug)]
 pub(crate) struct Laid {
     table: FieldTable,
+    quadding: Option<i64>,
     cells: Result<Vec<Cell>, TableError>,
     edit: Result<Edit, TableError>,
 }
@@ -114,11 +115,15 @@ impl FieldTableDraft {
         Some(FieldTableDraft { doc, page, table, source: Some(source), base, generation, laid: None })
     }
 
+    fn quadding(&self) -> Option<i64> {
+        if self.source.is_some() { None } else { crate::prepare::new_text_quadding() }
+    }
+
     /// The edit Add fields applies: new text fields, or copies of the source.
-    fn edit(&self, info: &PageInfo, form: &[FormField]) -> Result<Edit, TableError> {
+    fn edit(&self, info: &PageInfo, form: &[FormField], quadding: Option<i64>) -> Result<Edit, TableError> {
         match &self.source {
             Some((name, widget)) => field_table::copy_edit(&self.table, self.page, info, form, name, *widget),
-            None => field_table::edit(&self.table, self.page, info, form),
+            None => field_table::edit_with_quadding(&self.table, self.page, info, form, quadding),
         }
     }
 
@@ -128,13 +133,14 @@ impl FieldTableDraft {
     }
 
     /// The table laid out on its page (`info`, in a form whose fields are `form`), worked out again
-    /// only when the table has changed since. The form can't change under it: an edit closes the
+    /// when the table or the text direction changes. The form can't change under it: an edit closes the
     /// window.
     pub(crate) fn laid(&mut self, info: &PageInfo, form: &[FormField]) -> Arc<Laid> {
-        if let Some(laid) = self.laid.as_ref().filter(|l| l.table == self.table) {
+        let quadding = self.quadding();
+        if let Some(laid) = self.laid.as_ref().filter(|l| l.quadding == quadding && l.table == self.table) {
             return Arc::clone(laid);
         }
-        let laid = Arc::new(Laid { table: self.table.clone(), cells: self.table.cells(), edit: self.edit(info, form) });
+        let laid = Arc::new(Laid { table: self.table.clone(), quadding, cells: self.table.cells(), edit: self.edit(info, form, quadding) });
         self.laid = Some(Arc::clone(&laid));
         laid
     }
@@ -226,7 +232,7 @@ impl StackDialog for FieldTableDialog {
     /// while it can't.
     fn json_fields(&self) -> Option<Json> {
         let t = &self.draft.table;
-        let reason = self.draft.edit(&self.info, &self.form).err().map(|e| e.said(&i18n::words));
+        let reason = self.draft.edit(&self.info, &self.form, self.draft.quadding()).err().map(|e| e.said(&i18n::words));
         let mut map = serde_json::Map::new();
         if let Some((name, widget)) = &self.draft.source {
             map.insert("source".into(), json!(name));

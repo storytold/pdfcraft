@@ -27,6 +27,11 @@ pub use dialog::FieldPropsDialog;
 pub use draft::{ACTION_KINDS, ActionDraft, FieldDraft, FieldTab};
 pub(crate) use draft::{da_font, da_size};
 
+/// Only an RTL interface overrides the form's default alignment.
+pub(crate) fn new_text_quadding() -> Option<i64> {
+    crate::i18n::current().rtl().then_some(2)
+}
+
 /// The Add form components tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FieldTool {

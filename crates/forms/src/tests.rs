@@ -9038,3 +9038,26 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }
+
+#[test]
+fn new_list_alignment_positions_each_option_by_its_width() {
+    let positions = |q| {
+        let mut doc = fixture();
+        let kind = NewField::List { options: vec!["A".into(), "Longer".into()], multi: false };
+        let name = add_field_with_quadding(&mut doc, 0, [50.0, 300.0, 250.0, 380.0], &kind, None, Some(q)).unwrap();
+        let stream = ap(&doc, &field(&fields(&doc), &name).widgets[0]);
+        pdfcraft_content::parse(stream.as_bytes())
+            .ops
+            .into_iter()
+            .filter(|op| op.is("Tm"))
+            .map(|op| op.operands[4].as_f64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let [left, center, right] = [0, 1, 2].map(positions);
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[0], left[1]);
+    for i in 0..2 {
+        assert!(left[i] < center[i] && center[i] < right[i]);
+    }
+    assert!(center[0] > center[1] && right[0] > right[1]);
+}
