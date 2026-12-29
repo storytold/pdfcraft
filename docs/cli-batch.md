@@ -70,10 +70,15 @@ affected pages and mark count. If a file has no matches, has pending redaction
 marks or fails the check for removed text elsewhere, the batch reports an
 error for that file and writes no copy. Review those files individually.
 
-**Check each output before sharing.** Patterns can miss text or match too
-much. Search cannot identify words in an image without a text layer, and
-OCR may be inaccurate. Review scans visually and check for sensitive data
-in metadata, comments, forms and attachments separately.
+**Check each output before sharing.** A pattern can miss an email address
+split across lines. Text outside a page's MediaBox can also survive the
+search and remain extractable even though it is invisible in the viewer.
+Check the extracted text as well as the visible pages. If you cannot verify
+that the copy is safe to share, withhold it for individual review.
+
+Patterns can also match too much. Search cannot identify words in an image
+without a text layer, and OCR may be inaccurate. Review scans visually and
+check for sensitive data in metadata, comments, forms and attachments separately.
 
 ## MCP and JSON scripts
 
