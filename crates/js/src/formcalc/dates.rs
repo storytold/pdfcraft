@@ -110,6 +110,14 @@ pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
     parse_picture(text, picture, false)
 }
 
+// Only uppercase J is a day of year. Preserve the existing case-insensitive Y, M and D.
+fn date_letter(c: char) -> char {
+    match c {
+        'y' | 'm' | 'd' => c.to_ascii_uppercase(),
+        _ => c,
+    }
+}
+
 /// As [`parse_date`], but a year that ends the picture takes every digit there, so the years
 /// past 9999 that `Num2Date` writes are not cut to four digits.
 pub(super) fn parse_date_to_last_digit(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
@@ -119,13 +127,14 @@ pub(super) fn parse_date_to_last_digit(text: &str, picture: &str) -> Option<(i64
 fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i64, u32, u32)> {
     let pic: Vec<char> = picture.chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
-    let (mut y, mut m, mut d) = (None, None, None);
+    use chrono::Datelike;
+    let (mut y, mut m, mut d, mut ordinal) = (None, None, None, None);
     let (mut i, mut j) = (0, 0);
     while i < pic.len() {
-        let c = pic[i].to_ascii_uppercase();
-        if c == 'Y' || c == 'M' || c == 'D' {
+        let c = date_letter(pic[i]);
+        if matches!(c, 'Y' | 'M' | 'D' | 'J') {
             let mut run = 1;
-            while i + run < pic.len() && pic[i + run].to_ascii_uppercase() == c {
+            while i + run < pic.len() && date_letter(pic[i + run]) == c {
                 run += 1;
             }
             i += run;
@@ -145,6 +154,12 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
             }
             let width = if c == 'Y' && whole_final_year && i == pic.len() {
                 usize::MAX
+            } else if c == 'J' && run == 1 && pic.get(i).is_some_and(|c| date_letter(*c) == 'Y') {
+                // In JYYYY and JYY the adjacent year needs its own digits.
+                let year_width = pic[i..].iter().take(4).take_while(|c| date_letter(**c) == 'Y').count();
+                txt[j..].iter().take(3 + year_width).take_while(|c| c.is_ascii_digit()).count().checked_sub(year_width)?
+            } else if c == 'J' {
+                3
             } else if run == 1 {
                 2
             } else {
@@ -161,6 +176,12 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
             let v: i64 = digits.parse().ok()?;
             match c {
                 'Y' => y = Some(if run <= 2 { if v < CENTURY_SPLIT { 2000 + v } else { 1900 + v } } else { v }),
+                'J' => {
+                    if ordinal.is_some() || !matches!(run, 1 | 3) || digits.len() < run {
+                        return None;
+                    }
+                    ordinal = Some(v as u32);
+                }
                 'M' => m = Some(v as u32),
                 _ => d = Some(v as u32),
             }
@@ -171,6 +192,15 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
             i += 1;
             j += 1;
         }
+    }
+    if let Some(day) = ordinal {
+        // An ordinal replaces the month and day. Never accept a prefix of a longer ordinal.
+        if m.is_some() || d.is_some() || j != txt.len() {
+            return None;
+        }
+        let year = y.filter(|y| (-200_000..=200_000).contains(y))?;
+        let date = chrono::NaiveDate::from_yo_opt(year as i32, day)?;
+        return Some((year, date.month(), date.day()));
     }
     let (y, m, d) = (y?, m.unwrap_or(1), d.unwrap_or(1));
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
@@ -265,10 +295,10 @@ pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < pic.len() {
-        let c = pic[i].to_ascii_uppercase();
-        if c == 'Y' || c == 'M' || c == 'D' {
+        let c = date_letter(pic[i]);
+        if matches!(c, 'Y' | 'M' | 'D' | 'J') {
             let mut run = 1;
-            while i + run < pic.len() && pic[i + run].to_ascii_uppercase() == c {
+            while i + run < pic.len() && date_letter(pic[i + run]) == c {
                 run += 1;
             }
             i += run;
@@ -279,6 +309,14 @@ pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
                 ('M', 2) => out.push_str(&format!("{m:02}")),
                 ('M', 3) => out.push_str(MONTHS.get((m as usize).saturating_sub(1)).map_or("", |n| &n[..3])),
                 ('M', _) => out.push_str(MONTHS.get((m as usize).saturating_sub(1)).copied().unwrap_or("")),
+                ('J', 1 | 3) => {
+                    use chrono::Datelike;
+                    // As in days_from_civil, keep years outside chrono's range in their cycle.
+                    if let Some(date) = chrono::NaiveDate::from_ymd_opt(y.rem_euclid(400) as i32, m, d) {
+                        out.push_str(&format!("{:0run$}", date.ordinal()));
+                    }
+                }
+                ('J', _) => out.extend(std::iter::repeat_n('J', run)),
                 ('D', 1) => out.push_str(&d.to_string()),
                 (_, _) => out.push_str(&format!("{d:02}")),
             }
