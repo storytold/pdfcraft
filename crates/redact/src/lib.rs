@@ -36,6 +36,7 @@ mod overlay;
 mod pattern_guard;
 pub mod patterns;
 pub mod sanitize;
+mod shown;
 mod tags;
 
 #[cfg(test)]
@@ -43,7 +44,6 @@ mod tests;
 #[cfg(test)]
 mod tests_verify;
 pub(crate) mod type3;
-pub(crate) mod type3_tables;
 pub mod user_regex;
 pub mod verify;
 
@@ -256,6 +256,10 @@ pub struct Report {
     pub glyphs: usize,
     pub images_removed: usize,
     pub images_cleared: usize,
+    /// Of `images_removed`, the images only partly under a region (or, keeping an area, across
+    /// its edge) that could not have their pixels cleared and went whole, the part outside the
+    /// region too.
+    pub images_removed_whole: usize,
     /// JBIG2 images, anywhere in the document, stored again (as a cleared copy is) without the
     /// `/JBIG2Globals` they shared with something this removed, so those globals leave the file.
     pub images_restored: usize,
@@ -606,6 +610,36 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
     Some(references)
 }
 
+/// Keep only `area` of page `page` (0-based) and remove everything not wholly inside it from the
+/// page's content, however far away it is: glyphs, pictures and paths, in forms too. A shading is
+/// clipped to the area, a picture that crosses its edge loses the pixels outside, and a path that
+/// crosses it is cut there (a fill exactly, a stroke at its centreline, a clip to the area); one
+/// that can't be cut safely is removed whole. Annotations are not looked at: flatten
+/// or remove them first. No box is drawn.
+///
+/// The [`Snapshot`] holds what was about to be removed, for [`Snapshot::prove`].
+///
+/// # Errors
+///
+/// As for [`apply`], and for a soft mask that draws text or pictures outside the area. On any
+/// error `doc` is left as it was.
+pub fn keep_only(doc: &mut Document, page: usize, area: [f64; 4]) -> Result<(Report, Snapshot), RedactError> {
+    let mark = Mark {
+        page,
+        obj: pdfcraft_model::page_at(doc, page).ok_or(RedactError::Unreadable(page.saturating_add(1)))?.obj,
+        rects: interp::keep::strips(area).to_vec(),
+        fill: None,
+        overlay: String::new(),
+        look: pdfcraft_annot::OverlayLook::default(),
+    };
+    let snapshot = Snapshot::capture_marks(doc, &[&mark], Some(area))?;
+    let mut work = doc.clone();
+    let images = pdfcraft_cos::ImageBudget::new(&work);
+    let report = apply_marks(&mut work, &[&mark], Some(area), images)?;
+    *doc = work;
+    Ok((report, snapshot))
+}
+
 /// [`apply`] without the copy: an error can leave `doc` part redacted.
 fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
     let images = pdfcraft_cos::ImageBudget::new(doc);
@@ -625,6 +659,11 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     if chosen.is_empty() {
         return Err(RedactError::NothingToApply);
     }
+    apply_marks(doc, &chosen, None, images)
+}
+
+/// Applies the `chosen` marks; with `keep`, they are the strips around the one area to keep.
+fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
     // Overlay text is drawn in Helvetica; applying can't be undone in the file, so text it can't
     // draw (a mark another program made) is refused before anything changes, never burnt in as `?`.
     if let Some((m, c)) = chosen.iter().find_map(|m| pdfcraft_fonts::first_undrawable(&m.overlay).map(|c| (m, c))) {
@@ -660,8 +699,12 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let widget_owner: Vec<(ObjRef, ObjRef)> =
         pdfcraft_forms::fields(doc).into_iter().flat_map(|f| f.widgets.iter().map(|w| (w.obj, f.obj)).collect::<Vec<_>>()).collect();
     let listed_before = listed_annotations(doc);
+    let thumbed: Vec<(ObjRef, Vec<Object>)> =
+        source_pages.iter().filter(|p| p.dict.contains(b"Thumb")).map(|p| (p.obj, annots_of(doc, &p.dict))).collect();
+    let marked_pages: HashSet<ObjRef> = by_page.iter().filter_map(|&pi| source_pages.get(pi)).map(|p| p.obj).collect();
     let mut applying = Applying {
         report,
+        keep,
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
         retired_properties: Vec::new(),
@@ -847,11 +890,17 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
+    // Every annotation that goes is gone by now, so this sees each page that lost one. A page can
+    // list its thumbnail among its XObjects too: `clear_unshown` below sees to that.
+    let thumbnails = drop_stale_thumbnails(doc, &thumbed, &marked_pages)?;
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
+    shown::guard_appearances(doc, &doomed_xobjects)?;
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
+    // And a removed thumbnail, wherever it is listed, unless a page shows it.
+    shown::clear_unshown(doc, &thumbnails)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -867,7 +916,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         let mut scratch = Report::default();
         // Verifying doesn't decode images: what clearing left is read as the page draws it.
         let mut images = pdfcraft_cos::ImageBudget::with_work(0);
-        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images);
+        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images).keeping(keep);
         residue += process(doc, &mut scope, &original, &resources, pdfcraft_content::Matrix::IDENTITY).residue;
     }
     if residue > 0 {
@@ -912,9 +961,46 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     Ok(report)
 }
 
+/// A page's thumbnail (`/Thumb`) pictures it as it was before the marks were applied (#6749).
+/// `thumbed` are the pages that had one, with the annotations they listed then. It goes from every
+/// page in `marked`, whatever its marks covered, and from a page that lost annotations with them (a
+/// removed field's widget shows the field's value on each page it is on). Another page can name the
+/// same picture, under any generation that reads it or through another reference, which would keep it
+/// in the file, so it goes from there too. Gives what the removed entries named.
+fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<Vec<ObjRef>, RedactError> {
+    let named = |doc: &Document, page: ObjRef| {
+        let object = doc.get(page);
+        object.as_dict().and_then(|d| d.get(b"Thumb")).map_or(Ok(Vec::new()), |t| shown::whole_chain(doc, t))
+    };
+    let mut pictures: Vec<ObjRef> = Vec::new();
+    for (page, annots) in thumbed {
+        if marked.contains(page) || doc.get(*page).as_dict().is_some_and(|d| annots_of(doc, d) != *annots) {
+            pictures.extend(named(doc, *page)?);
+            doc.update_dict(*page, |d| {
+                d.remove(b"Thumb");
+            })?;
+        }
+    }
+    if pictures.is_empty() {
+        return Ok(pictures);
+    }
+    let aliases = interp::with_aliases(doc, &pictures);
+    // The page walk also reads a leaf with a wrong `/Type`, which `page_thumbnails` leaves out.
+    for page in thumbed.iter().map(|(page, _)| *page).chain(sanitize::page_thumbnails(doc)) {
+        if named(doc, page)?.iter().any(|r| aliases.contains(r)) {
+            doc.update_dict(page, |d| {
+                d.remove(b"Thumb");
+            })?;
+        }
+    }
+    Ok(pictures)
+}
+
 /// What applying the marks collects across pages.
 struct Applying {
     report: Report,
+    /// The one area to keep, when the marks are the strips around it.
+    keep: Option<[f64; 4]>,
     doomed_fields: Vec<ObjRef>,
     /// The original image and form XObjects the rewrite drops or replaces, on any page.
     doomed_xobjects: Vec<ObjRef>,
@@ -954,6 +1040,7 @@ fn redact_page_content(
     page: &pdfcraft_model::Page,
     rects: &[[f64; 4]],
 ) -> Result<(), RedactError> {
+    let keep = applying.keep;
     let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, .. } = applying;
     // 1. Content.
     let mut budget = pdfcraft_cos::DecodeBudget::page();
@@ -961,7 +1048,7 @@ fn redact_page_content(
     let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     // What the walk leaves of the page's allowance, the cleanups below spend.
     let (out, mut budget) = {
-        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room);
+        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room).keeping(keep);
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
         removed_text.append(&mut scope.removed_text);

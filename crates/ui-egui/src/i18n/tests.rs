@@ -746,6 +746,26 @@ fn date_languages_are_the_interface_languages() {
     assert_eq!(dates, interface);
 }
 
+/// The Organize pages rows are literal `tl!` calls, so the translation report lists the rows only that
+/// panel shows (#10956).
+#[test]
+fn organize_rows_are_in_translation_scan() {
+    let literals = ui_literals();
+    for row in ["Page templates", "Print pages"] {
+        assert!(literals.contains(row), "{row}");
+    }
+}
+
+/// Fill & Sign builds its labels from a template and a slot name. The translation
+/// report needs both parts to find a missing translation (#10956).
+#[test]
+fn signature_actions_are_in_translation_scan() {
+    let literals = ui_literals();
+    for key in ["signature", "initials", "Add {what}", "Use {what}", "Change {what}", "Remove saved {what}"] {
+        assert!(literals.contains(key), "{key}");
+    }
+}
+
 /// The stale-draft notice remains discoverable after the UI modules are reorganized.
 #[test]
 fn properties_stale_notice_is_in_translation_scan() {
