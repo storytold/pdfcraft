@@ -401,6 +401,30 @@ fn a_button_caption_is_drawn_in_its_fields_font_size_and_color() {
     assert!(auto.contains("/Helv 14.00 Tf") && auto.contains(" 0 g"), "{auto}");
 }
 
+#[test]
+fn a_tall_xfa_button_wraps_its_caption_in_the_appearance_only() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (help) /PCSom (form.help) /Ff 65536 /MK << /CA (Open the filing instructions) >> /Rect [50 600 125 660] /P 3 0 R >>".into(),
+    ]);
+    redraw_field(&mut doc, "help").unwrap();
+    let all = fields(&doc);
+    let w = &field(&all, "help").widgets[0];
+    let ops = ap(&doc, w);
+    assert!(ops.contains("10.00 Tf") && ops.matches(" Tj").count() > 1, "{ops}");
+    assert!(ops.contains("Open") && ops.contains("instructions"), "{ops}");
+    let object = doc.get(w.obj);
+    let caption = object.as_dict().unwrap().get(b"MK").unwrap().as_dict().unwrap().get(b"CA").unwrap().as_string().unwrap();
+    assert_eq!(caption.to_text(), "Open the filing instructions");
+    // A hard paragraph break is layout, not a missing glyph.
+    let (ops, _, _, missing) = crate::appearance::button_caption(&doc, "/Helv 10 Tf", "Part\u{2029}Two", 75.0, 60.0, 10.0, true);
+    assert_eq!(missing, None);
+    assert_eq!(String::from_utf8_lossy(&ops).matches(" Tj").count(), 2);
+}
+
 /// A button caption in a font whose UCS-2 CMap holds 签 is not reported; once `set_props` adds a
 /// character beyond U+FFFF, the caption is still drawn in that font and `undrawn_fields` reports
 /// the character.

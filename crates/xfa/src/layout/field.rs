@@ -251,12 +251,12 @@ impl Layouter<'_> {
                     Some(b) => widget_border(Some(b), false),
                     None => WidgetBorder { color: None, fill: None, shape: BorderShape::None, width: 0.0 },
                 };
-                // The generated push button centres a single line in the whole widget. Fit
-                // the caption between the insets without changing the clickable rectangle.
-                let inset = f.common.margin.left.max(f.common.margin.right).max(0.0);
-                let room = (rect.w - 2.0 * inset).max(0.0);
+                // Natural width includes each inset once. On a tall button
+                // the appearance writer can fit several lines, using the
+                // actual PDF font and keeping the stored caption intact.
+                let room = inner.w;
                 let width = face.width(&caption);
-                if width > room {
+                if width > room && inner.h < 2.0 * text::line_height(face.size) {
                     // Appearance streams write the font size to hundredths of a point. Round
                     // down so the saved caption still fits, subject to the face's 1pt floor.
                     face.size = ((face.size * room / width * 100.0).floor() / 100.0).max(1.0);

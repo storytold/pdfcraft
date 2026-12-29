@@ -463,7 +463,15 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
     if !icon_only && !caption.is_empty() {
         let da = wobj.as_dict().and_then(|d| d.get(b"DA")).and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()));
         let auto = ((height - 4.0) * 0.6).clamp(4.0, 14.0);
-        let (ops, name, font, m) = appearance::button_caption(doc, da.as_deref().unwrap_or(field_da), &caption, width, height, auto);
+        let (ops, name, font, m) = appearance::button_caption(
+            doc,
+            da.as_deref().unwrap_or(field_da),
+            &caption,
+            width,
+            height,
+            auto,
+            wobj.as_dict().is_some_and(|d| d.contains(b"PCSom")),
+        );
         content.extend(ops);
         fonts.set(name.into_bytes(), font);
         missing = m;

@@ -3388,6 +3388,24 @@ fn a_long_button_caption_fits_inside_the_field_without_resizing_it() {
     assert_eq!(long.kind, WidgetKind::Button { caption: caption.into() });
 }
 
+#[test]
+fn a_button_keeps_its_caption_size_when_it_can_fit_or_wrap() {
+    let button = |geometry: &str| {
+        let items = positioned(&format!(
+            r#"<field name="help" {geometry}><ui><button/></ui><margin leftInset="16pt" rightInset="2pt"/>
+            <caption><value><text>Open the filing instructions</text></value><font typeface="Arial" size="12pt"/></caption></field>"#
+        ));
+        items.into_iter().find_map(|i| if let Item::Widget(w) = i { Some(w) } else { None }).unwrap()
+    };
+    let natural = button(r#"h="22pt""#);
+    let tall = button(r#"w="100pt" h="60pt""#);
+    let short = button(r#"w="100pt" h="22pt""#);
+    assert_eq!(natural.face.size, 12.0);
+    assert_eq!(tall.face.size, natural.face.size);
+    assert!(short.face.size < tall.face.size);
+    assert_eq!(short.kind, tall.kind);
+}
+
 /// A button without a width is as wide as its caption, not the subform it sits in, unless its
 /// minimum width is wider.
 #[test]

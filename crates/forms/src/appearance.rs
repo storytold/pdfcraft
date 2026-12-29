@@ -339,9 +339,7 @@ impl FontText {
                     return None;
                 }
                 let mut held = std::collections::HashSet::new();
-                s.chars()
-                    .map(|c| if c == '\t' { ' ' } else { c })
-                    .find(|c| !held.contains(c) && !(metrics.encode(c.encode_utf8(&mut [0; 4])).is_some() && held.insert(*c)))
+                s.chars().map(|c| if c == '\t' { ' ' } else { c }).find(|c| held.insert(*c) && metrics.encode(c.encode_utf8(&mut [0; 4])).is_none())
             }
             Self::Unicode(cmap) => cmap.first_unencodable(s),
         }
@@ -387,20 +385,67 @@ fn dr_font(doc: &Document, name: &str) -> Option<(Object, FontText)> {
 /// `/DA` asks for: the font from the form's `/DR`, else Helvetica, and the size `auto` when the
 /// `/DA` leaves it to the viewer (0). Returns the content operators, the font resource (name and
 /// object), and the first character drawn as `?` because the font can't show it.
-pub(crate) fn button_caption(doc: &Document, da: &str, caption: &str, width: f64, height: f64, auto: f64) -> (Vec<u8>, String, Object, Option<char>) {
+pub(crate) fn button_caption(
+    doc: &Document,
+    da: &str,
+    caption: &str,
+    width: f64,
+    height: f64,
+    auto: f64,
+    xfa: bool,
+) -> (Vec<u8>, String, Object, Option<char>) {
     let da = parse_da(da);
-    let (name, font, enc) = match dr_font(doc, &da.font).filter(|(_, enc)| enc.can_encode(caption)) {
+    let size = if da.size > 0.0 { da.size } else { auto };
+    let wrap = xfa && size >= 1.0 && height >= 2.0 * size * 1.15 && width > 0.0;
+    let normalized;
+    let caption = if wrap {
+        normalized = caption.replace(['\u{2028}', '\u{2029}'], "\n");
+        normalized.as_str()
+    } else {
+        caption
+    };
+    let (name, font, enc) = match dr_font(doc, &da.font)
+        .filter(|(_, enc)| if wrap { caption.split(['\n', '\r']).all(|line| enc.can_encode(line)) } else { enc.can_encode(caption) })
+    {
         Some((o, enc)) => (da.font.clone(), o, enc),
         None => ("Helv".to_string(), helvetica(), FontText::WinAnsi),
     };
-    let missing = enc.first_unencodable(caption);
-    let size = if da.size > 0.0 { da.size } else { auto };
-    let tw = enc.width(caption, size);
-    let mut out =
-        format!("BT /{name} {size:.2} Tf {} 1 0 0 1 {:.3} {:.3} Tm ", da.color, (width - tw) / 2.0, (height - size * 0.7) / 2.0).into_bytes();
-    out.extend(literal(&enc.encode(caption)));
-    out.extend_from_slice(b" Tj ET\n");
+    let (size, lines) = if wrap { xfa_caption_lines(caption, &enc, size, width, height) } else { (size, vec![caption.to_owned()]) };
+    let missing = lines.iter().find_map(|line| enc.first_unencodable(line));
+    let mut out = format!("BT /{name} {size:.2} Tf {}", da.color).into_bytes();
+    let step = size * 1.15;
+    let first = (height - size * 0.7 + lines.len().saturating_sub(1) as f64 * step) / 2.0;
+    for (i, line) in lines.iter().enumerate() {
+        let x = (width - enc.width(line, size)) / 2.0;
+        let y = first - i as f64 * step;
+        out.extend(format!(" 1 0 0 1 {x:.3} {y:.3} Tm ").bytes());
+        out.extend(literal(&enc.encode(line)));
+        out.extend_from_slice(b" Tj");
+    }
+    out.extend_from_slice(b" ET\n");
     (out, name, font, missing)
+}
+
+/// Use the available lines before shrinking an XFA button's caption. Bound
+/// the number of wrapping passes even for very large requested type sizes.
+fn xfa_caption_lines(caption: &str, enc: &FontText, size: f64, width: f64, height: f64) -> (f64, Vec<String>) {
+    let wrap = |size| wrap_with(caption, size, width, |s, pt| enc.width(s, pt));
+    let fits = |size: f64, lines: &[String]| lines.len() as f64 * size * 1.15 <= height && lines.iter().all(|line| enc.width(line, size) <= width);
+    let lines = wrap(size);
+    if fits(size, &lines) {
+        return (size, lines);
+    }
+    let (mut low, mut high) = (size.min(1.0), size);
+    for _ in 0..10 {
+        let mid = (low + high) / 2.0;
+        if fits(mid, &wrap(mid)) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let size = (low * 100.0).floor() / 100.0;
+    (size, wrap(size))
 }
 
 /// A non-embedded Helvetica font dictionary in WinAnsi encoding, the fallback when the form's
@@ -1257,7 +1302,7 @@ pub(crate) fn push_button_shown(doc: &Document, f: &Field, w: &Widget) -> Stream
         let da = wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()));
         // The automatic size PdfCraft's own buttons use.
         let auto = ((height - 4.0) * 0.6).clamp(4.0, 14.0);
-        let (ops, name, font, _) = button_caption(doc, da.as_deref().unwrap_or(&f.da), &caption, width, height, auto);
+        let (ops, name, font, _) = button_caption(doc, da.as_deref().unwrap_or(&f.da), &caption, width, height, auto, wd.contains(b"PCSom"));
         content.extend(ops);
         fonts.set(name.into_bytes(), font);
     }
