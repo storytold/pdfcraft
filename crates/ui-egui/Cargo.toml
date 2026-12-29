@@ -100,8 +100,6 @@ pdfcraft-testkit = { workspace = true }
 craft = { workspace = true, features = ["ui-testing", "zip"] }
 # Synthetic printer profiles for the Print dialog's Color Handling test.
 craft-cms = { workspace = true }
-# Test-owned temporary directories, created exclusively and removed on drop.
-tempfile = "3.27"
 pdfcraft-xfa = { workspace = true }
 # A content stream that inflates past the renderer's limits, for the cut-content notice test.
 flate2 = { workspace = true }
@@ -113,6 +111,9 @@ image = { version = "0.25", default-features = false }
 # Glyph-coverage test of the interface fonts; the same skrifa pdfcraft-fonts already uses.
 skrifa = "0.44"
 proptest = { workspace = true }
+# `tempfile::tempdir` in the Reduce File Size test (optimize_ui), which runs on every
+# platform, and `tempdir_in` in the cfg(linux) part of the update-download test.
+tempfile = "3.27"
 
 [build-dependencies]
 serde_json = { workspace = true }
