@@ -98,6 +98,26 @@ fn row(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     MenuItem::new(label.to_string()).enabled(enabled).show(ui).ran
 }
 
+/// Mark the selected text instead, on a highlight, underline, strikethrough or squiggly underline: the
+/// markup takes the text selected on its page as its range, extended or reduced, and keeps its colour, note
+/// and replies (#4824). Disabled, saying why, until text on that page alone is selected.
+fn mark_selection_row(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, a: &Annotation, allowed: bool) -> Option<Edit> {
+    if !matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly") {
+        return None;
+    }
+    let quads = view.selection_quads_on(info, a.page);
+    let mut item = MenuItem::new(tl!("Mark the selected text instead")).enabled(allowed && !a.locked && quads.is_some());
+    if allowed && !a.locked && quads.is_none() {
+        item = item.tooltip(tl!("Select the text it should mark first"));
+    }
+    if !item.show(ui).ran {
+        return None;
+    }
+    let quads = quads?;
+    view.clear_selection();
+    Some(Edit::SetMarkupRange { page: a.page, index: a.index, quads })
+}
+
 /// Rows of the canvas context menu for the selected comment (or the page), inside `Menu::context`.
 pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<CanvasAction> {
     let CommentMenuCx { view, info, deletable, prefs, rights, recent, tool } = cx;
@@ -172,6 +192,9 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
             if row(ui, tl!("Copy text"), true) {
                 action = Some(CanvasAction::CopyText(a.contents.clone().unwrap_or_default()));
             }
+            if let Some(edit) = mark_selection_row(ui, view, info, a, allowed) {
+                action = Some(CanvasAction::Edit(Box::new(edit)));
+            }
             Divider::horizontal().show(ui);
             // The comments themselves, to paste into this or another document; the rows take their chords
             // from the command board.
@@ -231,13 +254,18 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
     action
 }
 
-/// What the quick bar's controls reported this pass.
+/// What the quick bar's controls reported this pass, for the selected comments this tool made too. The colour's and
+/// the fill's are kept apart, so that a fill, from a swatch or from the picker, never becomes a colour.
 #[derive(Default)]
 pub(crate) struct QuickBarPick {
-    /// The colour picked from a swatch, for the selected comments this tool made.
+    /// The colour picked from a swatch.
     pub(crate) colour: Option<Rgb>,
-    /// The Other… cell of the colour or fill palette was activated: the caller opens the picker for it.
-    pub(crate) request: Option<ColorRequest>,
+    /// The Other… cell of the colour palette was activated: the caller opens the picker for it.
+    pub(crate) colour_request: Option<ColorRequest>,
+    /// The fill picked (`Some(None)`: No fill).
+    pub(crate) fill: Option<Option<Rgb>>,
+    /// The Other… cell of the fill palette was activated: the caller opens the picker for it.
+    pub(crate) fill_request: Option<ColorRequest>,
 }
 
 /// A control that opens a popover under it: `opener` draws the control, a click on it opens and closes the
@@ -267,13 +295,27 @@ pub(crate) fn popover_from(
     ui.memory_mut(|m| m.data.insert_temp(key, open));
 }
 
-/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness.
-pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &mut CommentPrefs, recent: &RecentColours) -> QuickBarPick {
-    let style = prefs.style(tool);
-    let mut out = QuickBarPick::default();
+/// The shared pin for Add text and the comment tools.
+pub(crate) fn pin_button(ui: &mut egui::Ui, prefs: &mut CommentPrefs) {
     let mut pinned = prefs.pinned;
     ToggleButton::new(tl!("Keep tool selected"), Bind::bound(&mut pinned)).icon(IconId::new("pin")).icon_only().show(ui);
     prefs.pinned = pinned;
+}
+
+/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness. `selected_fill` is the fill
+/// of the selected comment the tool made (`Some(None)`: it has none), which the fill row shows in place of the tool's
+/// default; `None` when there is no such comment.
+pub(crate) fn quick_bar_controls(
+    ui: &mut egui::Ui,
+    tool: CommentTool,
+    prefs: &mut CommentPrefs,
+    recent: &RecentColours,
+    selected_fill: Option<Option<Rgb>>,
+) -> QuickBarPick {
+    let style = prefs.style(tool);
+    let current_fill = selected_fill.unwrap_or(style.fill);
+    let mut out = QuickBarPick::default();
+    pin_button(ui, prefs);
     popover_from(
         ui,
         tl!("Colour"),
@@ -285,7 +327,7 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
                 out.colour = Some(c);
             }
             if pick.request.is_some() {
-                out.request = pick.request;
+                out.colour_request = pick.request;
             }
             false
         },
@@ -295,16 +337,17 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
             ui,
             tl!("Fill colour"),
             |ui| {
-                let label = if style.fill.is_some() { tl!("Fill colour") } else { tl!("Fill colour: none") };
-                Swatch::optional(label, Mixed::Same(style.fill.map(to_srgba))).show(ui).response
+                let label = if current_fill.is_some() { tl!("Fill colour") } else { tl!("Fill colour: none") };
+                Swatch::optional(label, Mixed::Same(current_fill.map(to_srgba))).show(ui).response
             },
             |ui| {
-                let pick = fill_choice(ui, style.fill, "comment.tool.fill", recent);
+                let pick = fill_choice(ui, current_fill, "comment.tool.fill", recent);
                 if let Some(f) = pick.choice {
                     prefs.set_fill(tool, f);
+                    out.fill = Some(f);
                 }
                 if pick.request.is_some() {
-                    out.request = pick.request;
+                    out.fill_request = pick.request;
                 }
                 false
             },

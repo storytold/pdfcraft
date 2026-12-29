@@ -41,6 +41,14 @@ impl ObjectSelection {
         self.selected.len()
     }
 
+    /// The page and index of the one picture selected as an object, the way a single picture is selected.
+    pub(crate) fn single_image(&self) -> Option<(usize, usize)> {
+        match (self.page, self.selected.as_slice()) {
+            (Some(page), [only]) if only.target.kind == ObjectKind::Image => Some((page, only.target.index)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn target_at(&self, index: usize) -> Option<ObjectTarget> {
         self.selected.get(index).map(|o| o.target)
     }
@@ -303,9 +311,11 @@ fn modified_target(session: &mut PageSession, doc: &Document, page: usize, xf: &
 
 /// An area selection begins: the single selections of the families let go. The sweep itself is the
 /// press's span, read from each pass's press phase.
-pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) {
+pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) -> Option<Edit> {
+    let edit = super::edit_text_ui::take_paragraph_edit(session);
     leave_single(session);
     session.objects.marquee_mods = mods;
+    edit
 }
 
 /// The swept rectangle on screen while the press `phase` drags, whatever it started from.
@@ -573,7 +583,7 @@ pub(crate) fn move_error(error: &pdfcraft_engine::EditError) -> String {
 /// The accent as outline ink: production outlines the selection and the editable paragraphs in blue, not in
 /// the overlay grey the outline component defaults to.
 pub(crate) fn accent_ink(ui: &egui::Ui, share: f32) -> craft::ui::style::DataColor {
-    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.solid.0;
+    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.indicator.0;
     craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share))
 }
 

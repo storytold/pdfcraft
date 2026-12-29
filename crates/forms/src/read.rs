@@ -191,7 +191,19 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
             None => {}
         }
     }
-    if let Some(k) = js(b"K")
+    let k = js(b"K");
+    // An XFA date field typed in another pattern than it shows.
+    if out.xfa_date
+        && let af::Format::Date(shown) = &out.format
+    {
+        out.edit_date = k.as_deref().and_then(af::parse_date_keystroke).filter(|edit| edit != shown);
+    }
+    if out.xfa_date
+        && let af::Format::Time(shown) = &out.format
+    {
+        out.edit_time = k.as_deref().and_then(af::parse_time_keystroke).filter(|edit| edit != shown);
+    }
+    if let Some(k) = k
         && out.format == af::Format::None
     {
         // A mask has only a keystroke script.
@@ -453,6 +465,19 @@ pub fn form_reads_on_this_thread() -> usize {
 }
 
 pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
+    enumerate_tracking(doc, None)
+}
+
+/// The ancestors that actually passed their entries to `field`, outermost first. For a move
+/// without a `/Parent` chain, use the same first visit as the reader, even for a field listed
+/// both in `/Fields` and among its parent's kids.
+pub(super) fn listing_path(doc: &Document, field: ObjRef) -> Vec<ObjRef> {
+    let mut path = Vec::new();
+    enumerate_tracking(doc, Some((field, &mut path)));
+    path
+}
+
+fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>) -> (Vec<Field>, usize) {
     let _ = FORM_READS.try_with(|n| n.set(n.get().saturating_add(1)));
     let af = acroform(doc);
     let mut page_of = std::collections::HashMap::new();
@@ -495,6 +520,7 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
         widgets: std::collections::HashSet::new(),
         roots: listed_roots.iter().copied().collect(),
         path: Vec::new(),
+        track,
         by_parent,
         scripts: script_budget(),
         values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
@@ -580,8 +606,10 @@ fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<Obj
 
 /// What one reading of the form's fields has used: the field and widget dictionaries read, the
 /// script budget their actions share, and the budget their value streams share.
-struct Seen {
+struct Seen<'a> {
     fields: std::collections::HashSet<ObjRef>,
+    /// Only for `listing_path`: the field whose first visit records its ancestors.
+    track: Option<(ObjRef, &'a mut Vec<ObjRef>)>,
     /// A widget belongs to the first field that lists it, however often it is listed.
     widgets: std::collections::HashSet<ObjRef>,
     /// The fields `/Fields` lists: root fields, with no ancestors (ISO 32000-2 §12.7.3, Table 224).
@@ -627,6 +655,11 @@ fn walk(
 ) {
     if depth > 64 || !seen.fields.insert(r) {
         return;
+    }
+    if let Some((field, path)) = &mut seen.track
+        && *field == r
+    {
+        path.extend_from_slice(&seen.path);
     }
     let obj = doc.get(r);
     let Some(d) = obj.as_dict() else { return };
@@ -778,6 +811,19 @@ fn walk(
         })
         .collect::<Vec<(String, String)>>();
     let mut value = values_of(doc, inh.v.as_ref(), &mut seen.values);
+    let listed = match kind {
+        FieldKind::Combo | FieldKind::List => listed_indices(doc, d, options.len()),
+        _ => None,
+    };
+    if matches!(kind, FieldKind::Combo | FieldKind::List)
+        && value.is_empty()
+        && inh.v.as_ref().is_some_and(|v| matches!(&*doc.resolve(v), Object::String(s) if s.to_text().is_empty()))
+        && let Some(idxs) = listed.as_deref()
+        && !idxs.is_empty()
+        && idxs.iter().all(|&i| options.get(i).is_some_and(|(e, _)| e.is_empty()))
+    {
+        value = vec![String::new(); if kind == FieldKind::Combo { 1 } else { idxs.len() }];
+    }
     // A list box without MultiSelect selects one option: "if clear, at most one item shall be
     // selected" (ISO 32000-2 Table 233). Given an array /V or /DV anyway, it holds the first
     // value only, and shows and resets to it; the file keeps its entries until the field is filled.
@@ -789,7 +835,7 @@ fn walk(
         default.truncate(1);
     }
     let mut selected = match kind {
-        FieldKind::Combo | FieldKind::List => selected_options(&options, &value, listed_indices(doc, d, options.len()).as_deref()),
+        FieldKind::Combo | FieldKind::List => selected_options(&options, &value, listed.as_deref()),
         _ => Vec::new(),
     };
     if single {

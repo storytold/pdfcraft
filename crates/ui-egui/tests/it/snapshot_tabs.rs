@@ -20,7 +20,7 @@ fn harness_with(files: Arc<ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = crate::control::app_with_files(files);
+            let mut app = crate::support::test_app(crate::support::host_with_files(files));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "a.pdf", None, crate::support::fixtures::pdf_pages(2)).unwrap();
             app.open_bytes(&egui::Context::default(), "b.pdf", None, crate::support::fixtures::pdf_pages(2)).unwrap();
@@ -81,6 +81,20 @@ fn the_area_stays_after_print_area() {
     h.run_steps(4);
     assert!(h.state().dialogs.is_open::<craft::print::ui::HostedPrint>());
     assert_eq!(h.state().views[0].session.area_pick, Some((0, area)));
+}
+
+/// A text box still open when Print area… is chosen is in the document the preview draws (#10895).
+#[test]
+fn print_area_keeps_the_text_being_typed() {
+    let mut h = harness();
+    snapshot_in(&mut h, 0, [10.0, 130.0, 150.0, 170.0]);
+    let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 135.0, 140.0, 155.0], "In the area".into(), Default::default());
+    h.state_mut().views[0].session.content.draft = Some(draft);
+    h.get_by_label("Print area…").click();
+    h.run_steps(4);
+    assert!(h.state().dialogs.is_open::<craft::print::ui::HostedPrint>());
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert_eq!(doc.added().len(), 1, "the typed text is in the document");
 }
 
 /// An area is picked in each of two tabs while Snapshot is on; choosing another tool puts both
