@@ -24,7 +24,7 @@ const SAME: f64 = 1e-6;
 
 /// The fill opacity (`ca`) each of [`page_images`] is drawn at, in the same order. Read from the
 /// page's own `gs` operators and resources; a soft mask or a transparency group around it is
-/// not counted.
+/// not counted. Fails when `q` nests deeper than the reader follows.
 pub fn image_opacities(doc: &Document, page: usize) -> Result<Vec<f64>, EditError> {
     let p = crate::images::page_of(doc, page)?;
     let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;

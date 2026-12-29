@@ -319,10 +319,34 @@ fn view_of_explicit(doc: &Document, dest: &[Object]) -> Option<(Vec<u8>, Vec<Opt
     Some((kind, numbers))
 }
 
+/// The longest file specification text a reader takes (as the viewer's remote go-to does).
+const MAX_FILE_SPEC_BYTES: usize = 4096;
+
+/// Whether an action names a file its `/F` gives a usable name to: a non-empty string or file
+/// specification, not on a URL file system (`/FS /URL`). The viewer reads an action without a type
+/// as a remote go-to under the same test, and the page scaler follows it.
+pub(crate) fn names_file(doc: &Document, action: &Dict) -> bool {
+    let url = |d: &Dict| d.get(b"FS").is_some_and(|f| doc.resolve(f).as_name() == Some(b"URL"));
+    let text = |o: &Object| match &*doc.resolve(o) {
+        Object::String(s) => Some(s.to_text()).filter(|t| s.bytes.len() <= MAX_FILE_SPEC_BYTES && t.len() <= MAX_FILE_SPEC_BYTES),
+        _ => None,
+    };
+    if url(action) {
+        return false;
+    }
+    let Some(file) = action.get(b"F") else { return false };
+    let named = match &*doc.resolve(file) {
+        Object::String(_) => text(file),
+        Object::Dict(spec) if !url(spec) => spec.get(b"UF").and_then(text).or_else(|| spec.get(b"F").and_then(text)),
+        _ => None,
+    };
+    named.is_some_and(|t| !t.is_empty())
+}
+
 /// The explicit destination an item goes to: its `/Dest` when that names a page here, else the
-/// destination of its GoTo action `/A` (or of an action without a type). Another action's `/D` is
-/// not a place here: a remote go-to's names a page or destination of the other file (ISO 32000-2
-/// §12.6.4.3).
+/// destination of its GoTo action `/A` (or of an action without a type that names no usable file, `/F`).
+/// Another action's `/D` is not a place here: a remote go-to's names a page or destination of the
+/// other file (ISO 32000-2 §12.6.4.3).
 fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Object>> {
     if let Some(dest) = d.get(b"Dest").and_then(|dest| explicit_dest(doc, targets, dest, 0))
         && page_of_explicit(targets, &dest).is_some()
@@ -330,7 +354,12 @@ fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Obje
         return Some(dest);
     }
     let action = doc.resolve(d.get(b"A")?);
-    let action = action.as_dict().filter(|a| a.get(b"S").is_none_or(|s| doc.resolve(s).as_name() == Some(b"GoTo")))?;
+    // An untyped action naming a file (`/F`) is a remote go-to, as the viewer and the page scaler read it.
+    let local = |a: &&Dict| match a.get(b"S") {
+        Some(s) => doc.resolve(s).as_name() == Some(b"GoTo"),
+        None => !names_file(doc, a),
+    };
+    let action = action.as_dict().filter(local)?;
     explicit_dest(doc, targets, action.get(b"D")?, 0)
 }
 
