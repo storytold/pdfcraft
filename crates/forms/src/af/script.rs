@@ -356,6 +356,10 @@ pub(crate) fn contains_native_keystroke(js: &str) -> bool {
     tokens.windows(2).any(|pair| match pair {
         [(name, Js::Ident), (_, Js::Punct('('))] => js.get(name.clone()).is_some_and(native_keystroke_name),
         _ => false,
+    }) || tokens.windows(4).any(|call| {
+        matches!(call,
+            [(_, Js::Punct('[')), (_, Js::Str(name)), (_, Js::Punct(']')), (_, Js::Punct('('))] if native_keystroke_name(name)
+        )
     })
 }
 
@@ -600,6 +604,8 @@ mod tests {
     #[test]
     fn mixed_keystroke_helpers_keep_the_native_fallback() {
         assert!(contains_native_keystroke("AFPercent_Keystroke(customDecimals, 1); event.value = 2;"));
+        assert!(contains_native_keystroke(r#"this["AFNumber_Keystroke"](2, 0, 0, 0, "", true)"#));
+        assert!(!contains_native_keystroke(r#"var name = this["AFNumber_Keystroke"];"#));
         assert!(contains_native_keystroke("if (event.value) AFNumber_Keystroke(2, 0, 0, 0, '', true);"));
         assert!(!contains_native_keystroke("// AFPercent_Keystroke(2, 1);\nevent.value = 'AFNumber_Keystroke(2)';"));
         assert!(!contains_native_keystroke("if (event.value === 'stop') event.rc = false;"));

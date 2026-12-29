@@ -329,11 +329,19 @@ fn accept_text(doc: &mut Document, f: &Field, text: &str, scripts: &mut dyn Scri
     if !custom {
         af::validate(&f.actions.validate, &text).map_err(FormError::Rejected)?;
     }
-    let (text, refresh) = if resetting { (text, false) } else { scripting::accept(doc, f, &text, scripts)? };
-    if custom {
-        af::validate(&f.actions.validate, &text).map_err(FormError::Rejected)?;
+    if resetting {
+        return Ok((text, false));
     }
-    Ok((text, refresh))
+    if custom && f.actions.validate != af::Validate::None {
+        // Defer all callback changes, including changes to other fields,
+        // until the native rule has accepted the replacement value.
+        let mut staged = doc.clone();
+        let accepted = scripting::accept(&mut staged, f, &text, scripts)?;
+        af::validate(&f.actions.validate, &accepted.0).map_err(FormError::Rejected)?;
+        *doc = staged;
+        return Ok(accepted);
+    }
+    scripting::accept(doc, f, &text, scripts)
 }
 
 /// Persist a value according to the field kind. A reset bypasses custom input validation and defers text and choice appearances.

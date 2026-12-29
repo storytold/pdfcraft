@@ -233,16 +233,16 @@ fn read_keystroke(out: &mut af::Actions, k: String) {
         }
         return;
     }
-    if af::native_keystroke(&k) {
-        // A generated XFA date or time may be typed in a different pattern from its display.
-        if out.xfa_date {
-            match &out.format {
-                af::Format::Date(shown) => out.edit_date = af::parse_date_keystroke(&k).filter(|edit| edit != shown),
-                af::Format::Time(shown) => out.edit_time = af::parse_time_keystroke(&k).filter(|edit| edit != shown),
-                _ => {}
-            }
+    // A generated XFA field still needs its edit pattern when the keystroke
+    // combines the helper with a custom script.
+    if out.xfa_date {
+        match &out.format {
+            af::Format::Date(shown) => out.edit_date = af::parse_date_keystroke(&k).filter(|edit| edit != shown),
+            af::Format::Time(shown) => out.edit_time = af::parse_time_keystroke(&k).filter(|edit| edit != shown),
+            _ => {}
         }
-    } else if !k.trim().is_empty() {
+    }
+    if !af::native_keystroke(&k) && !k.trim().is_empty() {
         out.unsupported.push("keystroke");
         out.scripts.keystroke = Some(k);
     }
