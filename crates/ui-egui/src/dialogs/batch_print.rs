@@ -751,10 +751,13 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     if !current_printer.is_empty() && app.print_draft.printer.as_deref() != Some(&current_printer) {
                         app.print_draft.printer = Some(current_printer.clone());
                         app.print_draft.printer_picked = true;
+                        app.print_draft.driver_settings = None;
+                        app.print_draft.driver_settings_error = None;
                         app.print_draft.driver_error = None;
+                        // As the Print dialog does: drop the old printer's forms, then what this
+                        // printer was last printed with (#2001).
+                        app.print_draft.change_printer_papers();
                         app.print_draft.apply_setup();
-                        app.print_draft.reset_unoverridden_custom_paper();
-                        app.print_draft.apply_printer_papers(Vec::new());
                         #[cfg(not(target_arch = "wasm32"))]
                         app.read_papers_in_background(current_printer);
                     }
