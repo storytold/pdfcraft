@@ -1,6 +1,6 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
-use super::values::Want;
+use super::values::{Empty, Want};
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 
@@ -345,7 +345,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
         if depth == w.path.len() {
             // The data node exists: give it the value, unless it already holds it. A node
             // only wanted to exist (a row instance) is left as it is.
-            if w.ensure && w.text.is_empty() {
+            if w.empty == Empty::Ensure && w.text.is_empty() {
                 continue;
             }
             let current: String = node.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
@@ -404,9 +404,8 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 None => skipped(warnings, STRUCTURED, &w.som),
             }
         } else {
-            // Missing: add the rest of the path below the deepest node that exists. An empty
-            // value needs no node, unless the node itself is wanted (a new instance).
-            if w.text.is_empty() && !w.ensure {
+            // Missing: add the rest of the path below the deepest node that exists.
+            if w.text.is_empty() && w.empty == Empty::Clear {
                 continue;
             }
             let mut rest: DataPath = w.path.get(depth..).unwrap_or_default().to_vec();
