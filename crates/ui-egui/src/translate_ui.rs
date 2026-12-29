@@ -14,6 +14,7 @@ use craft::ui::popover::Popover;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::style::TypeRole;
 use egui::{Pos2, Ui};
+use pdfcraft_engine::DocId;
 use pdfcraft_engine::translate::{self, Backend, Check, Destination, ENGLISH, Error, LANGUAGES, Language, Request, SAMPLE, Settings, Translation};
 
 use crate::PdfCraftApp;
@@ -33,6 +34,8 @@ pub(crate) enum Finished {
 
 /// The popup: what it asked for and what came back.
 struct Popup {
+    /// The document the words are in: the popup closes when another comes to the front.
+    doc: DocId,
     /// The job it waits for; an answer to any other is stale.
     serial: u64,
     at: Pos2,
@@ -55,7 +58,7 @@ pub(crate) struct Translating {
     serial: u64,
     popup: Option<Popup>,
     /// Asked for before anything was set up: goes ahead once Preferences closes with a translator chosen.
-    waiting: Option<(Request, Pos2)>,
+    waiting: Option<(DocId, Request, Pos2)>,
     test: Option<Test>,
     /// The models the server at an address offered.
     models: (String, Vec<String>),
@@ -75,6 +78,10 @@ fn explain(error: &Error) -> String {
         Error::NoText => tl!("There is no text to translate.").to_string(),
         Error::Address => i18n::fmt(tl!("The address must be a web address such as {example}."), &[("example", translate::DEFAULT_ADDRESS)]),
         Error::NoModel => tl!("No model is chosen. Load or download one in your model app first.").to_string(),
+        Error::Proxy => {
+            tl!("This computer sends web requests through a proxy, so the text would leave it. Add 127.0.0.1 and localhost to its NO_PROXY setting, then restart PdfCraft.")
+                .to_string()
+        }
         Error::Unreachable(why) => {
             i18n::fmt(tl!("The local model doesn't answer. Check that its app is running and the address is right. ({why})"), &[("why", why)])
         }
@@ -142,11 +149,11 @@ impl Translating {
         self.jobs.reprioritize(|key, priority| (*key != serial).then_some(priority));
     }
 
-    fn start(&mut self, request: Request, at: Pos2) {
+    fn start(&mut self, doc: DocId, request: Request, at: Pos2) {
         self.close_popup();
         let (settings, asked) = (self.settings.clone(), request.clone());
         let serial = self.submit(move |cancelled| Finished::Translated(translate::translate(&settings, &asked, cancelled)));
-        self.popup = Some(Popup { serial, at, request, answer: None, copied: false });
+        self.popup = Some(Popup { doc, serial, at, request, answer: None, copied: false });
     }
 
     fn close_popup(&mut self) {
@@ -314,33 +321,37 @@ impl PdfCraftApp {
         };
         let request = Request { text, target: None, native: native(&self.translating.settings) };
         if self.translating.settings.ready() {
-            self.translating.start(request, at);
+            self.translating.start(id, request, at);
         } else {
-            self.translating.waiting = Some((request, at));
+            self.translating.waiting = Some((id, request, at));
             self.open_preferences_at(PAGE);
         }
     }
 
     /// Takes finished translations and shows the popup while there is one.
     pub(crate) fn show_translation(&mut self, ui: &mut Ui) {
-        self.translating.take_answers(ui.ctx());
         if self.preferences.is_none()
-            && let Some((request, at)) = self.translating.waiting.take()
+            && let Some((doc, request, at)) = self.translating.waiting.take()
             && self.translating.settings.ready()
         {
             let native = native(&self.translating.settings);
-            self.translating.start(Request { native, ..request }, at);
+            self.translating.start(doc, Request { native, ..request }, at);
         }
+        let shown = self.active.and_then(|i| self.views.get(i)).map(|view| view.id);
+        if self.translating.popup.as_ref().is_some_and(|popup| Some(popup.doc) != shown) {
+            self.translating.close_popup();
+        }
+        self.translating.take_answers(ui.ctx());
         let Some(pick) = self.translating.popup(ui) else { return };
         let Some(popup) = self.translating.popup.as_mut() else { return };
         match pick {
             Pick::Target(target) => {
-                let (request, at) = (Request { target: Some(target), ..popup.request.clone() }, popup.at);
-                self.translating.start(request, at);
+                let (doc, request, at) = (popup.doc, Request { target: Some(target), ..popup.request.clone() }, popup.at);
+                self.translating.start(doc, request, at);
             }
             Pick::Retry => {
-                let (request, at) = (popup.request.clone(), popup.at);
-                self.translating.start(request, at);
+                let (doc, request, at) = (popup.doc, popup.request.clone(), popup.at);
+                self.translating.start(doc, request, at);
             }
             Pick::Copy => {
                 if let Some(Ok(done)) = &popup.answer {
@@ -352,7 +363,7 @@ impl PdfCraftApp {
                 }
             }
             Pick::Settings => {
-                self.translating.waiting = Some((popup.request.clone(), popup.at));
+                self.translating.waiting = Some((popup.doc, popup.request.clone(), popup.at));
                 self.translating.close_popup();
                 self.open_preferences_at(PAGE);
             }

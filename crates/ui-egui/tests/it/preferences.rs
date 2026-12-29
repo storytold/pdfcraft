@@ -85,7 +85,7 @@ pub(crate) fn click(h: &mut H, label: &str) {
 
 /// Picks `option` of the choice row `row`: a short choice is a row of segments (a radio group), a long one a
 /// drop-down whose options show once it opens.
-pub(crate) fn choose(h: &mut H, row: &str, option: &str) {
+fn choose(h: &mut H, row: &str, option: &str) {
     use egui::accesskit::Role;
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();

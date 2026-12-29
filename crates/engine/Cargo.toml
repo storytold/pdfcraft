@@ -55,6 +55,7 @@ icu_segmenter = { version = "2.3", default-features = false, features = ["compil
 chrono = { workspace = true, features = ["clock"] }
 # The client for a local model's OpenAI-compatible server (translate).
 craft-ai = { workspace = true }
+ureq = { workspace = true }
 getrandom = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -9,7 +9,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use pdfcraft_ui_egui::PdfCraftApp;
 
-use crate::preferences::{choose, click, preferences_shown, type_into};
+use crate::control::scroll_list_to;
+use crate::preferences::{click, preferences_shown, type_into};
 use crate::support::{RecordingClipboard, wait_until};
 use crate::text_select::{harness_clip, readable_zoom, two_lines};
 
@@ -82,6 +83,12 @@ fn wait_to_see(h: &mut H, text: &str) {
     panic!("{text:?} never showed");
 }
 
+fn pick_language(h: &mut H, list: &str, language: &str) {
+    click(h, list);
+    scroll_list_to(h, language);
+    click(h, language);
+}
+
 fn double_click(h: &mut H, at: Pos2) {
     for pressed in [true, false, true, false] {
         h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
@@ -104,7 +111,7 @@ fn the_first_translate_opens_its_settings_and_then_translates() {
     assert!(row.is_positive() && h.ctx.content_rect().contains_rect(row), "the window opens at the page asked for: {row:?}");
 
     type_into(&mut h, "Address", &address);
-    choose(&mut h, "Your language", "Bangla");
+    pick_language(&mut h, "Your language", "Bangla");
     click(&mut h, "Test translation");
     wait_to_see(&mut h, "It works: “Good morning” → “to Bangla”");
     wait_to_see(&mut h, "small-model · the text stays on this computer");
@@ -117,7 +124,7 @@ fn the_first_translate_opens_its_settings_and_then_translates() {
     let asked = seen.lock().unwrap().last().unwrap().clone();
     assert!(asked.contains("small-model") && asked.contains("<<<TEXT\\nquick\\nTEXT>>>"), "{asked}");
 
-    choose(&mut h, "Translate into", "Arabic");
+    pick_language(&mut h, "Translate into", "Arabic");
     wait_to_see(&mut h, "to Arabic");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Translation").is_some());
     h.get_by_label("Copy").click();
@@ -171,4 +178,30 @@ fn a_long_translation_scrolls_and_leaves_the_buttons_whole() {
     let popup = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Translation").rect();
     let close = h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").rect();
     assert!(popup.contains_rect(close) && close.height() > whole * 0.9, "{close:?} in {popup:?}");
+}
+
+#[test]
+fn the_popup_closes_when_another_document_comes_to_the_front() {
+    let (address, _) = model_server();
+    let (mut h, at) = harness_clip(two_lines(), RecordingClipboard::default(), readable_zoom);
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    click(&mut h, "Translate");
+    type_into(&mut h, "Address", &address);
+    type_into(&mut h, "Model", "small-model");
+    click(&mut h, "OK");
+    double_click(&mut h, at);
+    h.get_by_label("Translate").click();
+    wait_to_see(&mut h, "Copy");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, two_lines()).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Translation").is_none(), "it belongs to the first document");
+}
+
+#[test]
+fn every_interface_language_can_be_translated_into() {
+    let missing: Vec<_> =
+        pdfcraft_ui_egui::i18n::LANGUAGES.iter().filter(|l| pdfcraft_engine::translate::language(l.code).is_none()).map(|l| l.code).collect();
+    assert!(missing.is_empty(), "{missing:?}");
 }

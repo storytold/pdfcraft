@@ -291,7 +291,7 @@ pub fn tools() -> Vec<ToolDef> {
             .with(schema(json!({ "doc": doc(), "pages": pages("to count (default: all)"),
                 "exclude_tables": { "type": "boolean" }, "exclude_code": { "type": "boolean" }, "exclude_images": { "type": "boolean" }
             }), &["doc"])),
-        t("text_translate", "Translate text", "Translate text (such as text_extract returns) with a language model served on this computer behind an OpenAI-compatible address. Only a loopback address is accepted, so the text stays on this computer. Lines wrapped by the page are joined first. Returns the text's language when the model names it (source), to, text, and truncated when only the first 6000 characters were translated. Waits for the model, which can take minutes. Changes no document. The Claude, ChatGPT and Antigravity translators are only in the app, where the person chooses them.")
+        t("text_translate", "Translate text", "Translate text (such as text_extract returns) with a language model served on this computer behind an OpenAI-compatible address. Only a loopback address is accepted, so the text stays on this computer. Lines wrapped by the page are joined first. Returns the text's language when the model names it (source), to, text, and truncated when only the first 6000 characters were translated. Waits for the model, which can take minutes. Changes no document. The Claude and ChatGPT translators are only in the app, where the person chooses them.")
             .ro()
             .with(schema(json!({
                 "text": { "type": "string", "minLength": 1 },

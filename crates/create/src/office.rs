@@ -288,7 +288,8 @@ mod native {
     }
 
     pub(super) enum Run {
-        Exited(ExitStatus),
+        /// How it ended, and the id it had, which is also its process group's on Unix.
+        Exited(ExitStatus, u32),
         TimedOut,
         /// The watched folder grew past its limit while the command ran.
         TooLarge,
@@ -329,7 +330,7 @@ mod native {
         let start = Instant::now();
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Ok(Run::Exited(status)),
+                Ok(Some(status)) => return Ok(Run::Exited(status, child.id())),
                 Ok(None) => {}
                 Err(error) => {
                     kill_tree(&mut child);
@@ -383,7 +384,12 @@ mod native {
             command.creation_flags(0x0800_0000);
         }
         let status = match run_limited(command, timeout, Some((&out, max_output)), cancelled)? {
-            Run::Exited(status) => status,
+            Run::Exited(status, id) => {
+                // What it left running would outlive the limits above and the folder it runs in.
+                // shortcut: Unix only; on Windows this needs a job object, once a translator there leaves something behind.
+                kill_group(id);
+                status
+            }
             Run::TimedOut => return Ok(Captured::TimedOut),
             Run::Cancelled => return Ok(Captured::Cancelled),
             Run::TooLarge => return Ok(Captured::TooLarge),
@@ -408,16 +414,23 @@ mod native {
         }
     }
 
-    /// Kill `child` and every process it started, then reap it.
-    fn kill_tree(child: &mut Child) {
+    /// Kill what is left of the process group [`run_limited`] made for the child with this id.
+    fn kill_group(id: u32) {
         #[cfg(unix)]
         {
             use rustix::process::{Pid, Signal, kill_process_group};
             // The group `process_group(0)` made has the child's id.
-            if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+            if let Some(group) = i32::try_from(id).ok().and_then(Pid::from_raw) {
                 let _ = kill_process_group(group, Signal::KILL);
             }
         }
+        #[cfg(not(unix))]
+        let _ = id;
+    }
+
+    /// Kill `child` and every process it started, then reap it.
+    fn kill_tree(child: &mut Child) {
+        kill_group(child.id());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -483,7 +496,7 @@ mod native {
             command.creation_flags(0x0800_0000);
         }
         let status = match run_limited(command, timeout, Some((&out, max_pdf)), &|| false) {
-            Ok(Run::Exited(status)) => status,
+            Ok(Run::Exited(status, _)) => status,
             Ok(Run::TooLarge) => return Err(failed(format!("{}; LibreOffice was stopped", too_large()))),
             Ok(Run::Cancelled) => return Err(failed("the conversion was cancelled".into())),
             Ok(Run::TimedOut) => return Err(failed(format!("LibreOffice took longer than {} seconds and was stopped", timeout.as_secs()))),
@@ -750,6 +763,19 @@ mod tests {
             let started = std::time::Instant::now();
             assert!(matches!(run_captured(sh("sleep 60"), "", long, 1000, &|| true), Ok(Captured::Cancelled)));
             assert!(started.elapsed() < long);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn what_a_captured_program_leaves_running_is_stopped() {
+            let work = WorkDir::new().unwrap();
+            let marker = work.0.join("marker");
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", "(sleep 1; echo late > \"$0\") & echo early"]).arg(&marker);
+            let done = run_captured(command, "", Duration::from_secs(30), 1000, &|| false).unwrap();
+            assert!(matches!(done, Captured::Ended { success: true, stdout, .. } if stdout.trim() == "early"));
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(!marker.exists(), "it went on after the program ended");
         }
 
         /// The stand-in for a LibreOffice that never finishes (run only by the test above).

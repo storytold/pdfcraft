@@ -24,6 +24,7 @@ mod split;
 mod stderr;
 mod stdout;
 mod text;
+mod translate;
 mod ui_control;
 mod version_resource;
 mod xfa;

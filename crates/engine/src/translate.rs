@@ -1,5 +1,5 @@
 //! Translating selected text with a model the person already has: one served on their computer, or
-//! the Claude, ChatGPT or Antigravity app they are signed in to.
+//! the Claude or ChatGPT app they are signed in to.
 //!
 //! The document's text is untrusted. The apps run with their tools off, in an empty folder, so text
 //! that reads like an instruction has nothing to act with; the reply is only ever shown as text.
@@ -27,11 +27,10 @@ pub enum Backend {
     Local,
     Claude,
     ChatGpt,
-    Antigravity,
 }
 
 impl Backend {
-    pub const ALL: [Backend; 4] = [Backend::Local, Backend::Claude, Backend::ChatGpt, Backend::Antigravity];
+    pub const ALL: [Backend; 3] = [Backend::Local, Backend::Claude, Backend::ChatGpt];
 
     /// The id a settings list uses.
     pub fn id(self) -> &'static str {
@@ -39,7 +38,6 @@ impl Backend {
             Backend::Local => "local",
             Backend::Claude => "claude",
             Backend::ChatGpt => "chatgpt",
-            Backend::Antigravity => "antigravity",
         }
     }
 
@@ -49,7 +47,6 @@ impl Backend {
             Backend::Local => "Local model",
             Backend::Claude => "Claude",
             Backend::ChatGpt => "ChatGPT",
-            Backend::Antigravity => "Antigravity",
         }
     }
 }
@@ -106,7 +103,6 @@ impl Settings {
             }
             Backend::Claude => Destination::Sent("Anthropic".into()),
             Backend::ChatGpt => Destination::Sent("OpenAI".into()),
-            Backend::Antigravity => Destination::Sent("Google".into()),
         })
     }
 }
@@ -155,9 +151,11 @@ pub const LANGUAGES: &[Language] = &[
     own_script("hy", "Armenian", '\u{0530}', '\u{058F}'),
     lang("az", "Azerbaijani"),
     own_script("bn", "Bangla", '\u{0980}', '\u{09FF}'),
+    lang("bs", "Bosnian"),
     lang("bg", "Bulgarian"),
     own_script("my", "Burmese", '\u{1000}', '\u{109F}'),
     lang("ca", "Catalan"),
+    lang("ckb", "Central Kurdish"),
     lang("zh", "Chinese (Simplified)"),
     lang("zh-tw", "Chinese (Traditional)"),
     lang("hr", "Croatian"),
@@ -214,10 +212,17 @@ pub const LANGUAGES: &[Language] = &[
     lang("vi", "Vietnamese"),
 ];
 
-/// The language with this code; a region or script after it is ignored when the whole code isn't listed.
+/// The language with this code; a region or script after it is ignored, except that it tells Traditional
+/// Chinese from Simplified. Bokmål and Nynorsk are both Norwegian here.
 pub fn language(code: &str) -> Option<&'static Language> {
-    let exact = |code: &str| LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(code));
-    exact(code).or_else(|| exact(code.split(['-', '_']).next()?))
+    let code = code.to_ascii_lowercase();
+    let mut parts = code.split(['-', '_']);
+    let code = match parts.next()? {
+        "nb" | "nn" => "no",
+        "zh" if parts.any(|p| matches!(p, "hant" | "tw" | "hk" | "mo")) => "zh-tw",
+        primary => primary,
+    };
+    LANGUAGES.iter().find(|l| l.code == code)
 }
 
 impl Language {
@@ -274,6 +279,9 @@ pub enum Error {
     Address,
     #[error("no model is chosen")]
     NoModel,
+    /// The environment sends even requests to this computer through a proxy.
+    #[error("the text would leave this computer through the proxy its settings name; add 127.0.0.1 and localhost to NO_PROXY")]
+    Proxy,
     /// The local server didn't answer.
     #[error("the local model's server doesn't answer: {0}")]
     Unreachable(String),
@@ -439,7 +447,7 @@ mod native {
     use craft_ai::{AiError, GenOpts, OpenAiCompat, Provider as _};
     use pdfcraft_create::{Captured, run_captured};
 
-    use super::{Backend, Error, Settings, server};
+    use super::{Backend, Destination, Error, Settings, server};
 
     /// The longest an app may take: these start up, sign in and answer over the network.
     const TIMEOUT: Duration = Duration::from_secs(180);
@@ -447,7 +455,14 @@ mod native {
     const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
     fn provider(settings: &Settings) -> Result<OpenAiCompat, Error> {
-        Ok(OpenAiCompat::new(server(&settings.address).ok_or(Error::Address)?, None, settings.model()))
+        let address = server(&settings.address).ok_or(Error::Address)?;
+        // shortcut: craft-ai's client takes the environment's proxy even for this computer, so such a request is
+        // refused, until craft-ai can be told to go direct.
+        let proxied = |proxy: ureq::Proxy| address.as_str().parse().map_or(true, |uri| !proxy.is_no_proxy(&uri));
+        if settings.destination() == Some(Destination::ThisComputer) && ureq::Proxy::try_from_env().is_some_and(proxied) {
+            return Err(Error::Proxy);
+        }
+        Ok(OpenAiCompat::new(address, None, settings.model()))
     }
 
     fn local_error(e: AiError) -> Error {
@@ -513,12 +528,6 @@ mod native {
                 command.arg("-");
                 prompt
             }
-            Backend::Antigravity => {
-                command.args(["--sandbox", "--mode", "plan", "--disable-slash-commands", "--output-format", "text"]);
-                model_flag(command);
-                command.args(["-p", prompt]);
-                ""
-            }
         }
     }
 
@@ -540,7 +549,6 @@ mod native {
             Backend::Local => return Vec::new(),
             Backend::Claude => "claude",
             Backend::ChatGpt => "codex",
-            Backend::Antigravity => "agy",
         };
         let names = if cfg!(windows) { vec![format!("{name}.exe"), format!("{name}.cmd")] } else { vec![name.to_string()] };
         let mut folders: Vec<PathBuf> = path.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
@@ -577,6 +585,17 @@ mod tests {
         assert!(!to("bn", None, "The river").aim().1, "its letters already say it isn't Bangla");
         // Spanish shares its letters with others: the reply says whether the text was in it.
         assert_eq!(to("es", None, "El río").aim(), (language("es").unwrap(), true));
+    }
+
+    #[test]
+    fn a_region_or_script_finds_the_language_it_is_written_in() {
+        let name = |code: &str| language(code).map(|l| l.name);
+        for traditional in ["zh-hant", "zh-Hant-HK", "zh_TW"] {
+            assert_eq!(name(traditional), Some("Chinese (Traditional)"), "{traditional}");
+        }
+        assert_eq!(name("zh-hans"), Some("Chinese (Simplified)"));
+        assert_eq!(name("nb-NO"), Some("Norwegian"));
+        assert_eq!((name("pt-br"), name("xx")), (Some("Portuguese"), None));
     }
 
     #[test]
@@ -748,8 +767,6 @@ mod tests {
             let (chatgpt, input) = args(Backend::ChatGpt, "");
             assert!(chatgpt.windows(2).any(|w| w == ["--sandbox", "read-only"]) && chatgpt.contains(&"features.shell_tool=false".to_string()));
             assert!(!chatgpt.contains(&input) && !chatgpt.iter().any(|a| a.starts_with("--model")));
-            let (antigravity, _) = args(Backend::Antigravity, "");
-            assert!(antigravity.contains(&"--sandbox".to_string()) && antigravity.ends_with(&["-p".to_string(), "--dangerous".to_string()]));
         }
 
         #[test]

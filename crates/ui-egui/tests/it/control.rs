@@ -199,7 +199,7 @@ fn click_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &s
 /// user does: the list lays out only the rows in view, so an option out of view has no widget yet.
 /// The list opens scrolled to the picked option, so the option sought may be above it (English is
 /// the second row, above 日本語): the wheel goes down first, then back up past the start.
-fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+pub(crate) fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     use egui::accesskit::Role;
     for step in 0..80 {
         let dy = if step < 40 { -60.0 } else { 60.0 };

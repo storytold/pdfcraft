@@ -725,6 +725,10 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn set(&mut self, key: &str, value: PrefValue) {
+        // Kept out of the draft, not only refused by Apply: the person may press that later.
+        if key.starts_with("translate.") && crate::agent_scope::confined() {
+            return;
+        }
         let d = &mut *self.draft;
         match (key, value) {
             ("general.language", PrefValue::Choice(id)) => {
@@ -949,7 +953,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.date_language = fresh.date_language;
             }
             "javascript" => d.javascript = fresh.javascript,
-            crate::translate_ui::PAGE => d.translate = fresh.translate,
+            crate::translate_ui::PAGE if !crate::agent_scope::confined() => d.translate = fresh.translate,
             _ => {}
         }
     }
@@ -1321,7 +1325,7 @@ impl Prefs<'_> {
                 } else {
                     tl!("Uses the app installed on this computer with the account you are signed in to there. Its usage limits apply.")
                 })
-                .keywords("Claude ChatGPT Antigravity AI"),
+                .keywords("Claude ChatGPT AI"),
             RowSpec::new("translate.address", tl!("Address"), RowKind::Text(&d.address))
                 .placeholder(translate::DEFAULT_ADDRESS)
                 .help(tl!("The address the model app shows for its local server."))
@@ -1335,6 +1339,10 @@ impl Prefs<'_> {
             .help(tl!("Selected text is translated into this language, and text already in it into English. The popup can change it each time.")),
             RowSpec::new("translate.test", tl!("Test translation"), RowKind::CustomRows),
         ];
+        // Locked while an agent's input is handled: a field keeps what is typed into it and hands it over later, when
+        // the person clicks elsewhere.
+        let person = !crate::agent_scope::confined();
+        let rows = rows.into_iter().map(|row| row.enabled(person)).collect();
         PageSpec::new(crate::translate_ui::PAGE, tl!("Translate"), rows)
     }
 }
