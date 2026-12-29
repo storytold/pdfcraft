@@ -10,7 +10,9 @@ use craft::ui::list::{HueTarget, List, ListRow, OpenSet};
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::DataColor;
+use craft::ui::text::TextField;
 use pdfcraft_render::OutlineItem;
 
 /// What the user asked to do with a bookmark (applied after the panel is drawn).
@@ -218,43 +220,16 @@ fn search_row(ui: &mut egui::Ui, doc: pdfcraft_engine::DocId) -> String {
     let id = ui.make_persistent_id(("bookmark-search", doc.0));
     let value_id = id.with("query");
     let mut query = ui.data(|d| d.get_temp::<String>(value_id)).unwrap_or_default();
-    // egui releases focus for Escape before running the widget. With text, Escape clears the
-    // filter and leaves the caret here. A second Escape follows normal focus handling.
-    if !query.is_empty() && ui.memory(|m| m.had_focus_last_frame(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    // A normal field keeps the separate Clear button in the tab order even
+    // when the query is empty. Escape clears a nonempty filter.
+    let had_query = !query.is_empty();
+    let edit = TextField::new(tl!("Search"), Bind::bound(&mut query)).id_salt(id).placeholder(tl!("Search")).limit(None).show_at(ui, field.rect());
+    let clear = IconButton::new(IconId::new("close")).id_salt(id.with("clear")).label(tl!("Clear")).show_at(ui, button);
+    if clear.clicks > 0 || (edit.escaped && had_query) {
         query.clear();
-        ui.memory_mut(|m| m.request_focus(id));
+        focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+        craft::ui::runtime::frame::discard_pass(ui.ctx(), "the bookmark filter was cleared after drawing its field");
     }
-    let label = tl!("Search");
-    let rect = field.rect();
-    // Search is the only visible label on the empty row. Give it the normal text contrast.
-    let old_hint = ui.visuals().weak_text_color;
-    let [r, g, b, a] = env.tokens.color.text.normal.0;
-    let ink = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-    ui.visuals_mut().weak_text_color = Some(ink);
-    let edit = ui.place(
-        rect,
-        egui::TextEdit::singleline(&mut query)
-            .id(id)
-            .hint_text(label)
-            .text_color(ink)
-            .frame(egui::Frame::NONE)
-            .align(if env.direction.is_rtl() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER })
-            .min_size(rect.size())
-            .desired_width(rect.width()),
-    );
-    ui.visuals_mut().weak_text_color = old_hint;
-    if edit.has_focus() {
-        ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], ui.visuals().selection.stroke);
-    }
-    if IconButton::new(IconId::new("close")).id_salt(id.with("clear")).label(tl!("Clear")).show_at(ui, button).clicks > 0 {
-        query.clear();
-        edit.request_focus();
-    }
-    // A clear click occurs after the field is drawn. Expose the resulting value on this same pass.
-    ui.ctx().accesskit_node_builder(id, |node| {
-        node.set_label(label);
-        node.set_value(query.as_str());
-    });
     ui.data_mut(|d| d.insert_temp(value_id, query.clone()));
     query
 }

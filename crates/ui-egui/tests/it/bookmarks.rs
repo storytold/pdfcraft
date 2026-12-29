@@ -173,6 +173,20 @@ fn search_finds_collapsed_bookmarks_and_keeps_original_paths() {
 }
 
 #[test]
+fn bookmark_search_and_clear_are_adjacent_keyboard_stops() {
+    let mut h = harness();
+    add(&mut h, "Chapter one");
+    h.get_by_label("Search").click();
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Clear").is_focused());
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Search").is_focused());
+}
+
+#[test]
 fn the_clear_button_stays_at_the_end_of_an_empty_bookmark_search() {
     use egui::accesskit::Role;
 
