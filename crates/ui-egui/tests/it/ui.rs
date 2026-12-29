@@ -276,6 +276,23 @@ fn side(h: &mut Harness<'static, PdfCraftApp>, key: &str) -> String {
     pdfcraft_ui_egui::side_panels::state(h.state())[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// The edge whose dock holds the Comments column, read from the layout itself: `rail_side` is only the recorded choice.
+fn comments_edge(h: &Harness<'static, PdfCraftApp>) -> Option<craft::behavior::dock::DockEdge> {
+    use craft::behavior::dock::Node;
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut pending: Vec<&Node<PanelId>> = h.state().dock.layout().root.iter().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Split { first, second, .. } => pending.extend([&**first, &**second]),
+            Node::Dock { side, columns, .. } if columns.iter().any(|column| column.panels().any(|p| *p == PanelId::Comments)) => {
+                return Some(*side);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[test]
 fn page_controls_full_screen_button_enters_full_screen() {
     let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
@@ -339,8 +356,9 @@ fn posted_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 /// list's.
 fn pick_preference(h: &mut Harness<'static, PdfCraftApp>, page: Option<&str>, row: &str, option: &str) {
     use egui::accesskit::Role;
-    // Preferences is one scrolling page: `page` needs no opening.
-    let _ = page;
+    if let Some(page) = page {
+        crate::support::preferences_page(h, page);
+    }
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();
         h.run_steps(4);
@@ -444,9 +462,42 @@ fn tools_and_rail_sides_swap_in_one_preferences_ok_while_tools_is_closed() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(side(&mut h, "tools_side"), "right", "a closed pane reports the side it opens on");
+    assert_eq!(comments_edge(&h), Some(craft::behavior::dock::DockEdge::Start), "the Comments column moved with the rail");
     command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
     h.run_steps(3);
     assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+}
+
+/// The same swap the other way, taken by one Apply: the window stays open, Cancel after it keeps what Apply took,
+/// and the closed Tools pane opens on the side picked.
+#[test]
+fn tools_and_rail_sides_swap_back_in_one_preferences_apply_while_tools_is_closed() {
+    use pdfcraft_ui_egui::side_panels::command;
+    use serde_json::json;
+    let mut h = harness(|_| {});
+    command(h.state_mut(), false, &json!({"rail_side": "left", "panel": "tools", "edge": "right"})).expect("the sides are set");
+    command(h.state_mut(), false, &json!({"panel": "comments", "open": true})).expect("Comments opens");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Left");
+    pick_preference(&mut h, None, "Navigation rail side", "Right");
+    assert_eq!(side(&mut h, "rail_side"), "left", "the picks wait for Apply");
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some();
+    assert!(shown(&h), "Apply keeps the window open");
+    assert_eq!(comments_edge(&h), Some(craft::behavior::dock::DockEdge::End), "the Comments column moved with the rail");
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!shown(&h), "Cancel closes the window");
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()), "Cancel keeps what Apply took");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
 }
 
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
