@@ -818,6 +818,8 @@ pub struct PdfCraftApp {
     agent_folders: Option<craft::control::agents::AgentFolders>,
     /// The agent folders an agent's request leaves in force while the input it queued is handled.
     agent_input: Option<app::AgentInput>,
+    /// The old guard for commands already fired before queued agent input was cancelled.
+    retired_agent_command_guard: Option<agent_scope::Guard>,
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,

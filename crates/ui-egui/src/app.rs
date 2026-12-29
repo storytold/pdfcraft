@@ -542,6 +542,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_folders: None,
             agent_input: None,
+            retired_agent_command_guard: None,
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),
@@ -803,6 +804,9 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Apply consent and folder changes before the runtime takes queued synthetic input.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agents::sync(self, ctx);
         // The commands the keys and clicks an agent queued fire here, held to its folders.
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
