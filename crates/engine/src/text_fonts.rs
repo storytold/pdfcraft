@@ -11,9 +11,21 @@ pub struct FontFile {
 /// The fonts in this platform's font folders, the system's and the user's, as the font catalogue
 /// lists them, and in the suite's font store; discovery is performed only on request.
 pub fn discover_installed() -> Vec<FontFile> {
-    let host_data = std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from);
-    let (dirs, store) = directories_in(&craft_font_catalog::FontEnv::from_process(), host_data);
+    let (dirs, store) = installed_directories();
     discover_with_store(&dirs, store.as_slice(), DEFAULT_BUDGET)
+}
+
+/// The installed font file that is exactly `source`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn find_installed(source: &pdfcraft_edit::loaded_fonts::FontSource) -> Option<Vec<u8>> {
+    let (dirs, store) = installed_directories();
+    find_file(&dirs, source).or_else(|| find_file(store.as_slice(), source))
+}
+
+/// [`directories_in`] this process's environment.
+fn installed_directories() -> (Vec<PathBuf>, Option<PathBuf>) {
+    let host_data = std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from);
+    directories_in(&craft_font_catalog::FontEnv::from_process(), host_data)
 }
 
 /// The platform's font folders and, apart from them, the suite's font store for a described
@@ -106,6 +118,31 @@ fn scan(roots: &[PathBuf], mut budget: u64, seen_face_content: &mut std::collect
             }
         }
     }
+}
+
+/// The font file under `roots` that is exactly `source`. Only files of its size are read.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_file(roots: &[PathBuf], source: &pdfcraft_edit::loaded_fonts::FontSource) -> Option<Vec<u8>> {
+    let mut pending: Vec<_> = roots.iter().take(16).filter_map(|r| r.canonicalize().ok()).map(|r| (r, 0usize)).collect();
+    let mut entries = 0usize;
+    while let Some((path, depth)) = pending.pop() {
+        entries += 1;
+        if entries > 16_384 {
+            return None;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() && depth < 4 {
+            pending.extend(std::fs::read_dir(&path).into_iter().flatten().filter_map(Result::ok).map(|e| (e.path(), depth + 1)));
+        } else if meta.is_file()
+            && usize::try_from(meta.len()).is_ok_and(|l| l == source.length)
+            && font_extension(&path)
+            && let Ok(bytes) = std::fs::read(&path)
+            && pdfcraft_edit::loaded_fonts::FontSource::of(&bytes) == *source
+        {
+            return Some(bytes);
+        }
+    }
+    None
 }
 
 fn font_content_key(bytes: &[u8]) -> (usize, u64) {

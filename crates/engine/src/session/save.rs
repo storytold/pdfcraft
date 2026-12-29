@@ -24,8 +24,8 @@ impl Session {
         // A restored snapshot can be based on an earlier revision. Append to the last saved
         // file so that revision stays in the chain. A full rewrite (redaction, new encryption,
         // a reconstructed file) still writes the current graph on its own.
-        let rewrite = editor.cos.full_save_required() || editor.cos.encryption_changed() || editor.cos.revisions().is_empty();
-        let cos = writable(&editor.cos)?;
+        let cos = crate::full_fonts::trimmed(writable(&editor.cos)?, doc.is_signed());
+        let rewrite = cos.full_save_required() || cos.encryption_changed() || cos.revisions().is_empty();
         guard(|| {
             if on_saved || rewrite {
                 write_incremental(&cos, &opts)
@@ -48,7 +48,7 @@ impl Session {
         }
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
-        let cos = writable(&editor.cos)?;
+        let cos = crate::full_fonts::trimmed(writable(&editor.cos)?, doc.is_signed());
         guard(|| write_full(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 

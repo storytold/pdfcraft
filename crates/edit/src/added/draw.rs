@@ -364,6 +364,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 if pdfcraft_fonts::source_shaping::required(&t.text) {
                     return draw_selected_shaped(doc, t, taken, &font_dict, out);
                 }
+                crate::loaded_fonts::check_shown(doc, &font_dict, &t.text)?;
                 let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
                 let mut fonts = Dict::new();
                 fonts.set(resource.as_bytes().to_vec(), font_obj);

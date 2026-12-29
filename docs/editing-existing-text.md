@@ -56,6 +56,16 @@ these work in every build, the web one included. Choosing another face
 is explicit. Fonts with restricted embedding, unsupported collections, excluded families or
 no open-licence declaration are refused. Interface fallback fonts are never exported.
 
+A loaded TrueType program over 1 MiB is embedded whole only while the document is edited. Saving
+takes out the loaded fonts no text uses and reduces the others to the glyphs the document shows;
+the open document keeps them whole. A reduced font records the size and SHA-256 of its font file.
+When its text is edited after reopening, PdfCraft completes it from that same file, if it was
+loaded in this session, is bundled, or is installed on the computer. Without the file, existing
+characters stay editable, and typing a new one is refused with the name of the font to install or
+load. Fonts used by form fields, fonts whose licence prohibits subsetting, CFF programs, and
+documents whose text use can't be read with certainty keep the whole program. In a signed file,
+fonts already saved stay as they are.
+
 The full selected program, glyph mappings, widths and Unicode text are embedded in the PDF.
 Saving and reopening therefore needs no locally installed font. Editing the same text again
 reuses the font resource the page already has, and every resource made from one program

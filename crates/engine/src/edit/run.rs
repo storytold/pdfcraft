@@ -698,8 +698,25 @@ fn unembed_fonts(
     Ok(done)
 }
 
+/// Saving reduces loaded fonts to the characters in use: complete those of the page whose text
+/// `edit` writes, so it can use any character of them.
+fn prepare_fonts(doc: &mut pdfcraft_cos::Document, edit: &Edit) -> Result<(), EditError> {
+    match edit {
+        Edit::RegisterTextFont { bytes, .. } => {
+            crate::full_fonts::loaded(bytes);
+            Ok(())
+        }
+        Edit::EditTextLine { page, .. }
+        | Edit::EditTextBlock { page, .. }
+        | Edit::AddText { page, .. }
+        | Edit::UpdateContent { page, content: AddedContent::Text(_), .. } => crate::full_fonts::complete(doc, *page),
+        _ => Ok(()),
+    }
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
+    prepare_fonts(doc, edit)?;
     match edit {
         Edit::RotatePages { pages, degrees } => pdfcraft_organize::rotate_pages(doc, pages, *degrees)?,
         Edit::DeletePages { pages } => pdfcraft_organize::delete_pages(doc, pages)?,
