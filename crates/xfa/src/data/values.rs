@@ -151,6 +151,18 @@ fn date_pattern_of(doc: &Document, f: &FieldDatum) -> Option<String> {
     named(b"K", "AFDate_KeystrokeEx(").or_else(|| named(b"F", "AFDate_FormatEx("))
 }
 
+/// A terminal field may put its actions on its only widget instead.
+/// An unreadable action dictionary must not enable a template fallback.
+fn has_picture_actions(doc: &Document, field: &Dict) -> bool {
+    let has_actions = |d: &Dict| d.get(b"AA").is_some_and(|a| doc.resolve(a).as_dict().is_none_or(|aa| aa.contains(b"K") || aa.contains(b"F")));
+    if has_actions(field) {
+        return true;
+    }
+    let Some(kids) = field.get(b"Kids").map(|kids| doc.resolve(kids)) else { return false };
+    let Some([widget]) = kids.as_array().map(Vec::as_slice) else { return false };
+    doc.resolve(widget).as_dict().is_none_or(has_actions)
+}
+
 /// A generated widget holds its edit pattern and also accepts the display pattern.
 /// A static widget without actions holds the visible text, so try its display pattern first.
 fn time_patterns_of(doc: &Document, f: &FieldDatum, tpl: Option<&Template>, som: &str) -> Option<Vec<String>> {
@@ -161,12 +173,8 @@ fn time_patterns_of(doc: &Document, f: &FieldDatum, tpl: Option<&Template>, som:
         if d.get(crate::pdf::SOM_KEY).is_some() || d.name(b"FT") != Some(b"Tx") {
             return None;
         }
-        if let Some(actions) = d.get(b"AA") {
-            let actions = doc.resolve(actions);
-            let aa = actions.as_dict()?;
-            if aa.get(b"K").is_some() || aa.get(b"F").is_some() {
-                return None;
-            }
+        if has_picture_actions(doc, d) {
+            return None;
         }
         let field = super::template_field(tpl?, som)?;
         if !super::is_time_field(field) || field.data_picture.is_some() {
@@ -240,6 +248,8 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             // field still showing the time its data holds keeps that data as it is.
             FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f, tpl, &som) => match data().as_ref().and_then(|d| d.value_at(&path)) {
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
+                // Noncanonical data is displayed verbatim by the static fallback.
+                Some(old) if old == *t && doc.get(f.obj).as_dict().is_some_and(|d| !d.contains(crate::DATE_KEY)) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
             FieldData::Text(t) => match date_pattern_of(doc, f) {

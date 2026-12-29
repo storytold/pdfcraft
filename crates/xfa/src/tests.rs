@@ -2504,6 +2504,23 @@ fn static_time_uses_the_template_without_losing_hidden_seconds() {
     assert!(read_packets(&doc).unwrap().unwrap().xdp.contains("<name>09:15:00</name>"));
     assert_eq!(read(&doc, &fields), [(fields[0].name.clone(), FieldData::Text("9:15 AM".into()))]);
 
+    let mut raw = Document::open(Arc::new(static_shell("<form1><page1><name>2:05 PM</name></page1></form1>"))).unwrap();
+    let raw_fields = static_fields("2:05 PM", false);
+    assert!(!crate::data::write_datasets_with(&mut raw, Some(&tpl), &raw_fields[..1], None).unwrap().written);
+
+    // Check an action on the sole child widget as well as a terminal action.
+    let mut aa = Dict::new();
+    aa.set(b"F", Object::Dict(Dict::new()));
+    let mut widget = Dict::new();
+    widget.set(b"Subtype", Object::name("Widget"));
+    widget.set(b"AA", Object::Dict(aa));
+    let child = doc.add(Object::Dict(widget));
+    doc.update_dict(fields[0].obj, |d| d.set(b"Kids", Object::Array(vec![Object::Ref(child)]))).unwrap();
+    assert_eq!(read(&doc, &fields), [(fields[0].name.clone(), FieldData::Text("09:15:00".into()))]);
+    doc.update_dict(fields[0].obj, |d| {
+        d.remove(b"Kids");
+    })
+    .unwrap();
     // A widget's own format action takes precedence, even if its script isn't one we know.
     doc.update_dict(fields[0].obj, |d| {
         let mut aa = Dict::new();
