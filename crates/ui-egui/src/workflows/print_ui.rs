@@ -426,13 +426,12 @@ impl PdfCraftApp {
         if printer == d.printer {
             return;
         }
-        d.printer = printer;
+        let old = std::mem::replace(&mut d.printer, printer);
         d.driver_settings = None;
         d.driver_settings_error = None;
         d.driver_error = None;
         d.show_driver_options = false;
-        d.change_printer_papers();
-        d.apply_setup();
+        d.change_printer(old.as_deref());
         if let Some(p) = d.printer.clone() {
             self.read_papers_in_background(p);
         }

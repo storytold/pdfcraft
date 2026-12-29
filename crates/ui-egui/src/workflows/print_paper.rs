@@ -68,8 +68,13 @@ impl PrintDraft {
 
     /// The chosen paper's size (points, portrait).
     pub fn paper_size(&self) -> (f64, f64) {
-        match self.paper.checked_sub(self.papers.len()) {
-            None => self.papers.get(self.paper).map_or(PAPERS[0].1, |p| p.1),
+        self.paper_size_at(self.paper)
+    }
+
+    /// The size of the paper at `index` in the list (points, portrait); the first size's for a stale index.
+    pub fn paper_size_at(&self, index: usize) -> (f64, f64) {
+        match index.checked_sub(self.papers.len()) {
+            None => self.papers.get(index).map_or(PAPERS[0].1, |p| p.1),
             Some(c) => self.custom_papers.get(c).map_or(PAPERS[0].1, |p| (p.width, p.height)),
         }
     }

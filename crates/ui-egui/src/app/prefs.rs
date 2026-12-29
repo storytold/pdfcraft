@@ -140,7 +140,9 @@ impl PdfCraftApp {
     pub fn settings_snapshot(&self) -> PdfCraftSettings {
         let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
         let d = &self.print_draft;
-        let size = d.paper_size();
+        // Label stock is remembered with the printer it was printed on, not as the next job's paper.
+        let paper = d.paper_without_label();
+        let size = d.paper_size_at(paper);
         let layout = settings::Layout {
             reopen_last_session: Some(self.reopen_last_session),
             restore_last_view: Some(self.restore_last_view),
@@ -171,7 +173,7 @@ impl PdfCraftApp {
             print_custom_papers: json_text(&d.custom_papers),
             // Canonical names survive changes to the order of PAPERS and do not depend on UI
             // language; a custom paper is stored by the name it was given.
-            print_paper: (d.paper < d.paper_count()).then(|| d.paper_name().to_string()),
+            print_paper: (paper < d.paper_count()).then(|| d.paper_name_at(paper)),
             print_paper_size: Some([size.0, size.1]),
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
@@ -458,6 +460,7 @@ impl PdfCraftApp {
         }
         if let Some(setups) = parsed(&p.print_printers).and_then(|v| crate::print_ui::setups_from_json(&v)) {
             self.print_draft.setups = setups;
+            self.print_draft.release_printers_paper();
         }
         // The Print dialog's remembered choices (#2001). Settings are untrusted: an unknown name
         // or a scale outside the dialog's range keeps the default. The scale is applied before the

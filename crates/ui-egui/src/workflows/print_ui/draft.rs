@@ -93,6 +93,9 @@ pub struct PrintDraft {
     pub custom_new: Option<(String, String, String)>,
     /// The paper chosen before Label put label stock in, so leaving Label gives it back (#3564).
     pub paper_before_label: Option<usize>,
+    /// Label came on with label stock picked from the Paper list, so the printer keeps both; chosen
+    /// by itself, Label is this job's.
+    pub label_stock_picked: bool,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
     /// A remembered paper not yet available until this printer's catalog arrives.
@@ -174,6 +177,7 @@ impl Default for PrintDraft {
             custom_papers: Vec::new(),
             custom_new: None,
             paper_before_label: None,
+            label_stock_picked: false,
             paper_overridden: false,
             pending_setup_paper: None,
             papers: default_papers(),
@@ -233,6 +237,52 @@ impl PrintDraft {
         let Some(p) = self.printer.as_deref() else { return false };
         (!self.paper_overridden || self.pending_setup_paper.as_ref().is_some_and(|(printer, _)| printer == p))
             && self.papers_loading.as_deref() == Some(p)
+    }
+
+    /// Move from the printer `old` to the one now chosen: its papers, then its setup. A paper picked
+    /// for this job comes along, but not the one `old` was last printed on: that is `old`'s own.
+    pub fn change_printer(&mut self, old: Option<&str>) {
+        if self.setups.iter().any(|(name, setup)| Some(name.as_str()) == old && self.paper_came_from(setup)) {
+            if self.picked_label() {
+                self.set_handling(Handling::Size);
+            }
+            self.paper_overridden = false;
+        }
+        self.change_printer_papers();
+        self.apply_setup();
+    }
+
+    /// A saved paper that a printer was last printed on is that printer's own, not a choice for the next one.
+    pub fn release_printers_paper(&mut self) {
+        if self.printer.is_none() && self.setups.iter().any(|(_, setup)| self.paper_came_from(setup)) {
+            self.paper_overridden = false;
+        }
+    }
+
+    /// Whether `setup` holds the paper now chosen, and the label stock if that was picked.
+    fn paper_came_from(&self, setup: &PrinterSetup) -> bool {
+        setup.paper == self.paper_name_at(self.paper_without_label()) && (setup.label || !self.picked_label())
+    }
+
+    /// Whether Label holds the label stock.
+    fn on_label_stock(&self) -> bool {
+        self.handling == Handling::Label && self.paper == print::LABEL_PAPER
+    }
+
+    /// Whether the label stock that Label holds was picked from the Paper list.
+    fn picked_label(&self) -> bool {
+        self.on_label_stock() && self.label_stock_picked
+    }
+
+    /// The chosen paper, or while Label holds the label stock the one that leaving Label gives back.
+    pub fn paper_without_label(&self) -> usize {
+        self.paper_before_label.filter(|_| self.on_label_stock()).unwrap_or(self.paper)
+    }
+
+    /// Label stock picked as a paper gets the label layout (cut, turned upright, fitted).
+    pub fn pick_label_stock(&mut self) {
+        self.set_handling(Handling::Label);
+        self.label_stock_picked = true;
     }
 
     /// Drop forms from the old printer, while keeping standard and app-added custom papers.
@@ -404,6 +454,7 @@ impl PrintDraft {
         let leaving_label = self.handling == Handling::Label && handling != Handling::Label;
         self.handling = handling;
         self.sheet = 0;
+        self.label_stock_picked = false;
         if handling == Handling::Label {
             // A label goes on label stock.
             if self.paper != print::LABEL_PAPER {
@@ -422,11 +473,10 @@ impl PrintDraft {
     /// after printing to it (#2001). Save as PDF has none to remember.
     pub fn remember_setup(&mut self) {
         let Some(printer) = self.printer.clone() else { return };
-        // Label's stock is that job's; the printer keeps the paper Label replaced.
-        let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
         let setup = PrinterSetup {
-            paper: self.paper_name_at(paper).to_string(),
+            paper: self.paper_name_at(self.paper_without_label()).to_string(),
+            label: self.picked_label(),
             size: self.size,
             custom_scale: self.custom_scale,
             duplex: self.duplex,
@@ -438,16 +488,21 @@ impl PrintDraft {
     /// Bring back what the chosen printer was last printed with, when it has been printed to
     /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
     /// in order: Reverse pages is the printer's own, so it doesn't follow the last printer to
-    /// the next. While Label holds the label stock, the printer's paper is what leaving Label
-    /// gives back. A custom paper taken off the list since leaves the paper as it is.
+    /// the next, nor does the last printer's paper ([`Self::change_printer`]). While Label holds
+    /// the label stock, the printer's paper is what leaving Label gives back. Label comes on with
+    /// label stock the printer was printed on, unless this job has a layout of its own. A custom
+    /// paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
         self.pending_setup_paper = None;
         self.reverse = self.remembered_reverse();
-        let Some(printer) = self.printer.as_deref() else { return };
-        let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
+        let Some(printer) = self.printer.clone() else { return };
+        let Some(setup) = self.setups.iter().find(|(name, _)| *name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
+        if setup.label && matches!(self.handling, Handling::Size | Handling::Label) && self.which != Which::Area {
+            self.pick_label_stock();
+        }
         if let Some(paper) = self.paper_index(&setup.paper) {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
@@ -458,7 +513,7 @@ impl PrintDraft {
             // the driver's default paper, read in the background (#5861), must not replace it.
             self.paper_overridden = true;
         } else {
-            self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
+            self.pending_setup_paper = Some((printer, setup.paper));
         }
         self.sheet = 0;
     }
@@ -480,11 +535,15 @@ impl PrintDraft {
         }
     }
 
-    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
-    /// the other remembered choices carry over from the session, but this one starts over with
-    /// each job, so the printer's own is what it opens with.
-    pub fn apply_setup_reverse(&mut self) {
+    /// Bring back only Reverse pages and picked label stock, for a dialog that opens on the printer
+    /// it had last time: the other remembered choices carry over from the session, but these start
+    /// over with each job, so the printer's own are what it opens with. Another paper chosen
+    /// since is the session's, and stays.
+    pub fn apply_setup_after_reopening(&mut self) {
         self.reverse = self.remembered_reverse();
+        if self.setups.iter().any(|(name, setup)| Some(name) == self.printer.as_ref() && setup.label && self.paper_came_from(setup)) {
+            self.pick_label_stock();
+        }
     }
 
     /// Whether the chosen printer was last printed with its pages reversed. A printer never
