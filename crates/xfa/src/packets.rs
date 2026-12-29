@@ -212,8 +212,20 @@ fn has_template_tag(xdp: &str) -> bool {
 /// Count XML signature elements, without resolving references or checking signatures.
 /// A detached XDP signature packet can also exist without a template (XFA 3.3, ch. 16).
 pub fn xml_signature_count(doc: &Document) -> Result<usize, XfaError> {
-    let Some(packets) = read_entry(doc, false)? else { return Ok(0) };
-    count_signatures(&packets.xdp)
+    let Some((packets, array)) = read_entry(doc, false)? else { return Ok(0) };
+    let xdp = packets.xdp;
+    if xdp.trim().is_empty() {
+        return Ok(0);
+    }
+    match count_signatures(&xdp) {
+        // A packet array may contain independent XML roots without an XDP
+        // envelope. Parse them together under the same depth and node limits.
+        Err(XfaError::Malformed(_)) if array => {
+            check_text(xdp.len().saturating_add("<xdp></xdp>".len()))?;
+            count_signatures(&format!("<xdp>{xdp}</xdp>"))
+        }
+        result => result,
+    }
 }
 
 fn count_signatures(xdp: &str) -> Result<usize, XfaError> {
@@ -225,23 +237,23 @@ fn count_signatures(xdp: &str) -> Result<usize, XfaError> {
     let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_XDP_NODES };
     let xml = crate::xml::Document::parse_with_options(xdp, opts).map_err(XfaError::Malformed)?;
     let root = xml.root_element();
-    let signature = |n: &crate::xml::Node| n.is_element() && n.tag_name().name() == "Signature" && n.tag_name().namespace() == Some(DS);
+    // A standalone packet can be the whole stream. Only an XDP envelope
+    // contributes its children as separate packets.
+    let envelope = root.tag_name().name() == "xdp" && root.tag_name().namespace().is_none_or(|ns| ns == "http://ns.adobe.com/xdp/");
+    let packets = std::iter::once(root).filter(|_| !envelope).chain(root.children().filter(|n| envelope && n.is_element()));
     let mut count = 0;
-    if root.tag_name().name() != "xdp" || root.tag_name().namespace().is_some_and(|ns| ns != "http://ns.adobe.com/xdp/") {
-        return Ok(0);
-    }
-    for packet in root.children().filter(|n| n.is_element()) {
+    for packet in packets {
         let ns = packet.tag_name().namespace();
         match packet.tag_name().name() {
             "Signature" if ns == Some(DS) => count += 1,
             "signature" if ns.is_none_or(|ns| ns == DS) => {
-                let enclosed = packet.descendants().filter(signature).count();
+                let enclosed = outer_signatures(packet);
                 // XDP can place the signature content directly in its lower-case packet.
                 count += enclosed.max(usize::from(ns == Some(DS)));
             }
             "datasets" if ns.is_none_or(|ns| ns == DATA) => {
                 for child in packet.children().filter(|n| n.is_element() && n.tag_name().name() != "data") {
-                    count += child.descendants().filter(signature).count();
+                    count += outer_signatures(child);
                 }
             }
             _ => {}
@@ -250,12 +262,34 @@ fn count_signatures(xdp: &str) -> Result<usize, XfaError> {
     Ok(count)
 }
 
-/// Read the XFA packets, if the document has any.
-pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
-    read_entry(doc, true)
+/// Descendants are in document order. Content inside the signed object of a
+/// signature (including another Signature element) belongs to that signature.
+fn outer_signatures(packet: crate::xml::Node<'_>) -> usize {
+    let mut end = 0;
+    packet
+        .descendants()
+        .filter(|node| {
+            if node.is_element()
+                && node.range().start >= end
+                && node.tag_name().name() == "Signature"
+                && node.tag_name().namespace() == Some("http://www.w3.org/2000/09/xmldsig#")
+            {
+                end = node.range().end;
+                true
+            } else {
+                false
+            }
+        })
+        .count()
 }
 
-fn read_entry(doc: &Document, require_template: bool) -> Result<Option<Packets>, XfaError> {
+/// Read the XFA packets, if the document has any.
+pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
+    Ok(read_entry(doc, true)?.map(|(packets, _)| packets))
+}
+
+/// Return the packets and whether they came from an array of streams.
+fn read_entry(doc: &Document, require_template: bool) -> Result<Option<(Packets, bool)>, XfaError> {
     let Some(root) = doc.root() else { return Ok(None) };
     let catalog = doc.get(root);
     let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Ok(None) };
@@ -325,5 +359,5 @@ fn read_entry(doc: &Document, require_template: bool) -> Result<Option<Packets>,
     if require_template && !has_template_tag(&xdp) {
         xdp.clear();
     }
-    Ok(Some(Packets { xdp, needs_rendering: needs_rendering.unwrap_or(false), has_fields }))
+    Ok(Some((Packets { xdp, needs_rendering: needs_rendering.unwrap_or(false), has_fields }, matches!(&*xfa, Object::Array(_)))))
 }

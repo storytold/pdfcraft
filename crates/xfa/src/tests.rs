@@ -9158,4 +9158,30 @@ fn detached_and_enveloped_xml_signatures_without_a_template() {
     assert_eq!(count(xml).unwrap(), 2);
     assert_eq!(count(&xml.replace("<xdp ", r#"<xdp xmlns="urn:other" "#)).unwrap(), 0);
     assert!(count("<xdp><datasets>").is_err());
+    assert_eq!(count("  ").unwrap(), 0);
+    let bare = r#"<datasets xmlns:d="http://www.w3.org/2000/09/xmldsig#">
+        <d:Signature><d:Object><d:Signature/></d:Object></d:Signature><d:Signature/>
+        <data><d:Signature/></data></datasets>"#;
+    assert_eq!(count(bare).unwrap(), 2);
+    assert_eq!(count(&bare.replace("datasets", "signature").replace("<data><d:Signature/></data>", "")).unwrap(), 2);
+}
+
+#[test]
+fn separate_packet_roots_need_no_xdp_envelope_in_an_array() {
+    let mut doc = Document::open(Arc::new(shell("<template/>"))).unwrap();
+    let signature = br#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>"#;
+    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), signature.to_vec())));
+    let parts = vec![
+        Object::String(pdfcraft_cos::PdfString::literal(b"template".to_vec())),
+        Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)),
+        Object::String(pdfcraft_cos::PdfString::literal(b"signature".to_vec())),
+        Object::Ref(stream),
+    ];
+    doc.update_dict(doc.root().unwrap(), |c| {
+        let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    assert_eq!(crate::xml_signature_count(&doc).unwrap(), 1);
 }
