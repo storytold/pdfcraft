@@ -1798,6 +1798,45 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
     assert_eq!(days.display_picture, None);
 }
 
+#[test]
+fn tall_automatic_picture_captions_leave_the_input_usable() {
+    use base64::Engine;
+    // Repeat the one scan line of our two-pixel BMP into a tall picture.
+    let mut bmp = tiny_bmp(false);
+    let row = bmp.split_off(54);
+    let pixels = row.repeat(60);
+    bmp[22..26].copy_from_slice(&60u32.to_le_bytes());
+    bmp[34..38].copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+    bmp.extend(pixels);
+    let size = bmp.len() as u32;
+    bmp[2..6].copy_from_slice(&size.to_le_bytes());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bmp);
+    for placement in ["top", "bottom"] {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+            <field name="answer" w="100pt" h="30pt"><ui><textEdit/></ui>
+              <caption placement="{placement}"><value><image contentType="image/bmp">{encoded}</image></value></caption>
+            </field>"#
+            ),
+        );
+        let form = layout_xml(&xml).unwrap();
+        let page = &form.pages[0];
+        let field = widgets(page)[0].rect;
+        let picture = page
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Image { rect, .. } => Some(rect),
+                _ => None,
+            })
+            .unwrap();
+        assert!(field.h > 0.0 && picture.h > 0.0);
+        assert!(field.bottom() <= picture.y || picture.bottom() <= field.y);
+    }
+}
+
 /// A separate image caption reserves its own strip and becomes a picture on the page.
 #[test]
 fn field_image_captions_fit_their_strip_and_reserve_space() {

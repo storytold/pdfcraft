@@ -31,7 +31,18 @@ impl Layouter<'_> {
         // That Appears as Fixed or Variable Content", p. 43), in the paragraph around the field,
         // as it is measured.
         if let Some((placement, reserve)) = self.caption_reserve(f, inner.w, &fctx, &ctx.para) {
-            let reserve = auto_check_reserve(f, placement, inner.w, Some(inner.h)).unwrap_or(reserve);
+            let reserve = auto_check_reserve(f, placement, inner.w, Some(inner.h)).unwrap_or_else(|| {
+                // In a height-constrained field an automatic top or bottom image
+                // gets the same share as a side image, leaving room for input.
+                if matches!(placement, Placement::Top | Placement::Bottom)
+                    && (f.common.h.is_some() || f.common.max_h.is_some())
+                    && f.caption.as_ref().is_some_and(|c| c.reserve.is_none() && matches!(c.value, Value::Image { .. }))
+                {
+                    reserve.min((inner.h - f.ui_margin.vertical()).max(0.0) * 0.6)
+                } else {
+                    reserve
+                }
+            });
             let r = reserve.max(0.0);
             match placement {
                 Placement::Top => {
