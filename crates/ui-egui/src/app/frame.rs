@@ -8,7 +8,7 @@ impl PdfCraftApp {
     /// the runtime hands over what it gathered since the last frame (the commands fired) and takes this frame's root values,
     /// command states and host. eframe calls the hook once per frame, before the first pass, so
     /// a second pass of the same frame runs on what this call set and fires nothing twice.
-    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
+    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The toolkit gives the undecorated window its caption back whenever it changes the window's flags (maximize,
         // restore, ...): take it off again before the frame is laid out.
         #[cfg(target_os = "windows")]
@@ -23,6 +23,17 @@ impl PdfCraftApp {
         }
         self.control_before_input(ctx);
         let typing_refused = std::mem::take(&mut self.typing_refused);
+        // Combine's list and grid otherwise handle even Alt+Home as a
+        // move to the first file. Leave unmodified navigation and typing alone.
+        if self.combine_showing() && !typing_refused && !crate::menus::gated(self) && !crate::menus::text_editing(ctx) {
+            let count = raw.events.len();
+            raw.events.retain(
+                |e| !matches!(e, egui::Event::Key { key: egui::Key::Home, pressed: true, modifiers, .. } if *modifiers == egui::Modifiers::ALT),
+            );
+            if raw.events.len() != count {
+                self.run_command(ctx, "view.home");
+            }
+        }
         embed::before_input(ctx, |output| {
             for fired in &output.fired {
                 // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.

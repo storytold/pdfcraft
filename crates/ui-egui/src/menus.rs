@@ -46,7 +46,7 @@ pub(crate) const EXTRA: &[(&str, &str, Option<Shortcut>)] = &[
     (QUIT, "Quit", Some(Shortcut::cmd("Q"))),
     (CUT, "Cut", Some(Shortcut::cmd("X"))),
     (PASTE, "Paste", Some(Shortcut::cmd("V"))),
-    (DELETE, "Delete", Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "Delete" })),
+    (DELETE, "Delete", Some(Shortcut { command: false, shift: false, mac_ctrl: false, alt: false, key: "Delete" })),
     (SELECT_ALL, "Select all", Some(crate::commands::SELECT_ALL)),
     (NO_RECENT, "No recent files", None),
     (FIT_HEIGHT, "Fit to height", None),
@@ -267,16 +267,7 @@ pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
 /// the Control key on macOS. `None` for a key craft-keymap doesn't name.
 pub(crate) fn chord(s: Shortcut) -> Option<Chord> {
     let key = Key::parse(s.key)?;
-    Some(Chord::new(Mods { cmd: s.command, ctrl: s.mac_ctrl, alt: false, shift: s.shift }, key))
-}
-
-/// Alt is a framework modifier outside the engine's Command/Control shortcuts.
-/// Keep the Window menu and the runtime binding in sync.
-pub(crate) fn command_chord(id: &str, shortcut: Option<Shortcut>) -> Option<Chord> {
-    match id {
-        "view.home" => Some(Chord::new(Mods { alt: true, ..Mods::default() }, Key::Home)),
-        _ => shortcut.and_then(chord),
-    }
+    Some(Chord::new(Mods { cmd: s.command, ctrl: s.mac_ctrl, alt: s.alt, shift: s.shift }, key))
 }
 
 /// The shortcut a menu-only item shows and binds. Quit has ⌘Q on macOS and Ctrl+Q on Linux; Exit on Windows
@@ -465,7 +456,7 @@ impl PdfCraftApp {
             },
         };
         let mut item = Item::new(id, label.map_or(english, str::to_owned));
-        if let Some(c) = command_chord(id, shortcut) {
+        if let Some(c) = shortcut.and_then(chord) {
             item = item.shortcut(c);
         }
         if matches!(id, "view.layout.single" | "view.layout.two_up") || THEMES.contains(&id) {

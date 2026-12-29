@@ -254,6 +254,29 @@ fn narrow_combine_toolbar_keeps_the_action_labels_visible() {
 }
 
 #[test]
+fn alt_home_returns_from_a_focused_combine_list_or_grid() {
+    for list in [false, true] {
+        let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 2)]);
+        if list {
+            h.get_by_label("List view").click();
+            h.run_steps(3);
+            // The row spans an editable range. Click its filename cell to
+            // focus the list itself, outside the range editor.
+            h.get_by_role_and_label(Role::Cell, "b.pdf").click();
+        } else {
+            h.get_by_label("b.pdf").click();
+        }
+        h.run_steps(3);
+        assert!(h.state().combine_showing());
+        assert_eq!(h.state().combine_selection(), [1]);
+        h.key_press_modifiers(Modifiers::ALT, Key::Home);
+        h.run_steps(3);
+        assert!(!h.state().combine_showing());
+        assert_eq!(h.state().active, None);
+    }
+}
+
+#[test]
 fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
     let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 2)]);
     assert_eq!(h.state().combine_view, CombineView::Grid);

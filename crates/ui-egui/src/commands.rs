@@ -56,6 +56,9 @@ pub(crate) fn shortcut_text(shortcut: Shortcut, mac: bool) -> String {
     if shortcut.command || shortcut.mac_ctrl {
         parts.push(crate::i18n::key_name("Ctrl"));
     }
+    if shortcut.alt {
+        parts.push(crate::i18n::key_name("Alt"));
+    }
     if shortcut.shift {
         parts.push(crate::i18n::key_name("Shift"));
     }
@@ -1156,6 +1159,9 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn show_home_tab(&mut self) {
+        if self.full_screen() {
+            self.set_full_screen(false);
+        }
         self.active = None;
         self.combine_tab.focused = false;
         // The expanded tools screen can cover Home even when no other tab is open.
