@@ -75,7 +75,18 @@ pub(crate) struct Copier<'a> {
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, skip_redactions: false, staying: HashSet::new() }
+        Copier {
+            src,
+            depth: 0,
+            map,
+            pages,
+            annots: Vec::new(),
+            fields: Vec::new(),
+            ocgs: Vec::new(),
+            kept: None,
+            skip_redactions: false,
+            staying: HashSet::new(),
+        }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
