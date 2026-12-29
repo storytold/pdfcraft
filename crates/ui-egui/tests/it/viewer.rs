@@ -3014,11 +3014,11 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
 
 /// A 200×300 page with two 60×60 pictures of one pixel each: red on the left, blue on the right.
 fn two_pictures_pdf() -> Vec<u8> {
-    two_pictures_pdf_of(0)
+    two_pictures_pdf_of(0, [1, 1])
 }
 
-/// [`two_pictures_pdf`] with a comment of `padding` bytes, to make the file large.
-fn two_pictures_pdf_of(padding: usize) -> Vec<u8> {
+/// [`two_pictures_pdf`] with a comment of `padding` bytes, to make the file large, and a blue picture of `blue` pixels.
+fn two_pictures_pdf_of(padding: usize, blue: [usize; 2]) -> Vec<u8> {
     let stream = |dict: &str, data: &[u8]| {
         let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
         o.extend_from_slice(data);
@@ -3031,7 +3031,10 @@ fn two_pictures_pdf_of(padding: usize) -> Vec<u8> {
         b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> >>".to_vec(),
         stream("", b"q 60 0 0 60 20 200 cm /Im1 Do Q q 60 0 0 60 120 200 cm /Im2 Do Q"),
         stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
-        stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[0, 0, 255]),
+        stream(
+            &format!("/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8", blue[0], blue[1]),
+            &[0, 0, 255].repeat(blue[0] * blue[1]),
+        ),
     ];
     let mut pdf = b"%PDF-1.7\n".to_vec();
     pdf.push(b'%');
@@ -3144,12 +3147,17 @@ fn ctrl_and_shift_click_select_and_copy_multiple_pictures() {
 /// The two pictures in an app whose clipboard gives copied files back, as the system's does. `name` names the copied
 /// files, so it is each test's own.
 fn two_pictures_with_files(name: &'static str) -> Harness<'static, PdfCraftApp> {
+    pictures_with_files(name, two_pictures_pdf())
+}
+
+/// [`two_pictures_with_files`] over `pdf`.
+fn pictures_with_files(name: &'static str, pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let clipboard = craft::platform::clipboard::MemoryClipboard::default();
         let mut app = PdfCraftApp::with_host(crate::support::host(), crate::support::services(clipboard));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        app.open_bytes(&egui::Context::default(), name, None, two_pictures_pdf()).unwrap();
+        app.open_bytes(&egui::Context::default(), name, None, pdf).unwrap();
         app
     });
     crate::support::settle(&mut h);
@@ -3286,25 +3294,30 @@ fn a_delivered_picture_wins_over_copied_files_and_older_objects() {
     assert_eq!(image_rects(&h).len(), 3, "the delivered picture alone");
 }
 
-/// Copied pictures pasted at the corner of a page stay on it, as far apart as in the middle.
+/// Copied pictures pasted anywhere on a page stay on it, as far apart as in the middle, and none hides another, also when
+/// a large one lies over a small one.
 #[test]
-fn pictures_pasted_at_a_page_corner_do_not_cover_each_other() {
-    let mut h = two_pictures_with_files("corner.pdf");
-    copy_both_picked(&mut h);
-    let mut apart = None;
-    for at in [[100.0, 150.0], [199.0, 1.0], [1.0, 299.0], [1.0, 1.0]] {
-        let before = image_rects(&h).len();
-        let ctx = h.ctx.clone();
-        assert!(h.state_mut().paste_image_at(&ctx, 0, at));
-        h.run_steps(3);
-        let rects = image_rects(&h);
-        let pasted = &rects[before..];
-        assert_eq!(pasted.len(), 2);
-        let offset = [pasted[1][0] - pasted[0][0], pasted[1][1] - pasted[0][1]];
-        let middle = *apart.get_or_insert(offset);
-        assert!(offset.iter().zip(middle).all(|(a, b)| (a - b).abs() < 0.01), "at {at:?}: {offset:?}, in the middle {middle:?}");
-        for r in pasted {
-            assert!(r[0] >= -0.01 && r[1] >= -0.01 && r[2] <= 200.01 && r[3] <= 300.01, "on the page: {r:?}");
+fn pictures_pasted_near_a_page_edge_do_not_hide_each_other() {
+    for (name, blue) in [("corner.pdf", [1, 1]), ("corner-mixed.pdf", [150, 230])] {
+        let mut h = pictures_with_files(name, two_pictures_pdf_of(0, blue));
+        copy_both_picked(&mut h);
+        let mut apart = None;
+        for at in [[100.0, 150.0], [190.0, 150.0], [199.0, 1.0], [1.0, 299.0], [1.0, 1.0]] {
+            let before = image_rects(&h).len();
+            let ctx = h.ctx.clone();
+            assert!(h.state_mut().paste_image_at(&ctx, 0, at));
+            h.run_steps(3);
+            let rects = image_rects(&h);
+            let [red, blue] = rects[before..] else { panic!("two pictures: {rects:?}") };
+            // From one top-left corner to the other.
+            let offset = [blue[0] - red[0], blue[3] - red[3]];
+            let middle = *apart.get_or_insert(offset);
+            assert!(offset.iter().zip(middle).all(|(a, b)| (a - b).abs() < 0.01), "{name} at {at:?}: {offset:?}, in the middle {middle:?}");
+            let covered = red[0] >= blue[0] && red[1] >= blue[1] && red[2] <= blue[2] && red[3] <= blue[3];
+            assert!(!covered, "{name} at {at:?}: {red:?} is under {blue:?}");
+            for r in [red, blue] {
+                assert!(r[0] >= -0.01 && r[1] >= -0.01 && r[2] <= 200.01 && r[3] <= 300.01, "on the page: {r:?}");
+            }
         }
     }
 }
@@ -3343,7 +3356,7 @@ fn clicks_made_while_the_pictures_are_being_found_all_count() {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::support::test_app(host);
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        app.open_bytes(&egui::Context::default(), "large.pdf", None, two_pictures_pdf_of(8 * 1024 * 1024)).unwrap();
+        app.open_bytes(&egui::Context::default(), "large.pdf", None, two_pictures_pdf_of(8 * 1024 * 1024, [1, 1])).unwrap();
         app
     });
     for _ in 0..600 {

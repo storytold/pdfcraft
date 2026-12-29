@@ -1581,17 +1581,18 @@ impl crate::PdfCraftApp {
             .collect();
         // Each picture takes at most 80% of the page, so the steps have room; many large ones take smaller steps.
         let steps = (count - 1) as f64;
-        let room = sizes.iter().fold((pw, ph), |(x, y), (w, h)| (x.min(pw - w), y.min(ph - h)));
-        let step = (CASCADE.min(room.0 / steps), CASCADE.min(room.1 / steps));
+        let (widest, tallest) = sizes.iter().fold((0.0_f64, 0.0_f64), |(x, y), (w, h)| (x.max(*w), y.max(*h)));
+        let step = (CASCADE.min((pw - widest) / steps), CASCADE.min((ph - tallest) / steps));
+        // One top-left corner for the whole cascade, which fits on the page from there: placed each on its own, a large
+        // picture could cover a small one.
+        let left = (centre[0] - widest / 2.0).min(pw - widest - steps * step.0).max(0.0);
+        let top = (centre[1] + tallest / 2.0).max(tallest + steps * step.1).min(ph);
         let edits = files
             .into_iter()
             .zip(sizes)
             .enumerate()
             .map(|(n, ((name, bytes), (w, h)))| {
-                // The whole cascade is moved onto the page, not each picture, which would stack them at its edge.
-                let left = (centre[0] - w / 2.0).min(pw - w - steps * step.0).max(0.0);
-                let bottom = (centre[1] - h / 2.0).min(ph - h).max(steps * step.1);
-                let (x, y) = (left + n as f64 * step.0, bottom - n as f64 * step.1);
+                let (x, y) = (left + n as f64 * step.0, top - h - n as f64 * step.1);
                 pdfcraft_engine::Edit::AddImage { page, rect: Some([x, y, x + w, y + h]), name, bytes: std::sync::Arc::new(bytes) }
             })
             .collect();
