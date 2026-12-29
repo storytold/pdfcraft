@@ -282,6 +282,27 @@ impl PdfCraftApp {
         }
     }
 
+    /// A step stays within the pane and on the same side of its pinned partition.
+    fn adjacent_tab_move(&self, key: u64, delta: isize) -> Option<(usize, Vec<usize>, usize)> {
+        let from = self.tab_with_key(key)?;
+        let view = self.views.get(from)?;
+        let tabs = self.tabs_in(view.pane.place);
+        let position = tabs.iter().position(|&index| index == from)?;
+        let destination = position.checked_add_signed(delta)?;
+        let neighbor = self.views.get(*tabs.get(destination)?)?;
+        (neighbor.pinned == view.pinned).then_some((from, tabs, destination))
+    }
+
+    pub(crate) fn can_move_tab_in_strip_by(&self, key: u64, delta: isize) -> bool {
+        self.adjacent_tab_move(key, delta).is_some()
+    }
+
+    pub(crate) fn move_tab_in_strip_by(&mut self, key: u64, delta: isize) {
+        if let Some((from, tabs, destination)) = self.adjacent_tab_move(key, delta) {
+            self.move_tab_in_strip(from, &tabs, destination);
+        }
+    }
+
     /// Remove tab `index` but not its document, which another tab still shows. When it was the
     /// active tab, that other tab of the document becomes active.
     fn drop_view(&mut self, index: usize) {

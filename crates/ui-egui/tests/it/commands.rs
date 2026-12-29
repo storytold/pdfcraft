@@ -144,6 +144,12 @@ fn every_registered_command_is_implemented() {
         } else {
             app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(3)).unwrap();
         }
+        if matches!(spec.id, "tab.move_left" | "tab.move_right") {
+            app.open_bytes(&egui::Context::default(), "other.pdf", None, fixture(3)).unwrap();
+            if spec.id == "tab.move_right" {
+                assert!(app.execute(&egui::Context::default(), "view.previous_tab"));
+            }
+        }
         // Give undo/redo something to do.
         app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
         if spec.id == "edit.redo" {

@@ -32,6 +32,8 @@ pub(crate) enum Action {
     CloseGroup(crate::tab_group::TabGroupId),
     Reopen,
     Reveal(DocId),
+    MoveLeft(u64),
+    MoveRight(u64),
     Rename(DocId),
     /// Split right (or down) with a tab, by its view key.
     Split {
@@ -152,6 +154,12 @@ impl crate::PdfCraftApp {
                 }
             }
             Action::Rename(id) => self.start_rename(ctx, id),
+            Action::MoveLeft(tab) => {
+                self.move_tab_in_strip_by(tab, -1);
+            }
+            Action::MoveRight(tab) => {
+                self.move_tab_in_strip_by(tab, 1);
+            }
         }
     }
 }

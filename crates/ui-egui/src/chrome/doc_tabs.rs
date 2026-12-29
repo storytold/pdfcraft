@@ -342,7 +342,37 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
     }
 }
 
+/// Both panes can see a drop. Keep cancellation through the whole release frame.
+#[derive(Clone, Copy)]
+struct TabDrag {
+    source: u64,
+    canceled: bool,
+    released: Option<u64>,
+}
+
+fn tab_drag_canceled(app: &PdfCraftApp, ctx: &egui::Context, output: &TabStripOutput<StripTab>) -> bool {
+    let id = egui::Id::unique("pdfcraft_document_tab_drag");
+    let frame = ctx.cumulative_frame_nr();
+    let started = output.response.events.iter().find_map(|event| match event {
+        CollectionEvent::DragStarted(StripTab::View(source)) => Some(TabDrag { source: *source, canceled: false, released: None }),
+        _ => None,
+    });
+    let Some(mut drag) = started.or_else(|| ctx.data(|data| data.get_temp::<TabDrag>(id))) else { return false };
+    if drag.released.is_some_and(|at| at != frame) {
+        ctx.data_mut(|data| data.remove::<TabDrag>(id));
+        return false;
+    }
+    drag.canceled |= app.tab_with_key(drag.source).is_none() || app.modal_open() || !ctx.input(|input| input.focused);
+    if !drag.canceled && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        drag.canceled = true;
+    }
+    drag.released = (!ctx.input(|input| input.pointer.primary_down())).then_some(frame);
+    ctx.data_mut(|data| data.insert_temp(id, drag));
+    drag.canceled
+}
+
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
+    let canceled = tab_drag_canceled(app, ui.ctx(), &output);
     for event in output.response.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
@@ -364,7 +394,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
                 }
             }
             CollectionEvent::Reorder(edit) => {
-                if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
+                if !canceled && let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
                     let remaining: Vec<&StripTab> = entries.iter().map(|e| &e.key).filter(|id| !moved.keys.contains(id)).collect();
                     let before = remaining.get(moved.to).cloned().cloned();
                     for document in &moved.keys {
@@ -386,7 +416,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
                 }
             }
             CollectionEvent::Dropped { at: DropAt::Gap { key: Some(_), .. }, payload, .. } => {
-                if let Some(drag) = payload.get::<ListDrag<StripTab>>() {
+                if !canceled && let Some(drag) = payload.get::<ListDrag<StripTab>>() {
                     for document in &drag.keys {
                         if let StripTab::View(key) = document
                             && let Some(i) = app.tab_with_key(*key)
@@ -399,7 +429,6 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
             _ => {}
         }
     }
-
     if let Some(picked) = output.picked {
         select_strip_tab(app, picked);
     }
@@ -481,6 +510,8 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             .position(|&i| i == idx)
             .is_some_and(|pos| tabs_in_place[pos + 1..].iter().any(|&i| app.views.get(i).is_some_and(|v| !v.pinned)))
     });
+    let can_move_left = app.can_move_tab_in_strip_by(tab, -1);
+    let can_move_right = app.can_move_tab_in_strip_by(tab, 1);
     let reveal_label = if cfg!(target_os = "macos") { tl!("Reveal in Finder") } else { tl!("Reveal in File Explorer") }.to_string();
     let mut open = true;
     let mut chosen: Option<Action> = None;
@@ -523,6 +554,14 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             }
         }
 
+        Divider::horizontal().show(ui);
+
+        if MenuItem::new(tl!("Move Tab Left").to_string()).enabled(can_move_left).show(ui).ran {
+            chosen = Some(Action::MoveLeft(tab));
+        }
+        if MenuItem::new(tl!("Move Tab Right").to_string()).enabled(can_move_right).show(ui).ran {
+            chosen = Some(Action::MoveRight(tab));
+        }
         Divider::horizontal().show(ui);
 
         // Pinning (Edge standard)
