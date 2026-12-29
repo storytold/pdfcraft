@@ -10283,6 +10283,20 @@ fn clearing_an_alias_also_clears_a_default_drawn_without_a_widget() {
     let doc = s.get(id).unwrap();
     let notes: Vec<_> = doc.form.iter().filter(|f| f.name.contains("Note")).collect();
     assert!(notes.len() >= 2 && notes.iter().all(|f| f.value.concat().is_empty()), "{notes:?}");
+
+    // Without an initialize script the user clears the fixed-height alias.
+    // Its growable sibling shares the path even when declared unbound.
+    let manual = xdp.replace("this.rawValue = \"\";", "this.rawValue = this.rawValue;");
+    for bind in ["", r#"<bind match="none"/>"#] {
+        let xml = manual.replace("<value><text>Default note", &format!("{bind}<value><text>Default note"));
+        let id = s.open("manual.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+        let alias = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Note")).unwrap();
+        assert!(!alias.value.concat().is_empty());
+        s.apply(id, Edit::SetFieldValue { name: alias.name.clone(), value: FieldValue::Text(String::new()) }).unwrap();
+        let doc = s.get(id).unwrap();
+        let notes: Vec<_> = doc.form.iter().filter(|f| f.name.contains("Note")).collect();
+        assert!(notes.len() >= 2 && notes.iter().all(|f| f.value.concat().is_empty()), "{notes:?}");
+    }
 }
 
 /// A value a script cleared stays cleared through the layouts its write and later ones ask for,

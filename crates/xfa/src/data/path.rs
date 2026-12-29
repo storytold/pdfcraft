@@ -231,7 +231,13 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
 /// its name and its number among its siblings (repeating subforms as their first instance).
 /// Bounded by [`MAX_DEPTH`].
 pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
+    field_paths(tpl, false)
+}
+
+/// Walk the known containers once. Looking up the same siblings again with
+/// data_path for every defaulted field would be quadratic on a flat form.
+pub(crate) fn field_paths(tpl: &Template, data: bool) -> Vec<(String, &Field)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize, omit_areas: bool) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -245,24 +251,24 @@ pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
             match n {
                 Node::Field(f) => out.push((here, f)),
                 Node::Subform(s) => {
-                    walk(&s.children, &here, out, depth + 1);
+                    walk(&s.children, &here, out, depth + 1, omit_areas);
                     if let Some(ps) = &s.page_set {
                         for a in &ps.areas {
-                            walk(&a.items, &a.name.as_ref().map(|n| format!("{n}[0]")).unwrap_or_default(), out, depth + 1);
+                            walk(&a.items, &a.name.as_ref().map(|n| format!("{n}[0]")).unwrap_or_default(), out, depth + 1, false);
                         }
                     }
                 }
-                Node::Area(a) => walk(&a.children, &here, out, depth + 1),
+                Node::Area(a) => walk(&a.children, if omit_areas { som } else { &here }, out, depth + 1, omit_areas),
                 Node::ExclGroup(_) | Node::Draw(_) => {}
             }
         }
     }
     let mut out = Vec::new();
     let root = tpl.root.common.name.as_ref().map(|n| format!("{n}[0]")).unwrap_or_default();
-    walk(&tpl.root.children, &root, &mut out, 1);
+    walk(&tpl.root.children, &root, &mut out, 1, data && !root.is_empty());
     if let Some(ps) = &tpl.root.page_set {
         for a in &ps.areas {
-            walk(&a.items, &a.name.as_ref().map(|n| format!("{n}[0]")).unwrap_or_default(), &mut out, 1);
+            walk(&a.items, &a.name.as_ref().map(|n| format!("{n}[0]")).unwrap_or_default(), &mut out, 1, false);
         }
     }
     out

@@ -1489,13 +1489,13 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let mut drawn = std::collections::BTreeSet::new();
     let mut defaulted = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
-    for (som, f) in crate::data::fields_with_som(&tpl) {
+    for (som, f) in crate::data::field_paths(&tpl, true) {
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        let has_default = f.binds_data() && crate::script::shows_default(f);
+        let has_default = f.common.name.is_some() && (f.binds_data() || f.access != Access::NonInteractive) && crate::script::shows_default(f);
         if !embedded && !f.draws_data_as_text() && !has_default {
             continue;
         }
-        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        let path: Vec<String> = crate::data::som_to_path(&som).into_iter().map(|(name, _)| name).collect();
         if embedded {
             paths.insert(path.clone());
         }

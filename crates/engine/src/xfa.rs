@@ -740,6 +740,21 @@ impl<'a, 'b> Runner<'a, 'b> {
         })
     }
 
+    /// Remember a clear before either a script or the edit itself can
+    /// reflow the form and bring a shared template default back.
+    fn remember_clear(&mut self, som: &str, path: &[(String, usize)], empty: bool) -> bool {
+        let remember = !empty
+            || self.tpl.defaulted_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+            || pdfcraft_xfa::empty_shows_default(self.tpl, som);
+        if remember && let Some(row) = self.pending_rows.removals.last_mut() {
+            row.edits.push((path.to_vec(), empty));
+        }
+        let updated = remember && self.ov.set_cleared(path, empty);
+        let marked = empty && updated;
+        self.ov_dirty |= updated;
+        marked
+    }
+
     /// Give the object at `som` the value `text` in the data and in the live form (refreshed
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
@@ -907,15 +922,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A value the script cleared must not come back as the template's default at the next
         // layout, even where the data never held it (nothing to write there).
         let empty = text.trim().is_empty();
-        let remember = !empty
-            || self.tpl.defaulted_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
-            || pdfcraft_xfa::empty_shows_default(self.tpl, som);
-        if remember && let Some(row) = self.pending_rows.removals.last_mut() {
-            row.edits.push((path.clone(), empty));
-        }
-        let updated = remember && self.ov.set_cleared(&path, empty);
-        let marked = empty && updated;
-        self.ov_dirty |= updated;
+        let marked = self.remember_clear(som, &path, empty);
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
             self.value_op(som, path, text);
             changed = true;
@@ -1674,6 +1681,10 @@ pub(crate) fn on_changes(
         let som = r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone());
         let Some(som) = som else { continue };
         let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
+        if before.contains_key(name) && !done.contains_key(name) {
+            let path = pdfcraft_xfa::data_path(tpl, &som);
+            r.remember_clear(&som, &path, value.trim().is_empty());
+        }
         let clicked = r.clicked(name, &som, done.get(name).or_else(|| before.get(name)));
         let steps: &[&str] = if clicked.is_some() { &TOGGLE_ORDER } else { &["change"] };
         // A radio group's button now on runs each activity's scripts after the group's, and
