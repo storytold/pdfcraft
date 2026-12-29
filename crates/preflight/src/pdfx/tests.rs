@@ -27,11 +27,31 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// An ICC profile header and tag table: `class` and `space` as ICC.1 spells them, and per
-/// signature in `tags` an entry pointing at 16 bytes of data of the type such a tag holds.
+/// signature in `tags` an entry pointing at data of the type such a tag holds: for a transform,
+/// a lookup table with two entries per curve and grid side, or a gamma curve.
 fn icc(class: &[u8; 4], space: &[u8; 4], tags: &[&[u8; 4]]) -> Vec<u8> {
-    const DATA: usize = 16;
+    let channels: usize = match space {
+        b"GRAY" => 1,
+        b"CMYK" => 4,
+        _ => 3,
+    };
+    let data: Vec<Vec<u8>> = tags
+        .iter()
+        .map(|tag| match *tag {
+            b"A2B0" | b"A2B1" | b"B2A0" | b"B2A1" => {
+                let mut lut = b"mft2\0\0\0\0".to_vec();
+                lut.extend_from_slice(&[channels as u8, 3, 2, 0]);
+                lut.extend_from_slice(&[0; 36]);
+                lut.extend_from_slice(&[0, 2, 0, 2]);
+                lut.extend_from_slice(&vec![0; 2 * (2 * channels + 2usize.pow(channels as u32) * 3 + 2 * 3)]);
+                lut
+            }
+            b"kTRC" => b"curv\0\0\0\0\0\0\0\x01\x02\x33".to_vec(),
+            _ => b"desc\0\0\0\0\0\0\0\0\0\0\0\0".to_vec(),
+        })
+        .collect();
     let table_end = 132 + 12 * tags.len();
-    let size = table_end + DATA * tags.len();
+    let size = table_end + data.iter().map(Vec::len).sum::<usize>();
     let mut p = vec![0u8; 128];
     p[0..4].copy_from_slice(&(size as u32).to_be_bytes());
     p[12..16].copy_from_slice(class);
@@ -39,20 +59,14 @@ fn icc(class: &[u8; 4], space: &[u8; 4], tags: &[&[u8; 4]]) -> Vec<u8> {
     p[20..24].copy_from_slice(b"XYZ ");
     p[36..40].copy_from_slice(b"acsp");
     p.extend_from_slice(&(tags.len() as u32).to_be_bytes());
-    for (i, tag) in tags.iter().enumerate() {
+    let mut at = table_end;
+    for (tag, data) in tags.iter().zip(&data) {
         p.extend_from_slice(*tag);
-        p.extend_from_slice(&((table_end + DATA * i) as u32).to_be_bytes());
-        p.extend_from_slice(&(DATA as u32).to_be_bytes());
+        p.extend_from_slice(&(at as u32).to_be_bytes());
+        p.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        at += data.len();
     }
-    for tag in tags {
-        let kind: &[u8; 4] = match *tag {
-            b"A2B0" | b"A2B1" | b"B2A0" | b"B2A1" => b"mft2",
-            b"kTRC" => b"curv",
-            _ => b"desc",
-        };
-        p.extend_from_slice(kind);
-        p.extend_from_slice(&[0; DATA - 4]);
-    }
+    p.extend(data.concat());
     p
 }
 
@@ -823,15 +837,20 @@ fn the_declared_version_is_read_whole() {
 /// An output profile's transform is data the profile holds, not only an entry naming it.
 #[test]
 fn the_output_profile_holds_its_transform() {
-    for (offset, len, kind) in [(0u32, 0u32, *b"mft2"), (4000, 16, *b"mft2"), (0, 16, *b"mft2"), (0, 16, *b"desc")] {
-        let mut profile = icc(b"prtr", b"CMYK", &[b"A2B1"]);
-        let data = 132 + 12;
+    let whole = icc(b"prtr", b"CMYK", &[b"A2B1"]);
+    let data = 132 + 12;
+    let held = (whole.len() - data) as u32;
+    // Besides the whole table: no data, data outside the profile, a header without its tables, a
+    // table one entry short, and data of another type.
+    let cases = [(0, held, b"mft2"), (0, 0, b"mft2"), (4000, 16, b"mft2"), (0, 52, b"mft2"), (0, held - 2, b"mft2"), (0, held, b"desc")];
+    for (case, (offset, len, kind)) in cases.into_iter().enumerate() {
+        let mut profile = whole.clone();
         profile[136..140].copy_from_slice(&(if offset == 0 { data as u32 } else { offset }).to_be_bytes());
         profile[140..144].copy_from_slice(&len.to_be_bytes());
-        profile[data..data + 4].copy_from_slice(&kind);
+        profile[data..data + 4].copy_from_slice(kind);
         let mut f = Fixture::new(Level::X4);
         f.profile = profile;
-        if len == 16 && offset == 0 && kind == *b"mft2" {
+        if case == 0 {
             clean(&f);
         } else {
             only(&f, "pdfx.output-profile", "The output intent's profile has no device-to-PCS transform (AToB1 or grayTRC)");
@@ -859,12 +878,18 @@ fn a_page_box_with_a_non_number_is_malformed() {
     let mut f = Fixture::new(Level::X4);
     f.boxes = "/MediaBox [0 0 620 820] /BleedBox [1 1 619 819] /TrimBox [10 10 /Bad 610 810]".into();
     only(&f, "pdfx.page-boxes", "The page has neither a TrimBox nor an ArtBox");
+    // An optional box that is malformed is said to be, not taken for one the page leaves out.
+    for name in ["CropBox", "BleedBox", "ArtBox"] {
+        let mut f = Fixture::new(Level::X4);
+        f.boxes = format!("/MediaBox [0 0 620 820] /TrimBox [10 10 610 810] /{name} [0 0 /Bad 620 820]");
+        let found = only(&f, "pdfx.page-boxes", "The page's {} isn't a valid rectangle");
+        assert_eq!((found.value.as_deref(), found.page), (Some(name), Some(0)));
+    }
     let mut f = Fixture::new(Level::X4);
     f.boxes = "/MediaBox [0 0 620 820 5] /BleedBox [1 1 619 819] /TrimBox [10 10 610 810]".into();
     only(&f, "pdfx.page-boxes", "The page has no valid MediaBox");
 }
 
-/// A font file entry embeds a font only when it is a stream.
 #[test]
 fn only_fonts_something_draws_with_are_checked() {
     let helvetica = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
@@ -878,6 +903,10 @@ fn only_fonts_something_draws_with_are_checked() {
     f.extra = vec![b"<< /Font << /Helv 12 0 R >> >>".to_vec(), helvetica.clone()];
     let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
     assert_eq!((found.value.as_deref(), found.object), (Some("Helvetica"), Some(12)));
+    // So is one only a graphics state selects.
+    f.resources = "/ExtGState << /GS << /Font [12 0 R 12] >> >>".into();
+    let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
+    assert_eq!(found.object, Some(12));
     // So is one a field's appearance draws with (the field on the slug, outside the bleed).
     f.resources = String::new();
     f.page = "/Annots [13 0 R]".into();
@@ -919,6 +948,7 @@ fn resources_that_name_themselves_are_verified() {
     }
 }
 
+/// A font file entry embeds a font only when it is a stream.
 #[test]
 fn a_font_file_entry_must_be_a_stream() {
     let mut f = Fixture::new(Level::X4);
@@ -1061,6 +1091,44 @@ fn device_colour_is_checked_where_it_is_drawn() {
         f.extra = vec![font.into(), stream("", b"1000 0 d0 1 0 0 rg 0 0 500 500 re f")];
         let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
         assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(11)));
+        // One without resources of its own draws with those of the page that selects it, so the
+        // page's DefaultRGB covers its colour.
+        let bare = font.replace(" /Resources << >>", "");
+        let glyph = || stream("", b"1000 0 d0 1 0 0 rg 0 0 500 500 re f");
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 13 0 R] >> /ExtGState << /GS << /Font [11 0 R 12] >> >>".into();
+        f.extra = vec![bare.clone().into(), glyph(), rgb_profile()];
+        clean(&f);
+        // A Type3 font written into a form's resources is read too, under the form's own DefaultRGB.
+        f.resources = "/XObject << /Fm0 11 0 R >>".into();
+        f.content = "/Fm0 Do".into();
+        for (default, covered) in [("", false), ("/ColorSpace << /DefaultRGB [/ICCBased 13 0 R] >>", true)] {
+            let dict = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << {default} /Font << /T3 {bare} >> >>");
+            f.extra = vec![stream(&dict, b"BT /T3 9 Tf (A) Tj ET"), glyph(), rgb_profile()];
+            if covered {
+                clean(&f);
+            } else {
+                let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+                assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(11)));
+            }
+        }
+        // An image's or a shading's own space counts where the pages can draw it, and only there.
+        let shading = || b"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function 9 0 R >>".to_vec();
+        f.extra = vec![image(), shading(), b"<< /PatternType 2 /Shading 12 0 R >>".to_vec()];
+        f.content = "0 g".into();
+        for (resources, at) in
+            [("", None), ("/XObject << /Im0 11 0 R >>", Some(11)), ("/Shading << /Sh0 12 0 R >>", Some(12)), ("/Pattern << /P0 13 0 R >>", Some(12))]
+        {
+            f.resources = resources.into();
+            match at {
+                None => clean(&f),
+                Some(_) => assert_eq!(only(&f, "pdfx.colour", "{} colour doesn't match the output intent's colour space").object, at),
+            }
+        }
+        // A form nothing draws doesn't take the page's DefaultRGB away from an image both name.
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 12 0 R] >> /XObject << /Im0 11 0 R >>".into();
+        let unused = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im0 11 0 R >> >>", b"/Im0 Do");
+        f.extra = vec![image(), rgb_profile(), unused];
+        clean(&f);
         // The spaces a resource dictionary lists count where the pages can draw with it, and only there.
         let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources 11 0 R", b"0 0 1 1 re f");
         f.resources = String::new();
@@ -1085,13 +1153,14 @@ fn wordings_are_complete() {
         // Step over the rule, then take the wording if it is written here.
         let after = rest[at + 5..].trim_start();
         let rule = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
-        let after = after[rule..].trim_start().strip_prefix(',').unwrap_or(after).trim_start();
+        let (rule, after) = after.split_at(rule);
+        let after = after.trim_start().strip_prefix(',').unwrap_or(after).trim_start();
         rest = after;
         // A wording held in a variable can't be read here, so it must not be skipped quietly: only
         // the font check's, which reports PDF/A's font wordings (allowed for below), is.
         let Some(text) = after.strip_prefix('"') else {
             assert!(
-                after.starts_with("pattern,"),
+                rule == "FONTS" && after.starts_with("pattern,"),
                 "an f.add whose wording isn't written in the call: {}",
                 after.chars().take(80).collect::<String>()
             );

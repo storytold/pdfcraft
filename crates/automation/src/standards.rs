@@ -24,6 +24,8 @@ impl Automation {
             "level": level.label(),
             "standard": level.standard(),
             "compliant": findings.is_empty(),
+            // As the dialog says: the rules checked here aren't all of ISO 15930.
+            "note": "compliant means PdfCraft's checks found no problem; this is not a validator result",
             "findings": findings,
             "declared": {
                 "pdfx": d.pdfx,

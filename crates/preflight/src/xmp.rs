@@ -19,7 +19,7 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 /// Read an identification property by its expanded XML name, not its arbitrary prefix. A packet
 /// that is not well-formed XML (an undeclared prefix, an illegal character) or is too deep or wide
 /// to parse safely is read by the conventional prefix (`pdfaid:`, `pdfuaid:`, `pdfxid:`) instead, as
-/// before.
+/// before. The value is a simple one: an array of values identifies nothing.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
     let prefix = match namespace {
         PDFA_ID => "pdfaid",
@@ -27,17 +27,22 @@ pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<Stri
         PDFX_ID => "pdfxid",
         _ => return None,
     };
-    property(xmp, namespace, local, &[prefix])
+    read(xmp, namespace, local, &[prefix], false)
 }
 
 /// Read a property by its expanded XML name, whatever prefix the packet binds to its namespace:
 /// a simple value, or the first item of an `rdf:Alt`, `rdf:Seq` or `rdf:Bag`. A packet that can't
 /// be parsed safely is read by the conventional `prefixes` instead (the first that has it).
 pub(crate) fn property(xmp: &str, namespace: &str, local: &str, prefixes: &[&str]) -> Option<String> {
+    read(xmp, namespace, local, prefixes, true)
+}
+
+/// [`property`], taking an array's first item only when `items` allows an array.
+fn read(xmp: &str, namespace: &str, local: &str, prefixes: &[&str], items: bool) -> Option<String> {
     if xmp.len() > MAX_XMP_BYTES {
         return None;
     }
-    match parsed_identifier(xmp, namespace, local) {
+    match parsed_property(xmp, namespace, local, items) {
         Ok(found) => found,
         Err(()) => prefixes.iter().find_map(|prefix| value(xmp, &format!("{prefix}:{local}"))),
     }
@@ -94,9 +99,9 @@ pub(crate) fn parse(xmp: &str) -> Option<craft_xml::El> {
     options.parse(xmp.as_bytes()).ok()
 }
 
-/// [`identifier`] through an XML parser; `Err` when the packet can't be parsed within the limits.
-fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<String>, ()> {
-    fn walk<'a>(el: &'a craft_xml::El, parent: &NsScope<'a>, namespace: &str, local: &str) -> Result<Option<String>, ()> {
+/// [`read`] through an XML parser; `Err` when the packet can't be parsed within the limits.
+fn parsed_property(xmp: &str, namespace: &str, local: &str, items: bool) -> Result<Option<String>, ()> {
+    fn walk<'a>(el: &'a craft_xml::El, parent: &NsScope<'a>, namespace: &str, local: &str, items: bool) -> Result<Option<String>, ()> {
         let scope = parent.child(el);
         let el_prefix = el.prefix();
         if !el_prefix.is_empty() && el_prefix != "xml" && scope.el_ns(el).is_none() {
@@ -114,10 +119,10 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<S
             return Ok(Some(value.trim().to_owned()));
         }
         if scope.is(el, namespace, local) {
-            return Ok(Some(first_item(el, &scope).unwrap_or_else(|| el.text().trim().to_owned())));
+            return Ok(Some(items.then(|| first_item(el, &scope)).flatten().unwrap_or_else(|| el.text().trim().to_owned())));
         }
         for child in el.elements() {
-            if let Some(found) = walk(child, &scope, namespace, local)? {
+            if let Some(found) = walk(child, &scope, namespace, local, items)? {
                 return Ok(Some(found));
             }
         }
@@ -131,7 +136,7 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<S
         })
     }
     let root = parse(xmp).ok_or(())?;
-    walk(&root, &NsScope::root(), namespace, local)
+    walk(&root, &NsScope::root(), namespace, local, items)
 }
 
 /// Reject deep XML and start tags with too many attributes before parsing.
@@ -361,5 +366,14 @@ mod limit_tests {
         assert_eq!(identifier(undeclared, PDFA_ID, "conformance").as_deref(), Some("u"));
         let over_bytes = format!("<root>{}</root>", " ".repeat(8 * 1024 * 1024));
         assert_eq!(identifier(&over_bytes, PDFA_ID, "part"), None);
+    }
+
+    #[test]
+    fn an_array_is_read_as_a_property_but_identifies_nothing() {
+        let array = format!(
+            "<root xmlns:rdf=\"{RDF}\" xmlns:pdfaid=\"{PDFA_ID}\"><pdfaid:part><rdf:Seq><rdf:li>2</rdf:li><rdf:li>3</rdf:li></rdf:Seq></pdfaid:part></root>"
+        );
+        assert_eq!(property(&array, PDFA_ID, "part", &[]).as_deref(), Some("2"));
+        assert_ne!(identifier(&array, PDFA_ID, "part").as_deref(), Some("2"));
     }
 }

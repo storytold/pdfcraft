@@ -174,6 +174,7 @@ pub const WORDINGS: &[&str] = &[
     "The output intent's profile has no device-to-PCS transform (AToB1 or grayTRC)",
     // Pages and annotations.
     "The page has no valid MediaBox",
+    "The page's {} isn't a valid rectangle",
     "The page has neither a TrimBox nor an ArtBox",
     "The page has both a TrimBox and an ArtBox",
     "The {} extends beyond the BleedBox",
@@ -468,14 +469,12 @@ fn read_profile(data: &[u8]) -> Option<Profile> {
     // A tag entry is only a pointer: the transform is there when the data it points at lies inside
     // the profile and is of a type that holds one (ICC.1 §7.3, §10).
     let holds = |tag: &[u8; 12], types: &[&[u8; 4]]| {
-        let at = |i: usize| tag.get(i..i + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
-        let (Some(offset), Some(len)) = (at(4).and_then(|v| usize::try_from(v).ok()), at(8).and_then(|v| usize::try_from(v).ok())) else {
-            return false;
-        };
-        // The type signature and four reserved bytes come before any data.
-        len > 8
-            && offset.checked_add(len).is_some_and(|end| end <= size)
-            && data.get(offset..offset + 4).is_some_and(|t| types.iter().any(|ty| t == ty.as_slice()))
+        let (Some(offset), Some(len)) = (be32(tag, 4), be32(tag, 8)) else { return false };
+        offset
+            .checked_add(len)
+            .filter(|end| *end <= size)
+            .and_then(|end| data.get(offset..end))
+            .is_some_and(|t| types.iter().any(|ty| t.starts_with(ty.as_slice())) && holds_transform(t).unwrap_or(false))
     };
     let to_pcs = tags.iter().take(count).any(|tag| match tag.get(..4) {
         Some(b"A2B1") => holds(tag, &[b"mft1", b"mft2", b"mAB "]),
@@ -483,6 +482,42 @@ fn read_profile(data: &[u8]) -> Option<Profile> {
         _ => false,
     });
     Some(Profile { class, space, to_pcs })
+}
+
+fn be16(data: &[u8], at: usize) -> Option<usize> {
+    data.get(at..)?.first_chunk().map(|b| usize::from(u16::from_be_bytes(*b)))
+}
+
+fn be32(data: &[u8], at: usize) -> Option<usize> {
+    usize::try_from(u32::from_be_bytes(*data.get(at..)?.first_chunk()?)).ok()
+}
+
+/// Whether a transform tag's data is long enough for the tables or curves its own header declares
+/// (ICC.1 §10: lut8Type, lut16Type, lutAToBType, curveType and parametricCurveType). `None` when
+/// the header itself is cut short or declares more than can be.
+fn holds_transform(tag: &[u8]) -> Option<bool> {
+    let byte = |at: usize| tag.get(at).copied().map(usize::from);
+    let needed = match tag.get(..4)? {
+        lut @ (b"mft1" | b"mft2") => {
+            let (inputs, outputs, grid) = (byte(8)?, byte(9)?, byte(10)?);
+            if inputs == 0 || outputs == 0 || grid == 0 {
+                return None;
+            }
+            let (header, entry, input, output) = if lut == b"mft1" { (48, 1, 256, 256) } else { (52, 2, be16(tag, 48)?, be16(tag, 50)?) };
+            let cells = grid.checked_pow(u32::try_from(inputs).ok()?)?.checked_mul(outputs)?;
+            cells.checked_add(input * inputs + output * outputs)?.checked_mul(entry)?.checked_add(header)?
+        }
+        b"mAB " => {
+            // Offsets to the parts, 0 for one that is left out: B curves always, and a table and
+            // A curves where it turns one number of channels into another.
+            let part = |at: usize| be32(tag, at).is_some_and(|offset| offset >= 32 && offset < tag.len());
+            return Some(part(12) && (byte(8)? == byte(9)? || part(24) && part(28)));
+        }
+        b"curv" => be32(tag, 8)?.checked_mul(2)?.checked_add(12)?,
+        b"para" => 12 + 4 * [1, 3, 4, 5, 7].get(be16(tag, 8)?)?,
+        _ => return None,
+    };
+    Some(tag.len() >= needed)
 }
 
 /// Whether an output intent points at a characterization in the ICC registry: its
@@ -606,6 +641,12 @@ fn page_boxes(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings) 
             continue;
         };
         let (crop, bleed, trim, art) = (boxed(b"CropBox"), boxed(b"BleedBox"), boxed(b"TrimBox"), boxed(b"ArtBox"));
+        // A box that is there but isn't a rectangle can't be checked against the others.
+        for (name, valid) in [("CropBox", crop.is_some()), ("BleedBox", bleed.is_some()), ("TrimBox", trim.is_some()), ("ArtBox", art.is_some())] {
+            if !valid && p.dict.get(name.as_bytes()).is_some_and(|b| !matches!(&*doc.resolve(b), Object::Null)) {
+                f.add(PAGE_BOXES, "The page's {} isn't a valid rectangle", Some(name.into()), page, at);
+            }
+        }
         match (trim, art) {
             (None, None) => f.add(PAGE_BOXES, "The page has neither a TrimBox nor an ArtBox", None, page, at),
             (Some(_), Some(_)) => f.add(PAGE_BOXES, "The page has both a TrimBox and an ArtBox", None, page, at),
@@ -665,7 +706,8 @@ fn annotations(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings)
 }
 
 /// Every font the document draws with embedded (CGATS notes 2.18), as PDF/A's check decides
-/// it: the fonts the resources of pages, forms, patterns, Type3 fonts and appearances list. The
+/// it: the fonts the resources of pages, forms, patterns, Type3 fonts and appearances list, and
+/// those their graphics states select. The
 /// interactive form's default resources (`/DR`) are a palette for filling fields in, and a font
 /// nothing lists is never drawn, so neither is checked. A page or something it draws may name the
 /// same dictionary as its own `/Resources`, and then it is no palette only.
@@ -680,15 +722,17 @@ fn fonts(doc: &Document, objs: &[(ObjRef, Arc<Object>)], drawn: &Drawn, f: &mut 
         }
         let Some(d) = super::dict_of(o) else { continue };
         for holder in resource_holders(d).into_iter().flatten() {
-            let Some(list) = holder.get(b"Font").map(|l| doc.resolve(l)) else { continue };
-            for (_, entry) in list.as_dict().into_iter().flat_map(Dict::iter) {
+            let listed = holder.get(b"Font").map(|l| doc.resolve(l));
+            let listed = listed.as_deref().and_then(Object::as_dict).into_iter().flat_map(Dict::iter).map(|(_, entry)| entry.clone());
+            let selected = graphics_states(doc, holder).into_iter().filter_map(|state| state_font(doc, &state));
+            for entry in listed.chain(selected) {
                 // A font held by reference is checked once, however many lists name it.
                 let at = match entry.as_ref() {
                     Some(font) if !checked.insert(font) => continue,
                     Some(font) => font,
                     None => *r,
                 };
-                if let Some(font) = doc.resolve(entry).as_dict() {
+                if let Some(font) = doc.resolve(&entry).as_dict() {
                     super::check_font(doc, font, &mut |_clause, pattern, value, _page, _fixable| f.add(FONTS, pattern, value, None, Some(at)));
                 }
             }
@@ -807,6 +851,23 @@ fn resource_holders(d: &Dict) -> [Option<&Dict>; 2] {
         _ => None,
     };
     [Some(d), inline]
+}
+
+/// The graphics states `resources` lists.
+fn graphics_states(doc: &Document, resources: &Dict) -> Vec<Dict> {
+    let list = resources.get(b"ExtGState").map(|l| doc.resolve(l));
+    let list = list.as_deref().and_then(Object::as_dict);
+    list.into_iter().flat_map(Dict::iter).filter_map(|(_, state)| doc.resolve(state).as_dict().cloned()).collect()
+}
+
+/// The font a graphics state selects: its `/Font` is `[font size]`.
+fn state_font(doc: &Document, state: &Dict) -> Option<Object> {
+    doc.resolve(state.get(b"Font")?).as_array()?.first().cloned()
+}
+
+/// The group a graphics state's soft mask draws.
+fn state_mask(doc: &Document, state: &Dict) -> Option<Object> {
+    doc.resolve(state.get(b"SMask")?).as_dict()?.get(b"G").cloned()
 }
 
 /// Partial transparency (CGATS notes 2.25): soft masks, opacity, blend modes other than Normal,
@@ -943,23 +1004,30 @@ impl Defaults {
 }
 
 /// The `Default` spaces that apply where each object is drawn: those every resource dictionary
-/// that names it (in its `/XObject`, `/Pattern`, `/Shading` or `/Font` list) defines. An object no
-/// resource dictionary names is drawn where no `Default` space reaches it.
-fn drawn_under(doc: &Document, objs: &[(ObjRef, Arc<Object>)]) -> HashMap<ObjRef, Defaults> {
+/// that names it (in its `/XObject`, `/Pattern`, `/Shading` or `/Font` list, or through a graphics
+/// state's font or soft mask) defines. Only resource dictionaries the pages can draw with count. An
+/// object none of them names is drawn where no `Default` space reaches it.
+fn drawn_under(doc: &Document, objs: &[(ObjRef, Arc<Object>)], drawn: &Drawn) -> HashMap<ObjRef, Defaults> {
     let mut out: HashMap<ObjRef, Defaults> = HashMap::new();
-    for (_, o) in objs {
-        let Some(d) = super::dict_of(o) else { continue };
+    for (r, o) in objs {
+        let Some(d) = super::dict_of(o).filter(|d| drawn.holds(*r, d)) else { continue };
         for holder in resource_holders(d).into_iter().flatten() {
             let defaults = Defaults::of(doc, holder);
+            let mut name = |r: ObjRef| {
+                out.entry(r).and_modify(|seen| *seen = seen.and(defaults)).or_insert(defaults);
+            };
+            for state in graphics_states(doc, holder) {
+                for entry in [state_font(doc, &state), state_mask(doc, &state)].into_iter().flatten() {
+                    entry.as_ref().into_iter().for_each(&mut name);
+                }
+            }
             for key in [&b"XObject"[..], b"Pattern", b"Shading", b"Font"] {
                 let Some(list) = holder.get(key).map(|l| doc.resolve(l)) else { continue };
                 // A shading or pattern written in place is not a list of them.
                 let Some(list) = list.as_dict().filter(|l| l.get(b"ShadingType").is_none() && l.get(b"PatternType").is_none()) else {
                     continue;
                 };
-                for r in list.iter().filter_map(|(_, entry)| entry.as_ref()) {
-                    out.entry(r).and_modify(|seen| *seen = seen.and(defaults)).or_insert(defaults);
-                }
+                list.iter().filter_map(|(_, entry)| entry.as_ref()).for_each(&mut name);
             }
         }
     }
@@ -977,8 +1045,9 @@ struct ContentScope {
 /// What the pages can draw with.
 #[derive(Default)]
 struct Drawn {
-    /// Every object the pages' resources and their annotations' appearances list, and the resources
-    /// of those in turn (forms, patterns, Type3 fonts, and graphics states' fonts and soft masks).
+    /// The pages, every object their resources and their annotations' appearances list, and the
+    /// resources of those in turn (forms, patterns and their shadings, Type3 fonts, and graphics
+    /// states' fonts and soft masks).
     objects: HashSet<ObjRef>,
     /// The resource dictionaries, held by reference, that those and the pages name.
     resources: HashSet<ObjRef>,
@@ -989,6 +1058,7 @@ impl Drawn {
         let mut drawn = Drawn::default();
         let mut open: Vec<Arc<Object>> = Vec::new();
         for page in pages {
+            drawn.objects.insert(page.obj);
             open.push(Arc::new(Object::Dict(page.dict.clone())));
             let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
             for annot in &annots {
@@ -1005,13 +1075,18 @@ impl Drawn {
         // Every reference is followed once in each role, so resources that lead back to themselves end.
         let mut lists = HashSet::new();
         while let Some(o) = open.pop() {
-            let Some(named) = super::dict_of(&o).and_then(|d| d.get(b"Resources")) else { continue };
+            let Some(d) = super::dict_of(&o) else { continue };
+            // A shading pattern's shading.
+            if let Some(shading) = d.get(b"Shading").filter(|_| d.int(b"PatternType") == Some(2)) {
+                drawn.reach(doc, shading, &mut open);
+            }
+            let Some(named) = d.get(b"Resources") else { continue };
             if named.as_ref().is_some_and(|r| !drawn.resources.insert(r)) {
                 continue;
             }
             let resources = doc.resolve(named);
             let Some(resources) = resources.as_dict() else { continue };
-            for key in [&b"XObject"[..], b"Pattern", b"Font", b"ExtGState"] {
+            for key in [&b"XObject"[..], b"Pattern", b"Shading", b"Font", b"ExtGState"] {
                 let Some(list) = resources.get(key).filter(|l| l.as_ref().is_none_or(|r| lists.insert((key, r)))) else { continue };
                 for (_, entry) in doc.resolve(list).as_dict().into_iter().flat_map(Dict::iter) {
                     // Only a font can be written in place and have resources; the rest are streams.
@@ -1024,20 +1099,19 @@ impl Drawn {
                     }
                     let state = doc.resolve(entry);
                     let Some(state) = state.as_dict() else { continue };
-                    if let Some(font) = state.get(b"Font").map(|f| doc.resolve(f))
-                        && let Some(font) = font.as_array().and_then(|f| f.first())
-                    {
-                        drawn.reach(doc, font, &mut open);
-                    }
-                    if let Some(mask) = state.get(b"SMask").map(|m| doc.resolve(m))
-                        && let Some(group) = mask.as_dict().and_then(|m| m.get(b"G"))
-                    {
-                        drawn.reach(doc, group, &mut open);
+                    for entry in [state_font(doc, state), state_mask(doc, state)].into_iter().flatten() {
+                        drawn.reach(doc, &entry, &mut open);
                     }
                 }
             }
         }
         drawn
+    }
+
+    /// Whether the pages can draw with the object `r`, `d`, or with the resources it holds. A page
+    /// tree node's resources are those of the pages under it.
+    fn holds(&self, r: ObjRef, d: &Dict) -> bool {
+        self.objects.contains(&r) || self.resources.contains(&r) || d.name(b"Type") == Some(b"Pages")
     }
 
     /// Note the object `entry` refers to as drawn, to be looked into once.
@@ -1085,18 +1159,40 @@ fn content_scopes(
         read(&contents, &mut used);
         out.push(ContentScope { at: page.obj, page: Some(i), used, defaults: own(&page.dict).unwrap_or_default() });
     }
-    for (r, o) in objs.iter().filter(|(r, _)| drawn.objects.contains(r)) {
-        let Some(d) = super::dict_of(o) else { continue };
+    // The colour each set of glyph procedures uses, so ones many resource dictionaries name are read once.
+    let mut glyphs: HashMap<Vec<ObjRef>, super::DeviceColour> = HashMap::new();
+    let mut glyph_colour = |font: &Dict, read: &mut dyn FnMut(&[ObjRef], &mut super::DeviceColour)| {
+        let procs = font.get(b"CharProcs").filter(|_| font.name(b"Subtype") == Some(b"Type3")).map(|p| doc.resolve(p))?;
+        let procs: Vec<ObjRef> = procs.as_dict()?.iter().filter_map(|(_, p)| p.as_ref()).collect();
+        Some(*glyphs.entry(procs).or_insert_with_key(|procs| {
+            let mut used = super::DeviceColour::default();
+            read(procs, &mut used);
+            used
+        }))
+    };
+    for (r, o) in objs {
+        let Some(d) = super::dict_of(o).filter(|d| drawn.holds(*r, d)) else { continue };
+        // Type3 fonts written into a resource dictionary's /Font list, which are no objects of their own.
+        for holder in resource_holders(d).into_iter().flatten() {
+            let list = holder.get(b"Font").map(|l| doc.resolve(l));
+            for (_, font) in list.as_deref().and_then(Object::as_dict).into_iter().flat_map(Dict::iter) {
+                if let Object::Dict(font) = font
+                    && let Some(used) = glyph_colour(font, &mut read)
+                {
+                    let defaults = own(font).unwrap_or_else(|| Defaults::of(doc, holder));
+                    out.push(ContentScope { at: *r, page: None, used, defaults });
+                }
+            }
+        }
+        if !drawn.objects.contains(r) {
+            continue;
+        }
         let defaults = || own(d).or_else(|| under.get(r).copied()).unwrap_or_default();
         let mut used = super::DeviceColour::default();
         if matches!(&**o, Object::Stream(_)) && (d.name(b"Subtype") == Some(b"Form") || d.int(b"PatternType") == Some(1)) {
             read(&[*r], &mut used);
-        } else if d.name(b"Subtype") == Some(b"Type3")
-            && let Some(procs) = d.get(b"CharProcs").map(|p| doc.resolve(p))
-            && let Some(procs) = procs.as_dict()
-        {
-            let procs: Vec<ObjRef> = procs.iter().filter_map(|(_, p)| p.as_ref()).collect();
-            read(&procs, &mut used);
+        } else if let Some(glyphs) = glyph_colour(d, &mut read) {
+            used = glyphs;
         } else {
             continue;
         }
@@ -1107,7 +1203,7 @@ fn content_scopes(
 
 /// The colour spaces the document defines: images' and shadings' own, and every space a resource
 /// dictionary lists (listed counts as used, whether or not content selects it). With `drawn`, only
-/// the resource dictionaries the pages can draw with.
+/// those of what the pages can draw with.
 fn defined_spaces(
     doc: &Document,
     objs: &[(ObjRef, Arc<Object>)],
@@ -1118,7 +1214,7 @@ fn defined_spaces(
     let page_of: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut uses = Vec::new();
     for (r, o) in objs {
-        let Some(d) = super::dict_of(o) else { continue };
+        let Some(d) = super::dict_of(o).filter(|d| drawn.is_none_or(|drawn| drawn.holds(*r, d))) else { continue };
         // An image's or a shading's own space (a resource dictionary's /ColorSpace is a list), and
         // a pattern's shading written into it: drawn where the image, shading or pattern is.
         let mut own = Vec::new();
@@ -1138,12 +1234,6 @@ fn defined_spaces(
         let page = page_of.get(r).copied();
         let where_drawn = under.get(r).copied().unwrap_or_default();
         uses.extend(own.into_iter().map(|family| SpaceUse { family, at: *r, page, local: where_drawn }));
-        // A page tree node's resources are those of the pages under it.
-        if let Some(drawn) = drawn
-            && !(page.is_some() || drawn.objects.contains(r) || drawn.resources.contains(r) || d.name(b"Type") == Some(b"Pages"))
-        {
-            continue;
-        }
         // The spaces a resource dictionary lists, under its own `Default` spaces.
         let mut found = Vec::new();
         let mut local = Defaults::default();
@@ -1189,7 +1279,7 @@ fn colour(
     f: &mut Findings,
 ) {
     // PDF/X-1a forbids RGB wherever it is; the later levels check each place content draws.
-    let under = drawn_under(doc, objs);
+    let under = drawn_under(doc, objs, drawn);
     let uses = defined_spaces(doc, objs, pages, (!level.cmyk_only()).then_some(drawn), &under);
     let (content, scopes) = if level.cmyk_only() {
         (super::uses_device_colour(doc, objs), Vec::new())

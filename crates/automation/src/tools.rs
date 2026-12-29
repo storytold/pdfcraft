@@ -1599,7 +1599,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("standards.pdfa")
             .with(schema(json!({ "doc": doc(), "level": { "type": "string", "enum": ["2b", "3b"], "description": "Default 2b." } }), &["doc"])),
-        t("pdfx_verify", "Verify PDF/X", "Standards ▸ Verify PDF/X compliance: the PDF/X-1a:2001, PDF/X-1a:2003, PDF/X-3:2002, PDF/X-3:2003 or PDF/X-4 (ISO 15930) rules the document breaks: rule id, where the rule is described, message, page and object, plus what the document declares. Without level, the level the document declares when it is one of these, otherwise PDF/X-4 (a declared PDF/X-4p, -5 or other level is checked as PDF/X-4). Verification only; nothing is changed or fixed.")
+        t("pdfx_verify", "Verify PDF/X", "Standards ▸ Verify PDF/X compliance: the PDF/X-1a:2001, PDF/X-1a:2003, PDF/X-3:2002, PDF/X-3:2003 or PDF/X-4 (ISO 15930) rules the document breaks: rule id, where the rule is described, message, page and object, plus what the document declares. Without level, the level the document declares when it is one of these, otherwise PDF/X-4 (a declared PDF/X-4p, -5 or other level is checked as PDF/X-4). compliant means these checks found no problem; it is not a validator result (the result's note says so). Verification only; nothing is changed or fixed.")
             .ro()
             .cmd("standards.pdfx")
             .with(schema(
