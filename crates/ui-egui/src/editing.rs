@@ -630,18 +630,24 @@ impl PdfCraftApp {
         })
     }
 
-    /// Whether an open form field or unfocused Fill & Sign box absorbs Redo (because it has
-    /// typing undo history and no redo of its own), so menu Redo must be disabled rather than
-    /// appearing enabled when it would do nothing. The boxes are asked in the order
+    /// Whether an open box on the page absorbs Redo (because it has unsaved typing or typing undo
+    /// history and no redo of its own), so menu Redo must be disabled rather than appearing
+    /// enabled when it would do nothing. The boxes are asked in the order
     /// [`Self::redo_in_page_box`] tries them, so one it never reaches has no say.
     pub(crate) fn page_box_absorbs_redo(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-            if v.session.line_editor.is_some() || v.session.content.draft.is_some() {
-                return false;
+            if let Some(ed) = v.session.line_editor.as_ref() {
+                return !ed.history.can_redo() && ed.has_unsaved_text();
             }
-            let focus = v.session.forms.focus.as_ref().map(|f| &f.history);
-            let fill = v.session.fill_text.as_ref().filter(|tb| !tb.focus).map(|_| &v.session.fill_history);
-            focus.into_iter().chain(fill).find(|h| h.can_undo() || h.can_redo()).is_some_and(|h| !h.can_redo())
+            if let Some(d) = v.session.content.draft.as_ref() {
+                return !d.history.can_redo() && d.has_unapplied_typing();
+            }
+            if let Some(focus) = v.session.forms.focus.as_ref()
+                && (focus.history.can_undo() || focus.history.can_redo())
+            {
+                return !focus.history.can_redo();
+            }
+            v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_undo() && !v.session.fill_history.can_redo()
         })
     }
 
@@ -2353,6 +2359,70 @@ mod fill_text_placement_tests {
         assert!(app.page_box_absorbs_redo());
         let redo_spec = pdfcraft_engine::commands::command("edit.redo").expect("edit.redo");
         assert!(!app.command_enabled(redo_spec));
+    }
+
+    #[test]
+    fn paragraph_and_draft_redo_absorption_matches_dispatch() {
+        let redo_spec = pdfcraft_engine::commands::command("edit.redo").expect("edit.redo");
+        // Lower-priority form field with undo and no redo; a paragraph or draft takes precedence.
+        let mut form_history = crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of("a".into(), None, Vec::new()));
+        form_history.record(
+            craft::text::ui::editor::EditKind::Typed,
+            crate::edit_text_ui::Typed::of("ab".into(), Some(craft::text::ui::editor::TextSelection::caret_at(2)), Vec::new()),
+        );
+        let form_focus = || crate::forms_ui::Focus {
+            name: "f".into(),
+            obj: Some(pdfcraft_cos::ObjRef::new(1, 0)),
+            widget: 0,
+            text: "ab".into(),
+            picked: Vec::new(),
+            selection: craft::text::ui::editor::TextSelection::caret_at(2),
+            history: form_history.clone(),
+            list_open: false,
+            calendar_open: false,
+        };
+
+        let (mut app, mut ed) = crate::edit_text_ui::tests::preview_app();
+        app.views[0].session.forms.focus = Some(form_focus());
+        // Clean paragraph: does not absorb, does not fall through to the form field.
+        app.views[0].session.line_editor = Some(ed.clone());
+        assert!(!app.page_box_absorbs_redo());
+        // Unsaved paragraph with no redo: absorbs and disables menu Redo.
+        ed.text.push('!');
+        app.views[0].session.line_editor = Some(ed.clone());
+        assert!(app.page_box_absorbs_redo());
+        assert!(!app.command_enabled(redo_spec));
+        // Unsaved paragraph with local redo: does not absorb; menu Redo stays enabled.
+        ed.history.record(craft::text::ui::editor::EditKind::Typed, crate::edit_text_ui::Typed::of(ed.text.clone(), None, Vec::new()));
+        let mut now = crate::edit_text_ui::Typed::of(ed.text.clone(), None, Vec::new());
+        assert!(ed.history.step(&mut now, Step::Undo));
+        assert!(ed.history.can_redo());
+        app.views[0].session.line_editor = Some(ed);
+        assert!(!app.page_box_absorbs_redo());
+        assert!(app.open_box_can_redo());
+        assert!(app.command_enabled(redo_spec));
+
+        // Added-text draft cases.
+        app.views[0].session.line_editor = None;
+        let mut draft = crate::content_ui::TextDraft::new(0, None, [10.0, 10.0, 100.0, 30.0], "hi".into(), pdfcraft_engine::AddedText::default());
+        draft.style.text = "hi".into();
+        // Clean draft: does not absorb, does not fall through to the form field.
+        app.views[0].session.content.draft = Some(draft.clone());
+        assert!(!app.page_box_absorbs_redo());
+        // Unapplied draft with no redo: absorbs and disables menu Redo.
+        draft.text.push('!');
+        app.views[0].session.content.draft = Some(draft.clone());
+        assert!(app.page_box_absorbs_redo());
+        assert!(!app.command_enabled(redo_spec));
+        // Unapplied draft with local redo: does not absorb; menu Redo stays enabled.
+        draft.history.record(craft::text::ui::editor::EditKind::Typed, crate::edit_text_ui::Typed::of(draft.text.clone(), None, Vec::new()));
+        let mut now = crate::edit_text_ui::Typed::of(draft.text.clone(), None, Vec::new());
+        assert!(draft.history.step(&mut now, Step::Undo));
+        assert!(draft.history.can_redo());
+        app.views[0].session.content.draft = Some(draft);
+        assert!(!app.page_box_absorbs_redo());
+        assert!(app.open_box_can_redo());
+        assert!(app.command_enabled(redo_spec));
     }
 }
 

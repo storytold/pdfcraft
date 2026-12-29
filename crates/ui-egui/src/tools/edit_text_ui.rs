@@ -1560,7 +1560,7 @@ pub(crate) fn finished_edit(ed: LineEditor) -> Option<Edit> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft::ui::primitives::textures::{Revision, TextureState};
     use egui::Color32;
@@ -1736,7 +1736,7 @@ mod tests {
     }
 
     /// An app with one text document open, and an editor on its first paragraph.
-    fn preview_app() -> (crate::PdfCraftApp, LineEditor) {
+    pub(crate) fn preview_app() -> (crate::PdfCraftApp, LineEditor) {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         let bytes = app.session.create_from_text("Preview", "Preview text").unwrap();
         app.open_bytes(&egui::Context::default(), "preview.pdf", None, bytes.as_ref().clone()).unwrap();
