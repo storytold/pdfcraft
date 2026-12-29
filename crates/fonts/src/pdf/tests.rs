@@ -97,25 +97,36 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     let built_on = b"/Base usecmap 1 beginbfchar <41> <0041> endbfchar";
     assert_eq!(to_unicode_without(built_on, &shown, &HashSet::from([0x41])), None, "a map built on another");
     for past in ["1 beginbfchar <0142> <0042> endbfchar", "1 beginbfrange <0061> <0161> <0061> endbfrange"] {
-        let past = format!("1 beginbfchar <41> <0041> endbfchar {past}");
+        let past = format!("1 beginbfchar <0041> <0041> endbfchar {past}");
         assert_eq!(to_unicode_without(past.as_bytes(), &shown, &HashSet::from([0x41])), None, "a code past the font's last one: {past}");
     }
     let cut = format!("1 beginbfchar <42> <{}> endbfchar", "0042".repeat(MAX_DESTINATION_UNITS + 1));
     for damaged in [
         "1 beginbfchar <4> <0042> endbfchar",
         "2 beginbfrange <42> /b <0042> <63> <63> <0063> endbfrange",
-        "1 beginbfrange <42> <61> [<0042> /b] endbfrange",
-        "1 beginbfrange <63> <61> [<0063> <0062> <0061>] endbfrange",
-        "1 beginbfrange <000000> <010000> <0041> endbfrange",
+        "1 beginbfchar <42> <42> endbfchar",
+        "1 beginbfchar <42> <D83D> endbfchar",
+        "1 beginbfchar <0042> <0042> endbfchar",
+        "2 beginbfchar <42> <0042> <61> endbfchar",
+        "1 beginbfchar <42> <0042>",
+        "1 beginbfrange <42> <42> /b endbfrange",
+        "1 beginbfrange <63> <61> <0061> endbfrange",
+        "1 beginbfrange <61> <62> [<0061> /b] endbfrange",
+        "1 beginbfrange <61> <62> [<0061>] endbfrange",
+        "1 beginbfrange <61> <61> [<0061> <0062>] endbfrange",
+        "1 beginbfrange <61> <000061> <0061> endbfrange",
         &cut,
     ] {
         let damaged = format!("1 beginbfchar <41> <0041> endbfchar {damaged}");
         assert_eq!(to_unicode_without(damaged.as_bytes(), &shown, &HashSet::from([0x41])), None, "a damaged entry: {damaged:.90}");
     }
+    let two_bytes = b"2 beginbfchar <0041> <0041> <0042> <0042> endbfchar";
+    let out = to_unicode_without(two_bytes, &shown, &HashSet::from([0x41])).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("<42> <0042>"), "codes written with two bytes throughout");
     let two = b"2 beginbfchar <41> <0041> <42> <0042> endbfchar";
     let read_within = |budget| parse_to_unicode_within(two, &mut Unicode::default(), budget);
     assert!(read_within(2) && !read_within(1), "a map is whole when the last entry read is its last one");
-    let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><41>".repeat(MAX_CMAP_ENTRIES));
+    let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><0041>".repeat(MAX_CMAP_ENTRIES));
     assert_eq!(to_unicode_without(long.as_bytes(), &shown, &HashSet::from([0x41])), None, "a map too long to read whole");
 }
 

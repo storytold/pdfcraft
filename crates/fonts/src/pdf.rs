@@ -1067,11 +1067,23 @@ fn style_from_name(name: &str) -> (bool, bool) {
 /// The next entry of a `begin… end…` section: `N` tokens, or `None` at its `end` operator or
 /// the end of the stream.
 fn entry<'a, const N: usize>(toks: &mut Lexer<'a>, end: &[u8]) -> Option<[Tok<'a>; N]> {
+    entry_of(toks, end, &mut true)
+}
+
+/// [`entry`], which also clears `whole` when the section stops inside an entry or without its `end` operator.
+fn entry_of<'a, const N: usize>(toks: &mut Lexer<'a>, end: &[u8], whole: &mut bool) -> Option<[Tok<'a>; N]> {
     let mut out = Vec::with_capacity(N);
     for _ in 0..N {
-        match toks.next()? {
-            Tok::Word(w) if w == end => return None,
-            t => out.push(t),
+        match toks.next() {
+            Some(Tok::Word(w)) if w == end => {
+                *whole &= out.is_empty();
+                return None;
+            }
+            Some(t) => out.push(t),
+            None => {
+                *whole = false;
+                return None;
+            }
         }
     }
     out.try_into().ok()
@@ -1769,7 +1781,8 @@ fn owners_below_64k(cover: &[(u64, Option<usize>)]) -> Vec<u32> {
 }
 
 /// `bfchar`/`bfrange` entries of a ToUnicode CMap, at most [`MAX_CMAP_ENTRIES`] mappings of them.
-/// Whether all of them were read, and as they are: a damaged one is skipped, and a text that is too long is cut.
+/// Whether all of them were read, and as they are. A damaged one is skipped or patched up, a text that is too long is
+/// cut, and codes of different lengths can become the same number.
 fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
     parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES)
 }
@@ -1778,15 +1791,17 @@ fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
 fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) -> bool {
     let mut seq = 0u32;
     let mut whole = true;
-    let fits = |text: &[u8]| text.len() <= MAX_DESTINATION_UNITS * 2;
+    let fits = |text: &[u8]| text.len().is_multiple_of(2) && text.len() <= MAX_DESTINATION_UNITS * 2;
+    let mut length = None;
+    let mut same_length = |code: &[u8]| code.len() <= 4 && *length.get_or_insert(code.len()) == code.len();
     let mut toks = Lexer::new(data);
     'scan: while let Some(t) = toks.next() {
         match t {
             Tok::Word(b"beginbfchar") => {
-                while let Some([c, u]) = entry(&mut toks, b"endbfchar") {
+                while let Some([c, u]) = entry_of(&mut toks, b"endbfchar", &mut whole) {
                     if let (Tok::Hex(Some(c)), Tok::Hex(Some(u))) = (c, u) {
                         let added = add_explicit(out, &mut budget, &mut seq, be(&c), utf16(&u));
-                        whole &= added && fits(&u);
+                        whole &= added && fits(&u) && same_length(&c);
                         if !added {
                             break 'scan;
                         }
@@ -1796,13 +1811,13 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                 }
             }
             Tok::Word(b"beginbfrange") => {
-                while let Some([lo, hi, dst]) = entry(&mut toks, b"endbfrange") {
+                while let Some([lo, hi, dst]) = entry_of(&mut toks, b"endbfrange", &mut whole) {
                     let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) else {
                         whole = false;
                         break;
                     };
+                    whole &= same_length(&lo) && same_length(&hi);
                     let (lo, hi) = (be(&lo), be(&hi));
-                    whole &= hi >= lo;
                     match dst {
                         // One destination per code, from `lo` up to `hi`.
                         Tok::Open => {
@@ -1812,10 +1827,15 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                                     if t == Tok::Close {
                                         break;
                                     }
+                                    // A text for a code past the last one.
+                                    whole = false;
                                     continue;
                                 };
                                 match t {
-                                    Tok::Close => break,
+                                    Tok::Close => {
+                                        whole = false;
+                                        break;
+                                    }
                                     Tok::Hex(Some(u)) => {
                                         let added = add_explicit(out, &mut budget, &mut seq, c, utf16(&u));
                                         whole &= added && fits(&u);
@@ -1872,7 +1892,8 @@ pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>
         return None;
     }
     let kept: Vec<(u32, String)> = (0..=0xFF).filter(|c| !drop.contains(c)).filter_map(|c| map.text(c).map(|t| (c, t.into_owned()))).collect();
-    if kept.iter().any(|(c, _)| !shown.contains(c)) {
+    // A broken surrogate pair reads as U+FFFD, and would be written as that.
+    if kept.iter().any(|(c, text)| !shown.contains(c) || text.contains(char::REPLACEMENT_CHARACTER)) {
         return None;
     }
     let mut cmap = String::from(
