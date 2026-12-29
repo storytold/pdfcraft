@@ -47,9 +47,10 @@ pub struct PageImage {
     pub width: u32,
     pub height: u32,
     /// The content stream its `Do` (its first token) is in, and the `Do`'s index among the
-    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]).
+    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]). For an image inside a
+    /// form ([`reading_images`]), those of the page's `Do` that draws the form.
     pub stream: usize,
-    pub(crate) op: usize,
+    pub op: usize,
     /// CTM before `Do`, excluding a Form's own Matrix.
     draw_matrix: [f64; 6],
     clips: Vec<ClipPath>,
@@ -1196,7 +1197,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         ops: &[Op],
         resources: &Dict,
         st: &mut ImageState,
-        stream: &dyn Fn(&Op) -> usize,
+        page_do: &dyn Fn(usize, &Op) -> (usize, usize),
         forms: &mut Forms,
         out: &mut Vec<PageImage>,
     ) -> Result<(), EditError> {
@@ -1212,16 +1213,33 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     if let Some(r) = form.obj {
                         forms.path.push(r);
                     }
-                    let bounds =
+                    let bbox =
                         drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
                             let a = b.as_array()?;
                             let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some(form.ctm.bbox([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?]))
+                            Some([doc.resolve(x0).as_f64()?, doc.resolve(y0).as_f64()?, doc.resolve(x1).as_f64()?, doc.resolve(y1).as_f64()?])
                         });
+                    let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
-                    let piece = stream(op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_| piece, forms, out)?;
+                    if let Some([x0, y0, x1, y1]) = bbox {
+                        // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
+                        // Keep every ancestor clip too: the next nested Form inherits this exact shape.
+                        let (Some(p0), Some(p1), Some(p2), Some(p3)) =
+                            (inner.point(x0, y0), inner.point(x1, y0), inner.point(x1, y1), inner.point(x0, y1))
+                        else {
+                            return Err(EditError::Invalid("the Form BBox contains invalid coordinates".into()));
+                        };
+                        let mut path = BezPath::new();
+                        path.move_to(p0);
+                        path.line_to(p1);
+                        path.line_to(p2);
+                        path.line_to(p3);
+                        path.close_path();
+                        inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
+                    }
+                    let drawn_by = page_do(i, op);
+                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -1236,6 +1254,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 if out.len() >= MAX_PAGE_IMAGES {
                     return Err(too_many_images());
                 }
+                let (stream, op) = page_do(i, op);
                 out.push(PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
@@ -1246,8 +1265,8 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     is_form: false,
                     width: pixels(doc, &s.dict, b"Width"),
                     height: pixels(doc, &s.dict, b"Height"),
-                    stream: stream(op),
-                    op: i,
+                    stream,
+                    op,
                     draw_matrix: ctm.0,
                     clips: st.placement.clips.clone(),
                 });
@@ -1262,7 +1281,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|op| pieces.piece_of(op.span.start), &mut forms, &mut out)?;
+    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
     Ok(out)
 }
 

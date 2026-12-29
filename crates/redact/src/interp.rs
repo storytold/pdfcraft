@@ -31,7 +31,9 @@ mod prune;
 
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
-pub(crate) use prune::{prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn};
+pub(crate) use prune::{
+    prune, prune_patterns, prune_properties, reference_chain, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn, with_aliases,
+};
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
 /// is the fail-safe choice for a redaction -- marked content inside a form we cannot read would
@@ -348,7 +350,7 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
+pub(crate) fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
 }
 
@@ -387,7 +389,7 @@ fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
         .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
         .unwrap_or_default();
     let &[a, _, c, d, e, _] = matrix.as_slice() else { return None };
-    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
+    (a != 0.0 && d != 0.0).then_some(Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
 }
 
 /// Largest embedded CMap program read for its writing mode; a larger one counts as vertical.
