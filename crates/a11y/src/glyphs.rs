@@ -77,7 +77,7 @@ impl Default for TextState {
     }
 }
 
-fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
+pub(crate) fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
     d.get(key).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
 }
 

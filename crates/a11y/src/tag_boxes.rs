@@ -205,7 +205,8 @@ fn page_boxes(doc: &Document, page: &Dict, items: &[Item], mut f: impl FnMut([f6
 
 /// What each of `ids` paints on the page: its paths, images and forms, and its glyphs' boxes.
 fn mark_bounds(doc: &Document, page: &Dict, ids: &HashSet<i64>) -> HashMap<i64, [f64; 4]> {
-    let mut out = alt::content_bboxes(doc, page, ids);
+    let page_ids: HashSet<alt::ContentRef> = ids.iter().map(|&id| (None, id)).collect();
+    let mut out: HashMap<i64, [f64; 4]> = alt::content_bboxes(doc, page, &page_ids).into_iter().map(|((_, id), b)| (id, b)).collect();
     crate::glyphs::for_each_glyph(doc, page, |g| {
         // Where a vertical font's glyphs, and those after them, are isn't known here: no box
         // rather than a wrong one.

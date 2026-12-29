@@ -7,7 +7,8 @@ use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
-use crate::alt::{standard, tree_root};
+use crate::alt::{page_content, standard, tree_root};
+use crate::glyphs::sub;
 
 /// The most headings [`headings`] returns.
 pub const MAX_HEADINGS: usize = 10_000;
