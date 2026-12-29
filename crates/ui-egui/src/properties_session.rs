@@ -173,8 +173,11 @@ impl Values {
         if let Some(binding) = choice("binding") {
             view.right_to_left = binding == "right";
         }
-        if let Some(language) = choice("language") {
-            view.language = (!language.trim().is_empty()).then(|| language.trim().to_owned());
+        // Preserve the original PDF tag when accepting an unrelated edit.
+        if let Some(language) = choice("language").map(str::trim)
+            && language != view.language.as_deref().unwrap_or_default().trim()
+        {
+            view.language = (!language.is_empty()).then(|| language.to_owned());
         }
         Some(Self {
             description: <[String; 4]>::try_from(description).ok()?,

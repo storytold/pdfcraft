@@ -23,24 +23,54 @@ fn type_into(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
     h.run_steps(2);
 }
 
-/// Open the real Properties dialog and type a title that has not entered document history.
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn open_properties(language: Option<&str>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
-            app.open_bytes(&egui::Context::default(), "properties.pdf", None, bytes.as_ref().clone()).unwrap();
+            let bytes = if let Some(tag) = language {
+                let mut doc = pdfcraft_cos::Document::open(bytes).unwrap();
+                doc.update_dict(doc.root().unwrap(), |c| c.set(b"Lang".to_vec(), pdfcraft_cos::PdfString::text(tag))).unwrap();
+                pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap()
+            } else {
+                bytes.as_ref().clone()
+            };
+            app.open_bytes(&egui::Context::default(), "properties.pdf", None, bytes).unwrap();
             app.set_option(&egui::Context::default(), "dialog", "properties").unwrap();
             app
         }
     });
     h.run_steps(4);
+    h
+}
+
+/// Open the real Properties dialog and type a title that has not entered document history.
+fn harness() -> Harness<'static, PdfCraftApp> {
+    let mut h = open_properties(None);
     h.get_by_role_and_label(Role::TextInput, "Title").focus();
     h.get_by_role_and_label(Role::TextInput, "Title").type_text("Old draft");
     h.run_steps(2);
     h
+}
+
+#[test]
+fn editing_only_the_title_preserves_the_original_language_tag() {
+    let mut h = open_properties(Some(" en-US "));
+    let id = h.state().views[0].id;
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Document Properties");
+    assert!(dialog.query_by_role_and_label(Role::Button, "Close").is_some());
+    assert!(dialog.query_by_role_and_label(Role::Button, "OK").is_none());
+    type_into(&mut h, "Title", "New title");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    let session = &mut h.state_mut().session;
+    let bytes = session.save_bytes(id).unwrap();
+    let reopened = session.open_new("saved.pdf", bytes).unwrap();
+    let doc = session.get(reopened).unwrap();
+    assert_eq!(doc.info_value("Title").as_deref(), Some("New title"));
+    assert_eq!(doc.initial_view().language.as_deref(), Some(" en-US "));
 }
 
 #[test]
