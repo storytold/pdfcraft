@@ -1211,6 +1211,36 @@ fn rich_lists_keep_their_counters_and_align_wrapped_content() {
     assert_eq!(text, ["After"]);
 }
 
+#[test]
+fn list_markers_are_not_part_of_the_field_value() {
+    let xml = template(0).replace(
+        r#"<text maxChars="30"/>"#,
+        r#"<exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><ol><li>Apple</li><li>Pear</li></ol></body></exData>"#,
+    );
+    let form = crate::layout_xml(&xml).unwrap();
+    let field = form.pages.iter().flat_map(widgets).find(|w| w.name == "familyName").unwrap();
+    assert_eq!(field.value.as_deref(), Some("Apple\nPear"));
+}
+
+#[test]
+fn a_page_break_never_splits_a_vector_bullet() {
+    let items = "<li></li>".repeat(20);
+    let xml = rich_draw_form("4in", &format!("<ul type='square'>{items}</ul>")).replace(r#"h="10in""#, r#"h="98pt""#);
+    let form = crate::layout_xml(&xml).unwrap();
+    assert!(form.pages.len() > 1);
+    let bullets: Vec<_> = form
+        .pages
+        .iter()
+        .flat_map(|p| &p.items)
+        .filter_map(|i| match i {
+            Item::Fill { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bullets.len(), 20);
+    assert!(bullets.iter().all(|rect| (rect.w - rect.h).abs() < 0.01));
+}
+
 /// Nested unordered items use all three bullet shapes even with only standard PDF fonts.
 #[test]
 fn rich_list_bullets_survive_static_output() {

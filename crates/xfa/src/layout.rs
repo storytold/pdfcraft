@@ -330,7 +330,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     let total = l.pages.len();
     let count = total.to_string();
     for p in &mut l.pages {
-        fill_page_count(&mut p.items, &count);
+        finish_items(&mut p.items, &count);
     }
     // Tab goes the way the template's traversal says.
     crate::traverse::order_widgets(&root_node, tpl, data, &mut l.pages);
@@ -339,13 +339,30 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings })
 }
 
-/// Puts the page count, known once every page is, where `items` left room for it.
-fn fill_page_count(items: &mut [Item], count: &str) {
+/// Insert page counts and convert vector list glyphs once pagination is complete.
+fn finish_items(items: &mut [Item], count: &str) {
     for it in items {
         match it {
+            Item::Text(s) if s.bullet_shape => {
+                let size = s.face.size * 0.45;
+                let rect = Rect::new(s.x, s.baseline - s.face.size * 0.55, size * s.face.h_scale, size);
+                *it = if s.text == "○" {
+                    Item::Rounded(Box::new(Rounded {
+                        rect,
+                        radii: [rect.w.min(rect.h) * 0.5; 4],
+                        inverted: [false; 4],
+                        fill: None,
+                        edge: Some((size * 0.15, s.face.color, false)),
+                        open_top: false,
+                        open_bottom: false,
+                    }))
+                } else {
+                    Item::Fill { rect, color: s.face.color }
+                };
+            }
             Item::Text(s) if s.text.contains(PAGE_COUNT_MARK) => s.text = s.text.replace(PAGE_COUNT_MARK, count),
-            Item::Turned(t) => fill_page_count(&mut t.items, count),
-            Item::Only { item, .. } => fill_page_count(std::slice::from_mut(item.as_mut()), count),
+            Item::Turned(t) => finish_items(&mut t.items, count),
+            Item::Only { item, .. } => finish_items(std::slice::from_mut(item.as_mut()), count),
             _ => {}
         }
     }

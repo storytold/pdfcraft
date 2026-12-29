@@ -791,16 +791,8 @@ impl RichText {
     pub fn plain(&self) -> String {
         self.paragraphs
             .iter()
-            .map(|p| {
-                let mut line = p.marker.clone();
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                for run in &p.runs {
-                    line.push_str(&run.text);
-                }
-                line
-            })
+            // List markers belong to the layout, not the field value.
+            .map(|p| p.runs.iter().map(|run| run.text.as_str()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
     }
