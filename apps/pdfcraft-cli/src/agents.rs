@@ -12,9 +12,8 @@
 //! The window answers its `ui.*` control methods, which the `ui_*` tools and `control_call`
 //! reach. PdfCraft's document tools don't run in the window yet: while the window is the route
 //! they run in a session of this command's own, held to the agent folders, and `ui_open` shows a
-//! saved result in the window. Without the window (the person doesn't let agents in, or the app
-//! is closed and the closed-app choice says so) every call runs in a session without a window, as
-//! `mcp` always worked.
+//! saved result in the window. Without consent, document calls require explicit command roots.
+//! With consent and a closed app, the closed-app choice selects the scoped fallback.
 //!
 //! What is PdfCraft's here: its launcher id, its window client ([`Window`], which makes the app
 //! prove it holds the token before the client proves it holds it too), its tools for the window
@@ -283,8 +282,7 @@ type SharedWindow = Arc<Mutex<Window>>;
 type SharedHeadless = Arc<Headless>;
 
 /// The automation roots for `folders`; `None` (nothing confined) only when `confine` is off and
-/// there are no folders, as a plain `mcp` without root flags works. `Err` when agent folders are
-/// wanted and none can be used.
+/// there are no folders. `Err` when agent folders are wanted and none can be used.
 fn roots_for(folders: &AgentFolders, confine: bool) -> Result<Option<Arc<AutomationRoots>>, String> {
     let roots = AutomationRoots::new(folders.read.as_deref(), folders.write.as_deref())?;
     if roots.is_none() && confine {
@@ -308,6 +306,8 @@ pub struct LiveConfig {
     /// The command's own folders (`--automation-read-root`, `--automation-write-root`).
     pub read_root: Option<PathBuf>,
     pub write_root: Option<PathBuf>,
+    /// An additional document boundary; supplies fallback folders only without consent.
+    pub common_root: Option<PathBuf>,
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
@@ -325,6 +325,7 @@ impl LiveConfig {
             when_closed: None,
             read_root: None,
             write_root: None,
+            common_root: None,
             launch: None,
             launch_timeout: shared::LAUNCH_TIMEOUT,
             allowed: allowed_now,
@@ -351,7 +352,7 @@ pub struct LiveSessions {
 
 impl LiveSessions {
     pub fn new(cfg: LiveConfig, make: Maker) -> Self {
-        let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
+        let LiveConfig { config_dir, when_closed, read_root, write_root, common_root, launch, launch_timeout, allowed, default_folder } = cfg;
         let consent = move |dir: &Path| {
             let prefs = read_prefs(dir);
             Consent::new(allowed(prefs.connect_agents), prefs.settings)
@@ -361,20 +362,29 @@ impl LiveSessions {
             window.connect()?;
             Ok(Arc::new(Mutex::new(window)))
         };
-        let settings_dir = config_dir.clone();
         let command_folders = folders(read_root.clone(), write_root.clone());
+        let fallback_config = config_dir.clone();
         let headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
+            let prefs = read_prefs(&fallback_config);
+            let consent = allowed(prefs.connect_agents) && prefs.settings.allow_agent_control;
             // The command's own roots count as a pair, as given: the shared lookup fills a root the
             // command left out from Preferences, which would grant access the command didn't.
             let folders = if command_folders.read.is_some() || command_folders.write.is_some() {
                 command_folders.clone()
+            } else if !consent {
+                let Some(root) = &common_root else {
+                    return Err(
+                        "window automation consent is off or agent control is disabled; enable Let AI agents use this window and Allow Agent Control in Preferences › AI Integrations (with AI-MCP, use the ArtCraft Launcher's AI agents switch), then restart the MCP client; or restart with --root DIR, --automation-read-root DIR and/or --automation-write-root DIR for a scoped document session, or explicit --headless for standalone mode"
+                            .into(),
+                    );
+                };
+                folders(Some(root.clone()), Some(root.clone()))
             } else {
                 folders(wanted.read.first().cloned(), wanted.write.clone())
             };
-            // Agents the person let in get only folders; a session for others keeps `mcp`'s old reach.
-            let prefs = read_prefs(&settings_dir);
-            let confine = allowed(prefs.connect_agents) && prefs.settings.allow_agent_control;
-            let roots = roots_for(&folders, confine)?;
+            // A consent change must never turn a routed session into an unconfined one.
+            // Explicit command roots still authorize only their own kind of access.
+            let roots = roots_for(&folders, true)?;
             Ok(Arc::new(Headless { folders, roots }))
         };
         let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
