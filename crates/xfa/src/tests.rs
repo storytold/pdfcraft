@@ -773,6 +773,33 @@ fn line_starts(text: &str, w: f64, para: &str) -> Vec<f64> {
 }
 
 #[test]
+fn a_caption_follows_the_fields_locale_without_taking_its_paragraph() {
+    let start = |parent: &str, local: &str, caption: &str| {
+        let body = format!(
+            r#"<field name="code" w="2in" h="0.4in" {local}>
+            <ui><textEdit/></ui><para hAlign="center"/>
+            <caption reserve="1in">{caption}<value><text>Code</text></value></caption></field>"#
+        );
+        let form = layout_xml(&one_area_form(parent, &body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == "Code" => Some(s.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let hebrew = r#"locale="he-IL""#;
+    let left = start("", "", "");
+    let right = start(hebrew, "", "");
+    assert!(right > left);
+    assert_eq!(start("", hebrew, ""), right);
+    assert_eq!(start(hebrew, r#"locale="en_US""#, ""), left);
+    assert_eq!(start("", hebrew, r#"<para hAlign="left"/>"#), left);
+}
+
+#[test]
 fn locale_sets_the_paragraph_start_unless_alignment_is_explicit() {
     // Equal-width words on separate lines make their start and end edges comparable.
     let starts = |parent: &str, local: &str, para: &str| {

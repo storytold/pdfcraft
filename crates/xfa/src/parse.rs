@@ -789,8 +789,12 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
     Value::Empty
 }
 
-fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Caption> {
-    let n = n?;
+fn parse_caption(field: XmlNode, warnings: &mut Vec<String>) -> Option<Caption> {
+    let n = child(field, "caption")?;
+    // The label inherits the surrounding paragraph, but the field's own
+    // locale also sets its start edge unless the label overrides it.
+    let mut para = parse_para(n);
+    para.rtl = para.rtl.or_else(|| field.attribute("locale").and_then(locale_rtl));
     Some(Caption {
         placement: match n.attribute("placement") {
             Some("right") => Placement::Right,
@@ -805,7 +809,7 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         presence: Presence::parse(n.attribute("presence")),
         value: parse_value(child(n, "value"), warnings),
         font: parse_caption_font(child(n, "font")),
-        para: parse_para(n),
+        para,
     })
 }
 
@@ -915,7 +919,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
-        caption: parse_caption(child(n, "caption"), warnings),
+        caption: parse_caption(n, warnings),
         value: parse_value(value_el, warnings),
         items,
         item_values,
