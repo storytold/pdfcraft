@@ -42,6 +42,60 @@ fn log(s: &Session, id: DocId) -> String {
     s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",")
 }
 
+#[test]
+fn automatic_actions_and_unsafe_source_cannot_install_a_save_hook() {
+    let bytes = form("/OpenAction 6 0 R", &[r"<< /S /JavaScript /JS (event.name='Console'; this.setAction\('WillSave','throw 1'\);) >>"]);
+    let mut s = Session::new();
+    let id = s.open("hooks.pdf", None, Arc::new(bytes), None).unwrap();
+    assert!(s.take_js_output(id).console.iter().any(|line| line.contains("setAction")));
+    let out = s.run_javascript(id, "setAction('WillSave','('.repeat(5000)+'1'+')'.repeat(5000));", None).unwrap();
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("nested")));
+    assert!(s.run_document_actions(id, DocumentScriptEvent::WillSave).is_empty());
+    assert!(!s.get(id).unwrap().dirty);
+}
+
+#[test]
+fn set_action_replaces_one_trigger_and_undoes_with_field_edits() {
+    // Both triggers originally share one action, including its continuation.
+    let bytes = form(
+        "/AA 6 0 R",
+        &[
+            "<< /WS 7 0 R /WP 7 0 R >>",
+            r"<< /S /JavaScript /JS (getField\('log'\).value='old';) /Next 8 0 R >>",
+            r"<< /S /JavaScript /JS (getField\('log'\).value+='!';) >>",
+        ],
+    );
+    let mut s = Session::new();
+    let id = s.open("actions.pdf", None, Arc::new(bytes), None).unwrap();
+    let script = r#"
+        getField('log').value='edited';
+        this.setAction('WillSave', "getField('log').value='first';");
+        this.setAction({cTrigger:'WillSave', cScript:"getField('log').value=event.name+' ✓';"});
+        this.setAction('DidPrint', 'console.println(event.name)');
+    "#;
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert!(out.console.iter().any(|line| line.contains("DidPrint")));
+    assert_eq!(log(&s, id), "edited");
+    s.undo(id).unwrap();
+    assert_eq!(log(&s, id), "");
+    let original = s.save_bytes(id).unwrap();
+    let old = s.open("original.pdf", None, original, None).unwrap();
+    s.run_document_actions(old, DocumentScriptEvent::WillSave);
+    assert_eq!(log(&s, old), "old!");
+    s.redo(id).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let next = s.open("changed.pdf", None, saved, None).unwrap();
+    let doc = pdfcraft_cos::Document::open(s.save_bytes(next).unwrap()).unwrap();
+    let cat = doc.get(doc.root().unwrap());
+    let aa = doc.dict(cat.as_dict().unwrap().get(b"AA").unwrap()).unwrap();
+    assert!(aa.contains(b"DP"));
+    s.run_document_actions(next, DocumentScriptEvent::WillSave);
+    assert_eq!(log(&s, next), "WillSave ✓");
+    s.run_document_actions(next, DocumentScriptEvent::WillPrint);
+    assert_eq!(log(&s, next), "old!");
+}
+
 /// The open action runs once on opening, after the document scripts and in their realm, and
 /// sees `event.name` "Open"; its field change is applied.
 #[test]

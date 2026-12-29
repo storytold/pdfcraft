@@ -7,6 +7,9 @@ use super::{
 
 pub(crate) struct Host {
     pub(crate) event_name: String,
+    pub(crate) allow_document_actions: bool,
+    pub(crate) document_action_calls: usize,
+    pub(crate) document_actions: std::collections::BTreeMap<crate::ActionTrigger, String>,
     pub(crate) fields: Arc<Vec<FieldState>>,
     pub(crate) icons: Vec<(super::JsObject, u64)>,
     pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,

@@ -410,6 +410,16 @@ impl Panel {
     }
 }
 
+/// Document events that can be authored with Doc.setAction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ActionTrigger {
+    WillClose,
+    WillSave,
+    DidSave,
+    WillPrint,
+    DidPrint,
+}
+
 /// What running a script did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
@@ -436,6 +446,8 @@ pub struct Outcome {
     /// The messages the script showed, in order.
     pub alerts: Vec<Message>,
     pub console: Vec<String>,
+    /// Catalog actions awaiting the host's document modification check.
+    pub document_actions: std::collections::BTreeMap<ActionTrigger, String>,
     pub requests: Vec<Request>,
     /// The script's error (syntax error, exception, or a limit reached), if it failed.
     pub error: Option<String>,

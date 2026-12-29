@@ -322,6 +322,7 @@ impl Edit {
             Edit::RemoveStandardId { standard } => Label::with("Remove {standard} identification", standard.label()),
             Edit::UnembedFonts { .. } => Label::of("Unembed fonts"),
             Edit::SetFieldScript { name, .. } => Label::with("Edit script of {name}", name.as_str()),
+            Edit::SetDocumentActions { .. } => Label::of("Set document actions"),
             Edit::SetDocumentScript { script: None, .. } => Label::of("Delete document JavaScript"),
             Edit::SetDocumentScript { .. } => Label::of("Edit document JavaScript"),
             // Deleting a selected paragraph rewrites its block with an empty string.
