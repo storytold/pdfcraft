@@ -31,8 +31,7 @@ fn composite(more: &str, w: &str, encoding: &str) -> Document {
     doc
 }
 
-/// The CIDs with a width, those in the `/CIDSet`, and F1's ToUnicode map. The CIDs with a glyph in the
-/// `/CIDToGIDMap` are those in the `/CIDSet`, .notdef aside.
+/// The CIDs with a width, those with a glyph in the `/CIDToGIDMap`, and F1's ToUnicode map.
 fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
     let dict = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
     let data = |font: Dict, key: &[u8]| match &*doc.resolve(font.get(key).unwrap()) {
@@ -46,25 +45,23 @@ fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
             cid => first = cid.as_int().unwrap(),
         }
     }
-    let set: Vec<usize> = data(doc.resolve(dict(6).get(b"FontDescriptor").unwrap()).as_dict().cloned().unwrap(), b"CIDSet")
-        .iter()
-        .enumerate()
-        .flat_map(|(i, b)| (0..8).filter(move |bit| b & (0x80 >> bit) != 0).map(move |bit| i * 8 + bit))
-        .collect();
     let gids = data(dict(6), b"CIDToGIDMap");
     let mapped: Vec<usize> = gids.as_chunks::<2>().0.iter().enumerate().filter(|(_, gid)| **gid != [0; 2]).map(|(cid, _)| cid).collect();
-    assert_eq!(mapped, set[1..], "the CIDs with a glyph");
-    (widths, set, String::from_utf8(data(dict(5), b"ToUnicode")).unwrap())
+    (widths, mapped, String::from_utf8(data(dict(5), b"ToUnicode")).unwrap())
 }
 
-/// Q and Z leave the three lists, written as runs or as ranges; what the page still shows stays.
+/// Q and Z leave the three lists, written as runs or as ranges; what the page still shows stays. The
+/// `/CIDSet` stays whole, as the font program does.
 #[test]
 fn characters_only_the_redacted_text_used_leave_a_composite_font() {
     for w in ["[0 [700 500 500 500 500]]", "[0 [700] 1 4 500]"] {
         let mut doc = composite("", w, "Identity-H");
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
-        let (widths, set, map) = lists(&doc);
-        assert_eq!((widths, set), (vec![0, 1, 2], vec![0, 1, 2]), "{w}");
+        let (widths, mapped, map) = lists(&doc);
+        assert_eq!((widths, mapped), (vec![0, 1, 2], vec![1, 2]), "{w}");
+        let descriptor = doc.get(ObjRef::new(7, 0)).as_dict().cloned().unwrap();
+        let Object::Stream(set) = &*doc.resolve(descriptor.get(b"CIDSet").unwrap()) else { panic!("no /CIDSet") };
+        assert_eq!(set.decoded().unwrap(), [0b1111_1000]);
         assert!(map.contains("<0001> <004B>") && map.contains("<0002> <0045>"), "{map}");
         assert!(!map.contains("<0051>") && !map.contains("<005A>"), "{map}");
     }
@@ -96,8 +93,8 @@ fn a_character_another_font_over_the_same_cid_font_shows_stays() {
     for shows in ["<0003>", "<000103>"] {
         let mut doc = composite(&format!("BT /F2 10 Tf 20 50 Td {shows} Tj ET"), "[1 4 500]", "Identity-H");
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
-        let (widths, set, map) = lists(&doc);
-        assert_eq!((widths, set), (vec![1, 2, 3], vec![0, 1, 2, 3]), "{shows}");
+        let (widths, mapped, map) = lists(&doc);
+        assert_eq!((widths, mapped), (vec![1, 2, 3], vec![1, 2, 3]), "{shows}");
         assert!(map.contains("<0003> <0051>") && !map.contains("<005A>"), "{map}");
     }
 }
@@ -125,21 +122,6 @@ fn a_map_is_judged_by_the_text_of_the_fonts_that_use_it() {
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
     let unused = map_of(&doc, 10);
     assert!(unused.contains("<004B>") && !unused.contains("<0051>") && !unused.contains("<005A>"), "{unused}");
-}
-
-/// F2 is over a CIDFont of its own that shares F1's descriptor and still shows glyph 3: only F1's
-/// `/CIDSet` changes.
-#[test]
-fn a_descriptor_another_cid_font_shares_keeps_its_set() {
-    let mut doc = composite("BT /F2 10 Tf 20 50 Td <0003> Tj ET", "[1 4 500]", "Identity-H");
-    let own = doc.add((*doc.get(ObjRef::new(6, 0))).clone());
-    doc.update_dict(ObjRef::new(10, 0), |f| f.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(own)]))).unwrap();
-    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
-    assert_eq!(lists(&doc).1, [0, 1, 2]);
-    let own = doc.get(own).as_dict().cloned().unwrap();
-    let descriptor = doc.resolve(own.get(b"FontDescriptor").unwrap()).as_dict().cloned().unwrap();
-    let Object::Stream(set) = &*doc.resolve(descriptor.get(b"CIDSet").unwrap()) else { panic!("no /CIDSet") };
-    assert_eq!(set.decoded().unwrap(), [0b1111_1000]);
 }
 
 /// F2 is written in place, in the page's resources or in the form's: it has no object its text is
@@ -176,7 +158,7 @@ fn lists_that_cannot_be_judged_are_left_alone() {
     let mut whole = composite("", "[1 [500 500 500 500 500]]", "Identity-H");
     assert_eq!(apply(&mut whole, None).unwrap().glyphs, 2);
     assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5], "a width for glyph 5");
-    assert_eq!(lists(&whole).1, [0, 1, 2], "the other lists are judged on their own");
+    assert_eq!(lists(&whole).1, [1, 2], "the other lists are judged on their own");
 
     for damaged in ["[1 [500 500 500 500] 4 3 500]", "[1 [500 (wide) 500 500]]", "[1 4 /Wide]", "[1 [500 500 500 500] 1 4 700]"] {
         let mut doc = composite("", damaged, "Identity-H");
@@ -197,7 +179,7 @@ fn a_damaged_list_is_left_alone() {
         let filter = [(b"Filter".to_vec(), Object::name("FlateDecode"))].into_iter().collect();
         pdfcraft_cos::Stream::from_raw(filter, [&[0x78, 1, 0][..], &len.to_le_bytes(), &(!len).to_le_bytes(), data, &[7]].concat())
     };
-    for (object, data) in [(8, MAP.as_bytes()), (9, &[0b1111_1000][..]), (11, &[0, 0, 0, 9, 0, 8, 0, 7, 0, 6])] {
+    for (object, data) in [(8, MAP.as_bytes()), (11, &[0, 0, 0, 9, 0, 8, 0, 7, 0, 6])] {
         doc.set(ObjRef::new(object, 0), damaged(data));
     }
     let before = lists(&doc);

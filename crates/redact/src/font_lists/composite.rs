@@ -1,6 +1,7 @@
-//! The character lists of a composite font's CIDFont: its `/W` widths and `/W2` vertical metrics,
-//! `/CIDSet` and `/CIDToGIDMap`. Only fonts with the encoding Identity-H or Identity-V, whose two-byte
-//! codes are the CIDs; another encoding and a CIDFont written in place stay as they are.
+//! The character lists of a composite font's CIDFont: its `/W` widths and `/W2` vertical metrics, and its
+//! `/CIDToGIDMap`. Only fonts with the encoding Identity-H or Identity-V, whose two-byte codes are the
+//! CIDs; another encoding and a CIDFont written in place stay as they are. So does a `/CIDSet`: it lists
+//! what the font program has, and that stays (PDF/A-2 asks for every glyph of the program in it).
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,16 +62,6 @@ pub(super) fn prune(doc: &mut Document, cid_fonts: HashMap<ObjRef, Option<Shown>
             let gids = doc.add(Object::Stream(Stream::flate(Dict::new(), &gids)));
             doc.update_dict(cid, |f| f.set(b"CIDToGIDMap".to_vec(), Object::Ref(gids)))?;
         }
-        // Another CIDFont may share the descriptor, so this one gets its own.
-        let descriptor = d.get(b"FontDescriptor").and_then(|r| doc.resolve(r).as_dict().cloned());
-        if let Some(mut descriptor) = descriptor
-            && let Some(set) = descriptor.get(b"CIDSet").and_then(|s| set_of(doc, s, &was, &is))
-        {
-            let set = doc.add(Object::Stream(Stream::flate(Dict::new(), &set)));
-            descriptor.set(b"CIDSet".to_vec(), Object::Ref(set));
-            let descriptor = doc.add(Object::Dict(descriptor));
-            doc.update_dict(cid, |f| f.set(b"FontDescriptor".to_vec(), Object::Ref(descriptor)))?;
-        }
     }
     Ok(())
 }
@@ -130,23 +121,4 @@ fn gids_of(doc: &Document, map: &Object, was: &HashSet<u32>, is: &HashSet<u32>) 
         }
     }
     Some(gids)
-}
-
-/// The `/CIDSet` bits with only the CIDs in `is`; `None` as for [`metrics_of`].
-fn set_of(doc: &Document, set: &Object, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
-    let Object::Stream(set) = &*doc.resolve(set) else { return None };
-    let mut bits = super::undamaged(doc, set)?;
-    for (byte, first) in bits.iter_mut().zip((0u32..).step_by(8)) {
-        for bit in (0..8).filter(|bit| *byte & (0x80 >> bit) != 0).collect::<Vec<u32>>() {
-            let cid = first.checked_add(bit)?;
-            if !was.contains(&cid) {
-                return None;
-            }
-            if !is.contains(&cid) {
-                *byte &= !(0x80 >> bit);
-            }
-        }
-    }
-    bits.truncate(bits.iter().rposition(|b| *b != 0).map_or(0, |last| last + 1));
-    Some(bits)
 }
