@@ -6,14 +6,16 @@ use std::sync::Arc;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CaptionColon, Entry, LabelScheme, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::SaveKey;
+use craft::ui::sections::{DialogButtonLook, DialogFooterLook};
+use craft::ui::text::{NumberLook, NumberPrecision};
 use pdfcraft_engine::{Edit, LabelStyle, PageOrientation, PageParity};
 
 use crate::i18n::fmt;
@@ -103,11 +105,16 @@ impl SplitFacts {
             Param::new("pages", tl!("Pages per file"), ParamKind::int(Some(1), Some(self.count.max(1) as i64), 1))
                 .enabled_when("mode", "pages")
                 .under_option("pages"),
-            Param::new("size", tl!("At most (MB)"), ParamKind::number(Some(0.05), Some(2000.0), 2.0, 0.1, 2))
+            Param::new("size", tl!("At most"), ParamKind::number(Some(0.05), Some(2000.0), 2.0, 0.1, 2))
+                .unit_label(tl!("MB"))
+                .keep_decimals()
                 .enabled_when("mode", "size")
                 .under_option("size"),
         ];
         ParamDialog::new(SPLIT, tl!("Split document"), params)
+            // Document rows always show both decimals. Use the step for the minimum
+            // precision while keeping hundredths for limits such as 0.05 MB.
+            .layout(ParamLayout::Stacked)
             .shaped(|dialog| dialog.roomy(true))
             .ok_label(tl!("Split").into())
             .ok_enabled(files.is_none_or(|f| f > 1))
@@ -383,6 +390,16 @@ impl PdfCraftApp {
         if before_selected && !facts.cuts.is_empty() {
             seeds.push(("mode", FieldValue::from("selection")));
         }
+        // Keep Cancel before Split on every platform and the numbers beside their captions.
+        self.dialogs.key_env(SPLIT, |values| {
+            values
+                .set(DialogFooterLook::End)
+                .set(DialogButtonLook::Standard)
+                .set(LabelScheme::Inline)
+                .set(CaptionColon::Bare)
+                .set(NumberLook::Plain)
+                .set(NumberPrecision::Stepped);
+        });
         self.open_page_dialog(ctx, SPLIT, seeds, move |fields| facts.dialog(fields));
     }
 
