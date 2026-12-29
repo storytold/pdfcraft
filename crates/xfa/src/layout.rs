@@ -269,7 +269,10 @@ pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate
 }
 
 fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crate::script::Overrides>) -> Result<Form, XfaError> {
-    let areas = match &tpl.root.page_set {
+    let mut root = Box::new(tpl.root.clone());
+    let mut warnings = Vec::new();
+    crate::set_property::apply(&mut root, data, &mut warnings);
+    let areas = match &root.page_set {
         Some(ps) if !ps.areas.is_empty() => ps.areas.clone(),
         _ => vec![PageArea {
             name: None,
@@ -285,7 +288,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     };
     let values = collect_values(tpl, data);
     // One copy of the root for the whole layout: measurements are cached by node address.
-    let root_node = Node::Subform(Box::new(tpl.root.clone()));
+    let root_node = Node::Subform(root);
     let mut template_names = HashSet::new();
     collect_names(std::slice::from_ref(&root_node), &mut template_names, 0);
     let mut l = Layouter {
@@ -302,7 +305,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         taken: HashSet::new(),
         template_names,
         values,
-        warnings: Vec::new(),
+        warnings,
         warned: HashSet::new(),
         fields: 0,
         items: 0,

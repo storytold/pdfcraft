@@ -19,9 +19,18 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     }
     let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
     let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
-    let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
-    let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
-    Some(to_node(data, 0))
+    datasets_from_root(doc.root_element())
+}
+
+/// A packet is a direct child of the XDP envelope. Template extras and
+/// arbitrary application data can use the same local names.
+pub(crate) fn datasets_from_root(root: crate::xml::Node) -> Option<DataNode> {
+    fn child<'a>(parent: crate::xml::Node<'a>, tag: &str) -> Option<crate::xml::Node<'a>> {
+        let named = || parent.children().filter(|n| n.is_element() && n.tag_name().name() == tag);
+        named().find(|n| n.tag_name().namespace() == Some(XFA_DATA_NS)).or_else(|| named().find(|n| n.tag_name().namespace().is_none()))
+    }
+    let packet = if root.tag_name().name() == "datasets" { root } else { child(root, "datasets")? };
+    Some(to_node(child(packet, "data")?, 0))
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:

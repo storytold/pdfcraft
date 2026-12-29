@@ -462,13 +462,17 @@ pub(crate) fn form_tree_with_byte_limit(
     bytes_left: usize,
 ) -> LiveForm {
     let mut w = Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, nodes: 0, truncated: false };
-    let root = Node::Subform(Box::new(tpl.root.clone()));
+    let mut merged = Box::new(tpl.root.clone());
+    crate::set_property::apply(&mut merged, data, &mut Vec::new());
+    let root = Node::Subform(merged);
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();
     // Page masters' fields (Print and Save buttons, page numbers) belong to the layout model
     // in XFA; they hang off the root here, under their page area's name, one node per page made
     // from it, as the layouter names them, so their click scripts can run.
-    if let Some(ps) = &tpl.root.page_set {
+    if let Node::Subform(form) = &root
+        && let Some(ps) = &form.page_set
+    {
         for (i, area) in ps.areas.iter().enumerate() {
             // A name two areas share stays one node: its pages can't be told apart by it.
             let unique = area.name.as_ref().is_some_and(|n| ps.areas.iter().filter(|a| a.name.as_ref() == Some(n)).count() == 1);

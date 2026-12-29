@@ -154,6 +154,7 @@ pub fn layout_xml(xml: &str) -> Result<Form, XfaError> {
     let (tpl, warnings) = parse(xml)?;
     let data = parse_datasets(xml);
     let mut form = layout(&tpl, data.as_ref())?;
+    form.warnings.retain(|w| !warnings.contains(w));
     form.warnings.splice(0..0, warnings);
     Ok(form)
 }
@@ -176,6 +177,7 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
     let ov = overrides(doc);
     let laid = apply_overrides(&tpl, &ov);
     let mut form = layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
+    form.warnings.retain(|w| !parse_warnings.contains(w));
     form.warnings.splice(0..0, parse_warnings);
     if form.pages.is_empty() {
         return Err(XfaError::Malformed("the template laid out to no pages".into()));

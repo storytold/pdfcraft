@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::data::DataNode;
-use crate::model::{Common, Field, Node, Prop, Subform, Value};
+use crate::model::{Common, Field, Node, Prop, PropertySource, Subform, Value};
 
 const UNSUPPORTED: &str = "Some XFA setProperty directives use unsupported targets, connections, or references; their template values are kept";
 const MISSING: &str = "Some XFA setProperty references could not be resolved to a data value; their template values are kept";
@@ -17,6 +17,23 @@ const MAX_TOTAL_TEXT: usize = 16 << 20;
 /// merge. Live layout and script snapshots then share the resolved template properties.
 pub(crate) fn apply(root: &mut Subform, data: Option<&DataNode>, warnings: &mut Vec<String>) {
     Merge { data, warnings, work: MAX_LOOKUP_WORK, bytes: MAX_TOTAL_TEXT }.subform(root);
+}
+
+fn source(field: &Field, saved_caption: bool) -> Arc<PropertySource> {
+    Arc::new(PropertySource { props: Arc::clone(&field.common.props), caption: field.caption.clone(), tooltip: field.tooltip.clone(), saved_caption })
+}
+
+pub(crate) fn restore_caption(field: &mut Field, text: &str) {
+    let bound = field.common.props.elements.iter().any(|p| p.tag == "setProperty");
+    if field.caption.is_some() || bound {
+        field.caption.get_or_insert_with(Default::default).value = Value::Text(text.to_string());
+    }
+    if bound {
+        if text.len() <= crate::parse::MAX_OBJECT_PROP_BYTES {
+            set_text(&mut Arc::make_mut(&mut field.common.props).elements, &["caption", "value", "text"], text);
+        }
+        field.property_source = Some(source(field, true));
+    }
 }
 
 struct Merge<'data, 'warnings> {
@@ -70,7 +87,17 @@ impl<'data> Merge<'data, '_> {
     }
 
     fn field(&mut self, field: &mut Field) {
-        // Hold the original directives while updating the script-visible copy of the properties.
+        // Each merge starts from the template, even if the new record is
+        // missing a property that was present in the previous one.
+        if let Some(original) = &field.property_source {
+            field.caption.clone_from(&original.caption);
+            field.tooltip.clone_from(&original.tooltip);
+            field.common.props = Arc::clone(&original.props);
+        } else if field.common.props.elements.iter().any(|p| p.tag == "setProperty") {
+            field.property_source = Some(source(field, false));
+        } else {
+            return;
+        }
         let props = Arc::clone(&field.common.props);
         for directive in props.elements.iter().filter(|p| p.tag == "setProperty") {
             if let Err(warning) = self.bind(field, directive) {
@@ -85,11 +112,13 @@ impl<'data> Merge<'data, '_> {
             return Err(UNSUPPORTED);
         }
         let path: &[&str] = match attr("target") {
+            Some("caption.value.#text" | "caption.value.text") if field.property_source.as_ref().is_some_and(|s| s.saved_caption) => return Ok(()),
             Some("caption.value.#text" | "caption.value.text") if plain_caption(field) => &["caption", "value", "text"],
             Some("assist.toolTip" | "assist.toolTip.value") => &["assist", "toolTip"],
             _ => return Err(UNSUPPORTED),
         };
         let value = self.lookup(attr("ref").ok_or(UNSUPPORTED)?)?;
+        let value = if path[0] == "assist" { value.trim() } else { value };
         if value.len() > crate::parse::MAX_OBJECT_PROP_BYTES {
             return Err(LIMIT);
         }
@@ -122,14 +151,10 @@ impl<'data> Merge<'data, '_> {
 /// never replace a caption's other one-of content elements in the script property tree.
 fn plain_caption(field: &Field) -> bool {
     field.caption.as_ref().is_none_or(|cap| matches!(&cap.value, Value::Text(_) | Value::Empty))
-        && field
-            .common
-            .props
-            .elements
-            .iter()
-            .find(|p| p.tag == "caption")
-            .and_then(|p| p.children.iter().find(|v| v.tag == "value"))
-            .is_none_or(|v| v.children.iter().all(|child| child.tag == "text"))
+        && field.common.props.elements.iter().find(|p| p.tag == "caption").and_then(|p| p.children.iter().find(|v| v.tag == "value")).map_or_else(
+            || field.caption.as_ref().is_none_or(|cap| matches!(cap.value, Value::Empty)),
+            |v| !v.children.is_empty() && v.children.iter().all(|child| child.tag == "text"),
+        )
 }
 
 /// Simple local names, optionally followed by a nonnegative same-name sibling index. Reject

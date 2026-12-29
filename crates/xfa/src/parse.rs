@@ -863,6 +863,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .filter(|t| !t.is_empty());
     Field {
         common: parse_common(n, warnings),
+        property_source: None,
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
@@ -1401,7 +1402,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         apply_saved_state(&mut root_sf.children, saved_root, 0);
     }
     if template.descendants().any(|n| n.is_element() && n.tag_name().name() == "setProperty") {
-        let data = crate::data::parse_datasets(xml);
+        let data = crate::data::datasets_from_root(root);
         crate::set_property::apply(&mut root_sf, data.as_ref(), &mut warnings);
     }
     let mut page_roles = Vec::new();
@@ -1494,8 +1495,8 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
-                if let (Some(caption), Some(text)) = (f.caption.as_mut(), text) {
-                    caption.value = Value::Text(text.to_string());
+                if let Some(text) = text {
+                    crate::set_property::restore_caption(f, text);
                 }
             }
             Node::Draw(d) => {

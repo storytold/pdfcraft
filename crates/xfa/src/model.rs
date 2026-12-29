@@ -628,9 +628,19 @@ pub enum Access {
     NonInteractive,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertySource {
+    pub props: std::sync::Arc<Props>,
+    pub caption: Option<Caption>,
+    pub tooltip: Option<String>,
+    pub saved_caption: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Field {
     pub common: Common,
+    /// Original values for remerging a template with a different data record.
+    pub property_source: Option<std::sync::Arc<PropertySource>>,
     pub ui: Ui,
     /// The border drawn by the widget itself (`<ui><textEdit><border>`), inside the field.
     pub ui_border: Option<Border>,

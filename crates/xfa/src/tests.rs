@@ -77,6 +77,37 @@ fn absolute_set_property_data_supplies_field_captions_and_tooltips() {
     assert_eq!(property_text(&["assist", "toolTip"]), Some("NewTip"));
     let remerged = layout_xml(&xdp.replace("NewCaption", "EditedCaption")).unwrap();
     assert!(texts(&remerged.pages[0]).join("").contains("EditedCaption"));
+
+    let updated = parse_datasets(&xdp.replace("NewCaption", "Next").replace("NewTip", "  Trimmed  ").replace("<blank/>", "<blank>  </blank>"));
+    let reused = layout(&tpl, updated.as_ref()).unwrap();
+    assert!(texts(&reused.pages[0]).join("").contains("Next"));
+    let changed = self::widgets(&reused.pages[0]);
+    assert_eq!(changed[0].tooltip.as_deref(), Some("Trimmed"));
+    assert_eq!(changed[1].tooltip, None);
+    let live = form_tree(&tpl, updated.as_ref(), &Overrides::default());
+    let tip = live.root.children[0].props.elements.iter().find(|p| p.tag == "assist").unwrap();
+    assert_eq!(tip.children[0].text.as_deref(), Some("Trimmed"));
+    let missing = parse_datasets("<datasets><data/></datasets>");
+    assert!(texts(&layout(&tpl, missing.as_ref()).unwrap().pages[0]).join("").contains("OldCaption"));
+
+    let decoy = xdp.replace("<subform name=", "<extras><datasets><data><labels><help>Wrong</help></labels></data></datasets></extras><subform name=");
+    let saved = r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+      <field name="labelled"><caption><value><text>Saved</text></value></caption></field>
+    </subform></form>"#;
+    let restored = layout_xml(&decoy.replace("</xdp:xdp>", &format!("{saved}</xdp:xdp>"))).unwrap();
+    let drawn = texts(&restored.pages[0]).join("");
+    assert!(drawn.contains("Saved") && !drawn.contains("NewCaption"), "{drawn}");
+    assert_eq!(self::widgets(&restored.pages[0])[0].tooltip.as_deref(), Some("NewTip"));
+
+    let long = "x".repeat(crate::parse::MAX_OBJECT_PROP_BYTES);
+    let cut = xdp.replace(
+        r#"<caption><value><integer>123</integer></value></caption>"#,
+        &format!(
+            r#"<setProperty ref="$data.labels.help" target="caption.value.#text"/>
+        <assist><toolTip>{long}</toolTip></assist><caption><value><integer>123</integer></value></caption>"#
+        ),
+    );
+    assert!(texts(&layout_xml(&cut).unwrap().pages[0]).join("").contains("123"));
 }
 
 /// Measurements in points, inches, millimeters and centimeters convert to points; per XFA 3.3
