@@ -1086,6 +1086,27 @@ mod xfa_model {
     }
 
     #[test]
+    fn xfa_root_shortcut_reaches_the_live_form_in_both_languages() {
+        let mut root = form();
+        // A field with the shortcut's spelling remains accessible through its parent.
+        root.children[0].children.push(field("$xfa", "form1[0].page1[0].$xfa[0]", "named", false));
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let doc = XfaDoc::default();
+        let js = r#"
+          $xfa.resolveNode("qty").rawValue = 7;
+          var amounts = this.resolveNodes("$xfa.form.form1.page1.table.row[*].amount");
+          [$xfa === xfa, xfa.form.form1.page1.qty.rawValue, amounts.length, amounts.item(1).rawValue,
+           this.parent.$xfa.rawValue, xfa.resolveNode("$xfa.former") === null].join("|")"#;
+        let result = run_xfa(js, &event, &doc, &root, Limits::default());
+        assert_eq!(result.error, None);
+        assert_eq!(result.result.as_deref(), Some("true|7|2|5|named|true"));
+        let calc = r#"Sum($xfa.resolveNodes("$xfa.form.form1.page1.table.row[*].amount")) + xfa.resolveNode("$xfa.form.form1.page1.qty")"#;
+        let result = crate::formcalc::run_formcalc(calc, &event, &doc, &root, Limits::default());
+        assert_eq!(result.error, None);
+        assert_eq!(result.result.as_deref(), Some("19"));
+    }
+
+    #[test]
     fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();

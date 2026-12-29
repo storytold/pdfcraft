@@ -313,6 +313,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(recalculate), js_string!("recalculate"), 1)
         .function(NativeFunction::from_fn_ptr(relayout), js_string!("remerge"), 0)
         .build();
+    // $xfa is the same root object as xfa (XFA 3.3, p. 92).
+    ctx.register_global_property(js_string!("$xfa"), xfa.clone(), rw)?;
     ctx.register_global_property(js_string!("xfa"), xfa, rw)?;
     ctx.register_global_property(js_string!("event"), acrobat_ev, rw)?;
     ctx.register_global_property(js_string!("__xfa_this"), this_node, rw)?;
@@ -370,6 +372,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // is reached as `this.parent.Date` or by resolveNode.
     const RESERVED: &[&str] = &[
         "xfa",
+        "$xfa",
         "event",
         "app",
         "console",
