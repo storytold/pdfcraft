@@ -144,7 +144,7 @@ impl Session {
         reopen_as_owner(&editor.cos, &mut editor.keys);
         // Other states with the same restricted access are unlocked too; states opened with
         // other passwords (protection changed and saved since) stay as they are.
-        for (_, cos, keys, _, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+        for (_, cos, keys, ..) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
             if cos.permissions().is_some_and(|p| !p.owner) && cos.unlock(password).is_ok() {
                 reopen_as_owner(cos, keys);
             }
@@ -450,6 +450,8 @@ impl Session {
     pub fn mark_signed(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
         self.mark_saved(id, bytes, path)?;
         let doc = self.doc_mut(id)?;
+        // A signature fixes the pages: a recognition that started before it must not add its words after it.
+        doc.content_generation += 1;
         if let Some(e) = doc.editor.as_mut() {
             e.undo.clear();
             e.redo.clear();
@@ -511,12 +513,20 @@ fn drawn_for_first_signature(cos: std::borrow::Cow<'_, pdfcraft_cos::Document>) 
             continue;
         }
         for w in &f.widgets {
-            let own = cos.get(w.obj).as_dict().filter(|d| draws_text(&cos, d)).and_then(|d| d.get(b"AP").cloned());
+            let widget = cos.get(w.obj);
+            let own = widget.as_dict().filter(|d| draws_text(&cos, d));
+            let own = own.and_then(|d| Some((d.get(b"AP").cloned()?, pdfcraft_fonts::undrawn_mark(d))));
             // `.1`: the first character the drawing showed as `?`.
-            if let Some(ap) = own
+            if let Some((ap, mark)) = own
                 && pdfcraft_forms::appearance::field_appearance_drawn(&cos, &f, w, &f.value, true).1.is_some()
             {
-                drawn.update_dict(w.obj, |d| d.set(b"AP".to_vec(), ap)).ok();
+                drawn
+                    .update_dict(w.obj, |d| {
+                        d.set(b"AP".to_vec(), ap);
+                        // The mark goes with the look it describes: PdfCraft may have drawn this one too.
+                        pdfcraft_fonts::set_undrawn_mark(d, mark);
+                    })
+                    .ok();
             }
         }
     }
