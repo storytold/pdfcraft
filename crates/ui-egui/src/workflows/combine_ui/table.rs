@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::time::SystemTime;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, ReorderKeys};
 use craft::theme::variant::Tone;
@@ -112,7 +111,7 @@ struct RowData {
 fn row_data(app: &mut PdfCraftApp, checks: &[Result<usize, String>]) -> Vec<RowData> {
     let conflicts = app.combine_conflicts.per_file.clone();
     let twice = app.combine_tab.duplicate_warnings(&app.combine_draft);
-    let now = SystemTime::now();
+    let now = crate::platform::wall_time();
     app.combine_draft
         .iter()
         .enumerate()
@@ -264,7 +263,7 @@ pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowActio
     }
     for event in out.events {
         match event {
-            CollectionEvent::Selection(_) => app.combine_keep_one_kind(),
+            CollectionEvent::Selection { .. } => app.combine_keep_one_kind(),
             CollectionEvent::Column(ColumnEvent::Sort { key, .. }) => {
                 if let Some(key) = sort_key_of(&key) {
                     action = Some(RowAction::Sort(key));

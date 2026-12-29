@@ -163,7 +163,9 @@ fn wheel_frames_build_only_the_pages_in_view() {
             if frame % 3 == 0 {
                 h.event(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Line,
-                    delta: egui::vec2(0.0, -1.0),
+                    // Three lines, as one wheel notch: a line is 100 points on Linux and Windows but 40 on
+                    // macOS (`scroll_speed`), and twenty single lines there don't leave the first page at 200%.
+                    delta: egui::vec2(0.0, -3.0),
                     phase: egui::TouchPhase::Move,
                     modifiers: egui::Modifiers::NONE,
                     source: egui::MouseWheelSource::Unknown,
@@ -197,28 +199,14 @@ fn panels_build_only_the_rows_in_view() {
     }
 }
 
-/// An app on the default host with test services: no wake-ups, no autosave folder, the GitHub update
-/// source, a fresh intake and an inline watch (as `tests/it/control.rs`' `new_app`).
-fn new_app() -> pdfcraft_ui_egui::PdfCraftApp {
-    use craft::host::{AppInfo, Host, Wake};
-    use craft::platform::clipboard::{Clipboard, SystemClipboard};
-    use craft::platform::open::FileIntake;
-    use craft::platform::watch::FileWatch;
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }).build();
-    let services = pdfcraft_ui_egui::AppServices::new(
-        Wake::none(),
-        Clipboard::new(SystemClipboard::new()),
-        None,
-        None,
-        FileIntake::new(Wake::none()).0,
-        FileWatch::new(Wake::none()).inline(),
-    );
-    pdfcraft_ui_egui::PdfCraftApp::with_host(std::sync::Arc::new(host), services)
-}
+mod support;
+use support::new_app;
 
 /// Installs the framework runtime on a harness context, as `tests/it/support`'s `install_runtime` (L-227).
 fn install_runtime(ctx: &egui::Context) {
     let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), std::sync::Arc::new(craft::window::system::NoWindows));
     craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN))
         .expect("the runtime installs on a fresh context");
+    // The same shell on every machine, as `tests/it/support`'s `pin_shell_os`.
+    craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
 }

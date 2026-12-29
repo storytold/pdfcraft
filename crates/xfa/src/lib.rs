@@ -97,9 +97,10 @@ pub(crate) fn xml_nesting_depth(text: &str) -> usize {
 
 pub use data::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use data::{
-    DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, add_data_instances, build_data, clear_password_values, data_path,
-    has_password_values, iso_to_pattern, parse_datasets, pattern_to_iso, radio_dataset_value, radio_state_for_item, read_values, read_values_with,
-    remove_data_instance, som_to_path, write_data_ops, write_data_value, write_datasets, write_datasets_reusing, write_datasets_with,
+    DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, add_data_instances, binds_shared_data, build_data, clear_password_values,
+    data_path, has_password_values, has_shared_bindings, iso_to_pattern, parse_datasets, pattern_to_iso, radio_dataset_value, radio_state_for_item,
+    read_field_values_with, read_values, read_values_with, remove_data_instance, shared_bind, som_to_path, write_data_ops, write_data_value,
+    write_datasets, write_datasets_reusing, write_datasets_with,
 };
 pub use layout::{Action, BorderShape, Form, Item, MAX_PAGES, Page, Widget, WidgetKind, formatted_value, layout};
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
@@ -108,8 +109,8 @@ pub use pdf::{AREA_KEY, CLICK_KEY, DATE_KEY, LAYOUT_KEY, NODE_KEY, SOM_KEY, Stri
 pub use picture::typed_date;
 pub use script::{
     FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ScriptEvent, apply_overrides, data_of, embedded_fields,
-    field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_focus_scripts, has_scripts,
-    overrides, page_area_uses, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_of,
+    field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_events_paged, form_tree, form_tree_paged, has_focus_scripts,
+    has_scripts, overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_of,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -188,6 +189,9 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
     warnings.dedup();
     Ok(Report { pages: written.pages, fields: written.fields, template_bytes: packets.xdp.len(), warnings })
 }
+
+#[cfg(test)]
+mod break_tests;
 
 #[cfg(test)]
 mod repeat_tests;
