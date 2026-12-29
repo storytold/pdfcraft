@@ -413,7 +413,10 @@ update the numbers.
 
 ### 22. PDF 2.0 extras, linearization, Arlington validation
 
-- **Missing:** UTF-8 text strings, associated files (`/AF`), document parts, structure namespaces;
+- **Done:** document parts stay true when pages are deleted (a part spans the pages it has left,
+  a part with none goes).
+- **Missing:** UTF-8 text strings, associated files (`/AF`), document parts beyond that (showing,
+  creating, editing, and following moved, duplicated or inserted pages), structure namespaces;
   linearized save (Fast Web View); deterministic save; structural validation against the Arlington
   model.
 - **Estimate:** 20–35 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).

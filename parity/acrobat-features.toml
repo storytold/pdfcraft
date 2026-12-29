@@ -450,11 +450,11 @@ title = "PDF 2.0 document parts (DPart)"
 area = "A"
 tier = "P2"
 milestone = "M2"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["page.delete"]
+tools = ["page_delete"]
+evidence = ["crates/organize/src/tests/document_parts.rs::deleting_pages_keeps_every_part_range_true_through_both_kinds_of_save", "crates/organize/src/tests/document_parts.rs::malformed_and_cyclic_part_trees_are_walked_once_and_left_where_unreadable", "crates/engine/tests/it/document_parts.rs::deleting_pages_keeps_the_document_parts_true_through_undo_redo_and_both_kinds_of_save"]
+notes = "Only this: a part tree in the file is carried through edits, and deleting pages keeps it true. A leaf part whose first or last page is deleted spans the pages it has left; a part with no page left leaves its parent's /DParts, with the array and the parents that empty, up to /DPartRoot; /DPM, /AF and other entries of the parts that stay are untouched. A tree nested more than 64 deep refuses the deletion. Not done: showing, creating or editing parts, splitting by part, and keeping ranges true when pages are moved, reversed, duplicated or inserted."
 
 [[feature]]
 id = "core.pdf20-namespaces"
