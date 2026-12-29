@@ -2132,6 +2132,40 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
 }
 
 #[test]
+fn cleared_dates_and_times_do_not_revert_to_the_template_default() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <field name="due" id="d" w="2in" h="0.4in"><ui><dateTimeEdit/></ui><value><date>2024-01-01</date></value></field>
+        <field name="arrival" w="2in" h="0.4in"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui><value><time>14:35:00</time></value></field>
+        <field name="printed" access="nonInteractive" w="2in" h="0.4in"><ui><dateTimeEdit/></ui><value><date>2024-02-01</date></value></field>
+        <field name="missing" w="2in" h="0.4in"><ui><dateTimeEdit/></ui><value><date>2024-03-01</date></value></field>
+        <draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p>Due:<span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#d"/></p>
+        </body></exData></value></draw>"##,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+          <xfa:data><form><due/><arrival></arrival><printed/></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let laid = layout(&tpl, Some(&data)).unwrap();
+    let fields = widgets(&laid.pages[0]);
+    let field = |name: &str| fields.iter().find(|f| f.name == name).unwrap();
+    assert_eq!(field("due").value.as_deref(), Some(""));
+    assert_eq!(field("due").default.as_deref(), Some("2024-01-01"));
+    assert_eq!(field("arrival").value.as_deref(), Some(""));
+    assert_eq!(field("missing").value.as_deref(), Some("2024-03-01"));
+    assert_eq!(texts(&laid.pages[0]).concat(), "Due:");
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert_eq!(node_at(&live.root, "form[0].due[0]").unwrap().value, "");
+    assert_eq!(node_at(&live.root, "form[0].arrival[0]").unwrap().value, "");
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].due[0]"), Some(false));
+}
+
+#[test]
 fn non_interactive_date_defaults_follow_the_display_picture() {
     let shown = |date: &str, display: &str, bind: &str| {
         let field = format!(

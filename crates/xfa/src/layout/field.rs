@@ -139,9 +139,12 @@ impl Layouter<'_> {
                 .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
             let data_value = f
                 .draws_data_as_text()
-                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
+                .then(|| {
+                    let data = self.data?;
+                    let path = data_path(self.tpl, &som_path());
+                    if f.ui == Ui::DateTimeEdit { data.field_value_at(&path, f) } else { data.value_at(&path).filter(|t| !t.trim().is_empty()) }
+                })
                 .flatten()
-                .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
@@ -204,8 +207,7 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value: Option<String> = self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som), f));
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());
