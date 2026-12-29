@@ -683,14 +683,28 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
     let mut budget = crate::script_budget();
+    let mut out = Vec::new();
+    visit_chain(doc, first, |raw, d| {
+        if d.name(b"S") == Some(b"JavaScript".as_slice())
+            && let Some(js) = crate::script(doc, raw, &mut budget)
+        {
+            out.push(js);
+        }
+        true
+    });
+    out
+}
+
+/// Visit the same bounded chain for inspection and execution. Report incomplete walks.
+fn visit_chain(doc: &Document, first: Option<Object>, mut visit: impl FnMut(&Object, &pdfcraft_cos::Dict) -> bool) -> bool {
     let mut seen: HashSet<u32> = HashSet::new();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
-    let mut out = Vec::new();
+    let mut complete = true;
     while let Some(raw) = pending.pop() {
         visited += 1;
         if visited > MAX_CHAINED_ACTIONS {
-            break;
+            return false;
         }
         if let Some(r) = raw.as_ref()
             && !seen.insert(r.num)
@@ -703,17 +717,77 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
             pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());
             continue;
         }
-        let Some(d) = action.as_dict() else { continue };
-        if d.name(b"S") == Some(b"JavaScript".as_slice())
-            && let Some(js) = crate::script(doc, &raw, &mut budget)
-        {
-            out.push(js);
+        let Some(d) = action.as_dict() else {
+            complete = false;
+            continue;
+        };
+        if !visit(&raw, d) {
+            return false;
         }
         if let Some(next) = d.get(b"Next") {
             pending.push(next.clone());
         }
     }
-    out
+    complete
+}
+
+/// A catalog script at its one-based action position, including non-script steps.
+#[derive(Debug)]
+pub struct CatalogScript {
+    pub trigger: &'static str,
+    pub position: usize,
+    pub script: String,
+}
+
+#[derive(Debug, Default)]
+pub struct CatalogScripts {
+    pub actions: Vec<CatalogScript>,
+    pub incomplete: bool,
+}
+
+/// Inspect the opening action and all five catalog additional actions, even the
+/// triggers the viewer does not run. Share one decode and output budget across them.
+pub fn catalog_scripts(doc: &Document) -> Option<CatalogScripts> {
+    let root = doc.get(doc.root()?);
+    let catalog = root.as_dict()?;
+    let aa = catalog.get(b"AA").map(|o| doc.resolve(o));
+    let mut result = CatalogScripts::default();
+    let mut budget = crate::script_budget();
+    let mut left = crate::read::MAX_SCRIPT_BYTES;
+    let actions = aa.as_deref().and_then(Object::as_dict);
+    result.incomplete = aa.is_some() && actions.is_none();
+    for (trigger, key) in
+        [("Open", "OpenAction"), ("WillSave", "WS"), ("DidSave", "DS"), ("WillPrint", "WP"), ("DidPrint", "DP"), ("WillClose", "WC")]
+    {
+        let owner = if trigger == "Open" { Some(catalog) } else { actions };
+        let Some(first) = owner.and_then(|d| d.get(key.as_bytes())) else { continue };
+        // A destination array is an initial view, never an array of actions.
+        if trigger == "Open" && doc.resolve(first).as_array().is_some() {
+            continue;
+        }
+        let mut position = 0;
+        let complete = visit_chain(doc, Some(first.clone()), |raw, action| {
+            position += 1;
+            let Some(kind) = action.get(b"S").map(|s| doc.resolve(s)) else {
+                result.incomplete = true;
+                return true;
+            };
+            if kind.as_name().is_none() {
+                result.incomplete = true;
+            } else if kind.as_name() == Some(b"JavaScript") {
+                if let Some(script) = crate::script(doc, raw, &mut budget) {
+                    let Some(remaining) = left.checked_sub(script.len()) else { return false };
+                    left = remaining;
+                    result.actions.push(CatalogScript { trigger, position, script });
+                } else {
+                    result.incomplete = true;
+                }
+            }
+            true
+        });
+        result.incomplete |= !complete;
+    }
+    Some(result)
 }
 
 /// Call `f` on the array `o` is, or refers to, read in place: resolving a direct array would

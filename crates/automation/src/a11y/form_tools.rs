@@ -170,8 +170,25 @@ impl Automation {
     }
 
     pub(crate) fn js_document_scripts(&self, a: &Args) -> Result<Value> {
-        let list: Vec<Value> = self.doc(a)?.document_scripts().into_iter().map(|(n, s)| json!({ "name": n, "script": s })).collect();
-        Ok(json!({ "scripts": list }))
+        let doc = self.doc(a)?;
+        let list: Vec<Value> = doc.document_scripts().into_iter().map(|(n, s)| json!({ "name": n, "script": s })).collect();
+        let mut result = json!({ "scripts": list });
+        if a.opt_bool("include_actions")?.unwrap_or(false) {
+            let catalog = doc.catalog_scripts().ok_or_else(|| failed("cannot read the document catalog"))?;
+            result["actions_incomplete"] = json!(catalog.incomplete);
+            result["actions"] = Value::Array(
+                catalog
+                    .actions
+                    .into_iter()
+                    .map(|s| {
+                        json!({
+                            "location": format!("catalog/{}/{}",s.trigger,s.position), "trigger": s.trigger, "script": s.script
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        Ok(result)
     }
 
     /// `js_set_document_script`: set the document-level script `name` to `script`, or remove it
