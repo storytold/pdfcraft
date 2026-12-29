@@ -1216,6 +1216,26 @@ fn rich_text_widgets_keep_styles_only_for_the_value_they_show() {
     }
 }
 
+/// Original form with a padded, styled default already copied into the datasets.
+#[test]
+fn rich_widget_keeps_matching_runs_after_whitespace_normalization() {
+    let field = r#"<field name="note" w="2in" h="0.5in"><ui><textEdit allowRichText="1"/></ui>
+      <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p style="text-align:right"><b>  A  B</b><span style="font-weight:normal">é  </span></p></body></exData></value></field>"#;
+    let xml = one_area_form(r#"layout="tb""#, field).replace("</xdp:xdp>", r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><note>A  Bé</note></form></xfa:data></xfa:datasets></xdp:xdp>"#);
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let fields = top_fields(&doc);
+    let field = &fields[0].1;
+    let rv = field.get(b"RV").unwrap().as_string().unwrap().to_text();
+    let rich = crate::xml::Document::parse(&rv).unwrap();
+    let text: String = rich.root_element().descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
+    assert_eq!(text, field.get(b"V").unwrap().as_string().unwrap().to_text());
+    assert_eq!(text, "A  Bé");
+    assert!(rv.contains("font-weight:bold") && rv.contains("font-weight:normal") && rv.contains("text-align:right"), "{rv}");
+    assert!(rv.contains("xfa-spacerun:yes") && rv.contains(r#"xfa:contentType="text/html""#));
+    assert!(field.get(b"DS").unwrap().as_string().unwrap().to_text().contains("font-size"));
+}
+
 /// A field whose ui doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for
 /// one line, `vScrollPolicy="off"` for several) is written with DoNotScroll (`/Ff` bit 24), so it
 /// takes no more text than it shows; the other direction's policy, or the default, doesn't.

@@ -261,6 +261,17 @@ fn write_text_values(w: &Widget, d: &mut Dict, flags: &mut i64) {
     }
     if let Some(rv) = &w.rich_value {
         *flags |= 1 << 25; // RichText (ISO 32000-1 Table 228)
+        let face = &w.face;
+        let family = face.family.base_font(false, false);
+        let weight = if face.bold { "bold" } else { "normal" };
+        let posture = if face.italic { "italic" } else { "normal" };
+        let decoration = if face.underline { "underline" } else { "none" };
+        let [red, green, blue] = face.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let style = format!(
+            "font-family:{family};font-size:{}pt;font-weight:{weight};font-style:{posture};text-decoration:{decoration};color:#{red:02x}{green:02x}{blue:02x};",
+            n(face.size)
+        );
+        d.set(b"DS".to_vec(), Object::String(PdfString::text(&style)));
         d.set(b"RV".to_vec(), Object::String(PdfString::text(rv)));
     }
 }

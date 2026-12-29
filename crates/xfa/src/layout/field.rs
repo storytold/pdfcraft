@@ -311,7 +311,7 @@ impl Layouter<'_> {
         };
         let rich_value = (f.ui == Ui::TextEdit && f.allow_rich_text).then(|| {
             let rich = match &f.value {
-                Value::Rich(r) if data_value.is_none() => Some(r),
+                Value::Rich(r) => Some(r),
                 _ => None,
             };
             rich_value(value.as_deref().unwrap_or_default(), rich)
@@ -343,50 +343,81 @@ impl Layouter<'_> {
     }
 }
 
-/// Make the initial PDF rich value from the runs we understand, never from untrusted
-/// markup. A bound value or a default normalized on the way to `/V` takes precedence
-/// over the original styled text (ISO 32000-1 §12.7.3.4).
+/// Make the initial PDF rich value from the runs we understand. Saving a neighbouring
+/// field can materialize the default in the data, so compare the displayed text itself.
 fn rich_value(plain: &str, template: Option<&crate::model::RichText>) -> String {
-    use crate::data::escape;
-    let mut out = String::from(r#"<body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:spec="2.0.2">"#);
-    if let Some(rich) = template.filter(|r| r.plain() == plain) {
-        for p in &rich.paragraphs {
-            out.push_str("<p>");
-            for run in &p.runs {
-                if run.text.is_empty() {
-                    continue;
-                }
-                let mut style = String::new();
-                if run.bold == Some(true) {
-                    style.push_str("font-weight:bold;");
-                }
-                if run.italic == Some(true) {
-                    style.push_str("font-style:italic;");
-                }
-                if run.underline == Some(true) {
-                    style.push_str("text-decoration:underline;");
-                }
-                if let Some(size) = run.size.filter(|s| s.is_finite() && *s > 0.0) {
-                    style.push_str(&format!("font-size:{size}pt;"));
-                }
-                let text = escape(&run.text).0;
-                if style.is_empty() {
-                    out.push_str(&text);
+    let mut out = String::from(
+        r#"<body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:spec="2.0.2" xfa:contentType="text/html">"#,
+    );
+    let matching = template.and_then(|rich| {
+        let text = rich.plain();
+        let start = text.len() - text.trim_start().len();
+        (!plain.is_empty() && text.trim() == plain).then_some((rich, start, start + plain.len()))
+    });
+    if let Some((rich, start, end)) = matching {
+        // Intersect each run with the same trimmed range as /V. Offsets and lengths
+        // are UTF-8 bytes, including one separator between paragraphs.
+        let mut offset = 0;
+        for paragraph in &rich.paragraphs {
+            let next = offset + paragraph.runs.iter().map(|run| run.text.len()).sum::<usize>();
+            if next >= start && offset < end {
+                if let Some(align) = paragraph.h_align {
+                    let name = match align {
+                        HAlign::Left => "left",
+                        HAlign::Center => "center",
+                        HAlign::Right => "right",
+                        HAlign::Justify => "justify",
+                    };
+                    out.push_str(&format!(r#"<p style="text-align:{name}">"#));
                 } else {
-                    out.push_str(&format!(r#"<span style="{style}">{text}</span>"#));
+                    out.push_str("<p>");
                 }
+                for run in &paragraph.runs {
+                    let from = start.saturating_sub(offset);
+                    let to = end.saturating_sub(offset).min(run.text.len());
+                    if let Some(text) = run.text.get(from..to).filter(|s| !s.is_empty()) {
+                        rich_run(&mut out, text, run);
+                    }
+                    offset += run.text.len();
+                }
+                out.push_str("</p>");
             }
-            out.push_str("</p>");
+            offset = next + 1;
         }
     } else {
         for line in plain.split('\n') {
             out.push_str("<p>");
-            out.push_str(&escape(line).0);
+            rich_run(&mut out, line, &crate::model::Run::default());
             out.push_str("</p>");
         }
     }
     out.push_str("</body>");
     out
+}
+
+fn rich_run(out: &mut String, text: &str, run: &crate::model::Run) {
+    let mut style = String::new();
+    if let Some(bold) = run.bold {
+        style.push_str(if bold { "font-weight:bold;" } else { "font-weight:normal;" });
+    }
+    if let Some(italic) = run.italic {
+        style.push_str(if italic { "font-style:italic;" } else { "font-style:normal;" });
+    }
+    if let Some(underline) = run.underline {
+        style.push_str(if underline { "text-decoration:underline;" } else { "text-decoration:none;" });
+    }
+    if let Some(size) = run.size.filter(|s| s.is_finite() && *s > 0.0) {
+        style.push_str(&format!("font-size:{size}pt;"));
+    }
+    if text.starts_with(' ') || text.ends_with(' ') || text.contains("  ") {
+        style.push_str("xfa-spacerun:yes;");
+    }
+    let text = crate::data::escape(text).0;
+    if style.is_empty() {
+        out.push_str(&text);
+    } else {
+        out.push_str(&format!(r#"<span style="{style}">{text}</span>"#));
+    }
 }
 
 /// The room a caption without a reserve takes beside a check box: all the box leaves of a
