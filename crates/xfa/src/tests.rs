@@ -1979,6 +1979,9 @@ fn ordinal_date_pictures_round_trip_through_xfa_data() {
         assert_eq!(pattern_to_iso(disagreeing, "yyyy-mm-dd jjj"), None);
     }
     assert_eq!(pattern_to_iso("2024-060 (61)", "yyyy-jjj (j)"), None);
+    assert_eq!(pattern_to_iso("06024", "jjjyyyy"), None);
+    assert_eq!(pattern_to_iso("+602024", "jjjyyyy"), None);
+    assert_eq!(pattern_to_iso("06020240602024", "jjjyyyyjjjyyyy").as_deref(), Some("2024-02-29"));
     // A repeated month, day or year that disagrees with an earlier one is refused, named months included.
     for (text, pattern, iso) in [
         ("2024-01-02-29 060", "yyyy-mm-mm-dd jjj", None),

@@ -169,19 +169,28 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     let mut repeated_differs = false;
     let mut rest = text;
     let tokens = date_tokens(pattern);
+    let has_ordinal = tokens.iter().any(|t| matches!(t.as_str(), "j" | "jjj"));
     for (i, t) in tokens.iter().enumerate() {
         match t.as_str() {
             "j" | "jjj" => {
-                // The variable-width day must leave the fixed-width fields right after it their
-                // digits (`JYYYY`, `JMMDD`, `JYYYYJJJ`).
-                let after: usize =
-                    tokens.iter().skip(i + 1).map_while(|s| matches!(s.as_str(), "yyyy" | "yy" | "mm" | "dd" | "jjj").then_some(s.len())).sum();
-                let digits = rest.bytes().take(after + 4).take_while(u8::is_ascii_digit).count();
-                let width = if t == "jjj" { 3 } else { digits.checked_sub(after)? };
-                if !(1..=3).contains(&width) || digits < width {
+                let width = if t == "jjj" {
+                    3
+                } else {
+                    // Only a variable-width day needs to look ahead. Leave the following
+                    // fixed-width fields their digits (JYYYY, JMMDD, JYYYYJJJ).
+                    let after: usize =
+                        tokens[i + 1..].iter().map_while(|s| matches!(s.as_str(), "yyyy" | "yy" | "mm" | "dd" | "jjj").then_some(s.len())).sum();
+                    let width = rest.bytes().take(after + 4).take_while(u8::is_ascii_digit).count().checked_sub(after)?;
+                    if !(1..=3).contains(&width) {
+                        return None;
+                    }
+                    width
+                };
+                let digits = rest.get(..width)?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
-                let day = rest.get(..width)?.parse::<u32>().ok()?;
+                let day = digits.parse::<u32>().ok()?;
                 if ordinal.replace(day).is_some_and(|other| other != day) {
                     return None;
                 }
@@ -190,10 +199,9 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
             "yyyy" | "yy" | "mm" | "m" | "dd" | "d" => {
                 // Digits up to the next literal (or a fixed width).
                 let fixed = matches!(t.as_str(), "yyyy" | "yy" | "mm" | "dd");
-                let width =
-                    if fixed { t.len() } else { rest.chars().take_while(char::is_ascii_digit).count().min(if t == "d" || t == "m" { 2 } else { 4 }) };
+                let width = if fixed { t.len() } else { rest.bytes().take(2).take_while(u8::is_ascii_digit).count() };
                 let digits: String = rest.chars().take(width).collect();
-                if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+                if digits.is_empty() || (has_ordinal && fixed && digits.len() != width) || !digits.chars().all(|c| c.is_ascii_digit()) {
                     return None;
                 }
                 let v: u32 = digits.parse().ok()?;
