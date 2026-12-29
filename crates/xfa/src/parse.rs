@@ -939,7 +939,31 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
     let ct = s.attribute("contentType").unwrap_or("");
-    Script { activity: activity.to_string(), text: text_of(s).trim().to_string(), formcalc: !ct.to_ascii_lowercase().contains("javascript") }
+    Script {
+        change_ref: None,
+        activity: activity.to_string(),
+        text: text_of(s).trim().to_string(),
+        formcalc: !ct.to_ascii_lowercase().contains("javascript"),
+    }
+}
+
+/// One sibling step. Do not silently turn a malformed occurrence into the first.
+fn change_sibling(reference: &str) -> Option<(String, usize)> {
+    // Repeated rows expand this into a separate source path per live listener.
+    if reference.len() > 1024 {
+        return None;
+    }
+    let (name, index) = match reference.split_once('[') {
+        Some((name, suffix)) => {
+            let digits = suffix.strip_suffix(']')?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (name, digits.parse().ok()?)
+        }
+        None => (reference, 0),
+    };
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))).then(|| (name.to_string(), index))
 }
 
 /// `<event activity="…"><script>…</script></event>` children.
@@ -951,7 +975,14 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
             // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form
             // is laid out) and form:ready (`$form`).
             let activity = if activity == "ready" && ev.attribute("ref").is_some_and(|r| r.trim() == "$layout") { "layoutReady" } else { activity };
-            scripts.push(parse_script(s, activity));
+            let mut script = parse_script(s, activity);
+            if activity == "change"
+                && let Some(reference) = ev.attribute("ref").map(str::trim).filter(|r| !matches!(*r, "" | "$"))
+            {
+                let Some(sibling) = change_sibling(reference) else { continue };
+                script.change_ref = Some(sibling);
+            }
+            scripts.push(script);
         }
     }
     scripts

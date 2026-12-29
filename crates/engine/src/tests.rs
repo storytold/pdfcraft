@@ -8890,6 +8890,39 @@ fn field_text(s: &Session, id: DocId, name: &str) -> String {
     s.get(id).and_then(|d| d.form.iter().find(|f| f.name == name).and_then(|f| f.value.first().cloned())).unwrap_or_default()
 }
 
+#[test]
+fn xfa_change_listeners_keep_their_own_context_and_read_the_changed_sibling() {
+    // Add sibling listeners to the existing order form.
+    let xml = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"<field name="hello""#,
+        r#"
+        <field name="copy" h="20pt" w="2in"><ui><textEdit/></ui>
+            <event activity="change" ref="qty"><script contentType="application/x-javascript">
+                this.rawValue = this.name + '=' + xfa.event.target.rawValue;
+            </script></event>
+            <event activity="change" ref="qty[1]"><script>$ = "other occurrence"</script></event>
+            <event activity="change" ref="qty[bad]"><script>$ = "bad index"</script></event>
+        </field>
+        <field name="source" h="20pt" w="2in"><ui><textEdit/></ui>
+            <event activity="change" ref="qty[0]"><script>$ = $event.target.name</script></event>
+        </field>
+        <field name="off" presence="inactive"><event activity="change" ref="qty">
+            <script contentType="application/x-javascript">copy.rawValue = 'inactive';</script></event></field>
+        <field name="hello""#,
+    );
+    let mut s = Session::new();
+    let id = s.open("listen.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    let set = |name: &str, value: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(value.into()) };
+    s.apply(id, set("copy", "manual")).unwrap();
+    assert_eq!(field_text(&s, id, "copy"), "manual");
+    s.apply(id, set("qty", "7")).unwrap();
+    assert_eq!(field_text(&s, id, "copy"), "copy=7");
+    assert_eq!(field_text(&s, id, "source"), "qty");
+    s.undo(id).unwrap();
+    assert_eq!(field_text(&s, id, "copy"), "manual");
+    assert!(field_text(&s, id, "source").is_empty());
+}
+
 /// A field's exit scripts run every time it loses focus, changed or not, and its enter scripts
 /// every time it gains it; each run that changes the form is one undo step.
 #[test]

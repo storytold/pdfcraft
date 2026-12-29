@@ -622,6 +622,8 @@ pub struct ChoiceList {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
     pub activity: String,
+    /// Simple sibling reference for a change event (name, occurrence).
+    pub change_ref: Option<(String, usize)>,
     pub text: String,
     /// FormCalc (the default language), not JavaScript.
     pub formcalc: bool,
