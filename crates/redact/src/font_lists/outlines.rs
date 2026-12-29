@@ -63,20 +63,18 @@ pub(super) fn prune<'a>(
     Ok(())
 }
 
-/// Take the CIDs whose glyph left `program` out of the `/CIDSet`s over it. The CIDFonts over one descriptor
-/// are judged together.
+/// Take the CIDs whose glyph left `program` out of the `/CIDSet`s over it.
 fn sets(doc: &mut Document, program: &Program, cid_fonts: &HashMap<ObjRef, Option<Shown>>) -> Result<(), CosError> {
-    let mut sets: HashMap<ObjRef, Shown> = HashMap::new();
+    // By the descriptor, which CIDFonts can share.
+    let mut sets: HashMap<ObjRef, HashSet<u32>> = HashMap::new();
     for font in &program.fonts {
         let Some((Some((was, _)), glyph)) = cid_fonts.get(font).zip(glyph_of(doc, *font)) else { continue };
         let Some(descriptor) = doc.get(*font).as_dict().and_then(|d| d.reference(b"FontDescriptor")) else { continue };
-        let (gone, kept) = sets.entry(super::object_of(doc, descriptor)).or_default();
-        for cid in was {
-            if program.is.contains(&glyph(cid)) { &mut *kept } else { &mut *gone }.insert(*cid);
-        }
+        let gone = was.iter().filter(|cid| !program.is.contains(&glyph(cid)));
+        sets.entry(super::object_of(doc, descriptor)).or_default().extend(gone);
     }
-    for (descriptor, (gone, kept)) in sets {
-        let set = doc.get(descriptor).as_dict().and_then(|d| set_without(doc, d.get(b"CIDSet")?, gone.difference(&kept)));
+    for (descriptor, gone) in sets {
+        let set = doc.get(descriptor).as_dict().and_then(|d| set_without(doc, d.get(b"CIDSet")?, &gone));
         if let Some(set) = set {
             let set = doc.add(Object::Stream(Stream::flate(Dict::new(), &set)));
             doc.update_dict(descriptor, |d| d.set(b"CIDSet".to_vec(), Object::Ref(set)))?;
@@ -88,7 +86,7 @@ fn sets(doc: &mut Document, program: &Program, cid_fonts: &HashMap<ObjRef, Optio
 /// The bits of the `/CIDSet` `set` without the CIDs `gone`. `None` when it stays: it can't be read, or lists
 /// every CID from 1 to its last. That says only how many glyphs the program has, as the program still does,
 /// and PDF/A-2 asks for it: the empty glyphs count too.
-fn set_without<'a>(doc: &Document, set: &Object, gone: impl Iterator<Item = &'a u32>) -> Option<Vec<u8>> {
+fn set_without(doc: &Document, set: &Object, gone: &HashSet<u32>) -> Option<Vec<u8>> {
     let Object::Stream(set) = &*doc.resolve(set) else { return None };
     let mut bits = super::undamaged(doc, set)?;
     let has = |cid: usize| bits.get(cid / 8).is_some_and(|byte| byte & (0x80 >> (cid % 8)) != 0);
