@@ -328,8 +328,14 @@ fn pattern(tile: &Arc<Tile>) -> Item {
 
 #[test]
 fn a_brush_tile_becomes_one_tiling_pattern_shared_by_the_items_that_use_it() {
-    let tile =
-        Arc::new(Tile { width: 2, height: 2, rgba: vec![0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255], cell: [4.0, 4.0], origin: [0.0, 0.0] });
+    let tile = Arc::new(Tile {
+        width: 2,
+        height: 2,
+        rgba: vec![0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255],
+        cell: [4.0, 4.0],
+        origin: [0.0, 0.0],
+        sampled: false,
+    });
     let (doc, root, _) = import_items(vec![pattern(&tile), pattern(&tile)]);
     let c = content(&doc, root);
     assert_eq!(c.matches("/Pattern cs").count(), 2, "{c}");
