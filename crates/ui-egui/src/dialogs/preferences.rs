@@ -1,4 +1,7 @@
-//! Preferences: the draft the window edits and the model that applies each change to the app.
+//! Preferences: the draft the window edits and the model that applies it to the app.
+//!
+//! The window is staged: edits stay in the draft until OK or Apply, and Cancel or Escape drops them. The
+//! interface language is the one edit shown at once, as a preview; `cancel` installs the saved language again.
 
 use std::sync::{Arc, Mutex};
 
@@ -204,6 +207,40 @@ mod agents_tests {
         assert!(ticked(false), "the person's click ticks it");
         assert!(!ticked(true), "an agent's click is ignored");
     }
+
+    // A window that lets no agents in refuses the agent settings, the last thing an Apply asks for: what went before goes
+    // back.
+    #[test]
+    fn a_refused_apply_leaves_the_app_as_it_was() {
+        let wake = craft::host::Wake::none();
+        let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
+        let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
+        let watch = craft::platform::watch::FileWatch::new(wake.clone());
+        let services = crate::AppServices::new(wake, clipboard, None, None, intake, watch);
+        let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+        let mut app = PdfCraftApp::with_host(Arc::new(craft::host::Host::builder(info).build()), services);
+        let saved = PrefsDraft::from_app(&app);
+        let dock = app.dock.clone();
+
+        let mut draft = saved.clone();
+        draft.rail_right = !saved.rail_right;
+        draft.tools_right = !saved.tools_right;
+        draft.date_format = "yyyy.mm.dd".into();
+        draft.date_language = Some("es".into());
+        let mut agents = AgentsPart::new((crate::agents::AgentPrefs::default(), craft::automation::agents::AgentLinkStatus::default(), false));
+        agents.draft.set(&AgentsPart::connect_key(), &true);
+
+        let ctx = egui::Context::default();
+        PdfCraftApp::install_runtime(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let (mut selection, mut host, answers) = (SelectionChange::default(), DialogHost::new(), Answers::default());
+        let mut prefs = Prefs::new(&mut app, &mut draft, &mut selection, &mut host, &answers, &ctx);
+        prefs.agents = Some(&mut agents);
+        assert!(prefs.apply().is_err(), "the window lets no agents in");
+
+        assert!(PrefsDraft::from_app(&app) == saved, "every setting is as it was");
+        assert_eq!(app.dock.layout(), dock.layout(), "no panel moved");
+    }
 }
 
 /// Colour answers by row key, filled by the picker's `then` and drained in the same window's pass.
@@ -223,7 +260,7 @@ impl PreferencesSession {
     }
 }
 
-/// Every setting the window edits, copied from the app when the window opens and applied as it changes.
+/// Every setting the window edits, copied from the app when the window opens and applied on OK or Apply.
 #[derive(Clone, PartialEq)]
 struct PrefsDraft {
     language: String,
@@ -360,6 +397,13 @@ impl PrefsDraft {
             javascript: engine.javascript(),
         }
     }
+
+    /// Today in `fmt`, with the names of the date language picked here, or of the interface language picked here when
+    /// the dates follow it. The error says why the pattern can't be used.
+    fn date_text(&self, app: &PdfCraftApp, fmt: &str) -> Result<String, String> {
+        let language = self.date_language.as_deref().unwrap_or_else(|| Lang::from_pref(&self.language).code());
+        app.session.today_text(Some(fmt), Some(language))
+    }
 }
 
 impl PdfCraftApp {
@@ -376,6 +420,11 @@ impl PdfCraftApp {
         if let Some(session) = self.preferences.as_mut() {
             session.state.selected = page.to_string();
         }
+    }
+
+    /// The language the interface is drawn in: the open window's pick, which it previews, else the saved one.
+    pub(crate) fn drawn_language(&self) -> Lang {
+        Lang::from_pref(self.preferences.as_ref().map_or(&self.language, |prefs| &prefs.draft.language))
     }
 
     /// Reflect an external format update without replacing the draft's language.
@@ -429,10 +478,11 @@ impl PdfCraftApp {
                 prefs.agents = agents.as_mut();
             }
             PreferencesWindow::new(Bind::bound(state))
-                .mode(PreferencesMode::Live)
-                .layout(PreferencesLayout::Cards)
-                // Production applies each row as it changes, and Escape closes the window with the typing kept.
-                .escape_keeps_typing()
+                // OK, Apply and Cancel: edits wait in the draft, so Cancel and Escape leave the app as it was. Escape
+                // closes the window with a field's typing dropped, which is what a staged window wants.
+                .mode(PreferencesMode::Staged)
+                // A page list beside the shown page, as in the other Craft apps.
+                .layout(PreferencesLayout::Paged)
                 .embedded()
                 .show(ui, &mut prefs)
         };
@@ -451,7 +501,8 @@ impl PdfCraftApp {
     }
 }
 
-/// Strings the pages borrow, built once per pass from the app and the draft.
+/// Strings the pages borrow, built once per pass from the app and the draft. The date texts come from the draft alone, so
+/// a pick shows its own date and its own warning before OK.
 struct Texts {
     auto_scale: String,
     scale_ids: Vec<(String, String)>,
@@ -469,9 +520,10 @@ impl Texts {
         let native_pixels = ctx.native_pixels_per_point().unwrap_or(1.0);
         let system_text_scale = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
         let auto_percent = ui_scale::percent(ui_scale::drawn(None, system_text_scale, native_pixels));
-        let sample = |f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
-        let interface = i18n::current().picker_name(|text| picker_text_is_drawable(ctx, text));
-        let bad = app.date_text(None).map(|today| pdfcraft_engine::dates::unwritable(&today)).unwrap_or_default();
+        let sample = |f: &str| format!("{}   {f}", draft.date_text(app, f).unwrap_or_default());
+        let interface = Lang::from_pref(&draft.language).picker_name(|text| picker_text_is_drawable(ctx, text));
+        let today = draft.date_text(app, &draft.date_format);
+        let bad = today.as_deref().map(pdfcraft_engine::dates::unwritable).unwrap_or_default();
         let unwritable = if bad.is_empty() {
             String::new()
         } else {
@@ -487,7 +539,7 @@ impl Texts {
             scale_ids: ui_scale::PRESETS.iter().map(|p| (p.to_string(), format!("{p}%"))).collect(),
             date_samples: DATE_FORMATS.iter().map(|f| sample(f)).collect(),
             date_follow: i18n::fmt(tl!("Same as interface ({language})"), &[("language", interface)]),
-            today: app.date_text(Some(&draft.date_format)),
+            today,
             unwritable,
             date_help: i18n::fmt(
                 tl!(
@@ -570,6 +622,8 @@ fn animation_table<'a>() -> Table<'a, MotionChoice> {
     vec![
         (MotionChoice::System, "system", tl_ctx!("animation effects", "Use system setting")),
         (MotionChoice::Full, "on", tl_ctx!("animation effects", "On")),
+        // The Appearance page offers it, so the row has to be able to show it.
+        (MotionChoice::Reduced, "reduced", tl_ctx!("animation effects", "Reduced")),
         (MotionChoice::Off, "off", tl_ctx!("animation effects", "Off")),
     ]
 }
@@ -676,7 +730,10 @@ impl PreferencesModel for Prefs<'_> {
             ("general.tools_side", PrefValue::Choice(id)) => d.tools_right = lookup(&side_table(), &id).unwrap_or(d.tools_right),
             ("general.rail_side", PrefValue::Choice(id)) => d.rail_right = lookup(&side_table(), &id).unwrap_or(d.rail_right),
             ("general.rail_controls", PrefValue::Choice(id)) => d.controls_top = lookup(&controls_table(), &id).unwrap_or(d.controls_top),
-            ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
+            ("general.animation", PrefValue::Choice(id)) => {
+                let motion = lookup(&animation_table(), &id).unwrap_or(d.animation);
+                self.pick_motion(motion);
+            }
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
@@ -806,7 +863,11 @@ impl PreferencesModel for Prefs<'_> {
             .contrast(false)
             .system_dark(system_dark)
             .show(ui);
-        *self.selection != before
+        let changed = *self.selection != before;
+        if let Some(motion) = self.selection.motion.filter(|_| self.selection.motion != before.motion) {
+            self.pick_motion(motion);
+        }
+        changed
     }
 
     fn reset_page(&mut self, page: &str) {
@@ -827,7 +888,6 @@ impl PreferencesModel for Prefs<'_> {
                 d.tools_right = fresh.tools_right;
                 d.rail_right = fresh.rail_right;
                 d.controls_top = fresh.controls_top;
-                d.animation = fresh.animation;
                 d.reopen_last_session = fresh.reopen_last_session;
                 d.restore_last_view = fresh.restore_last_view;
                 d.reload_changed_files = fresh.reload_changed_files;
@@ -836,9 +896,11 @@ impl PreferencesModel for Prefs<'_> {
                 d.show_signature_badges = fresh.show_signature_badges;
                 d.recent_limit = fresh.recent_limit;
                 d.system_title_bar = fresh.system_title_bar;
+                self.pick_motion(fresh.animation);
             }
             "appearance" => {
                 *self.selection = SelectionChange::default();
+                d.animation = self.app.animation_effects;
                 d.show_page_edge_shadows = fresh.show_page_edge_shadows;
                 d.reading_colors = fresh.reading_colors;
                 d.custom_reading_colors = fresh.custom_reading_colors;
@@ -909,33 +971,27 @@ impl PreferencesDraft for Prefs<'_> {
     }
 
     fn apply(&mut self) -> Result<(), String> {
-        // The agent settings first: an agent's input clicking through this page is refused, and
-        // the page goes back to what is saved.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(agents) = self.agents.as_deref_mut() {
-            let edited = agents.edited();
-            if edited != agents.saved {
-                if let Err(refused) = self.app.set_agent_settings(edited.clone()) {
-                    agents.reset();
-                    return Err(refused);
-                }
-                agents.saved = edited;
-            }
+        // Everything that can be refused goes first, and what it changed goes back if any of it is, so a refusal leaves
+        // the app as it was.
+        let dock = Arc::clone(&self.app.dock);
+        let rail_side = self.app.rail_side;
+        let date_format = self.app.session.date_format().to_owned();
+        let date_language = self.app.session.date_language().map(str::to_owned);
+        if let Err(refused) = self.apply_refusable() {
+            self.app.dock = dock;
+            self.app.rail_side = rail_side;
+            // Both came from the session, so it takes them back.
+            let _ = self.app.session.set_date_format(&date_format);
+            let _ = self.app.session.set_date_language(date_language.as_deref());
+            return Err(refused);
         }
         let d = self.draft.clone();
-        self.app.date_text(Some(&d.date_format))?;
         let old_defaults = self.app.view_defaults;
         let old_always = self.app.always_default_view;
-
-        // The date settings can still be refused by the session; they go first so a failure leaves the app unchanged.
-        self.app.session.set_date_format(&d.date_format).map_err(|_| tl!("The date pattern can't be used.").to_string())?;
-        self.app.session.set_date_language(d.date_language.as_deref()).map_err(|_| tl!("The date language can't be used.").to_string())?;
 
         self.app.language = d.language;
         i18n::set_current(Lang::from_pref(&self.app.language));
         self.app.ui_scale = d.ui_scale;
-        crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
-        crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
         self.app.rail_controls_top = d.controls_top;
         self.app.animation_effects = d.animation;
         self.app.reopen_last_session = d.reopen_last_session;
@@ -1007,6 +1063,40 @@ impl PreferencesDraft for Prefs<'_> {
 }
 
 impl Prefs<'_> {
+    /// Picks the motion in both drafts: General's Animation effects and Appearance's Motion are one setting, so the last
+    /// pick wins on either page and both show it.
+    fn pick_motion(&mut self, motion: MotionChoice) {
+        self.draft.animation = motion;
+        self.selection.motion = (motion != self.app.animation_effects).then_some(motion);
+    }
+
+    /// Takes the parts of the draft the app can still refuse: the date pattern and language, the two sides and the agent
+    /// settings. [`Self::apply`] puts all but the last back when one is refused.
+    fn apply_refusable(&mut self) -> Result<(), String> {
+        let d = &*self.draft;
+        d.date_text(self.app, &d.date_format)?;
+        self.app.session.set_date_format(&d.date_format).map_err(|_| tl!("The date pattern can't be used.").to_string())?;
+        self.app.session.set_date_language(d.date_language.as_deref()).map_err(|_| tl!("The date language can't be used.").to_string())?;
+        // The rail first: it carries the side panels with it, and a closed Tools pane can be recorded beside one of
+        // them, so the Tools side is set against the rail's final place and both end on the sides picked.
+        crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
+        crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
+        // The agent settings last, as they are saved at once: an agent's input clicking through this page is refused,
+        // and the page goes back to what is saved.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_deref_mut() {
+            let edited = agents.edited();
+            if edited != agents.saved {
+                if let Err(refused) = self.app.set_agent_settings(edited.clone()) {
+                    agents.reset();
+                    return Err(refused);
+                }
+                agents.saved = edited;
+            }
+        }
+        Ok(())
+    }
+
     fn general_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
         let t = &self.texts;
@@ -1211,15 +1301,13 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             saved.continuous = defaults.continuous;
         }
-        if changes.always_reset || changes.fit {
+        // A staged window compares only its final draft with the saved defaults, so a zoom edit followed by a fit
+        // choice can leave the fit unchanged: either change sets the final fit, and the zoom only with a custom zoom.
+        if changes.always_reset || changes.fit || changes.zoom {
             saved.fit = defaults.fit;
             if defaults.fit == Fit::None {
                 saved.zoom = defaults.zoom;
             }
-        }
-        if changes.zoom {
-            saved.fit = Fit::None;
-            saved.zoom = defaults.zoom;
         }
     } else {
         // The page view's next pass takes the display, fit and zoom from its state and keeps the current page in view.
@@ -1230,15 +1318,12 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             shown.continuous = defaults.continuous;
         }
-        if changes.always_reset || changes.fit {
+        // As above: either change sets the final fit, and the zoom only with a custom zoom.
+        if changes.always_reset || changes.fit || changes.zoom {
             shown.fit = defaults.fit;
             if defaults.fit == Fit::None {
                 shown.zoom = defaults.zoom;
             }
-        }
-        if changes.zoom {
-            shown.fit = Fit::None;
-            shown.zoom = defaults.zoom;
         }
     }
 }

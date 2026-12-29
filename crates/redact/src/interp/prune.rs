@@ -367,7 +367,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
 /// cross-reference row and object header give different generations, cos reads the object under
 /// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
 /// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
-fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+pub(crate) fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
     let mut all = HashSet::with_capacity(refs.len());
     for r in refs {
         all.insert(*r);
@@ -684,6 +684,22 @@ pub(super) fn extgstate_font(
     Some((metrics, vertical, size, glyph_shift))
 }
 
+/// Every object along the reference chain from `value`: a name can lead to a reference-valued
+/// object whose value is the pattern cell or picture, and that is what must not stay reachable.
+pub(crate) fn reference_chain(doc: &Document, value: &Object) -> Vec<ObjRef> {
+    let mut chain = Vec::new();
+    let mut next = value.as_ref();
+    for _ in 0..MAX_DEPTH {
+        let Some(reference) = next else { break };
+        chain.push(reference);
+        next = match &*doc.get(reference) {
+            Object::Ref(r) => Some(*r),
+            _ => None,
+        };
+    }
+    chain
+}
+
 /// Drop every `/Pattern` entry this scope saw selected but no surviving painting operator drew
 /// with. The `scn` that selected it stays in the content, so the page names a pattern its
 /// resources no longer hold; nothing surviving paints with that colour, and
@@ -704,17 +720,7 @@ pub(crate) fn prune_patterns(doc: &Document, res: &mut Dict, seen: &[Vec<u8>], p
         if !painted.contains(n)
             && let Some(value) = pat.get(n)
         {
-            // Every object along the reference chain: a name can lead to a reference-valued
-            // object whose value is the cell, and the cell is what must not stay reachable.
-            let mut next = value.as_ref();
-            for _ in 0..MAX_DEPTH {
-                let Some(reference) = next else { break };
-                pruned.push(reference);
-                next = match &*doc.get(reference) {
-                    Object::Ref(r) => Some(*r),
-                    _ => None,
-                };
-            }
+            pruned.extend(reference_chain(doc, value));
             pat.remove(n);
             dropped += 1;
         }
