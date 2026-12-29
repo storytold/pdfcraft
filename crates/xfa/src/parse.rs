@@ -271,7 +271,11 @@ fn legacy_print_flag(flags: &str) -> Option<bool> {
 /// packet is unrelated.
 fn original_print_flag(template: &str) -> bool {
     use craft_xml::Event;
-    let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..Default::default() };
+    let options = craft_xml::Options {
+        doctype: craft_xml::Doctype::Reject,
+        limits: craft_xml::Limits { max_depth: crate::MAX_XML_DEPTH, ..Default::default() },
+        ..Default::default()
+    };
     let mut events = options.events(template.as_bytes());
     if !matches!(events.next(), Ok(Some(Event::Start { .. }))) {
         return false;

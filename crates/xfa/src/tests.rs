@@ -991,6 +991,7 @@ fn legacy_plus_print_honours_the_original_version_and_explicit_overrides() {
     let screen = Views { screen: true, print: false };
     for (xml, legacy) in [
         (old.clone(), true),
+        (trailing.replace("<?originalXFAVersion", &format!("{}{}<?originalXFAVersion", "<extra>".repeat(300), "</extra>".repeat(300))), true),
         (trailing, true),
         (off.clone(), false),
         (new_on.clone(), true),
