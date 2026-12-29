@@ -1,29 +1,100 @@
 //! Native folder-wide text search, using the current dialog host and its job queue.
 //! Based on the reviewed folder search from #5684 / #7846. The chosen folder is read-only.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
 
+use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::host::queue::{Cancel, JobQueue, Priority, QueueOptions};
 use craft::host::{PickRequest, Wake};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{
+    Bind, CollectionEvent, LeadSource, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::Text;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::FormDialog;
+use craft::ui::runtime::env::Label;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::Span;
 use craft::ui::text::TextField;
 use pdfcraft_engine::folder_search::{self, Event, FileMatches, Options, Skip, Skipped, Stop, Summary};
 
 use crate::{PdfCraftApp, i18n::fmt};
 
 const MAX_SKIPPED_SHOWN: usize = 200;
+/// The most rows the dialog shows at once; the rest scroll.
+const DIALOG_ROWS: u16 = 7;
+
+/// A row of the results: a file's heading, one of its matches, or a file that was not searched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ResultRow {
+    File(usize),
+    Match(usize, usize),
+    SkippedHeading,
+    Skipped(usize),
+    SkippedRest,
+}
+
+/// The results in display order.
+struct Rows {
+    rows: Vec<ResultRow>,
+    at: HashMap<ResultRow, usize>,
+}
+
+impl Rows {
+    fn new(files: &[FileMatches], skipped: usize) -> Self {
+        let mut rows = Vec::new();
+        for (f, file) in files.iter().enumerate() {
+            rows.push(ResultRow::File(f));
+            rows.extend((0..file.matches.len()).map(|m| ResultRow::Match(f, m)));
+        }
+        if skipped > 0 {
+            rows.push(ResultRow::SkippedHeading);
+            rows.extend((0..skipped.min(MAX_SKIPPED_SHOWN)).map(ResultRow::Skipped));
+        }
+        if skipped > MAX_SKIPPED_SHOWN {
+            rows.push(ResultRow::SkippedRest);
+        }
+        let at = rows.iter().copied().enumerate().map(|(i, row)| (row, i)).collect();
+        Self { rows, at }
+    }
+}
+
+impl DisplayOrder<ResultRow> for Rows {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn key(&self, at: usize) -> ResultRow {
+        self.rows.get(at).copied().unwrap_or(ResultRow::SkippedRest)
+    }
+
+    fn index_of(&self, key: &ResultRow) -> Option<usize> {
+        self.at.get(key).copied()
+    }
+}
+
+impl ItemSource<ResultRow> for Rows {}
+
+/// A file's name, and the subfolder of the searched `folder` it is in (empty at the top).
+fn name_and_subfolder(folder: &Path, path: &Path) -> (String, String) {
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let parent = path.parent().unwrap_or(Path::new(""));
+    (name, parent.strip_prefix(folder).unwrap_or(parent).display().to_string())
+}
+
+fn page_label(page: usize) -> String {
+    fmt(tl!("Page {label}"), &[("label", &page.saturating_add(1).to_string())])
+}
 
 #[derive(Clone, PartialEq)]
 struct Fields {
@@ -245,7 +316,7 @@ impl FolderSearch {
         Self { folder, fields, progress: Progress::default(), queue, wake, serial: 0, selected: None }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, max_height: f32) -> Option<FolderHit> {
+    fn draw(&mut self, ui: &mut egui::Ui, in_dialog: bool) -> Option<FolderHit> {
         if crate::agent_scope::confined() {
             Text::new(tl!("Use the folder_search tool for agent searches.").to_string()).show(ui);
             return None;
@@ -253,14 +324,14 @@ impl FolderSearch {
         while self.queue.try_recv().is_some() {}
         self.progress.poll();
         let Self { fields, folder, progress, queue, wake, serial, selected } = self;
-        let mut open = None;
-        Text::new(tl!("Folder").to_string()).show(ui);
         Text::new(folder.display().to_string()).show(ui);
-        let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut fields.query)).show(ui);
+        let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut fields.query)).placeholder(tl!("Search")).show(ui);
         let enter = field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        Checkbox::new(Bind::bound(&mut fields.subfolders)).label(tl!("Include subfolders").to_string()).show(ui);
-        Checkbox::new(Bind::bound(&mut fields.whole_words)).label(tl!("Whole words only").to_string()).show(ui);
-        Checkbox::new(Bind::bound(&mut fields.case_sensitive)).label(tl!("Case-sensitive").to_string()).show(ui);
+        Row::new().wrap(true).show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut fields.whole_words)).label(tl!("Whole words only").to_string()).show(ui);
+            Checkbox::new(Bind::bound(&mut fields.case_sensitive)).label(tl!("Case-sensitive").to_string()).show(ui);
+            Checkbox::new(Bind::bound(&mut fields.subfolders)).label(tl!("Include subfolders").to_string()).show(ui);
+        });
         let ready = !fields.query.trim().is_empty() && fields.query.trim().chars().count() <= folder_search::MAX_QUERY_CHARS;
         Row::new().show(ui, |ui, _| {
             if progress.job.is_some() {
@@ -283,47 +354,105 @@ impl FolderSearch {
         for line in progress.status() {
             Text::new(line).show(ui);
         }
-        egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-            for (file_index, file) in progress.files.iter().enumerate() {
-                let name = file.path.display().to_string();
-                Text::new(name.clone()).show(ui);
-                for (match_index, hit) in file.matches.iter().enumerate() {
-                    let page = fmt(tl!("Page {label}"), &[("label", &hit.page.saturating_add(1).to_string())]);
-                    let label = format!("{name}, {page}: …{} {} {}…", hit.before, hit.text, hit.after);
-                    ui.push_id((file_index, match_index), |ui| {
-                        let label =
-                            if *selected == Some((file_index, match_index)) { fmt(tl!("Selected: {result}"), &[("result", &label)]) } else { label };
-                        if clicked(&Button::new(label).show(ui))
-                            && let Some(options) = &progress.searched_options
-                        {
-                            *selected = Some((file_index, match_index));
-                            open = Some(FolderHit {
-                                path: file.path.clone(),
-                                page: hit.page,
-                                start: hit.start,
-                                query: options.query.clone(),
-                                case_sensitive: options.case_sensitive,
-                                whole_words: options.whole_words,
-                                text: hit.text.clone(),
-                                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
-                            });
-                        }
-                    });
-                }
-            }
-            if !progress.skipped.is_empty() {
-                Text::new(fmt(tl!("Not searched: {n}"), &[("n", &progress.skipped.len().to_string())])).show(ui);
-                for file in progress.skipped.iter().take(MAX_SKIPPED_SHOWN) {
-                    Text::new(file.path.display().to_string()).show(ui);
-                    Text::new(reason(&file.reason)).show(ui);
-                }
-                if progress.skipped.len() > MAX_SKIPPED_SHOWN {
-                    Text::new(tl!("The rest are left out of this list.").to_string()).show(ui);
-                }
-            }
-        });
-        open
+        let Some(options) = &progress.searched_options else { return None };
+        if progress.files.is_empty() && progress.skipped.is_empty() {
+            return None;
+        }
+        // The rows name files from the folder that was searched.
+        let picked = results(ui, &options.folder, &progress.files, &progress.skipped, (*serial, *selected), in_dialog)?;
+        let file = progress.files.get(picked.0)?;
+        let hit = file.matches.get(picked.1)?;
+        *selected = Some(picked);
+        Some(FolderHit {
+            path: file.path.clone(),
+            page: hit.page,
+            start: hit.start,
+            query: options.query.clone(),
+            case_sensitive: options.case_sensitive,
+            whole_words: options.whole_words,
+            text: hit.text.clone(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        })
     }
+}
+
+/// List the matches under their files, as the document search lists them under their pages, and
+/// the files that were not searched after them. Returns the match to open, by file and index.
+fn results(
+    ui: &mut egui::Ui,
+    folder: &Path,
+    files: &[FileMatches],
+    skipped: &[Skipped],
+    (serial, selected): (u64, Option<(usize, usize)>),
+    in_dialog: bool,
+) -> Option<(usize, usize)> {
+    let rows = Rows::new(files, skipped.len());
+    let current = selected.map(|(f, m)| Selection::single(ResultRow::Match(f, m))).unwrap_or_default();
+    let list = || {
+        List::<ResultRow>::new(tl!("Search results").to_string())
+            // A new search starts at the top.
+            .id_salt(("folder-search", serial))
+            .select(SelectMode::Single)
+            .selection(Bind::given(current.clone()))
+    };
+    let row = |key: &ResultRow| match *key {
+        ResultRow::File(f) => {
+            let Some(file) = files.get(f) else { return ListRow::new(Label::Empty) };
+            let (name, subfolder) = name_and_subfolder(folder, &file.path);
+            let row = ListRow::new(name).section_heading().trailing(file.matches.len().to_string()).tooltip(file.path.display().to_string());
+            if subfolder.is_empty() { row } else { row.detail(subfolder) }
+        }
+        ResultRow::Match(f, m) => {
+            let Some((file, hit)) = files.get(f).and_then(|file| Some((file, file.matches.get(m)?))) else { return ListRow::new(Label::Empty) };
+            let page = page_label(hit.page);
+            let (name, _) = name_and_subfolder(folder, &file.path);
+            ListRow::new(page.clone())
+                .lines(vec![
+                    Span::new(format!("…{} ", hit.before)).muted(),
+                    Span::new(hit.text.clone()).highlight().strong(),
+                    Span::new(format!(" {}…", hit.after)).muted(),
+                ])
+                .accessible_name(format!("{name}, {page}: …{} {} {}…", hit.before, hit.text, hit.after))
+                .tooltip(tl!("Go to this result").to_string())
+        }
+        ResultRow::SkippedHeading => ListRow::new(fmt(tl!("Not searched: {n}"), &[("n", &skipped.len().to_string())])).section_heading(),
+        ResultRow::Skipped(i) => {
+            let Some(file) = skipped.get(i) else { return ListRow::new(Label::Empty) };
+            let (name, _) = name_and_subfolder(folder, &file.path);
+            ListRow::new(name).detail(reason(&file.reason)).tooltip(file.path.display().to_string()).heading()
+        }
+        ResultRow::SkippedRest => ListRow::new(tl!("The rest are left out of this list.").to_string()).heading(),
+    };
+    // A dialog is as large as its content, so the list there has a height of its own; the panel
+    // gives it the room that is left.
+    let events = if in_dialog {
+        let mut events = Vec::new();
+        Stack::new().fill_width().show(ui, |ui, _| {
+            events = list().sizing(Sizing::FillWidth).max_rows(DIALOG_ROWS).show_items(ui, &rows, &mut |key, _| row(key)).events;
+        });
+        events
+    } else {
+        list().natural_height(false).show_items(ui, &rows, &mut |key, _| row(key)).events
+    };
+    // Moving through the list with the keys must not open a file per row: Enter opens one. The
+    // list has consumed the key by now, so this reads the input as it came. A screen reader's
+    // click also counts as `LeadSource::Keys`, and it does open the row.
+    let moving = ui.input(|i| {
+        use egui::Key::{ArrowDown, ArrowUp, End, Home, PageDown, PageUp};
+        i.raw
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::Key { key: ArrowDown | ArrowUp | Home | End | PageDown | PageUp, pressed: true, .. }))
+    });
+    events.iter().rev().find_map(|event| {
+        let key = match event {
+            CollectionEvent::Selection { by: LeadSource::Keys, .. } if moving => return None,
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => *keys.last()?,
+            CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => *key,
+            _ => return None,
+        };
+        if let ResultRow::Match(f, m) = key { Some((f, m)) } else { None }
+    })
 }
 
 struct FolderSearchDialog {
@@ -343,10 +472,10 @@ impl StackDialog for FolderSearchDialog {
         let mut selected = None;
         let mut dummy = false;
         let close = FooterButton::new(tl!("Close").to_string(), DialogRole::Cancel);
-        let form = FormDialog::new(tl!("Search a folder").to_string(), Bind::bound(&mut dummy)).shaped(|d| d.roomy(true).buttons([close]));
+        let form = FormDialog::new(tl!("Search a folder").to_string(), Bind::bound(&mut dummy))
+            .shaped(|d| d.roomy(true).least_width(LeastWidth::WideDialog).buttons([close]));
         let out = form.show(ui, |ui, _, _| {
-            let height = (ui.ctx().content_rect().height() - 320.0).clamp(100.0, 360.0);
-            selected = search.draw(ui, height);
+            selected = search.draw(ui, true);
             true
         });
         if let Some(hit) = selected {
@@ -369,8 +498,7 @@ pub(crate) fn show_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.choose_folder_search_directory();
     }
     let Some(search) = app.folder_search.clone() else { return };
-    let height = (ui.available_height() - 230.0).max(64.0);
-    let hit = search.lock().unwrap_or_else(std::sync::PoisonError::into_inner).draw(ui, height);
+    let hit = search.lock().unwrap_or_else(std::sync::PoisonError::into_inner).draw(ui, false);
     if let Some(hit) = hit {
         app.open_folder_search_hit(hit);
     }
@@ -466,6 +594,25 @@ impl PdfCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_named_by_its_file_and_the_subfolder_it_is_in() {
+        let folder = Path::new("/home/me/Study");
+        assert_eq!(name_and_subfolder(folder, &folder.join("a.pdf")), ("a.pdf".into(), String::new()));
+        let (name, subfolder) = name_and_subfolder(folder, &folder.join("Math").join("b.pdf"));
+        assert_eq!((name.as_str(), subfolder.as_str()), ("b.pdf", "Math"));
+    }
+
+    #[test]
+    fn skipped_files_follow_the_matches_and_a_long_list_says_it_was_cut() {
+        let hit = folder_search::Match { page: 0, start: 0, before: String::new(), text: "x".into(), after: String::new() };
+        let files = [FileMatches { path: "a.pdf".into(), matches: vec![hit.clone(), hit] }];
+        assert_eq!(Rows::new(&files, 0).rows, [ResultRow::File(0), ResultRow::Match(0, 0), ResultRow::Match(0, 1)]);
+        let cut = Rows::new(&files, MAX_SKIPPED_SHOWN + 1);
+        assert_eq!(cut.rows[3], ResultRow::SkippedHeading);
+        assert_eq!(cut.rows.last(), Some(&ResultRow::SkippedRest));
+        assert_eq!(cut.rows.len(), 3 + 1 + MAX_SKIPPED_SHOWN + 1);
+    }
 
     #[test]
     fn a_confined_agent_cannot_start_a_folder_picker() {

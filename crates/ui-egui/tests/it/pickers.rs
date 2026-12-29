@@ -181,7 +181,7 @@ fn folder_search_opens_a_result_and_keeps_other_results_available() {
     press(&mut h, "Search");
     h.steps(6);
     h.get_by_label_contains("Matches: 3.");
-    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|s| s.contains("Page 3:"))).click();
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.contains("Page 3:"))).click();
     settle(&mut h, "the selected folder result", |app| {
         app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 2)
     });
@@ -189,9 +189,25 @@ fn folder_search_opens_a_result_and_keeps_other_results_available() {
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert_eq!(doc.path.as_deref(), Some(file.to_string_lossy().as_ref()));
     h.get_by_label_contains("Matches: 3.");
-    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|s| s.contains("Page 2:"))).click();
+    // Rows are grouped under the file's name, and the opened one is the selected one.
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s == "a.pdf"));
+    let row =
+        |h: &Rig, page: &str| h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(page))).rect();
+    assert!(row(&h, "a.pdf, Page 1:").top() < row(&h, "a.pdf, Page 3:").top());
+    // The keys move through the list without going to each result; Enter goes to one.
+    let click =
+        |h: &Rig, page: &str| h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(page))).click();
+    click(&h, "a.pdf, Page 3:");
+    h.steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.steps(4);
+    let page = |h: &Rig| h.state().views[0].find.as_ref().and_then(|f| f.matches.current_match()).map(|m| m.page);
+    assert_eq!(page(&h), Some(2), "an arrow key opens nothing");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h, "the result Enter opened", |app| app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 1));
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.contains("Page 1:"))).click();
     settle(&mut h, "another result in the existing tab", |app| {
-        app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 1)
+        app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some_and(|m| m.page == 0)
     });
     assert_eq!(h.state().views.len(), 1);
     drop(h);
