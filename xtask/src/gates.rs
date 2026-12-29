@@ -95,9 +95,7 @@ pub fn wasm(_: &[String]) -> anyhow::Result<()> {
 /// `cargo test`; doctests run separately because nextest does not run them. Examples are left
 /// out of the test build: clippy `--all-targets` already checks that they compile.
 pub fn test(_: &[String]) -> anyhow::Result<()> {
-    let target = target_dir();
-    std::fs::create_dir_all(&target).with_context(|| format!("create {}", target.display()))?;
-    let temp = PrivateDir::new_in(&target, "pdfcraft-test-run")?;
+    let temp = test_temp()?;
     let result = workspace_tests(&temp.0);
     let cleanup = temp.remove();
     // Keep a test failure as the main error, but report any cleanup failure as well.
@@ -105,6 +103,18 @@ pub fn test(_: &[String]) -> anyhow::Result<()> {
         eprintln!("test: {e:#}");
     }
     result.and(cleanup)
+}
+
+/// A checkout path can exhaust a Unix domain socket's path budget before
+/// the test even adds its own subdirectory and socket name.
+fn test_temp() -> anyhow::Result<PrivateDir> {
+    // A nested test gate or macOS can supply a long TMPDIR. Reserve
+    // room for the run suffix and a test's own directory and socket.
+    #[cfg(unix)]
+    if std::env::temp_dir().as_os_str().len() > 16 {
+        return PrivateDir::new_in(Path::new("/tmp"), "pc-test");
+    }
+    PrivateDir::new("pc-test")
 }
 
 fn workspace_tests(temp: &Path) -> anyhow::Result<()> {
@@ -650,6 +660,15 @@ mod tests {
         std::fs::write(path.join("page.pam"), b"x").unwrap();
         drop(a);
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_gate_temp_has_room_for_the_single_instance_socket() {
+        let temp = super::test_temp().unwrap();
+        let dir = temp.0.join(format!("pdfcraft-instance-{}-hand-off", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(dir.join("instance.sock")).unwrap();
     }
 
     #[test]
