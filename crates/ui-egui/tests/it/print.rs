@@ -595,6 +595,28 @@ fn invalid_ranges_are_explained_in_the_preview() {
 }
 
 #[test]
+fn preview_selections_do_not_leak_into_empty_ranges_or_later_jobs() {
+    let mut h = harness();
+    h.open();
+    h.pick(None);
+    h.set("range", json!("1"));
+    h.set("which", json!("preview"));
+    h.set("which", json!("range"));
+    assert_eq!(h.listed()["range"], "1");
+    h.set("which", json!("preview"));
+    h.set("include_preview", json!(true));
+    h.set("include_preview", json!(false));
+    h.set("which", json!("range"));
+    assert_eq!(h.state().print_draft.settings(3, &[]).unwrap().pages, [0, 1, 2]);
+    h.set("which", json!("preview"));
+    h.set("include_preview", json!(true));
+    h.close();
+    h.open();
+    h.set("which", json!("range"));
+    assert_eq!(h.state().print_draft.settings(3, &[]).unwrap().pages, [0, 1, 2]);
+}
+
+#[test]
 fn preview_picks_pages_without_hiding_unchecked_sheets() {
     let mut h = harness();
     let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();

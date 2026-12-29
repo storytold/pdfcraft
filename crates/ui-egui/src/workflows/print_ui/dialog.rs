@@ -85,6 +85,7 @@ impl PdfCraftApp {
         self.print_draft = PrintDraft {
             copies: fresh.copies,
             range: fresh.range,
+            range_from_preview: fresh.range_from_preview,
             preview_pages: fresh.preview_pages,
             preview_region: fresh.preview_region,
             subset: fresh.subset,

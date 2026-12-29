@@ -363,21 +363,22 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
             (Some([2, 2]), lbl(tl!("Bottom right"))),
         ],
     );
-    PrintSection::new(
-        lbl(tl!("Pages to Print")),
-        vec![
-            radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
-            // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
-            // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
-            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
-            check("include_preview", lbl(tl!("Include this page in print job")), d.preview_pages.binary_search(&d.sheet).is_ok())
-                .visible_when("which", "preview"),
-            choice("preview_region", row_label(tl!("Preview at 2×:")), regions, id_of(&REGIONS, d.preview_region)).visible_when("which", "preview"),
-            choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset))
-                .visible_when_in("which", ["all", "range", "selected", "current", "area"]),
-            check("reverse", lbl(tl!("Reverse pages")), d.reverse),
-        ],
-    )
+    let mut params = vec![
+        radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
+        // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
+        // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
+        Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
+        check("include_preview", lbl(tl!("Include this page in print job")), d.preview_pages.binary_search(&d.sheet).is_ok())
+            .visible_when("which", "preview"),
+        choice("preview_region", row_label(tl!("Preview at 2×:")), regions, id_of(&REGIONS, d.preview_region)).visible_when("which", "preview"),
+        choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset))
+            .visible_when_in("which", ["all", "range", "selected", "current", "area"]),
+        check("reverse", lbl(tl!("Reverse pages")), d.reverse),
+    ];
+    if d.which == Which::Preview && d.preview_pages.is_empty() {
+        params.push(note("note.include_preview", tl!("Include at least one page in the print job.")));
+    }
+    PrintSection::new(lbl(tl!("Pages to Print")), params)
 }
 
 fn sizing_section(d: &PrintDraft) -> PrintSection {
@@ -549,11 +550,6 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         if matches!(which, Which::Area | Which::Preview) && d.which != which {
             d.set_handling(Handling::Size);
         }
-        if which == Which::Preview && d.which != which {
-            d.subset = Subset::All;
-            d.range_from_preview = true;
-            d.range = crate::combine_ui::listed_range(&d.preview_pages);
-        }
         d.which = which;
     }
     if d.which == Which::Preview
@@ -567,6 +563,10 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
             Err(i) if include => d.preview_pages.insert(i, d.sheet),
             _ => {}
         }
+        // Browsing alone leaves a typed range and its odd/even filter intact.
+        // An actual selection replaces them. An empty Pages field means all pages.
+        d.subset = Subset::All;
+        d.range_from_preview = !d.preview_pages.is_empty();
         d.range = crate::combine_ui::listed_range(&d.preview_pages);
     }
     if on("preview_region")
