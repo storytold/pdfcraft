@@ -350,7 +350,12 @@ fn values_of(doc: &Document, o: Option<&Object>, budget: &mut ScriptBudget) -> V
                 budget.value(resolved.as_deref().unwrap_or(x))
             })
             .collect(),
-        Object::Stream(s) => budget.decode(s).ok().and_then(|b| budget.string(&PdfString::literal(b))).into_iter().collect(),
+        Object::Stream(s) => {
+            // A stream longer than what is left is refused whole, as a script stream is: the
+            // rest of the allowance stays for the short strings of the fields after it.
+            let bytes = budget.decode(s).ok().filter(|b| b.len() <= budget.text_left);
+            bytes.and_then(|b| budget.string(&PdfString::literal(b))).into_iter().collect()
+        }
         other => budget.value(other).filter(|s| s != "Off" && !s.is_empty()).into_iter().collect(),
     }
 }
