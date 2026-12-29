@@ -1319,6 +1319,7 @@ impl Session {
     ) -> Result<Outcome, EditError> {
         if o.execution_refused {
             o.changed.clear();
+            o.removed_attachments.clear();
             o.requests.clear();
             return Ok(o);
         }
@@ -1409,6 +1410,11 @@ impl Session {
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
+        if !o.removed_attachments.is_empty() && (!may_change_pages || opening) {
+            o.console.push("removeDataObject needs a button or the console".into());
+            o.removed_attachments.clear();
+        }
+        edits.extend(std::mem::take(&mut o.removed_attachments).into_iter().map(|key| Edit::DeleteAttachment { key }));
         edits.extend(pages);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
