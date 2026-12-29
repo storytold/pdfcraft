@@ -1320,6 +1320,7 @@ impl Session {
         if o.execution_refused {
             o.changed.clear();
             o.requests.clear();
+            o.tab_orders.clear();
             return Ok(o);
         }
         if o.calculation_limit_exceeded {
@@ -1408,6 +1409,24 @@ impl Session {
         let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
+        }
+        // Use the page indices of the script's input before any template insertions.
+        // Each order takes one pass over the page tree, even if a script sets every page.
+        if !o.tab_orders.is_empty() && (!may_change_pages || opening) {
+            o.console.push("setPageTabOrder needs a button or the console".into());
+            o.tab_orders.clear();
+        } else if !o.tab_orders.is_empty() {
+            use pdfcraft_js::PageTabOrder;
+            for (requested, order) in [
+                (PageTabOrder::Rows, crate::TabOrder::Row),
+                (PageTabOrder::Columns, crate::TabOrder::Column),
+                (PageTabOrder::Structure, crate::TabOrder::Structure),
+            ] {
+                let targets: Vec<_> = o.tab_orders.iter().filter_map(|(&page, &kind)| (kind == requested).then_some(page)).collect();
+                if !targets.is_empty() {
+                    edits.push(Edit::SetTabOrder { pages: targets, order });
+                }
+            }
         }
         edits.extend(pages);
         if !edits.is_empty() {

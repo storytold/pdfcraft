@@ -7,6 +7,8 @@ use super::{
 
 pub(crate) struct Host {
     pub(crate) event_name: String,
+    pub(crate) allow_tab_order: bool,
+    pub(crate) tab_orders: std::collections::BTreeMap<usize, super::PageTabOrder>,
     pub(crate) fields: Arc<Vec<FieldState>>,
     pub(crate) icons: Vec<(super::JsObject, u64)>,
     pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,

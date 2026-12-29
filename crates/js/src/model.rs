@@ -410,6 +410,14 @@ impl Panel {
     }
 }
 
+/// A page's tabbing strategy selected by `setPageTabOrder`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageTabOrder {
+    Rows,
+    Columns,
+    Structure,
+}
+
 /// What running a script did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
@@ -437,6 +445,8 @@ pub struct Outcome {
     pub alerts: Vec<Message>,
     pub console: Vec<String>,
     pub requests: Vec<Request>,
+    /// Last tab order requested for each page, zero-based.
+    pub tab_orders: std::collections::BTreeMap<usize, PageTabOrder>,
     /// The script's error (syntax error, exception, or a limit reached), if it failed.
     pub error: Option<String>,
     /// Errors in the document-level scripts that ran first. Each is a script of its own: one
