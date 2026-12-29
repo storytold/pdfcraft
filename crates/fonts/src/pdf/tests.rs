@@ -120,9 +120,9 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
         let damaged = format!("1 beginbfchar <41> <0041> endbfchar {damaged}");
         assert_eq!(to_unicode_without(damaged.as_bytes(), &shown, &HashSet::from([0x41])), None, "a damaged entry: {damaged:.90}");
     }
-    let two_bytes = b"2 beginbfchar <0041> <0041> <0042> <0042> endbfchar";
+    let two_bytes = b"3 beginbfchar <0041> <0041> <0042> <0042> <0061> <FFFD> endbfchar";
     let out = to_unicode_without(two_bytes, &shown, &HashSet::from([0x41])).unwrap();
-    assert!(String::from_utf8(out).unwrap().contains("<42> <0042>"), "codes written with two bytes throughout");
+    assert!(String::from_utf8(out).unwrap().contains("<42> <0042>"), "codes written with two bytes throughout, and one without a known text");
     let two = b"2 beginbfchar <41> <0041> <42> <0042> endbfchar";
     let read_within = |budget| parse_to_unicode_within(two, &mut Unicode::default(), budget);
     assert!(read_within(2) && !read_within(1), "a map is whole when the last entry read is its last one");

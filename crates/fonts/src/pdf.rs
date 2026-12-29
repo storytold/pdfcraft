@@ -1791,7 +1791,10 @@ fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
 fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) -> bool {
     let mut seq = 0u32;
     let mut whole = true;
-    let fits = |text: &[u8]| text.len().is_multiple_of(2) && text.len() <= MAX_DESTINATION_UNITS * 2;
+    let fits = |text: &[u8]| {
+        let characters = char::decode_utf16(code_units(text)).all(|c| c.is_ok());
+        characters && text.len().is_multiple_of(2) && text.len() <= MAX_DESTINATION_UNITS * 2
+    };
     let mut length = None;
     let mut same_length = |code: &[u8]| code.len() <= 4 && *length.get_or_insert(code.len()) == code.len();
     let mut toks = Lexer::new(data);
@@ -1892,8 +1895,7 @@ pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>
         return None;
     }
     let kept: Vec<(u32, String)> = (0..=0xFF).filter(|c| !drop.contains(c)).filter_map(|c| map.text(c).map(|t| (c, t.into_owned()))).collect();
-    // A broken surrogate pair reads as U+FFFD, and would be written as that.
-    if kept.iter().any(|(c, text)| !shown.contains(c) || text.contains(char::REPLACEMENT_CHARACTER)) {
+    if kept.iter().any(|(c, _)| !shown.contains(c)) {
         return None;
     }
     let mut cmap = String::from(
