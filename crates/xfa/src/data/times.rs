@@ -64,6 +64,38 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
     out.chars().any(|c| matches!(c, 'H' | 'h')).then_some(out)
 }
 
+/// Time drawn as text can use labels the interactive editor cannot parse.
+pub(crate) struct DrawTime {
+    pattern: String,
+    names: Option<std::sync::Arc<[String; 2]>>,
+}
+
+impl DrawTime {
+    pub(crate) fn picture(tpl: &super::Template, picture: &str) -> Option<Self> {
+        let (locale, body) = time_clause(picture)?;
+        if let Some(names) = locale.and_then(|code| tpl.meridiems.get(code))
+            && body.matches('A').count() == 1
+        {
+            let pattern = time_letters(&format!("time{{{body}}}"))?;
+            return Some(Self { pattern, names: Some(names.clone()) });
+        }
+        Some(Self { pattern: time_letters(picture)?, names: None })
+    }
+
+    pub(crate) fn field(tpl: &super::Template, f: &Field) -> Self {
+        [&f.display_picture, &f.picture]
+            .into_iter()
+            .flatten()
+            .find_map(|p| Self::picture(tpl, p))
+            .unwrap_or_else(|| Self { pattern: time_pattern(f), names: None })
+    }
+
+    pub(crate) fn show(&self, raw: &str) -> String {
+        let names = self.names.as_ref().map_or(["AM", "PM"], |pair| [pair[0].as_str(), pair[1].as_str()]);
+        show_time(raw, &self.pattern, names)
+    }
+}
+
 /// Whether `f` holds a time of day: a date-time widget whose value is a `<time/>` or whose edit
 /// or display picture is a time picture.
 pub(crate) fn is_time_field(f: &Field) -> bool {
@@ -152,6 +184,10 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
 /// (p. 156), and a data value is read canonically first, whatever order the picture puts its
 /// fields in.
 pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
+    show_time(canonical, pattern, ["AM", "PM"])
+}
+
+fn show_time(canonical: &str, pattern: &str, names: [&str; 2]) -> String {
     let Some((h, m, s)) = read_canonical(canonical) else { return canonical.to_string() };
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
     let mut out = String::new();
@@ -174,7 +210,7 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
             "ss" => out.push_str(&format!("{s:02}")),
             "s" if adjacent => out.push_str(&format!("{s:02}")),
             "s" => out.push_str(&s.to_string()),
-            "tt" => out.push_str(if h < 12 { "AM" } else { "PM" }),
+            "tt" => out.push_str(names[usize::from(h >= 12)]),
             "t" => out.push_str(if h < 12 { "A" } else { "P" }),
             lit => out.push_str(lit),
         }

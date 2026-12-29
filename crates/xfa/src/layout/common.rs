@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use crate::data::{DrawTime, data_date_letters, data_to_iso, fields_with_ids, is_time_field};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -17,7 +17,7 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let date_display = f.display_picture.as_deref().and_then(date_letters).is_some();
         let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
-            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(|p| DrawTime::picture(tpl, p)).map(EmbedPicture::Time)
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
@@ -49,7 +49,7 @@ pub(crate) struct EmbedSource<'t> {
 enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
-    Time(String),
+    Time(DrawTime),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -186,7 +186,7 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
-            (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
+            (value, Some(EmbedPicture::Time(pattern))) => pattern.show(value.as_deref().unwrap_or(&self.default)),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
