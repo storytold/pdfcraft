@@ -661,9 +661,10 @@ impl Automation {
         // Newer content is listed from the saved copy, which holds only what the file keeps; with
         // a target that is once, on the copy kept, not on every attempt.
         settings.list_newer_content = false;
+        let unembed = a.opt_bool("unembed_fonts")?.unwrap_or(false);
         // The copy made with the caller's settings is written unless a smaller one replaces it,
         // so it is checked now: one that does not reopen ends the request, nothing written.
-        let (first, first_report, check) = self.session.optimized_candidate(id, &settings, &discard).map_err(failed)?;
+        let (first, first_report, check) = self.session.optimized_candidate_with(id, &settings, &discard, unembed).map_err(failed)?;
         check.check(&first, pdfcraft_engine::CopyOf::Optimize).map_err(failed)?;
         let Climbed { bytes, report: mut r, attempts, step: step_used } = match target {
             None => Climbed { bytes: first, report: first_report, attempts: 1, step: 0 },
@@ -671,7 +672,7 @@ impl Automation {
                 t,
                 &settings,
                 (first, first_report),
-                |s| self.session.optimized_candidate(id, s, &discard).map(|(b, r, _)| (b, r)).map_err(failed),
+                |s| self.session.optimized_candidate_with(id, s, &discard, unembed).map(|(b, r, _)| (b, r)).map_err(failed),
                 // Every attempt optimizes the same document, so one check fits them all.
                 |b| check.check(b, pdfcraft_engine::CopyOf::Optimize).is_ok(),
             )?,
@@ -748,6 +749,8 @@ impl Automation {
             "newer_content_unread": o.newer_content_unread,
             "newer_content_unchecked": o.newer_content_unchecked,
             "merged_objects": r.merged,
+            "fonts_unembedded": r.unembedded_fonts,
+            "loses_conformance": if r.unembedded_fonts > 0 { self.doc(a)?.standards_needing_fonts() } else { Vec::new() },
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
         });
         if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
@@ -788,7 +791,7 @@ impl Automation {
     }
 
     /// The document's summary after an edit, with what it stored as typed but drew with `?`.
-    fn applied(&mut self, a: &Args) -> Result<Value> {
+    pub(crate) fn applied(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
         let errors = self.session.take_js_errors(id);
         let doc = self.doc(a)?;

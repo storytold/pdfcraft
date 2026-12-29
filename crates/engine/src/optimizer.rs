@@ -16,6 +16,8 @@ use crate::{CopyOf, DocId, EditError, Hidden, OptimizeReport, Session, guard, op
 pub enum OptimizeStage {
     /// Removing the user data chosen under Discard User Data, if any was.
     Discarding,
+    /// Taking the programs out of fonts a reader can substitute, when that was asked for.
+    Fonts,
     /// Reading what the pages draw: `done` of `total` read.
     Reading { done: usize, total: usize },
     /// Merging the fragments of a page picture into one image.
@@ -45,7 +47,7 @@ impl OptimizeStage {
     pub fn fraction(self) -> f32 {
         let part = |done: usize, total: usize| if total == 0 { 1.0 } else { done.min(total) as f32 / total as f32 };
         match self {
-            OptimizeStage::Discarding | OptimizeStage::Fragments => 0.0,
+            OptimizeStage::Discarding | OptimizeStage::Fonts | OptimizeStage::Fragments => 0.0,
             OptimizeStage::Reading { done, total } => 0.25 * if total == 0 { 0.0 } else { part(done, total) },
             OptimizeStage::Images { done, total } => 0.25 + 0.55 * part(done, total),
             OptimizeStage::CleaningUp => 0.8,
@@ -65,6 +67,7 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
+    unembed_fonts: bool,
     /// The pages shown, and the password the document was opened with (in `check`): the copy must show them all, or a page was lost on the way. The password also reads the copy back for newer content.
     shown: usize,
     check: CopyCheck,
@@ -125,6 +128,7 @@ impl Session {
                 object_streams: settings.effective_object_streams(),
                 ..SaveOptions::default()
             },
+            unembed_fonts: false,
             shown: doc.info.pages.len(),
             check: CopyCheck { password: editor.keys.reopen.clone(), render_password: doc.password.clone(), pages: doc.info.pages.len() },
         })
@@ -132,6 +136,16 @@ impl Session {
 }
 
 impl OptimizeJob {
+    /// Also take the programs out of fonts a reader can substitute, before optimizing
+    /// ([`optimize::unembed`]). A copy with no such font is optimized as it is; the count is
+    /// [`OptimizeReport::unembedded_fonts`]. A document that does not allow changes is refused when
+    /// the job is made, with [`EditError::NotPermitted`].
+    #[must_use]
+    pub fn unembed_fonts(mut self, on: bool) -> Self {
+        self.unembed_fonts = on;
+        self
+    }
+
     /// The check the copy must pass before it is written, as the document is now.
     pub fn copy_check(&self) -> CopyCheck {
         self.check.clone()
@@ -147,7 +161,7 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, mut settings, discard, opts, shown, check } = self;
+        let OptimizeJob { mut cos, mut settings, discard, opts, shown, check, unembed_fonts } = self;
         // Newer content is listed from the written copy, which holds only what the file keeps.
         let listed = settings.listed_compatibility();
         settings.list_newer_content = false;
@@ -155,6 +169,12 @@ impl OptimizeJob {
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         let mut step = |stage| if progress(stage) { Ok(()) } else { Err(EditError::Cancelled) };
+        let unembedded_fonts = if unembed_fonts {
+            step(OptimizeStage::Fonts)?;
+            unembed_substitutable(&mut cos)?
+        } else {
+            0
+        };
         let discarded = if discard.is_empty() {
             Vec::new()
         } else {
@@ -215,6 +235,13 @@ impl OptimizeJob {
                 Err(_) => report.newer_content_unchecked = true,
             }
         }
-        Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
+        Ok((bytes, OptimizeReport { optimize: report, merged, discarded, unembedded_fonts }))
     }
+}
+
+/// Unembed every font that can be; fonts that can't keep their programs, and none qualifying is
+/// not an error. Returns how many were unembedded.
+fn unembed_substitutable(cos: &mut pdfcraft_cos::Document) -> Result<usize, EditError> {
+    let plan = optimize::unembed::unembed(cos, &optimize::unembed::Request::default()).map_err(|e| EditError::Optimize(e.to_string()))?;
+    Ok(plan.unembedded())
 }
