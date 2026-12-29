@@ -371,6 +371,7 @@ pub(crate) struct EditCtx {
     pub(crate) date: Option<String>,
     /// Today in local time, for date tokens.
     pub(crate) today: (i64, u32, u32),
+    /// Only for annotation names. May be supplied by the caller of `Session::apply_seeded`.
     pub(crate) seed: u64,
     pub(crate) count: u64,
     /// Platform CSPRNG (`getrandom::fill`). Tests replace it so Protect can fail closed.
