@@ -304,6 +304,7 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    pub tab_stops: Option<std::sync::Arc<[f64]>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -317,6 +318,8 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    /// Explicit left tab stops in increasing order from the paragraph margin.
+    pub tab_stops: std::sync::Arc<[f64]>,
 }
 
 impl Para {
@@ -330,6 +333,7 @@ impl Para {
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            tab_stops: spec.tab_stops.as_ref().unwrap_or(&self.tab_stops).clone(),
         }
     }
 }
