@@ -9664,3 +9664,23 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
 }
+
+#[test]
+fn numeric_draws_and_floating_fields_expand_canonical_exponents_exactly() {
+    let field = r##"<field name="amount" id="price" access="nonInteractive" w="5in" h="0.4in"><ui><numericEdit/></ui></field>
+    <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+    <p><span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#price"/></p></body></exData></value></draw>"##;
+    for (raw, expected) in [
+        ("1.25E3", "1250"),
+        ("-123e-5", "-0.00123"),
+        ("9007199254740993e+1", "90071992547409930"),
+        ("2e999999999", "2e999999999"),
+        ("1.2.3E4", "1.2.3E4"),
+    ] {
+        let xml = one_area_form(r#"layout="tb""#, field).replace(
+            "</xdp:xdp>",
+            &format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><amount>{raw}</amount></form></xfa:data></xfa:datasets></xdp:xdp>"#),
+        );
+        assert_eq!(texts(&layout_xml(&xml).unwrap().pages[0]).concat(), expected.repeat(2), "{raw}");
+    }
+}
