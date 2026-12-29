@@ -219,6 +219,7 @@ fn spool_job(
             options
         },
         driver_settings: None,
+        windows_route: Default::default(),
     })
 }
 
@@ -241,6 +242,7 @@ impl Automation {
             preserve_black: a.opt_bool("preserve_black")?.unwrap_or(true),
             images: a.opt_bool("images")?.unwrap_or(true),
             annotations: a.opt_bool("annotations")?.unwrap_or(false),
+            keep_unknown_spots: false,
         };
         let id = self.doc(a)?.id;
         let found = self.session.count_colours(id, &pages, &settings);

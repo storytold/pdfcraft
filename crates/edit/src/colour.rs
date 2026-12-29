@@ -2,8 +2,10 @@
 //! `cs` + `sc`/`scn` through the space named. Device spaces, ICCBased by its component count (or
 //! its Alternate), CalRGB and CalGray as their device kin, Lab through CIE XYZ with the
 //! dictionary's white point, Indexed through its table, Separation and DeviceN through a Type 2
-//! (exponential) tint transform into the alternate space; a sampled or PostScript tint function,
-//! or a pattern, falls back to a plain darkness so nothing reads as the wrong hue.
+//! (exponential) tint transform into the alternate space. A sampled, stitching or PostScript tint
+//! function has no transform here: its colour is a gray of the strongest tint's darkness, which
+//! reads a light ink as black, so Convert colours can be told to leave such a colour as it is
+//! (`keep_unknown_spots`), as it does a pattern.
 
 use pdfcraft_cos::{Dict, Document, Object};
 

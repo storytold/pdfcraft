@@ -1,7 +1,9 @@
 use craft::behavior::{IconId, Selection};
+use craft::keymap::mnemonic::literal;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{
-    Bind, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked,
+    Bind, CollectionEvent, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Trigger, clicked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -120,7 +122,7 @@ pub(super) fn actions_menu(app: &PdfCraftApp, ui: &mut egui::Ui, opener: &egui::
             let spec = pdfcraft_engine::commands::command(id)?;
             // Add stays usable with no document open: it asks for a file first.
             let enabled = (n == 0 && app.active.is_none()) || app.command_enabled(spec);
-            Some(Entry::new(n, Label::from(crate::i18n::menu_label(spec.id, spec.label))).enabled(enabled))
+            Some(Entry::new(n, Label::from(literal(&crate::i18n::menu_label(spec.id, spec.label)))).enabled(enabled))
         })
         .collect();
     let picked = Menu::new(tl!(item.label).to_string()).opened_by(opener, Trigger::Click).pick(ui, &entries).picked?;
@@ -194,7 +196,7 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 _ => Selection::default(),
             };
             let before = selection.clone();
-            let _ = TileGrid::<usize>::new(tl!("Stamps").to_string())
+            let out = TileGrid::<usize>::new(tl!("Stamps").to_string())
                 .natural_height(true)
                 .justified()
                 // Pictures this high keep every strip, the last of a group included, at one size across the panel.
@@ -210,10 +212,13 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     let (label, by) = (kind.label().to_string(), tl!("By name at time, date").to_string());
                     Tile::new(label.clone()).thumb(ThumbAspect::new(6, 1), move |cx, rect| paint_chip(cx, rect, group, &label, &by, color))
                 });
-            if selection != before
-                && let Some(&at) = selection.items.first()
-                && let Some((_, kind)) = kinds.get(at)
-            {
+            let chosen = selection.items.first().copied().filter(|_| selection != before).or_else(|| {
+                out.response.events.into_iter().rev().find_map(|event| match event {
+                    CollectionEvent::Activate(at) => Some(at),
+                    _ => None,
+                })
+            });
+            if let Some((_, kind)) = chosen.and_then(|at| kinds.get(at)) {
                 app.quick_tool = crate::QuickTool::Stamp(*kind);
             }
             crate::stamps_ui::palette_section(app, ui);

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use craft::behavior::overlay::Side;
+use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId, Mixed};
 use craft::pages::ui::PageBody;
 use craft::text::ui::character::{
@@ -119,7 +119,7 @@ pub(super) fn show(
     // Its own id scope: the box being typed shows another task bar, Done and Discard, in the same pass.
     let bar_out = ui
         .push_id("format-bar", |ui| {
-            let bar = TaskBar::new(label, &anchor, Bind::bound(&mut place)).side(Side::Below).dismiss(TaskBarDismiss::Keep);
+            let bar = TaskBar::new(label, &anchor, Bind::bound(&mut place)).side(Side::Below, Align::Center).dismiss(TaskBarDismiss::Keep);
             bar.show(ui, body.rect, |ui, _| controls(ui)).output
         })
         .inner;
@@ -187,7 +187,7 @@ fn text_controls(
     for (name, icon, on, control) in toggles {
         let toggle = ToggleButton::new(name.clone(), Bind::given(mixed(on))).icon(IconId::new(icon)).icon_only();
         let toggle = disabled_for(toggle, name, reason(control)).show(ui);
-        edits.extend(toggle.events.map(|on: bool| {
+        edits.extend(toggle.edit.events.map(|on: bool| {
             FormatTextChange::Character(match control {
                 FormatControl::Bold => CharacterChange::FauxBold(on),
                 FormatControl::Italic => CharacterChange::FauxItalic(on),
