@@ -399,7 +399,7 @@ fn gray_png(w: u32) -> Vec<u8> {
 }
 
 /// Rotate on the bar of the pane not in use turns that pane's image. Then Replace on it, with panes switched while the file picker is open: the picture goes to
-/// the image it was asked for, or nowhere. It never reaches the other document's image at the same place.
+/// the image it was asked for, or nowhere, with a notice. It never reaches the other document's image at the same place.
 #[test]
 fn a_picture_picked_from_a_bar_never_reaches_another_document() {
     use pdfcraft_ui_egui::panes::Place;
@@ -448,6 +448,8 @@ fn a_picture_picked_from_a_bar_never_reaches_another_document() {
         h.run_steps(4);
         let after = [generation(&h, 0), generation(&h, b)];
         assert_eq!((after[0] != turned[0], after[1] != turned[1]), (applied, false), "panes switched to: {switches:?}");
+        let told = crate::support::shown_notice(&h).is_some_and(|n| n.contains("nothing was changed"));
+        assert_eq!(told, !applied, "a skipped picture is named in a notice (panes switched to: {switches:?})");
     }
 }
 
