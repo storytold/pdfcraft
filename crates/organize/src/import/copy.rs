@@ -51,6 +51,8 @@ pub(crate) struct Copier<'a> {
     pub(super) src: &'a Document,
     /// Current recursion depth, bounded by [`MAX_COPY_DEPTH`].
     depth: usize,
+    /// The annotation action pass has the complete page map, including for nested jumps.
+    remap_actions: bool,
     pub(crate) map: HashMap<ObjRef, ObjRef>,
     /// Source page → destination page, for rewriting `/P` and destinations.
     pub(super) pages: HashMap<ObjRef, ObjRef>,
@@ -72,7 +74,18 @@ pub(crate) struct Copier<'a> {
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, staying: HashSet::new() }
+        Copier {
+            src,
+            depth: 0,
+            remap_actions: false,
+            map,
+            pages,
+            annots: Vec::new(),
+            fields: Vec::new(),
+            ocgs: Vec::new(),
+            kept: None,
+            staying: HashSet::new(),
+        }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -112,6 +125,9 @@ impl<'a> Copier<'a> {
         let copied = match o {
             Object::Ref(r) => self.copy_ref(dst, *r).map(Object::Ref),
             Object::Array(a) => a.iter().map(|x| self.copy_value(dst, x, None)).collect::<Result<Vec<_>, _>>().map(Object::Array),
+            Object::Dict(d) if self.remap_actions && d.get(b"S").is_some_and(|s| self.src.resolve(s).as_name() == Some(b"GoTo")) => {
+                self.copy_jump(dst, d)
+            }
             Object::Dict(d) => self.copy_dict(dst, d, this).map(Object::Dict),
             // Opened without the password its embedded files need, the source holds their data
             // encrypted: copied into another document, it would read as the file.
@@ -240,6 +256,22 @@ impl<'a> Copier<'a> {
         }
     }
 
+    /// Do not follow a jump into the source page tree. Only copy its continuation
+    /// when the destination survives, using the usual depth and reference guards.
+    fn copy_jump(&mut self, dst: &mut Document, action: &Dict) -> Result<Object, OrganizeError> {
+        let Some(dest) = action.get(b"D").and_then(|d| self.map_dest(&self.src.resolve(d))) else { return Ok(Object::Null) };
+        let mut jump = Dict::new();
+        jump.set(b"S".to_vec(), Object::name("GoTo"));
+        jump.set(b"D".to_vec(), dest);
+        if let Some(next) = action.get(b"Next") {
+            let copied = self.copy_value(dst, next, None)?;
+            if !matches!(copied, Object::Null) {
+                jump.set(b"Next".to_vec(), copied);
+            }
+        }
+        Ok(Object::Dict(jump))
+    }
+
     /// Rewrite `/P`, `/Dest` and GoTo actions on copied annotations.
     pub(crate) fn fix_annotations(&mut self, dst: &mut Document, annot_pages: &HashMap<ObjRef, ObjRef>) -> Result<(), OrganizeError> {
         for &a in &std::mem::take(&mut self.annots) {
@@ -261,29 +293,23 @@ impl<'a> Copier<'a> {
             if let Some(action) = d.get(b"A").cloned() {
                 let action = self.src.resolve(&action);
                 if let Some(ad) = action.as_dict() {
-                    if ad.name(b"S") == Some(b"GoTo") {
-                        let target = ad.get(b"D").map(|x| self.src.resolve(x));
-                        match target.and_then(|t| self.map_dest(&t)) {
-                            Some(nd) => {
-                                let mut na = Dict::new();
-                                na.set(b"S".to_vec(), Object::name("GoTo"));
-                                na.set(b"D".to_vec(), nd);
-                                d.set(b"A".to_vec(), Object::Dict(na));
-                            }
-                            None => {
-                                d.remove(b"A");
-                            }
+                    // Share the object map across actions and lend the action copier the
+                    // page maps as well: any step of a chain can be a local jump.
+                    let mut c = Copier {
+                        remap_actions: true,
+                        kept: self.kept.clone(),
+                        staying: std::mem::take(&mut self.staying),
+                        ..Copier::new(self.src, std::mem::take(&mut self.map), std::mem::take(&mut self.pages))
+                    };
+                    let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
+                    self.map = c.map;
+                    self.pages = c.pages;
+                    self.staying = c.staying;
+                    match copied? {
+                        Object::Null => {
+                            d.remove(b"A");
                         }
-                    } else if self.acts_on_none(&action) {
-                        d.remove(b"A");
-                    } else {
-                        // Other actions (URI, Launch, JavaScript…) carry no page references. The
-                        // copier lends its map out and takes it back with the new copies in it,
-                        // so actions sharing an object share its one copy.
-                        let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), HashMap::new()) };
-                        let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
-                        self.map = c.map;
-                        d.set(b"A".to_vec(), copied?);
+                        action => d.set(b"A".to_vec(), action),
                     }
                 }
             }

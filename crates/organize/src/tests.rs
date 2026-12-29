@@ -1465,6 +1465,42 @@ fn a_scan_whose_xref_misses_the_image_combines_with_the_image() {
 }
 
 #[test]
+fn copying_a_go_to_link_keeps_its_script_and_retargets_the_following_jump() {
+    // Give the link from A1 to A3 in our test document a shared script and a jump back.
+    let mut src = doc_a();
+    let first = pages(&src).unwrap()[0].obj;
+    let link = page_dict(&src, 0).get(b"Annots").unwrap().as_array().unwrap()[0].as_ref().unwrap();
+    let js = src.add(Object::String(PdfString::text("this.pageNum")));
+    let mut script = Dict::new();
+    script.set(b"S".to_vec(), Object::name("JavaScript"));
+    script.set(b"JS".to_vec(), Object::Ref(js));
+    let script = src.add(Object::Dict(script));
+    let mut back = Dict::new();
+    back.set(b"S".to_vec(), Object::name("GoTo"));
+    back.set(b"D".to_vec(), Object::Array(vec![Object::Ref(first), Object::name("Fit")]));
+    back.set(b"Next".to_vec(), Object::Ref(script));
+    let chain = src.add(Object::Array(vec![Object::Ref(script), Object::Dict(back)]));
+    src.update_dict(link, |d| {
+        let mut a = d.get(b"A").unwrap().as_dict().unwrap().clone();
+        a.set(b"Next".to_vec(), Object::Ref(chain));
+        d.set(b"A".to_vec(), Object::Dict(a));
+    })
+    .unwrap();
+    let out = full_roundtrip(&extract_pages(&src, &[2, 0]).unwrap());
+    let a = out.resolve(annots(&out, 1)[0].get(b"A").unwrap());
+    let next = out.resolve(a.as_dict().unwrap().get(b"Next").expect("chain survives"));
+    let steps = next.as_array().unwrap();
+    let js = out.resolve(&steps[0]);
+    let text = out.resolve(js.as_dict().unwrap().get(b"JS").unwrap());
+    assert_eq!(text.as_string().unwrap().to_text(), "this.pageNum");
+    let back = steps[1].as_dict().unwrap();
+    assert_eq!(back.get(b"D").unwrap().as_array().unwrap()[0].as_ref(), Some(pages(&out).unwrap()[1].obj));
+    assert_eq!(back.reference(b"Next"), steps[0].as_ref());
+    let only = full_roundtrip(&extract_pages(&src, &[0]).unwrap());
+    assert!(!annots(&only, 0)[0].contains(b"A"));
+}
+
+#[test]
 fn links_are_rewired_to_copied_pages_or_dropped() {
     let a = doc_a();
     // Extract A3, A1 (reordered): A1's GoTo A3 must now point at the copy of A3 (index 0).
