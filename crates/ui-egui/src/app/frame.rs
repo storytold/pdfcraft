@@ -23,14 +23,17 @@ impl PdfCraftApp {
         }
         self.control_before_input(ctx);
         let typing_refused = std::mem::take(&mut self.typing_refused);
+        let command_guard = self.take_agent_command_guard();
         embed::before_input(ctx, |output| {
-            for fired in &output.fired {
-                // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
-                if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
-                    continue;
+            crate::agent_scope::confine(command_guard.as_ref(), || {
+                for fired in &output.fired {
+                    // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
+                    if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
+                        continue;
+                    }
+                    self.run_fired(ctx, fired);
                 }
-                self.run_fired(ctx, fired);
-            }
+            });
             for declined in &output.declined {
                 self.run_declined(declined);
             }
