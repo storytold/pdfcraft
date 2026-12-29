@@ -101,6 +101,8 @@ pub struct MeasureView {
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
     hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
+    /// Where on screen the pointer was at that hover or press.
+    hover_at: Option<egui::Pos2>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -131,6 +133,7 @@ impl Default for MeasureView {
             pending_read: None,
             listing: None,
             hover: None,
+            hover_at: None,
         }
     }
 }
@@ -158,6 +161,15 @@ const RATIO_RANGE: std::ops::RangeInclusive<f64> = 1e-3..=1e9;
 pub(crate) fn format_ratio(n: f64) -> String {
     format!("1:{n}")
 }
+/// A page length in millimetres, without a trip through points: millimetres stay as they are.
+fn page_length_mm(length: f64, unit: PageUnit) -> f64 {
+    match unit {
+        PageUnit::Mm => length,
+        PageUnit::Cm => length * 10.0,
+        PageUnit::In => length * 25.4,
+        PageUnit::Pt => length * 25.4 / 72.0,
+    }
+}
 /// The N of 1:N the scale fields stand for, when they are a plain drawing scale (real distance in m or mm).
 fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f64> {
     let real_mm = match state.unit.trim() {
@@ -165,7 +177,7 @@ fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f
         "mm" => state.real_distance,
         _ => return None,
     };
-    let paper_mm = state.drawing_points * page_unit_of(state.page_unit, &state.unit, display).points() * 25.4 / 72.0;
+    let paper_mm = page_length_mm(state.drawing_points, page_unit_of(state.page_unit, &state.unit, display));
     let n = real_mm / paper_mm;
     // Float noise from the unit conversions is rounded away; anything that isn't a clean ratio isn't one.
     let clean = (n * 1e6).round() / 1e6;
@@ -176,19 +188,46 @@ fn sync_ratio_text(state: &mut MeasureView, display: crate::units::Unit) {
     state.ratio_text = ratio_of_fields(state, display).map(format_ratio).unwrap_or_default();
     state.ratio_dirty = false;
 }
+/// The notice for a ratio whose real distance doesn't fit the field.
+fn range_error_text() -> &'static str {
+    tl!("The real distance is outside the allowed range. Change the page length or scale.")
+}
+/// Apply a typed or picked ratio to the fields. When refused, show the range error and put the old ratio back.
+fn accept_ratio(state: &mut MeasureView, n: f64, units: crate::units::Unit) -> bool {
+    let accepted = set_ratio(state, n);
+    if accepted {
+        state.error = None;
+    } else {
+        state.error = Some(range_error_text().into());
+        sync_ratio_text(state, units);
+    }
+    accepted
+}
 /// What the scale fields hold, to notice a hand edit.
 fn scale_fields(state: &MeasureView) -> (f64, f64, String, Option<PageUnit>) {
     (state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit)
 }
-/// Fill the scale fields for 1:N: 1 mm on the page is N mm, shown in metres. Returns `false`, changing nothing, when `n` is not a usable ratio.
+/// Keep the page length for a millimetre scale or an explicitly chosen page unit. Otherwise
+/// use the usual 1 mm on the page, shown in metres. Refuse an equation the fields can't hold.
 pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
     if !RATIO_RANGE.contains(&n) {
         return false;
     }
-    state.unit = "m".into();
-    state.page_unit = Some(PageUnit::Mm);
-    state.drawing_points = 1.0;
-    state.real_distance = n / 1000.0;
+    let (page, length, unit) = match (state.unit.trim(), state.page_unit) {
+        ("mm", picked) => (picked.unwrap_or(PageUnit::Mm), state.drawing_points, "mm"),
+        ("m", Some(picked)) => (picked, state.drawing_points, "m"),
+        _ => (PageUnit::Mm, 1.0, "m"),
+    };
+    let length_mm = page_length_mm(length, page);
+    let real_mm = length_mm * n;
+    let real = if unit == "mm" { real_mm } else { real_mm / 1000.0 };
+    if !(0.000001..=1e9).contains(&real) {
+        return false;
+    }
+    state.unit = unit.into();
+    state.page_unit = Some(page);
+    state.drawing_points = length;
+    state.real_distance = real;
     state.ratio_text = format_ratio(n);
     true
 }
@@ -315,6 +354,8 @@ pub(crate) struct MeasureTool<'a> {
     units: crate::units::Unit,
     author: String,
     edit: Option<Edit>,
+    /// The window's pointer this pass, on the canvas or not. A key's own context never has a pointer.
+    pointer_at: Option<egui::Pos2>,
 }
 
 impl<'a> MeasureTool<'a> {
@@ -338,7 +379,7 @@ impl<'a> MeasureTool<'a> {
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None, pointer_at: None }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -392,12 +433,12 @@ impl<'a> MeasureTool<'a> {
         points
     }
 
-    /// The live reading of the vertices with the pointer's point as the next one.
-    fn refresh_reading(&mut self) {
+    /// The live reading of the vertices, with the pointer's point as the next one when `with_hover`.
+    fn refresh_reading(&mut self, with_hover: bool) {
         if self.view.page.is_none() || self.view.points.is_empty() {
             return;
         }
-        let points = self.vertices(true);
+        let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
             match measure::reading(self.tool.kind(), &points, scale) {
                 Ok(reading) => self.view.reading = Some(reading),
@@ -412,12 +453,17 @@ impl<'a> MeasureTool<'a> {
 }
 
 impl CanvasTool for MeasureTool<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.pointer_at = cx.pointer.map(|pointer| pointer.pos);
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         if !self.doc.allows_annotation() {
             return ToolAction::Ignored;
         }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
         self.view.hover = Some((page, point, snap));
+        self.view.hover_at = Some(pointer.pos);
         if !takes_clicks(self.view) {
             return ToolAction::Done;
         }
@@ -454,7 +500,7 @@ impl CanvasTool for MeasureTool<'_> {
         if finishes || pointer.clicks == 2 && matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() {
             self.finish(page);
         }
-        self.refresh_reading();
+        self.refresh_reading(true);
         ToolAction::Done
     }
 
@@ -464,7 +510,8 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.view.hover = self.locate(pointer.pos, cx);
-        self.refresh_reading();
+        self.view.hover_at = Some(pointer.pos);
+        self.refresh_reading(true);
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
@@ -488,13 +535,19 @@ impl CanvasTool for MeasureTool<'_> {
             },
             ToolKey::Delete { forward: false, .. } => {
                 let popped = self.view.points.pop().is_some();
-                self.refresh_reading();
+                // The hover outlives the pointer's leaving the canvas (`MeasureView::hover`): measured to only while the
+                // pointer is there, as `paint` draws it. Every move over the canvas hovers, before the keys of its pass,
+                // so a pointer anywhere but at the last hover is off the canvas or on something over it.
+                self.refresh_reading(self.pointer_at.is_some() && self.pointer_at == self.view.hover_at);
                 popped
             }
+            // Escape drops the measurement in progress (or the reading it left); with none, it goes on to the
+            // window, whose Escape arm leaves the tool for Select.
             ToolKey::Cancel => {
+                let busy = !self.view.points.is_empty() || self.view.page.is_some() || self.view.reading.is_some();
                 self.view.cancel();
                 self.view.hover = None;
-                true
+                busy
             }
             _ => false,
         }
@@ -502,7 +555,7 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let Some(style) = cx.style() else { return };
-        let accent = style.color(style.tokens.color.accent.solid);
+        let accent = style.color(style.tokens.color.accent.indicator);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
         if let Some(page) = self.view.page
@@ -599,6 +652,24 @@ fn unit_kind(unit: PageUnit) -> UnitKind {
 /// The page unit a unit select entry stands for.
 fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
     PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
+}
+
+/// How many measurements the document has, and what was left out of the list.
+fn listing_notices(ui: &mut egui::Ui, listing: &measure::Listing) {
+    Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
+    if listing.truncated {
+        Notice::new(Tone::Warn, tl!("PdfCraft reached its limit for reading measurements. Any later ones are not listed.")).show(ui);
+    }
+    if !listing.unsupported.is_empty() {
+        let reasons: Vec<String> = listing
+            .unsupported
+            .iter()
+            .map(|u| crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)]))
+            .collect();
+        Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
+            .lines(reasons)
+            .show(ui);
+    }
 }
 
 /// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
@@ -744,19 +815,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     match state.listing.as_ref().map(|(_, l)| l) {
         None => {}
         Some(Ok(listing)) => {
-            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
-            if !listing.unsupported.is_empty() {
-                let reasons: Vec<String> = listing
-                    .unsupported
-                    .iter()
-                    .map(|u| {
-                        crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)])
-                    })
-                    .collect();
-                Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
-                    .lines(reasons)
-                    .show(ui);
-            }
+            listing_notices(ui, listing);
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
@@ -792,10 +851,9 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
-    if let Some(n) = chosen
-        && set_ratio(state, n)
-    {
-        state.error = None;
+    let range_failed = chosen.is_some_and(|n| !accept_ratio(state, n, units));
+    if range_failed {
+        chosen = None;
     }
     // Apply scale, or a 1:N typed or picked: the fields are applied to the document at once.
     if (apply || chosen.is_some())
@@ -809,6 +867,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             });
         match result {
             Ok(scale) => {
+                // A corrected equation makes an earlier range error stale.
+                if !range_failed && state.error.as_deref() == Some(range_error_text()) {
+                    state.error = None;
+                }
                 let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
                 let a = info.view_to_user(x as f32, y as f32);
                 let b = info.view_to_user((x + w) as f32, (y + h) as f32);
@@ -878,23 +940,28 @@ fn export_csv(app: &mut PdfCraftApp) {
                     &[("n", &listing.unsupported.len().to_string())],
                 ));
             }
+            // Said once the file is written: a notice posted before the picker can be gone by the time it closes.
+            let incomplete = listing.truncated.then(|| {
+                crate::i18n::fmt(
+                    tl!("Incomplete export: PdfCraft reached its limit for reading measurements. The file has {n}; any later ones are missing."),
+                    &[("n", &listing.measurements.len().to_string())],
+                )
+            });
             let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
             app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
                 let Some(path) = picked.first_path() else { return };
-                // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
-                let written = match picked {
-                    Picked::Saved { .. } => {
-                        craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
-                    }
-                    _ => app
-                        .host
-                        .files()
-                        .write(&path, csv.as_bytes(), WriteIntent::SaveAs)
-                        .map(|_| tl!("Downloaded measurements."))
-                        .map_err(|e| e.to_string()),
-                };
+                // Through the files service whatever the answer: it holds an agent's export to the agent folders, also when
+                // the picker settled the name to another than the one checked. A browser answers with a name, not a path
+                // to write: there the service hands the bytes over as a download.
+                let done = if matches!(picked, Picked::Saved { .. }) { tl!("Saved measurements.") } else { tl!("Downloaded measurements.") };
+                let written = app.host.files().write(&path, csv.as_bytes(), WriteIntent::SaveAs).map(|_| done).map_err(|e| e.to_string());
                 match written {
-                    Ok(done) => app.notify(done),
+                    Ok(done) => {
+                        app.notify(done);
+                        if let Some(incomplete) = incomplete {
+                            app.notify(incomplete);
+                        }
+                    }
                     Err(e) => app.notify(e),
                 }
             });
@@ -907,6 +974,81 @@ mod tests {
     use super::*;
     use craft::host::{Jobs, ManualJobs};
     use std::sync::Arc;
+
+    /// The picker can settle an agent's answer to another name than the one checked when it was given, so the export's
+    /// write is checked too.
+    #[test]
+    fn an_agents_export_is_held_to_its_folders_when_it_writes() {
+        use crate::agent_scope;
+        let out = std::env::temp_dir().join(format!("pdfcraft-measure-export-{}.csv", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let files = craft::host::ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]);
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(Host::builder(crate::APP_INFO).files(Arc::new(files)).build()));
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "plan.pdf", None, lined_pdf(1)).expect("the fixture opens");
+        export_csv(&mut app);
+        agent_scope::confine(Some(&agent_scope::deny_all()), || app.process_picks(&ctx));
+        assert!(!app.picks_pending(), "the export took the answer");
+        let written = out.exists() || app.host.files().exists(&out);
+        let _ = std::fs::remove_file(&out);
+        assert!(!written, "nothing is written outside the agent folders");
+    }
+
+    /// A one-page PDF with a distance, `areas` areas and another distance. The areas share one vertex
+    /// list a point too long to be read: each is charged to the listing's work limit in full, and
+    /// refused before any of that work is done.
+    fn distances_around_areas(areas: usize) -> Vec<u8> {
+        let format = "[<< /Type /NumberFormat /U (m) /C 1 /D 100 >>]";
+        let line =
+            |y: u32| format!("<< /Type /Annot /Subtype /Line /IT /LineDimension /Rect [10 {y} 60 {}] /L [10 {y} 60 {y}] /Measure 5 0 R >>", y + 10);
+        let area = "<< /Type /Annot /Subtype /Polygon /IT /PolygonDimension /Rect [0 0 300 300] /Vertices 6 0 R /Measure 5 0 R >>";
+        let annots: Vec<String> = (7..).take(areas + 2).map(|n| format!("{n} 0 R")).collect();
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [{}] >>", annots.join(" ")))
+            .stream("", "")
+            .obj(format!("<< /Type /Measure /Subtype /RL /R (scale) /X {format} /D {format} /A {format} >>"))
+            .obj(format!("[{}]", "0 0 ".repeat(measure::MAX_POINTS + 1)))
+            .obj(line(40))
+            .objs(vec![area; areas])
+            .obj(line(80))
+            .build()
+    }
+
+    /// A list that stopped at its limit must not pass for the whole one, in the panel or in the file.
+    #[test]
+    fn a_measurement_list_cut_short_says_so_in_the_panel_and_after_the_export() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        for (areas, listed, cut) in [(0, 2, false), (13, 1, true)] {
+            let out = std::path::PathBuf::from("/scripted/measurements.csv");
+            let files = Arc::new(craft::host::ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
+            let host = Arc::new(Host::builder(crate::APP_INFO).files(files.clone()).build());
+            let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1200.0)).build_eframe(|cc| {
+                PdfCraftApp::install_runtime(&cc.egui_ctx);
+                let mut app = PdfCraftApp::for_unit_tests_on(host);
+                app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+                app.open_bytes(&cc.egui_ctx, "plan.pdf", None, distances_around_areas(areas)).unwrap();
+                app
+            });
+            let ctx = h.ctx.clone();
+            assert!(h.state_mut().execute(&ctx, "measure.scale"));
+            h.run_steps(4);
+            assert!(h.query_all_by_label_contains(&format!("Saved measurements: {listed}")).next().is_some(), "{areas} areas");
+            assert_eq!(h.query_all_by_label_contains("later ones are not listed").next().is_some(), cut, "{areas} areas: the panel");
+
+            let app = h.state_mut();
+            app.posted_notices.clear();
+            export_csv(app);
+            assert!(!format!("{:?}", app.posted_notices).contains("Incomplete export"), "not before there is a file");
+            app.process_picks(&ctx);
+            let csv = String::from_utf8(files.file(&out).unwrap()).unwrap();
+            assert_eq!(csv.lines().count(), 1 + listed, "a header and the measurements read: {csv}");
+            let notices = format!("{:?}", app.posted_notices);
+            assert_eq!(notices.contains("Incomplete export"), cut, "{areas} areas: {notices}");
+        }
+    }
 
     /// A snapping read queue that runs a job only when the test says so.
     fn manual_reads() -> JobQueue<(), PathsRead> {
@@ -1063,18 +1205,34 @@ mod tests {
     }
 
     #[test]
-    fn every_offered_ratio_reads_paper_length_times_n_in_metres_whatever_the_unit_was() {
+    fn every_offered_ratio_reads_paper_length_times_n_in_the_displayed_unit() {
         for unit in ["mm", "cm", "m", "km", "in", "ft"] {
             for n in RATIOS {
                 let mut state = MeasureView { unit: unit.into(), ..Default::default() };
                 assert!(set_ratio(&mut state, n));
-                assert_eq!(state.unit, "m");
-                // 72 pt is one inch of paper: 25.4 mm x N, shown in metres.
+                assert_eq!(state.unit, if unit == "mm" { "mm" } else { "m" });
+                // 72 pt is one inch of paper: 25.4 mm x N.
                 let v = measured(&state, [0.0, 0.0], [0.0, 72.0]);
-                let expected = 25.4 * n / 1000.0;
+                let expected = if unit == "mm" { 25.4 * n } else { 25.4 * n / 1000.0 };
                 assert!((v - expected).abs() < 1e-9 * expected.max(1.0), "1:{n} in {unit} gave {v}, wanted {expected}");
             }
         }
+    }
+
+    #[test]
+    fn a_millimetre_equation_can_reach_the_real_distance_limit() {
+        let mut state = MeasureView { unit: "mm".into(), drawing_points: 100_000.0, ..Default::default() };
+        assert!(set_ratio(&mut state, 10_000.0));
+        assert_eq!(state.real_distance, state.drawing_points * 10_000.0);
+        assert!(!set_ratio(&mut state, 10_001.0));
+    }
+
+    #[test]
+    fn choosing_a_ratio_outside_the_real_distance_field_keeps_the_equation() {
+        let mut state = MeasureView { unit: "mm".into(), drawing_points: 10.0, ..Default::default() };
+        let original = scale_fields(&state);
+        assert!(!set_ratio(&mut state, 1e9));
+        assert_eq!(scale_fields(&state), original);
     }
 
     #[test]
