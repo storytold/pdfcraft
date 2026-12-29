@@ -2345,6 +2345,35 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn text_bind_pictures_preserve_padding_and_master_page_values() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"<field name="plain" w="2in" h="0.3in"><ui><textEdit/></ui><bind><picture>text{99-99}</picture></bind></field>"#,
+    )
+    .replace(
+        "</pageArea>",
+        r#"<field name="stamp" w="2in" h="0.3in"><ui><textEdit/></ui><bind><picture>text{99-99}</picture></bind></field></pageArea>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+            <form><plain> 0123 </plain></form><page><stamp> 04-56 </stamp></page></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    assert!(fields.iter().any(|f| f.name == "stamp" && f.data == FieldData::Text("0456".into())), "{fields:?}");
+    assert!(fields.iter().any(|f| f.name == "plain" && f.data == FieldData::Text("0123".into())));
+    assert_eq!(write_datasets(&mut doc, &fields).unwrap(), DatasetsWrite::default());
+    fields.iter_mut().find(|f| f.name == "stamp").unwrap().data = FieldData::Text("0789".into());
+    write_datasets(&mut doc, &fields).unwrap();
+    let saved = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(saved.contains("<stamp>07-89</stamp>"));
+    assert!(saved.contains("<plain> 0123 </plain>"));
+    assert!(read_values(&doc, &fields).contains(&("stamp".into(), FieldData::Text("0789".into()))));
+}
+
+#[test]
 fn text_bind_picture_separators_belong_only_to_the_data() {
     // A synthetic part code, including a leading zero that numeric conversion would lose.
     let xml = one_area_form(

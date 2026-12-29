@@ -9559,6 +9559,27 @@ fn opening_a_static_xfa_form_grows_linearly_with_its_data_values() {
     assert!(best < 16.0, "100 and 800 fields, by round: {rounds:?} (best {best:.1}x)");
 }
 
+#[test]
+fn xfa_text_bind_pictures_apply_to_script_writes_and_static_conversion() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+      <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+        <pageSet><pageArea name="page"><contentArea w="7in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+        <field name="part" w="2in" h="0.3in"><ui><textEdit/></ui><bind><picture>text{99-99}</picture></bind>
+          <event activity="initialize"><script contentType="application/x-javascript">this.rawValue = "0345";</script></event>
+        </field>
+      </subform></template>
+      <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><part>01-23</part></form>
+      </xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("part.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+    assert!(pdfcraft_xfa::read_packets(cos).unwrap().unwrap().xdp.contains("<part>03-45</part>"));
+    s.apply(id, Edit::SetFieldValue { name: "part".into(), value: FieldValue::Text("06-78".into()) }).unwrap();
+    s.apply(id, Edit::XfaToStatic).unwrap();
+    assert!(!s.get(id).unwrap().info.warnings.iter().any(|w| w.contains("held a value other than the form's XFA data")));
+}
+
 /// A date goes into the XFA data in the field's data picture (`<bind><picture>`), as other
 /// viewers write and read it, and comes back from there when the form is opened again. It used
 /// to be written as an ISO date whatever the picture said.

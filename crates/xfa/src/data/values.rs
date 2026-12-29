@@ -18,8 +18,8 @@ fn digit_picture(field: &Field) -> Option<&str> {
 /// this never interprets a part number as a number, which would lose leading zeroes.
 pub(super) fn unbind_text(field: &Field, mut value: String) -> String {
     if let Some(pattern) = digit_picture(field)
-        && pattern.len() == value.len()
-        && pattern.bytes().zip(value.bytes()).all(|(p, b)| if p == b'9' { b.is_ascii_digit() } else { b == p })
+        && pattern.len() == value.trim().len()
+        && pattern.bytes().zip(value.trim().bytes()).all(|(p, b)| if p == b'9' { b.is_ascii_digit() } else { b == p })
     {
         value.retain(|c| c.is_ascii_digit());
     }
@@ -33,6 +33,23 @@ fn bind_text(field: &Field, value: &str) -> Option<String> {
     }
     let mut digits = value.chars();
     pattern.chars().map(|p| if p == '9' { digits.next() } else { Some(p) }).collect()
+}
+
+/// Apply the field's digit picture on both scripted and ordinary writes. An unchanged
+/// value keeps its original spelling, including padding or omitted separators.
+pub fn bound_text<'a>(tpl: &Template, som: &str, value: &str, stored: impl FnOnce() -> Option<&'a str>) -> Option<String> {
+    let bound = bind_text(template_field(tpl, som)?, value)?;
+    match stored() {
+        Some(old) if old.trim() == value || old.trim() == bound => Some(old.to_owned()),
+        _ => Some(bound),
+    }
+}
+
+/// A widget may hold a value typed with its separators while reading the same data
+/// through the bind picture returns just the digits.
+pub fn holds_bound_text(doc: &Document, tpl: &Template, datum: &FieldDatum, digits: &str) -> bool {
+    let FieldData::Text(typed) = &datum.data else { return false };
+    template_field(tpl, &som_of(doc, datum)).and_then(|field| bind_text(field, digits)).is_some_and(|s| s == *typed)
 }
 
 /// What a field holds, for writing the datasets.
@@ -257,11 +274,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                // Keep an unedited value that was already plain digits in the data.
-                None => match tpl.and_then(|tpl| template_field(tpl, &som)).and_then(|field| bind_text(field, t)) {
-                    Some(bound) if data().as_ref().and_then(|d| d.text_at(&path)) != Some(t.as_str()) => bound,
-                    _ => t.clone(),
-                },
+                None => tpl.and_then(|tpl| bound_text(tpl, &som, t, || data().as_ref().and_then(|d| d.text_at(&path)))).unwrap_or_else(|| t.clone()),
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);

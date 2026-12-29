@@ -40,7 +40,9 @@ pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template
 pub(crate) use times::{
     canonical_to_pattern, is_time_field, pattern_to_canonical, time_display_picture, time_letters, time_pattern, time_pattern_is_ambiguous,
 };
-pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with};
+pub use values::{
+    FieldData, FieldDatum, bound_text, holds_bound_text, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with,
+};
 #[cfg(test)]
 pub(crate) use write::ENSURED;
 pub use write::{

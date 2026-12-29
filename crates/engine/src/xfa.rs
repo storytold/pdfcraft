@@ -854,7 +854,11 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
+        let stored = self.data.as_ref().and_then(|d| d.text_at(&path));
+        if let Some(bound) = pdfcraft_xfa::data::bound_text(self.tpl, som, &text, || stored) {
+            text = bound;
+        }
+        if stored.unwrap_or("") != text {
             self.value_op(som, path, text);
             changed = true;
         }

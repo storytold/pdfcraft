@@ -116,13 +116,22 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
 /// on all of them (XFA 3.3, "Page Background": a page-background field binds only through an
 /// explicit data reference).
 fn page_area_index(tpl: &Template, segments: &[(String, usize)]) -> Option<usize> {
-    let ((first, instance), rest) = segments.split_first()?;
+    let (_, instance) = segments.first()?;
+    let target = page_area_object(tpl, segments)?;
+    let shared = matches!(target, Some(Node::Field(f)) if f.data_shared);
+    Some(if shared { 0 } else { *instance })
+}
+
+/// For a SOM path that starts at a page area (`Area[n].…`), the template object the rest of the
+/// path names inside the area's own content (`None` inside: the path names the area itself).
+/// `None` for any other path, or one naming an object the area doesn't have.
+fn page_area_object<'a>(tpl: &'a Template, segments: &[(String, usize)]) -> Option<Option<&'a Node>> {
+    let ((first, _), rest) = segments.split_first()?;
     if tpl.root.common.name.as_deref() == Some(first.as_str()) {
         return None;
     }
     let areas = tpl.root.page_set.as_ref()?;
     let area = areas.areas.iter().find(|a| a.name.as_deref() == Some(first.as_str()))?;
-    // The object the rest of the path names, inside the page area's own content.
     let mut nodes: &[Node] = &area.items;
     let mut target = None;
     for (name, index) in rest {
@@ -134,8 +143,7 @@ fn page_area_index(tpl: &Template, segments: &[(String, usize)]) -> Option<usize
             _ => &[],
         };
     }
-    let shared = matches!(target, Some(Node::Field(f)) if f.data_shared);
-    Some(if shared { 0 } else { *instance })
+    Some(target)
 }
 
 enum Container<'a> {
@@ -207,7 +215,7 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     let path = som_to_path(som);
     let ((root, _), rest) = path.split_first()?;
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
-        return None;
+        return page_area_object(tpl, &path).flatten();
     }
     let ((last, last_index), inner) = rest.split_last()?;
     let mut children: &[Node] = &tpl.root.children;

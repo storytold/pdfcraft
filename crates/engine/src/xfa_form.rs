@@ -135,12 +135,19 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
 pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
     let fields = pdfcraft_forms::fields(doc);
     let data = xfa_field_data(doc);
-    let differ = pdfcraft_xfa::read_values(doc, &data)
+    let tpl = pdfcraft_xfa::template_of(doc).ok();
+    let differ = pdfcraft_xfa::read_values_with(doc, tpl.as_ref(), &data)
         .into_iter()
         .filter(|(name, value)| {
             let Some(f) = fields.iter().find(|f| f.name == *name) else { return false };
             match value {
-                pdfcraft_xfa::FieldData::Text(t) => f.value.join("\n") != *t && !t.trim().is_empty(),
+                pdfcraft_xfa::FieldData::Text(t) => {
+                    !t.trim().is_empty()
+                        && f.value.join("\n") != *t
+                        && !tpl.as_ref().is_some_and(|tpl| {
+                            data.iter().find(|d| d.obj == f.obj).is_some_and(|d| pdfcraft_xfa::data::holds_bound_text(doc, tpl, d, t))
+                        })
+                }
                 pdfcraft_xfa::FieldData::Check(on) => f.value.is_empty() == *on,
                 // The field holds an on-state name; the data names a button by its item. They agree
                 // when the data holds what saving writes (`/PCOn`, the `/Opt` entry or the state
