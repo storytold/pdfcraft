@@ -19,7 +19,7 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
         } else if f.ui == Ui::DateTimeEdit {
-            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
+            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, DateBinding::new(f)))
         } else {
             None
         };
@@ -48,7 +48,7 @@ pub(crate) struct EmbedSource<'t> {
 
 enum EmbedPicture {
     /// Display pattern and optional data pattern.
-    Date(String, Option<String>),
+    Date(String, DateBinding),
     Time(String),
 }
 
@@ -187,7 +187,7 @@ impl EmbedSource<'_> {
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
-            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => data_date_text(&v, data_pattern.as_deref(), pattern),
+            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => data_pattern.show(&v, pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
@@ -454,13 +454,18 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// A canonical year and month can supply a numeric display picture with
-/// just those two parts. Never supply a day to the date parser or editor.
-fn year_month(value: &str, pattern: &str) -> Option<String> {
+pub(crate) fn year_month_parts(value: &str) -> Option<(&str, &str)> {
     let (year, month) = value.split_once('-')?;
     if year.len() != 4 || month.len() != 2 || !year.bytes().chain(month.bytes()).all(|b| b.is_ascii_digit()) || !("01"..="12").contains(&month) {
         return None;
     }
+    Some((year, month))
+}
+
+/// A canonical year and month can supply a numeric display picture with
+/// just those two parts. Never supply a day to the date parser or editor.
+fn year_month(value: &str, pattern: &str) -> Option<String> {
+    let (year, month) = year_month_parts(value)?;
     let (mut saw_year, mut saw_month) = (false, false);
     let mut out = String::new();
     for token in crate::data::date_tokens(pattern) {
@@ -480,14 +485,30 @@ fn year_month(value: &str, pattern: &str) -> Option<String> {
     (saw_year && saw_month).then_some(out)
 }
 
-/// A bind picture takes precedence over interpreting partial canonical data.
-pub(super) fn data_date_text(value: &str, data_pattern: Option<&str>, pattern: &str) -> String {
-    if data_pattern.is_none()
-        && let Some(shown) = year_month(value, pattern)
-    {
-        return shown;
+/// A missing full-date pattern can also mean an unsupported binding, such as YYYY-DD.
+/// Only canonical data and an explicit YYYY-MM binding admit partial months.
+pub(crate) fn allows_year_month(f: &super::Field) -> bool {
+    f.data_picture.as_deref().is_none_or(|p| date_letters(p).as_deref() == Some("yyyy-mm"))
+}
+
+pub(super) struct DateBinding {
+    full: Option<String>,
+    partial: bool,
+}
+
+impl DateBinding {
+    pub(super) fn new(f: &super::Field) -> Self {
+        Self { full: data_date_letters(f), partial: allows_year_month(f) }
     }
-    iso_to_pattern(&data_to_iso(value, data_pattern), pattern)
+
+    pub(super) fn show(&self, value: &str, pattern: &str) -> String {
+        if self.partial
+            && let Some(shown) = year_month(value, pattern)
+        {
+            return shown;
+        }
+        iso_to_pattern(&data_to_iso(value, self.full.as_deref()), pattern)
+    }
 }
 
 pub(super) fn default_date_text(value: &str, pattern: &str) -> String {

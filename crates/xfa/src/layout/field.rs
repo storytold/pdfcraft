@@ -1,4 +1,4 @@
-use super::common::{button_action, data_date_text, date_pattern, default_date_text};
+use super::common::{DateBinding, button_action, date_pattern, default_date_text};
 use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
     Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views,
@@ -146,11 +146,9 @@ impl Layouter<'_> {
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(data_date_text(
-                        v.trim(),
-                        data_date_letters(f).as_deref(),
-                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
-                    )),
+                    Ui::DateTimeEdit => {
+                        Value::Text(DateBinding::new(f).show(v.trim(), &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref()))))
+                    }
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
