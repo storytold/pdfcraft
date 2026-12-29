@@ -53,6 +53,7 @@ fn edits_pages(edit: &Edit) -> bool {
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
         | Edit::ScalePages { .. }
+        | Edit::SetDocumentMeasurementScale { .. }
         | Edit::InsertPagesFrom { .. } => true,
         Edit::Batch { edits, .. } => edits.iter().any(edits_pages),
         _ => false,

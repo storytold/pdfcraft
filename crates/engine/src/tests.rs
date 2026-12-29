@@ -18466,6 +18466,8 @@ fn page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked() {
     };
     damaged(s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).map(|_| "rotate".into()));
     damaged(s.apply(id, Edit::DeletePages { pages: vec![0] }).map(|_| "delete".into()));
+    let all = Edit::SetDocumentMeasurementScale { source_page: 0, name: "Drawing".into(), scale: measure::Scale::default() };
+    damaged(s.apply(id, all).map(|_| "document measurement scale".into()));
     let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
     damaged(s.apply(id, Edit::ScalePages { pages: vec![0], request }).map(|_| "scale".into()));
     damaged(s.apply(id, Edit::SpawnTemplate { name: "t".into(), at: 1, rename: false }).map(|_| "template".into()));

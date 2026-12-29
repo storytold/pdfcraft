@@ -868,7 +868,7 @@ pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &s
 /// measurements keep their own scale. Page viewport arrays become separate even when they
 /// were shared, since the new bounding box and factors may differ. All pages change together.
 pub fn set_document_scale(doc: &mut Document, source_page: usize, name: &str, scale: &Scale) -> Result<()> {
-    let pages = pdfcraft_model::pages(doc);
+    let pages = pdfcraft_model::complete_pages(doc).ok_or_else(|| invalid("page tree exceeds the limit for applying a scale to every page"))?;
     let source = pages.get(source_page).ok_or_else(|| invalid("no such page"))?;
     let source_unit = source.user_unit(doc);
     // Work on a snapshot: an unreadable viewport on a later page must not leave the earlier

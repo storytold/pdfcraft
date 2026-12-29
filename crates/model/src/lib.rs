@@ -132,6 +132,12 @@ pub fn pages(doc: &Document) -> Vec<Page> {
     PageTree::new(doc).collect()
 }
 
+/// All pages, or None if either page-walk budget stopped the traversal.
+/// Use for edits that must affect every page together.
+pub fn complete_pages(doc: &Document) -> Option<Vec<Page>> {
+    PageTree::new(doc).collect_complete()
+}
+
 /// Leaf page `index` (0-based), walking the page tree only as far as it.
 pub fn page_at(doc: &Document, index: usize) -> Option<Page> {
     PageTree::new(doc).nth(index)
@@ -186,6 +192,7 @@ struct PageTree<'a> {
     // Weight left for copying inherited values into leaves. A large direct value on an
     // ancestor of many leaves would otherwise be copied once per leaf.
     budget: usize,
+    truncated: bool,
 }
 
 impl<'a> PageTree<'a> {
@@ -199,7 +206,12 @@ impl<'a> PageTree<'a> {
             .into_iter()
             .map(|r| Children { owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])), next: 0, inherited: Default::default() })
             .collect();
-        Self { doc, seen: Default::default(), pending, budget }
+        Self { doc, seen: Default::default(), pending, budget, truncated: false }
+    }
+
+    fn collect_complete(mut self) -> Option<Vec<Page>> {
+        let pages = self.by_ref().collect();
+        (!self.truncated).then_some(pages)
     }
 }
 
@@ -217,6 +229,7 @@ impl Iterator for PageTree<'_> {
             parent.next += 1;
             let Some(node) = node else { continue };
             if self.seen.len() >= 1_000_000 {
+                self.truncated = true;
                 self.pending.clear();
                 return None;
             }
@@ -248,6 +261,7 @@ impl Iterator for PageTree<'_> {
                     {
                         // Past the budget the walk is cut off, like a tree too large to follow.
                         let Some(left) = self.budget.checked_sub(*weight) else {
+                            self.truncated = true;
                             self.pending.clear();
                             return None;
                         };
@@ -406,6 +420,8 @@ mod tests {
         let copied: usize = pages.iter().filter_map(|p| p.dict.get(b"Resources")).map(|r| weight(r, 0)).sum();
         assert!(copied <= budget, "{copied} bytes of inherited values copied into {} pages", pages.len());
         assert_eq!(pages.len(), budget / each);
+        assert!(PageTree::with_budget(&d, budget).collect_complete().is_none());
+        assert_eq!(super::complete_pages(&d).unwrap().len(), 200);
         assert_eq!(super::pages(&d).len(), 200);
     }
 
