@@ -94,6 +94,50 @@ pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Ite
     })
 }
 
+/// A direct numeric child compared with a literal. Resolve this small subset
+/// without evaluating code from the path or recursing into the script engine.
+struct Threshold<'a> {
+    child: &'a str,
+    op: &'a str,
+    limit: f64,
+}
+
+impl<'a> Threshold<'a> {
+    fn read(path: &'a str) -> Option<(Self, &'a str)> {
+        let (test, tail) = if let Some(rest) = path.strip_prefix(".[") { rest.split_once(']')? } else { path.strip_prefix(".(")?.split_once(')')? };
+        if !tail.is_empty() && !tail.starts_with('.') {
+            return None;
+        }
+        let (left, right) = test.split_at(test.find(['<', '>'])?);
+        let child = if path.starts_with(".(") { left.trim().strip_suffix(".rawValue")? } else { left.trim() };
+        if child.is_empty() || !child.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let (op, number) = right.split_at(if right.starts_with("<=") || right.starts_with(">=") { 2 } else { 1 });
+        let number = number.trim();
+        if !number.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
+        }
+        let limit = number.parse::<f64>().ok().filter(|x| x.is_finite())?;
+        Some((Self { child, op, limit }, tail))
+    }
+
+    fn matches(&self, h: &XHost, row: usize) -> bool {
+        let Some(node) = child_named(h, row, self.child).and_then(|i| h.nodes.get(i)) else { return false };
+        if !node.numeric {
+            return false;
+        }
+        let Some(value) = as_number(&node.value) else { return false };
+        match self.op {
+            "<" => value < self.limit,
+            "<=" => value <= self.limit,
+            ">" => value > self.limit,
+            ">=" => value >= self.limit,
+            _ => false,
+        }
+    }
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
@@ -139,6 +183,13 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
             None => (None, after),
         };
         rest = after;
+        let threshold = if rest.starts_with(".[") || rest.starts_with(".(") {
+            let Some((test, tail)) = Threshold::read(rest) else { return Vec::new() };
+            rest = tail;
+            Some(test)
+        } else {
+            None
+        };
         let mut next = Vec::new();
         for &c in &cur {
             match name {
@@ -169,6 +220,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                     match index.as_deref() {
                         Some("*") => next.extend(found),
+                        None if threshold.is_some() => next.extend(found),
                         Some(i) => {
                             if let Some(k) = i.parse::<usize>().ok().and_then(|i| found.get(i)) {
                                 next.push(*k);
@@ -182,7 +234,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         // Each node once: `row[*].parent.row[*]` would otherwise multiply the list by the
         // number of rows at every step.
         let mut seen = std::collections::HashSet::with_capacity(next.len());
-        next.retain(|i| seen.insert(*i));
+        next.retain(|i| seen.insert(*i) && threshold.as_ref().is_none_or(|test| test.matches(h, *i)));
         cur = next;
         if cur.is_empty() {
             break;

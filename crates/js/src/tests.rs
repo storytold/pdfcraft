@@ -1098,6 +1098,33 @@ mod xfa_model {
     }
 
     #[test]
+    fn som_thresholds_select_live_rows_before_following_the_path() {
+        let target = "form1[0].page1[0].total[0]";
+        let script = r#"
+          var cheap = xfa.resolveNode("table.row.(amount.rawValue < 9.5).amount");
+          var rent = xfa.resolveNode("table.row.[amount > 5].what");
+          cheap.rawValue = 15;
+          var both = xfa.resolveNodes("table.row.(amount.rawValue >= 10).amount");
+          [rent.rawValue, both.length, both.item(0).rawValue, both.item(1).rawValue].join("|")"#;
+        let result = go(script, target, "click");
+        assert_eq!(result.error, None);
+        assert_eq!(result.result.as_deref(), Some("Rent|2|10|15"));
+
+        let event = XfaEvent { activity: "calculate".into(), target: target.into(), ..Default::default() };
+        let calc = r#"Sum(xfa.resolveNodes("table.row.[amount <= 5].amount"))"#;
+        let out = crate::formcalc::run_formcalc(calc, &event, &XfaDoc::default(), &form(), Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("5"));
+
+        for suffix in [".[amount > 20]", ".[unknown < 1]", ".[amount > 2", ".[amount > NaN]", ".(amount.rawValue > 1 || true)", ".[amount > 1]suffix"]
+        {
+            let check = format!(r#"xfa.resolveNodes("table.row{suffix}").length"#);
+            let result = go(&check, target, "click");
+            assert_eq!(result.result.as_deref(), Some("0"), "{suffix} {result:?}");
+        }
+    }
+
+    #[test]
     fn som_descendant_indices_stay_with_the_first_matching_branch() {
         let mut root = form();
         let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
