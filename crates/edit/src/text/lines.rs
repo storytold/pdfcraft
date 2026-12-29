@@ -798,13 +798,18 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
 /// it names none. Where such a run can't be cut beside the word, because no word box starts there
 /// (one glyph draws letters of two words, or the text is `/ActualText`), the word's runs stay as
 /// they are, with the letters each one draws.
+fn union_rect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+#[allow(clippy::type_complexity)]
 fn reordered_runs(
-    runs: &[(String, usize, bool, String)],
+    runs: &[(String, usize, bool, String, usize, [f64; 4])],
     fonts: &[RunFont],
     shown: &str,
     text: &str,
     mut moved: Vec<std::ops::Range<usize>>,
-) -> Vec<(String, usize, bool, String)> {
+) -> Vec<(String, usize, bool, String, usize, [f64; 4])> {
     // Whether the run that `at` is inside of has a box that starts with the first word from there on.
     let cuts_at = |at: usize| {
         let i = fonts.partition_point(|run| run.start < at).saturating_sub(1);
@@ -831,9 +836,9 @@ fn reordered_runs(
 
     // The moved word that `at` is inside of, not at an edge of.
     let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
-    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>)> = Vec::new();
+    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>, usize, [f64; 4])> = Vec::new();
     let mut ink_start = 0;
-    for ((drawn, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
+    for ((drawn, ink_end, spaced, font, op, rect), run) in runs.iter().zip(fonts) {
         let (start, end) = (run.start, run.start + drawn.len());
         let cuts = [inside(start).map(|word| word.end), inside(end).map(|word| word.start)];
         let mut from = start;
@@ -844,15 +849,19 @@ fn reordered_runs(
                     (last.0.end, last.1) = (to, ink);
                     // No one font may encode a word of two: its width is not measured in either.
                     last.3 = last.3.filter(|first| *first == font);
+                    last.4 = last.4.min(*op);
+                    last.5 = union_rect(last.5, *rect);
                 }
-                _ => out.push((from..to, ink, *spaced && from == start, Some(font))),
+                _ => out.push((from..to, ink, *spaced && from == start, Some(font), *op, *rect)),
             }
             from = to;
         }
         ink_start = *ink_end;
     }
     out.into_iter()
-        .map(|(range, ink, spaced, font)| (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
+        .map(|(range, ink, spaced, font, op, rect)| {
+            (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default(), op, rect)
+        })
         .collect()
 }
 
