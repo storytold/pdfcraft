@@ -58,6 +58,8 @@ pub struct FieldChange {
     pub border_style: Option<String>,
     pub user_name: Option<String>,
     pub icon: Option<Option<u64>>,
+    /// New /IF /A fractions. An omitted axis keeps each widget's own alignment.
+    pub button_alignment: [Option<f64>; 2],
     /// A combo box's or list box's new items (export value, text), from `setItems`.
     pub options: Option<Vec<(String, String)>>,
     /// JavaScript actions the script installed with `setAction`, by trigger name (`MouseUp`,
@@ -400,6 +402,27 @@ fn apply_one_change(
         }
         let widget = f.widgets.first().ok_or_else(|| FormError::Invalid("field has no widget rectangle".into()))?;
         doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
+        crate::author::redraw_field_object(doc, &c.name, f.obj)?;
+    }
+    if c.button_alignment.iter().any(Option::is_some) {
+        if f.kind != FieldKind::PushButton || f.widgets.is_empty() || c.button_alignment.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+            return Err(FormError::Invalid("invalid push button icon alignment".into()));
+        }
+        for widget in &f.widgets {
+            let current = crate::button_alignment(doc, widget);
+            let values = c.button_alignment.iter().zip(current).map(|(new, old)| Object::Real(new.unwrap_or(old))).collect();
+            // Both dictionaries may be shared with unrelated buttons.
+            let mut mk = doc
+                .get(widget.obj)
+                .as_dict()
+                .and_then(|d| d.get(b"MK").map(|m| doc.resolve(m)))
+                .and_then(|m| m.as_dict().cloned())
+                .unwrap_or_default();
+            let mut fit = mk.get(b"IF").and_then(|m| doc.resolve(m).as_dict().cloned()).unwrap_or_default();
+            fit.set(b"A".to_vec(), Object::Array(values));
+            mk.set(b"IF".to_vec(), Object::Dict(fit));
+            doc.update_dict(widget.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
+        }
         crate::author::redraw_field_object(doc, &c.name, f.obj)?;
     }
     if let Some(icon) = c.icon {

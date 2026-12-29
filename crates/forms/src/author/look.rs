@@ -432,7 +432,25 @@ fn form_stream(place: crate::appearance::Placement, content: Vec<u8>, resources:
     Stream::flate(d, &content)
 }
 
-/// A push button: background, border, its icon (`/MK /I`, scaled to fit and centred) and its
+/// Fractions of the unused icon space to leave at the left and bottom (ISO 32000-2, §12.5.6.19).
+pub fn button_alignment(doc: &Document, widget: &Widget) -> [f64; 2] {
+    let alignment = doc
+        .get(widget.obj)
+        .as_dict()
+        .and_then(|d| d.get(b"MK").map(|v| doc.resolve(v)))
+        .and_then(|mk| mk.as_dict()?.get(b"IF").map(|v| doc.resolve(v)))
+        .and_then(|fit| fit.as_dict()?.get(b"A").map(|v| doc.resolve(v)));
+    std::array::from_fn(|axis| {
+        alignment
+            .as_ref()
+            .and_then(|a| a.as_array()?.get(axis))
+            .and_then(|v| doc.resolve(v).as_f64())
+            .filter(|v| (0.0..=1.0).contains(v))
+            .unwrap_or(0.5)
+    })
+}
+
+/// A push button: background, border, its icon (`/MK /I`, positioned by `/IF /A`) and its
 /// centred caption (unless the layout is icon only, `/TP 1`). The caption uses the font, size and
 /// color its `/DA` asks for (the widget's, else `field_da`, the field's own or inherited one).
 /// Also returns the first caption character the font can't draw (drawn as `?`), for the caller to
@@ -460,7 +478,9 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
             });
             let inset = if fit_bounds { 0.0 } else { 2.0 };
             let k = ((width - inset) / (x1 - x0)).min((height - inset) / (y1 - y0)).max(0.0);
-            let (dx, dy) = ((width - (x1 - x0) * k) / 2.0 - x0 * k, (height - (y1 - y0) * k) / 2.0 - y0 * k);
+            let [ax, ay] = button_alignment(doc, w);
+            let dx = inset / 2.0 + (width - inset - (x1 - x0) * k) * ax - x0 * k;
+            let dy = inset / 2.0 + (height - inset - (y1 - y0) * k) * ay - y0 * k;
             content.extend(format!("q {k:.6} 0 0 {k:.6} {dx:.3} {dy:.3} cm /Icon Do Q\n").bytes());
             xobjects.set(b"Icon".to_vec(), Object::Ref(icon));
         }

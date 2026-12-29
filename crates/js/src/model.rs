@@ -72,6 +72,9 @@ pub struct FieldState {
     pub user_name: String,
     pub icon: Option<u64>,
     pub caption_mixed: bool,
+    /// Fractions from the first widget. Assigning an axis clears its mixed state.
+    pub button_alignment: [f64; 2],
+    pub button_alignment_mixed: [bool; 2],
     pub icon_mixed: bool,
     pub icon_written: bool,
     /// JavaScript actions a script installed with `setAction` during this run, by trigger
@@ -111,6 +114,8 @@ impl FieldState {
             user_name: String::new(),
             icon: None,
             caption_mixed: false,
+            button_alignment: [0.5; 2],
+            button_alignment_mixed: [false; 2],
             icon_mixed: false,
             icon_written: false,
             actions: Vec::new(),

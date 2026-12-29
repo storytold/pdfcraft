@@ -367,6 +367,8 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let set_focus = NativeFunction::from_copy_closure_with_captures(set_focus, n.clone());
     let button_get_caption = NativeFunction::from_copy_closure_with_captures(button_get_caption, n.clone());
     let button_set_caption = NativeFunction::from_copy_closure_with_captures(button_set_caption, n.clone());
+    let (align_x, set_align_x) = crate::icons::alignment(ctx, &n, 0);
+    let (align_y, set_align_y) = crate::icons::alignment(ctx, &n, 1);
     let button_get_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::get, n.clone());
     let button_set_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::set, n.clone());
     // The owning Doc is the realm itself, not a snapshot of its current metadata.
@@ -402,6 +404,8 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .function(set_focus, js_string!("setFocus"), 0)
         .function(set_action, js_string!("setAction"), 2)
         .function(set_items, js_string!("setItems"), 1)
+        .accessor(js_string!("buttonAlignX"), Some(align_x), Some(set_align_x), rw)
+        .accessor(js_string!("buttonAlignY"), Some(align_y), Some(set_align_y), rw)
         .function(button_get_icon, js_string!("buttonGetIcon"), 1)
         .function(button_set_icon, js_string!("buttonSetIcon"), 2)
         .function(button_get_caption, js_string!("buttonGetCaption"), 1)

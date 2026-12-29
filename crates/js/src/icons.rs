@@ -1,6 +1,39 @@
-//! Document-bound icon handles. Only object identities minted by this host are accepted.
-use crate::host::{FieldKey, arg, error, host, read, write};
-use crate::{Attribute, Context, JsObject, JsResult, JsValue, ObjectInitializer};
+//! Push button icon alignment and document-bound handles. Only identities minted by this host are accepted.
+use crate::host::{FieldKey, arg, error, function, host, kind_of, read, write};
+use crate::{Attribute, Context, JsFunction, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer};
+
+/// Expose a button's horizontal or vertical alignment as a whole percentage.
+pub(crate) fn alignment(ctx: &mut Context, name: &FieldKey, axis: usize) -> (JsFunction, JsFunction) {
+    fn get(_: &JsValue, _: &[JsValue], (name, axis): &(FieldKey, usize), c: &mut Context) -> JsResult<JsValue> {
+        let f = read(c, name)?;
+        if f.kind != crate::FieldType::Button {
+            // Enumerating a field (including JSON.stringify) also reads these accessors.
+            return Ok(JsValue::undefined());
+        }
+        Ok((f.button_alignment[*axis] * 100.0).round().into())
+    }
+    fn set(_: &JsValue, args: &[JsValue], (name, axis): &(FieldKey, usize), c: &mut Context) -> JsResult<JsValue> {
+        if kind_of(c, name)? != crate::FieldType::Button {
+            return Err(error("icon alignment requires a push button"));
+        }
+        let percent = arg(args, 0).to_number(c)?;
+        if !(0.0..=100.0).contains(&percent) || percent.fract() != 0.0 {
+            return Err(error("icon alignment must be an integer from 0 to 100"));
+        }
+        if host(c)?.borrow().event_name == "Format" {
+            return Err(error("icon alignment cannot be changed in a Format event"));
+        }
+        write(c, name, |f| {
+            f.button_alignment[*axis] = percent / 100.0;
+            f.button_alignment_mixed[*axis] = false;
+        })?;
+        Ok(JsValue::undefined())
+    }
+    (
+        function(ctx, NativeFunction::from_copy_closure_with_captures(get, (name.clone(), axis))),
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, (name.clone(), axis))),
+    )
+}
 
 /// Accept omitted/normal face zero only; reject unsupported icon states before touching a field.
 fn normal_face(args: &[JsValue], index: usize, c: &mut Context) -> JsResult<()> {

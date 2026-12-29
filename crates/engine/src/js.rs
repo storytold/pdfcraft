@@ -370,6 +370,16 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             .map(|r| ((r.num as u64) << 16) | r.generation as u64);
     }
 
+    if f.kind == FieldKind::PushButton
+        && let Some((first, rest)) = f.widgets.split_first()
+    {
+        s.button_alignment = pdfcraft_forms::button_alignment(doc, first);
+        for widget in rest {
+            for (axis, value) in pdfcraft_forms::button_alignment(doc, widget).into_iter().enumerate() {
+                s.button_alignment_mixed[axis] |= value != s.button_alignment[axis];
+            }
+        }
+    }
     s.icon_mixed = f.widgets.iter().any(|w| {
         let icon = doc
             .get(w.obj)
@@ -422,6 +432,10 @@ fn changes(
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
+                button_alignment: std::array::from_fn(|i| {
+                    (a.button_alignment[i] != b.button_alignment[i] || (b.button_alignment_mixed[i] && !a.button_alignment_mixed[i]))
+                        .then_some(a.button_alignment[i])
+                }),
                 icon: (a.icon != b.icon || (a.icon_written && b.icon_mixed)).then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
@@ -443,6 +457,7 @@ fn changes(
                 || c.line_width.is_some()
                 || c.border_style.is_some()
                 || c.user_name.is_some()
+                || c.button_alignment.iter().any(Option::is_some)
                 || c.icon.is_some()
                 || c.options.is_some()
                 || !c.actions.is_empty())
@@ -1269,6 +1284,7 @@ impl Session {
                 border_style,
                 user_name,
                 icon,
+                button_alignment,
                 text_color,
                 fill_color,
                 caption,
@@ -1284,6 +1300,7 @@ impl Session {
                 || line_width.is_some()
                 || border_style.is_some()
                 || user_name.is_some()
+                || button_alignment.iter().any(Option::is_some)
                 || icon.is_some()
                 || text_color.is_some()
                 || fill_color.is_some()
