@@ -180,6 +180,7 @@ pub struct Block {
 #[derive(Clone, Debug)]
 struct Word {
     text: String,
+    baseline_shift: f64,
     face: Face,
     width: f64,
     /// The link of the run the word came from, shared, not copied, so a long link over many
@@ -241,12 +242,18 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
             cur.push(ch);
             if ch == ' ' {
                 let width = face.width(&cur);
-                out.push(Word { text: std::mem::take(&mut cur), face: face.clone(), width, link: run.link.clone() });
+                out.push(Word {
+                    text: std::mem::take(&mut cur),
+                    face: face.clone(),
+                    width,
+                    baseline_shift: run.baseline_shift,
+                    link: run.link.clone(),
+                });
             }
         }
         if !cur.is_empty() {
             let width = face.width(&cur);
-            out.push(Word { text: cur, face, width, link: run.link.clone() });
+            out.push(Word { text: cur, face, width, baseline_shift: run.baseline_shift, link: run.link.clone() });
         }
     }
     out
@@ -303,7 +310,13 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                     if advance > avail - indent(line.first) && piece.len() > ch.len() {
                         piece.truncate(piece.len() - ch.len());
                         let width = w.face.width(&piece);
-                        line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
+                        line.words.push(Word {
+                            text: std::mem::take(&mut piece),
+                            face: w.face.clone(),
+                            width,
+                            baseline_shift: w.baseline_shift,
+                            link: w.link.clone(),
+                        });
                         line.width += width;
                         line.size = line.size.max(w.face.size);
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
@@ -316,7 +329,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                     let width = w.face.width(&piece);
                     line.size = line.size.max(w.face.size);
                     line.width += width;
-                    line.words.push(Word { text: piece, face: w.face.clone(), width, link: w.link.clone() });
+                    line.words.push(Word { text: piece, face: w.face.clone(), width, baseline_shift: w.baseline_shift, link: w.link.clone() });
                 }
                 first_in_para = false;
                 continue;
@@ -361,11 +374,12 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         };
         // Baseline: ascent sits about 0.8 of the size below the line top for these faces.
         let baseline = y + lh - (lh - line.size * 0.8).max(0.0) / 2.0 - line.size * 0.08;
-        // Words of one face and one link make one span, so a link's text is a span of its own.
+        // Keep separate spans wherever the link, baseline or face changes.
         let mut run: Option<Span> = None;
         for w in line.words {
+            let baseline = baseline - w.baseline_shift;
             match &mut run {
-                Some(s) if s.face == w.face && s.link == w.link => s.text.push_str(&w.text),
+                Some(s) if s.face == w.face && s.link == w.link && s.baseline == baseline => s.text.push_str(&w.text),
                 _ => {
                     if let Some(s) = run.take() {
                         x += s.face.width(&s.text);
