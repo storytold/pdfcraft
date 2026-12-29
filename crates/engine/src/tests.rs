@@ -3692,6 +3692,35 @@ fn a_later_signature_leaves_need_appearances_forms_alone() {
     assert_eq!(s.get(id).unwrap().signatures.iter().filter(|x| x.signed).count(), 2);
 }
 
+#[test]
+fn xfa_password_appearances_measure_and_draw_the_declared_mask() {
+    // Vary the mask on PdfCraft's generated test form. The values are synthetic.
+    let masked = |mask: &str| {
+        let template = pdfcraft_xfa::fixtures::fields_template("")
+            .replace("<ui><passwordEdit/>", &format!(r#"<font typeface="Helvetica"/><ui><passwordEdit passwordChar="{mask}"/>"#));
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("mask.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let id = s.open("saved.pdf", None, saved, None).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "pin".into(), value: FieldValue::Text("demo".into()) }).unwrap();
+        let open = s.get(id).unwrap();
+        let f = open.form.iter().find(|f| f.name == "pin").unwrap();
+        let doc = pdfcraft_cos::Document::open(open.bytes.clone()).unwrap();
+        let w = &f.widgets[0];
+        let appearance = normal_appearance(&doc, w.obj.num);
+        assert!(!appearance.contains("demo"));
+        assert!(!appears_in_pdf(&s.save_bytes(id).unwrap(), "demo"));
+        (appearance, pdfcraft_forms::appearance::text_box(&doc, f, w))
+    };
+    let (wide, w) = masked("W");
+    let (narrow, i) = masked("i");
+    assert!(wide.contains("WWWW") && narrow.contains("iiii"), "{wide} {narrow}");
+    assert!((1..100).any(|n| i.fits(&"x".repeat(n)) && !w.fits(&"x".repeat(n))));
+    for invalid in ["xx", " ", "🦉"] {
+        assert!(masked(invalid).0.contains("****"), "{invalid}");
+    }
+}
+
 /// #3944: a value typed into an XFA `<passwordEdit/>` field stays in the open document (both the
 /// widget and the live XFA datasets, even across multiple edits and across Save + `mark_saved`),
 /// but is written to no file — neither on the widget nor in the XFA datasets stream.

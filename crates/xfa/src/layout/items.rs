@@ -141,6 +141,8 @@ pub struct Widget {
     pub face: Face,
     pub h_align: HAlign,
     pub multiline: bool,
+    /// Single mask character requested by a password editor.
+    pub password_char: Option<char>,
     pub max_chars: Option<usize>,
     pub read_only: bool,
     pub border: WidgetBorder,

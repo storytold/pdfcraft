@@ -893,10 +893,15 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .filter(|t| !t.is_empty());
     Field {
         common: parse_common(n, warnings),
-        ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
+        password_char: ui_el.filter(|_| kind == Ui::PasswordEdit).and_then(|e| e.attribute("passwordChar")).and_then(|s| {
+            let mut chars = s.chars();
+            let c = chars.next()?;
+            chars.next().is_none().then_some(c)
+        }),
+        ui: kind,
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),

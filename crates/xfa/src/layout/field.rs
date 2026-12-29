@@ -323,6 +323,7 @@ impl Layouter<'_> {
             face,
             h_align,
             multiline: f.multiline,
+            password_char: f.password_char,
             max_chars: f.max_chars,
             read_only,
             border,
