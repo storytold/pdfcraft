@@ -368,12 +368,18 @@ impl Parser {
     fn postfix(&mut self) -> Result<Expr, String> {
         let mut e = self.primary()?;
         loop {
-            if matches!(self.peek(), Tok::Op("." | ".." | "[" | "(")) {
+            if matches!(self.peek(), Tok::Op("." | ".." | ".#" | "[" | "(")) {
                 self.link()?;
             }
             if self.eat_op(".") {
                 let Tok::Ident(name) = self.next() else { return Err(format!("line {}: expected a name after .", self.line())) };
                 e = Expr::Member(Box::new(e), name);
+            } else if self.eat_op(".#") {
+                let Tok::Ident(name) = self.next() else { return Err(format!("line {}: expected a class after .#", self.line())) };
+                if !matches!(name.as_str(), "subform" | "field" | "draw" | "area" | "exclGroup") {
+                    return Err(format!("line {}: unsupported selector .#{name}", self.line()));
+                }
+                e = Expr::Class(Box::new(e), name);
             } else if self.eat_op("..") {
                 let Tok::Ident(name) = self.next() else { return Err(format!("line {}: expected a name after ..", self.line())) };
                 e = Expr::Descend(Box::new(e), name);

@@ -2358,6 +2358,16 @@ s"#
         assert_formcalc_updates_instances_and_records_requests();
     }
 
+    #[test]
+    fn formcalc_class_selectors_follow_live_children_in_class_order() {
+        assert_eq!(calc("$form.form1.page1.#subform[1].name"), "table");
+        assert_eq!(calc("table.#subform[1].#field[1].rawValue"), "5");
+        assert_eq!(calc("Sum(table.#subform[*].amount)"), "15");
+        assert_eq!(calc("Sum(table.row[0].#field[*])"), "10");
+        assert_eq!(calc("table.row[1].#field[1] = 9\nSum(table.#subform[*].amount)"), "19");
+        assert_eq!(calc("table.row[0].instanceManager.removeInstance(0)\ntable.#subform[0].#field[1]"), "5");
+    }
+
     fn assert_formcalc_reads_fields_and_rows() {
         // Fields deref to their values; `$` is the current field.
         assert_eq!(calc("qty * price"), "10");
