@@ -326,6 +326,20 @@ impl Interp<'_> {
             "name" => Val::Str(n.name.to_string()),
             "somExpression" => Val::Str(n.som.to_string()),
             "className" => Val::Str(n.kind.class_name().into()),
+            "classAll" | "classIndex" => {
+                let work = n.parent.and_then(|p| self.node(p)).map_or(1, |p| p.children.len());
+                self.charge(work as u64)?;
+                let mut peers = self.h.class_siblings(i);
+                if name == "classIndex" {
+                    peers.position(|j| i == j).map_or(Val::Null, |k| Val::Num(k as f64))
+                } else {
+                    let items: Vec<_> = peers.take(MAX_LIST + 1).map(Val::Node).collect();
+                    if items.len() > MAX_LIST {
+                        return Err(LIST_TOO_LONG.into());
+                    }
+                    Val::List(items)
+                }
+            }
             "index" | "instanceIndex" => Val::Num(n.index as f64),
             "presence" => Val::Str(n.presence.to_string()),
             "access" => Val::Str(n.access.to_string()),
