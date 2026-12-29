@@ -34,7 +34,10 @@ only `.pdf` inputs are processed. Unsupported extensions are reported as skipped
   Use `Title`, `Author`, `Subject`, `Keywords` or custom names accepted by
   `doc_set_info`. An empty string clears the property. Other entries stay unchanged.
   Each batch accepts up to 32 properties with at most 4096 UTF-8 bytes per value.
-  The metadata step opens each copy with document scripts disabled.
+  The metadata step disables document scripts, rewrites the copy without earlier
+  revisions and checks that it reopens before writing it. Signed files cannot be
+  rewritten. This step only changes the selected properties. It does not remove
+  matching text elsewhere in the document.
 - `optimize` uses Reduce File Size settings: JPEG quality 60, resampling to 150 ppi
   above 225 ppi (black-and-white images to 300 ppi above 450 ppi, stored as CCITT
   Group 4 when smaller), plus the existing document cleanup. `--ppi` (9–1600) sets the

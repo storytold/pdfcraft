@@ -132,7 +132,10 @@ impl<'a> Recipe<'a> {
                     let id = session.open(name, None, bytes, None).map_err(|e| failed(format!("metadata: {e}")))?;
                     let edit = Edit::Batch { label: "Document properties".into(), edits: self.metadata.clone() };
                     session.apply(id, edit).map_err(|e| failed(format!("metadata: {e}")))?;
-                    bytes = session.save_bytes(id).map_err(|e| failed(format!("metadata: {e}")))?;
+                    // An incremental save would append the new properties to a copy
+                    // that still contained the entire previous revision.
+                    bytes = session.save_full_bytes(id).map_err(|e| failed(format!("metadata: {e}")))?;
+                    session.check_save(id, &bytes).map_err(|e| failed(format!("metadata: {e}")))?;
                     session.close(id);
                 }
                 "optimize" => {
