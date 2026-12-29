@@ -14289,11 +14289,17 @@ fn xfa_scripts_query_the_pages_of_other_fields() {
  <subform name="first" layout="tb">
   <field name="go" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">
    var other = xfa.resolveNode('form.second.later'); var missing = xfa.resolveNode('form.second.absent');
-   log.rawValue = [xfa.layout.page(this),xfa.layout.page(other),xfa.layout.absPage(other),xfa.layout.sheet(other),xfa.layout.pageSpan(other),xfa.layout.page(missing),xfa.layout.pageSpan(missing)].join('|');
+   log.rawValue = [xfa.layout.page(this),xfa.layout.page(other),xfa.layout.absPage(other),xfa.layout.sheet(other),xfa.layout.pageSpan(other),xfa.layout.page(missing),xfa.layout.pageSpan(missing),xfa.layout.page(other.parent),xfa.layout.pageSpan(xfa.resolveNode('form'))].join('|');
   </script></event></field>
   <field name="fc" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-formcalc">
    log = Concat($layout.page($), "|", $layout.page(form.second.later), "|", $layout.absPage(form.second.later), "|", $layout.pageSpan(form.second.later))
   </script></event></field>
+  <field name="cross" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="ready" ref="$layout"><script contentType="application/x-javascript">this.rawValue = xfa.layout.page(xfa.resolveNode('form.second.later'));</script></event>
+  </field>
+  <field name="crossfc" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="ready" ref="$layout"><script contentType="application/x-formcalc">$ = xfa.layout.page(form.second.later)</script></event>
+  </field>
   <field name="log" w="4in" h="0.3in"><ui><textEdit/></ui></field>
  </subform>
  <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
@@ -14304,10 +14310,13 @@ fn xfa_scripts_query_the_pages_of_other_fields() {
     let mut s = Session::new();
     let id = s.open("positions.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
     assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    for field in ["cross", "crossfc"] {
+        assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == field).unwrap().value, ["2"], "{field}");
+    }
     let value = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
     let out = s.run_javascript(id, "", Some("go")).unwrap();
     assert_eq!(out.error, None, "{out:?}");
-    assert_eq!(value(&s), ["1|2|1|1|1|-1|0"], "{out:?}");
+    assert_eq!(value(&s), ["1|2|1|1|1|-1|0|2|2"], "{out:?}");
     let out = s.run_javascript(id, "", Some("fc")).unwrap();
     assert_eq!(out.error, None, "{out:?}");
     assert_eq!(value(&s), ["1|2|1|1"], "{out:?}");

@@ -306,8 +306,8 @@ impl XHost {
         }
     }
 
-    fn layout_range(&self, node: Option<usize>) -> Option<(usize, usize)> {
-        let range = self.nodes.get(node?)?.layout_pages?;
+    fn placed_node(&self, node: Option<usize>) -> Option<&HNode> {
+        let target = self.nodes.get(node?)?;
         let mut current = node;
         // Removing a subform retires its whole subtree, even though its descendant
         // objects can still be held by the running script.
@@ -318,24 +318,28 @@ impl XHost {
             }
             current = n.parent;
         }
-        Some(range)
+        Some(target)
     }
 
     /// The explicit node's first page, or the current page when no node was requested.
     /// Legacy synthetic callers without layout information still supply just a current page.
     pub(crate) fn layout_page(&self, node: Option<usize>, requested: bool, one_based: bool) -> f64 {
         let offset = if one_based { 1.0 } else { 0.0 };
-        if let Some((first, _)) = self.layout_range(node) {
+        let target = self.placed_node(node);
+        if let Some((first, _)) = target.and_then(|n| n.layout_pages) {
             return first as f64 + offset;
         }
-        if !requested || !self.doc.layout_known {
+        // Draws and containers without widgets have no independent placement.
+        // Preserve the current-page fallback for these live nodes.
+        let non_field = target.is_some_and(|n| !matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup));
+        if !requested || !self.doc.layout_known || non_field {
             return self.doc.page as f64 + offset;
         }
         -1.0
     }
 
     pub(crate) fn layout_span(&self, node: Option<usize>) -> f64 {
-        self.layout_range(node).map_or(0.0, |(first, last)| last.saturating_sub(first).saturating_add(1) as f64)
+        self.placed_node(node).and_then(|n| n.layout_pages).map_or(0.0, |(first, last)| last.saturating_sub(first).saturating_add(1) as f64)
     }
 
     /// What the limits left out.

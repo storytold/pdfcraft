@@ -318,6 +318,13 @@ fn stamp_field_pages(node: &mut XfaNode, pages: &FieldPages) {
     node.layout_pages = pages.get(&node.som).copied();
     for child in &mut node.children {
         stamp_field_pages(child, pages);
+        // Containers have no widgets of their own. Their children can span
+        // several pages, including pages occupied by an exclusion group.
+        if let Some((first, last)) = child.layout_pages {
+            let range = node.layout_pages.get_or_insert((first, last));
+            range.0 = range.0.min(first);
+            range.1 = range.1.max(last);
+        }
     }
 }
 
@@ -652,6 +659,8 @@ struct Runner<'a, 'b> {
     js_root: Option<Arc<XfaNode>>,
     /// Generated widget placement, cached until the next layout.
     field_pages: Option<FieldPages>,
+    /// Insertions and removals can reassign a widget's SOM before layout.
+    instances_changed: bool,
     /// The script engine for this event: one thread for all its scripts, each run in a fresh
     /// context on the form as it is then (`cached`, kept up to date in place for values and
     /// rebuilt when the structure changed).
@@ -701,6 +710,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             cached: None,
             js_root: None,
             field_pages: None,
+            instances_changed: false,
             session: None,
             changes: Changes::default(),
             numbered: HashSet::new(),
@@ -971,6 +981,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.by_path = None;
         self.fields = None;
         self.field_pages = None;
+        self.instances_changed = false;
         self.invalidate();
         Ok(())
     }
@@ -1135,6 +1146,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         self.pending_removals.push((path.clone(), som.clone()));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
+                    self.instances_changed = true;
                     self.changes.rows += 1;
                     relayout = true;
                 }
@@ -1216,7 +1228,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 let mut snapshot = to_js(&self.live().root, tpl);
                 // A deferred structure change can make the old widget SOMs refer to different
                 // instances. Until the layout runs again leave their placement unknown.
-                if !self.relayout_owed && !self.relayouts_skipped {
+                if !self.instances_changed {
                     let pages = self.field_pages.get_or_insert_with(|| field_pages(self.doc));
                     stamp_field_pages(&mut snapshot, pages);
                 }

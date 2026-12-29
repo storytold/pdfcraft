@@ -5500,6 +5500,8 @@ fn a_script_that_gives_its_field_a_page_call_numbers_it() {
     assert!(!js("var pageCounter = 1; this.rawValue = pageCounter;"));
     assert!(!js("this.rawValue = mylayout.page(this);"));
     assert!(js("this.rawValue = xfa.layout.page (this);"));
+    assert!(!js("this.rawValue = xfa.layout.page(xfa.resolveNode('form.other'));"));
+    assert!(!formcalc("$ = xfa.layout.absPage(form.other)"));
     assert!(js("this.rawValue = xfa . layout . absPage(this);"));
     // An assignment over several lines is read whole; the next statement is not part of it.
     assert!(js("this.rawValue =\n    xfa.layout.page(this);"));

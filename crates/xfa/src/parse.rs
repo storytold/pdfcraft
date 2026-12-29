@@ -1248,7 +1248,12 @@ fn calls_layout(code: &str, method: &str) -> bool {
         let before = code.get(..i).unwrap_or_default().trim_end();
         let after = code.get(i + method.len()..).unwrap_or_default();
         !after.chars().next().is_some_and(ident)
-            && after.trim_start().starts_with('(')
+            && after.trim_start().strip_prefix('(').is_some_and(|args| {
+                // A page query for another field is an ordinary assignment.
+                // Match the current node only, without scanning nested expressions.
+                let arg = args.trim_start();
+                arg.starts_with(')') || ["this", "$"].iter().any(|name| arg.strip_prefix(name).is_some_and(|tail| tail.trim_start().starts_with(')')))
+            })
             && before
                 .strip_suffix('.')
                 .map(str::trim_end)
