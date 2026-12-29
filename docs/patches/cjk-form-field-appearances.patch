@@ -1,11 +1,5 @@
-From 3334c9ab63b6675d9de5ab86a447c418ce94efb1 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] CJK AcroForm appearances (PR #11403 code vs fork/main)
-
-Base: f746ab5929fcb17efb2b544227fafbb0a0e22fe9
-Regenerate: git diff f746ab5929fcb17efb2b544227fafbb0a0e22fe9..HEAD -- crates/
----
 diff --git a/crates/annot/src/appearance.rs b/crates/annot/src/appearance.rs
-index 4195ac70..308277c1 100644
+index 4195ac702..308277c18 100644
 --- a/crates/annot/src/appearance.rs
 +++ b/crates/annot/src/appearance.rs
 @@ -48,13 +48,13 @@ fn stamp_line_thai(line: &str) -> bool {
@@ -25,7 +19,7 @@ index 4195ac70..308277c1 100644
  }
  
 diff --git a/crates/automation/tests/it/automation.rs b/crates/automation/tests/it/automation.rs
-index 87df9dbc..01e49d33 100644
+index 7eb3ee8e1..3aa19ca66 100644
 --- a/crates/automation/tests/it/automation.rs
 +++ b/crates/automation/tests/it/automation.rs
 @@ -9768,7 +9768,11 @@ fn text_the_standard_fonts_cannot_draw_is_never_silent_through_tools() {
@@ -42,7 +36,7 @@ index 87df9dbc..01e49d33 100644
      assert_eq!(fields["fields"][0]["value"], "张三", "{fields}");
      let out = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "button", "rect": [20, 60, 120, 82], "caption": "提交" }));
 diff --git a/crates/edit/src/added/draw.rs b/crates/edit/src/added/draw.rs
-index 4551ea46..df9fca6e 100644
+index 4551ea46f..df9fca6e4 100644
 --- a/crates/edit/src/added/draw.rs
 +++ b/crates/edit/src/added/draw.rs
 @@ -94,6 +94,7 @@ pub(super) fn draw_laid_shaped(
@@ -54,7 +48,7 @@ index 4551ea46..df9fca6e 100644
      // A run the shaped layout leaves as a `Piece::Latin` but that WinAnsi cannot encode (Greek or
      // Cyrillic) is drawn with the bundled Inter face, embedded, so it is not silently lost to
 diff --git a/crates/edit/src/added/layout.rs b/crates/edit/src/added/layout.rs
-index d6b30b27..bfade258 100644
+index d6b30b278..bfade258d 100644
 --- a/crates/edit/src/added/layout.rs
 +++ b/crates/edit/src/added/layout.rs
 @@ -315,6 +315,9 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
@@ -68,10 +62,10 @@ index d6b30b27..bfade258 100644
                      ShapedScript::Latin => {
                          pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 52d2b93a..1315dd1c 100644
+index 278631b5e..997ee990c 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
-@@ -3619,15 +3619,39 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
+@@ -3619,18 +3619,47 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
      assert!(normal_appearance(&doc, 4).contains("(Ada Lovelace) Tj"), "{}", normal_appearance(&doc, 4));
      let town = normal_appearance(&doc, 5);
      assert!(town.contains("(Plze) Tj") && town.contains("/PCLa") && !town.contains('?'), "{town}");
@@ -81,9 +75,10 @@ index 52d2b93a..1315dd1c 100644
      assert!(normal_appearance(&doc, 11).contains("(Main Street) Tj"), "{}", normal_appearance(&doc, 11));
 -    // Its own appearance only paints a background, so `river` gets the drawing, `?` and all.
 -    assert!(normal_appearance(&doc, 12).contains("(O?ech) Tj"), "{}", normal_appearance(&doc, 12));
++    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
 +    // Its own appearance only paints a background, so `river` is drawn on first sign.
 +    let river = normal_appearance(&doc, 12);
-+    if pdfcraft_fonts::document_cjk_font().is_some() {
++    if has_cjk {
 +        assert!(river.contains("(O") && river.contains("/PCCj") && river.contains("(ech) Tj") && !river.contains('?'), "{river}");
 +    } else {
 +        assert!(river.contains("(O?ech) Tj"), "{river}");
@@ -91,7 +86,6 @@ index 52d2b93a..1315dd1c 100644
      let city = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().unwrap().get(b"AP").cloned();
      let original = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
 -    assert_eq!(city(&doc), city(&original), "city keeps its own appearance");
-+    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
 +    if has_cjk {
 +        let city_ap = normal_appearance(&doc, 6);
 +        assert!(
@@ -105,6 +99,16 @@ index 52d2b93a..1315dd1c 100644
 +    } else {
 +        assert_eq!(city(&doc), city(&original), "city keeps its own appearance");
 +    }
+     let mark = |d: &pdfcraft_cos::Document, n: u32| d.get(pdfcraft_cos::ObjRef::new(n, 0)).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
+-    assert_eq!(mark(&doc, 6), None, "the look city shows is its own, with the character");
+-    assert_eq!(mark(&doc, 12), Some('\u{5317}'), "river shows the drawing with its ?");
++    if has_cjk {
++        assert_eq!(mark(&doc, 6), None, "city is drawn with the document CJK face");
++        assert_eq!(mark(&doc, 12), None, "river is drawn with PCCj, not left undrawn");
++    } else {
++        assert_eq!(mark(&doc, 6), None, "the look city shows is its own, with the character");
++        assert_eq!(mark(&doc, 12), Some('\u{5317}'), "river shows the drawing with its ?");
++    }
      let lake = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(15, 0)).as_dict().unwrap().get(b"AP").cloned();
 -    assert_eq!(lake(&doc), lake(&original), "lake keeps the appearance its form XObject draws");
 +    if has_cjk {
@@ -116,7 +120,7 @@ index 52d2b93a..1315dd1c 100644
      s.mark_signed(id, signed, None).unwrap();
      s.set_trusted_certificates(vec![digital_id.certificate.clone()]);
      let sig = &s.get(id).unwrap().signatures[0];
-@@ -3759,20 +3783,29 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
+@@ -3779,20 +3808,29 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
      fill(&mut s, "name", FieldValue::Text("张三".into())).unwrap();
      let d = s.get(id).unwrap();
      assert_eq!(d.form[0].value, ["张三"]);
@@ -153,7 +157,7 @@ index 52d2b93a..1315dd1c 100644
  
  #[test]
 diff --git a/crates/engine/tests/form_date_language.rs b/crates/engine/tests/form_date_language.rs
-index 9184f71f..1d3f69dc 100644
+index 9184f71fc..1d3f69dc1 100644
 --- a/crates/engine/tests/form_date_language.rs
 +++ b/crates/engine/tests/form_date_language.rs
 @@ -10,6 +10,10 @@ use pdfcraft_forms::FieldValue;
@@ -234,7 +238,7 @@ index 9184f71f..1d3f69dc 100644
  }
  
 diff --git a/crates/fonts/src/craft.rs b/crates/fonts/src/craft.rs
-index 2b4acfe0..11ae71cb 100644
+index 2b4acfe0a..11ae71cb8 100644
 --- a/crates/fonts/src/craft.rs
 +++ b/crates/fonts/src/craft.rs
 @@ -58,6 +58,12 @@ pub fn document_thai_font() -> Option<&'static EmbeddedFace> {
@@ -251,7 +255,7 @@ index 2b4acfe0..11ae71cb 100644
  /// document titles), in manifest order. Empty when built without craft-fonts or when its revision
  /// has no Devanagari face; a desktop build then falls back to one font already installed on the
 diff --git a/crates/fonts/src/lib.rs b/crates/fonts/src/lib.rs
-index cde0e063..11b5cc9f 100644
+index cde0e063b..11b5cc9f5 100644
 --- a/crates/fonts/src/lib.rs
 +++ b/crates/fonts/src/lib.rs
 @@ -19,9 +19,9 @@ pub mod shaped_text;
@@ -297,7 +301,7 @@ index cde0e063..11b5cc9f 100644
          '\u{1100}'..='\u{115f}' // Hangul Jamo initials
          | '\u{2e80}'..='\u{303e}' // CJK radicals, Kangxi, ideographic description, CJK symbols
 diff --git a/crates/fonts/src/shaped_text.rs b/crates/fonts/src/shaped_text.rs
-index c5daee1f..3133d633 100644
+index c5daee1f5..3133d6335 100644
 --- a/crates/fonts/src/shaped_text.rs
 +++ b/crates/fonts/src/shaped_text.rs
 @@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
@@ -612,7 +616,7 @@ index c5daee1f..3133d633 100644
      fn thai_runs_are_shaped_and_the_rest_left_to_the_standard_font() {
          assert_eq!(thai_pieces("Hello").unwrap(), [Piece::Latin("Hello".into())]);
 diff --git a/crates/fonts/src/shaping.rs b/crates/fonts/src/shaping.rs
-index 91a310fa..5ad8f5f9 100644
+index 91a310fa8..5ad8f5f9a 100644
 --- a/crates/fonts/src/shaping.rs
 +++ b/crates/fonts/src/shaping.rs
 @@ -32,6 +32,9 @@ pub enum ShapedScript {
@@ -682,7 +686,7 @@ index 91a310fa..5ad8f5f9 100644
      let shaped = shaper.shape(buffer, ShapeOptions::new());
      // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
 diff --git a/crates/forms/src/appearance.rs b/crates/forms/src/appearance.rs
-index 5000159c..fde72195 100644
+index 6e2ca7687..1fdbecb72 100644
 --- a/crates/forms/src/appearance.rs
 +++ b/crates/forms/src/appearance.rs
 @@ -35,6 +35,24 @@ fn n(v: f64) -> String {
@@ -908,7 +912,7 @@ index 5000159c..fde72195 100644
          (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
      };
 diff --git a/crates/forms/src/tests.rs b/crates/forms/src/tests.rs
-index 0d8cb13f..f6bee666 100644
+index 4c26ef5d6..24253c51b 100644
 --- a/crates/forms/src/tests.rs
 +++ b/crates/forms/src/tests.rs
 @@ -1501,12 +1501,51 @@ fn japanese_choices_use_the_unicode_cid_font() {
@@ -1262,7 +1266,7 @@ index 0d8cb13f..f6bee666 100644
      assert!(!need_appearances(&doc), "PDF/A forbids /NeedAppearances");
  }
  
-@@ -1730,11 +1996,11 @@ fn captions_and_redrawn_values_are_kept_and_marked() {
+@@ -1759,11 +2025,11 @@ fn captions_and_redrawn_values_are_kept_and_marked() {
      assert!(need_appearances(&doc));
      // A value stored by another program that Helvetica can't draw.
      let name = field(&fields(&doc), "name").clone();
@@ -1277,10 +1281,10 @@ index 0d8cb13f..f6bee666 100644
      // Drawable again: the mark goes.
      doc.update_dict(name.obj, |d| d.set(b"V".to_vec(), PdfString::text("Ada"))).unwrap();
 diff --git a/crates/ui-egui/src/editing.rs b/crates/ui-egui/src/editing.rs
-index cc774f73..25feabc2 100644
+index 34f26dd8b..737725e45 100644
 --- a/crates/ui-egui/src/editing.rs
 +++ b/crates/ui-egui/src/editing.rs
-@@ -3805,9 +3805,14 @@ mod revert_draft_tests {
+@@ -3890,9 +3890,14 @@ mod revert_draft_tests {
          let fill = |app: &mut PdfCraftApp, text: &str| {
              app.apply_edit(&egui::Context::default(), Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text(text.into()) })
          };
@@ -1296,7 +1300,7 @@ index cc774f73..25feabc2 100644
          assert_eq!(app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == "name").unwrap().value, ["张三"]);
          // The shell sets the drawing language each frame; here, directly (per thread).
          let previous = crate::i18n::current();
-@@ -3815,7 +3820,11 @@ mod revert_draft_tests {
+@@ -3900,7 +3905,11 @@ mod revert_draft_tests {
          assert!(fill(&mut app, "李四"));
          crate::i18n::set_current(previous);
          let toast = posted(&mut app);

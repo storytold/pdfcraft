@@ -3622,16 +3622,16 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     let brno = normal_appearance(&doc, 6);
     assert!(brno.contains("(Brno") && !brno.contains('?'), "{brno}");
     assert!(normal_appearance(&doc, 11).contains("(Main Street) Tj"), "{}", normal_appearance(&doc, 11));
+    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
     // Its own appearance only paints a background, so `river` is drawn on first sign.
     let river = normal_appearance(&doc, 12);
-    if pdfcraft_fonts::document_cjk_font().is_some() {
+    if has_cjk {
         assert!(river.contains("(O") && river.contains("/PCCj") && river.contains("(ech) Tj") && !river.contains('?'), "{river}");
     } else {
         assert!(river.contains("(O?ech) Tj"), "{river}");
     }
     let city = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().unwrap().get(b"AP").cloned();
     let original = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
-    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
     if has_cjk {
         let city_ap = normal_appearance(&doc, 6);
         assert!(
