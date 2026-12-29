@@ -1088,6 +1088,7 @@ fn a_required_check_sees_the_selection_the_script_just_wrote_to_a_group_or_its_b
         this.rawValue = "  "; out.push(seen.call(this));
         this.rawValue = null; out.push(seen.call(this));
         this.a.items.text.value = "Z"; this.a.rawValue = "Z"; out.push(seen.call(this));
+        this.a.items.text.value = "new"; this.a.rawValue = null; out.push(seen.call(this));
         out.join(";")
     "#;
     let o = go_on(&root, script, "pick");
@@ -1103,6 +1104,7 @@ fn a_required_check_sees_the_selection_the_script_just_wrote_to_a_group_or_its_b
         "  ,,,false,false,false",
         ",,,false,false,false",
         "Z,Z,,true,true,false",
+        ",,,false,false,false",
     ];
     assert_eq!(o.result.as_deref(), Some(expected.join(";").as_str()));
 }

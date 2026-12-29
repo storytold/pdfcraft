@@ -396,7 +396,9 @@ impl XHost {
             } else {
                 self.show(button, String::new());
                 // Such a write to a button that was not picked leaves the group as it is.
-                if !picks(was) {
+                // The script may have changed the on item since selecting the button.
+                // Its previous value, not the new item, identifies that selection.
+                if was.trim().is_empty() || self.nodes.get(group).is_none_or(|g| g.value.trim() != was.trim()) {
                     return;
                 }
                 self.show(group, String::new());
