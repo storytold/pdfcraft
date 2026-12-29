@@ -2107,6 +2107,36 @@ fn non_interactive_times_are_drawn_in_their_display_picture() {
     assert!(!drawn.contains("14:05") && !drawn.contains("09:30"), "{drawn}");
 }
 
+#[test]
+fn combined_datetime_display_keeps_the_date_and_clock_together() {
+    // Original form with a bound appointment, a default, and a reminder repeating the appointment.
+    let xdp = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <field name="start" id="start" access="nonInteractive" w="4in" h="0.3in"><ui><dateTimeEdit/></ui>
+          <value><dateTime/></value><format><picture>date{DD/MM/YYYY} time{h:MM A}</picture></format></field>
+        <field name="end" access="nonInteractive" w="4in" h="0.3in"><ui><dateTimeEdit/></ui>
+          <value><dateTime>20240301T003000</dateTime></value><format><picture>time{HH:MM} date{YYYY/MM/DD}</picture></format></field>
+        <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+          <p>Reminder <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#start"/></p></body></exData></value></draw>"##,
+    );
+    let (tpl, _) = parse(&xdp).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><start>2024-02-29T13:05:29</start></form></xfa:data></xfa:datasets>"#,
+    );
+    let lines = texts(&layout(&tpl, data.as_ref()).unwrap().pages[0]);
+    assert_eq!(lines, ["29/02/2024 1:05 PM", "00:30 2024/03/01", "Reminder 29/02/2024 1:05 PM"]);
+    let tree = form_tree(&tpl, data.as_ref(), &Overrides::default());
+    let start = &tree.root.children[0];
+    assert_eq!(start.value, "2024-02-29T13:05:29");
+    let picture = start.display_picture.as_deref().unwrap();
+    assert_eq!(crate::formatted_value(picture, &start.value).as_ref(), lines.first());
+    assert_eq!(crate::formatted_value("date{E} time{HH:MM}", &start.value), None);
+    for bad in ["2023-02-29T13:05:29", "2024-02-29T25:00", "2024-02-29T10:00:00Z", "2024-02-29"] {
+        assert_eq!(crate::formatted_value(picture, bad), None, "{bad}");
+    }
+}
+
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
 /// picture; a field without one has none.
 #[test]
