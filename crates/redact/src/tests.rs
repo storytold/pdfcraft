@@ -4916,6 +4916,57 @@ fn hidden_ocmd_oversized_ve_fails_closed_instead_of_policy_fallback() {
     assert!(!text.contains("SECRET-OVERSIZED-AND"), "oversized /And must fail closed and be removed: {text}");
 }
 
+/// A group `/OFF` or a View usage rule turns off is off for the viewer even when `/OCGs` does not list it: content it
+/// hides goes, whether the group is named directly, by a membership's policy, or by the policy a malformed `/VE` falls
+/// back to. Content shown because such a group is off stays, and the group stays off for it.
+#[test]
+fn content_hidden_by_an_off_group_the_document_does_not_list_is_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    // Object 7: listed, off. Objects 8 and 9: unlisted, off by /OFF. Object 10: unlisted, off by a usage rule.
+    let mut doc = one_page(
+        concat!(
+            "BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n",
+            "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-FALLBACK) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-DIRECT) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 480 Td (SECRET-USAGE-RULE) Tj ET EMC\n",
+            "/OC /MC3 BDC BT /F1 12 Tf 72 400 Td (VISIBLE-ANYOFF) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 11 0 R /MC1 8 0 R /MC2 10 0 R /MC3 12 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (Listed) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted, kept) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted, by rule) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/And 7 0 R 8 0 R] >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [9 0 R] /P /AnyOff >>".to_vec(),
+        ],
+    );
+    let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+    let rule = Object::Dict(Dict::from_iter([
+        (b"Event".to_vec(), Object::name("View")),
+        (b"Category".to_vec(), Object::Array(vec![Object::name("View")])),
+        (b"OCGs".to_vec(), refs(&[10])),
+    ]));
+    let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[7, 8, 9])), (b"AS".to_vec(), Object::Array(vec![rule]))]));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7])), (b"D".to_vec(), config)])));
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL") && text.contains("VISIBLE-ANYOFF"), "shown content stays: {text}");
+    assert!(!text.contains("SECRET"), "hidden content goes: {text}");
+    let catalog = doc.get(root).as_dict().unwrap().clone();
+    let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
+    let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(config.get(b"OFF"), Some(&refs(&[9])), "the group the kept content depends on stays off");
+}
+
 #[test]
 fn redacting_an_xfa_field_drops_the_xfa_packet_so_its_value_cannot_survive() {
     // A static AcroForm+XFA form whose field value lives both in the widget /V and in the XFA

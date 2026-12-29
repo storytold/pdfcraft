@@ -692,11 +692,14 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
     // The default state is /BaseState, then /ON turns groups on and /OFF turns them off, so a
     // group both lists name ends up off (§8.11.4.3, Table 101) — the viewer reads it the same way.
     let base_off = d.get(b"BaseState").map(|b| crate::resolve_chain(doc, b)).is_some_and(|b| b.as_name() == Some(b"OFF".as_slice()));
-    let mut hidden: Vec<ObjRef> = all.iter().copied().filter(|g| off.contains(g) || (base_off && !on.contains(g))).collect();
+    // A group /OFF names is off even when /OCGs does not list it, as the viewer reads it: leaving it
+    // out would keep content the viewer hides.
+    let named_off = refs(d.get(b"OFF"));
+    let mut looked = std::collections::HashSet::new();
+    let mut hidden: Vec<ObjRef> =
+        all.into_iter().filter(|g| off.contains(g) || (base_off && !on.contains(g))).chain(named_off).filter(|g| looked.insert(*g)).collect();
     // Each rule, layer list and layer is read once, however often the rules name them: many rules
     // can share one long list.
-    let known: std::collections::HashSet<ObjRef> = all.iter().copied().collect();
-    let mut looked: std::collections::HashSet<ObjRef> = hidden.iter().copied().collect();
     let mut read = std::collections::HashSet::new();
     let rules = d.get(b"AS").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default();
     for rule in &rules {
@@ -716,7 +719,7 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
             continue;
         }
         for g in refs(rule.get(b"OCGs")) {
-            if !known.contains(&g) || !looked.insert(g) {
+            if !looked.insert(g) {
                 continue;
             }
             let usage = doc.get(g).as_dict().and_then(|layer| sub(doc, layer, b"Usage"));
