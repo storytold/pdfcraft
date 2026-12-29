@@ -151,6 +151,7 @@ impl Layouter<'_> {
                 .map(|v| match f.ui {
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                    Ui::DateTimeEdit if crate::data::is_time_field(f) => Value::Text(v),
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
                         &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
                         &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),

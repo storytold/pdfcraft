@@ -205,7 +205,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     let mut out = Vec::new();
     // The datasets as they are, read once and only for time or date fields.
     let data = std::cell::OnceCell::new();
-    let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
+    let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| super::path::parse_datasets_packet(&p.xdp)));
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
@@ -220,22 +220,19 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
             FieldData::Text(t) => match date_pattern_of(doc, f) {
-                Some(p) => match pattern_to_iso(t, &p) {
-                    // The date goes into the data in the field's data picture, or as an ISO date.
-                    Some(iso) => {
-                        let pattern = data_date_pattern(tpl, &som);
-                        // Reading a basic ISO date normalizes its display, not its storage.
-                        if pattern.is_none()
-                            && let Some(old) = data().as_ref().and_then(|d| d.value_at(&path))
-                            && data_to_iso(&old, None) == iso
-                        {
-                            old
-                        } else {
-                            iso_to_data(iso, pattern.as_deref())
-                        }
+                Some(p) => {
+                    let pattern = data_date_pattern(tpl, &som);
+                    // Compare the original display before parsing a short year. The
+                    // century split can otherwise turn an unchanged 1924 into 2024.
+                    if pattern.is_none()
+                        && let Some(old) = data().as_ref().and_then(|d| d.value_at(&path))
+                        && iso_to_pattern(&data_to_iso(&old, None), &p) == *t
+                    {
+                        old
+                    } else {
+                        pattern_to_iso(t, &p).map_or_else(|| t.clone(), |iso| iso_to_data(iso, pattern.as_deref()))
                     }
-                    None => t.clone(),
-                },
+                }
                 None => t.clone(),
             },
             FieldData::Check(on) => {

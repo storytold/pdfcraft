@@ -11,7 +11,7 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
         let path = data_path(tpl, &som);
         // A date shows in its picture clause, as the field does (p. 221): the display picture,
         // else the one it is edited in.
-        let date = (f.ui == Ui::DateTimeEdit)
+        let date = (f.ui == Ui::DateTimeEdit && !crate::data::is_time_field(f))
             .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
             .flatten()
             .map(|pattern| (pattern, data_date_letters(f)));

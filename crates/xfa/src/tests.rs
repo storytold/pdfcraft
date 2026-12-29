@@ -1942,6 +1942,34 @@ fn compact_dates_in_data_are_dates_only_in_date_fields() {
 }
 
 #[test]
+fn an_unchanged_two_digit_year_keeps_the_stored_century() {
+    let xml = bound_date_template("<form><page><due>20240301</due><when>19240229</when></page></form>").replace("MM/DD/YYYY", "MM/DD/YY");
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    assert_eq!(fields.iter().find(|f| f.name == "when").unwrap().data, FieldData::Text("02/29/24".into()));
+    fields.iter_mut().find(|f| f.name == "due").unwrap().data = FieldData::Text("03/02/24".into());
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let data = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(data.text_at(&som_to_path("form.page.when")), Some("19240229"));
+}
+
+#[test]
+fn a_time_drawn_as_text_does_not_expand_eight_digits_as_a_date() {
+    let xml = one_area_form(
+        "",
+        r#"<field name="at" access="nonInteractive" w="2in" h="0.3in">
+        <ui><dateTimeEdit/></ui><value><time/></value></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><at>20240229</at></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    assert_eq!(texts(&layout_xml(&xml).unwrap().pages[0]), ["20240229"]);
+}
+
+#[test]
 fn editing_another_field_keeps_a_basic_date_in_the_data() {
     let xml = bound_date_template("<form><page><due>20240301</due><when>20240229</when></page></form>");
     let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
