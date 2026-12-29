@@ -379,4 +379,9 @@ fn an_unmatched_duplex_face_reuses_a_content_page_and_reports_the_fallback() {
     let laid = layout_xml(&xml).unwrap();
     assert_eq!(laid.pages[0].area.as_deref(), Some("Body"));
     assert!(laid.warnings.iter().any(|w| w.contains("no page master")), "{:?}", laid.warnings);
+    // A first-only even master matches neither the first odd page nor a
+    // continuation, but it is still the only master that can carry content.
+    let first = xml.replace(r#"oddOrEven="even""#, r#"oddOrEven="even" pagePosition="first""#);
+    let fallback = layout_xml(&first).unwrap();
+    assert_eq!(fallback.pages[0].area.as_deref(), Some("Body"));
 }

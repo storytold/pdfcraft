@@ -1017,6 +1017,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
                 }
             }
             crate::model::PageQualifiers {
+                content,
                 first: content && odd && matches!(position, "first" | "any"),
                 odd_rest: rest && odd,
                 even_rest: rest && even,

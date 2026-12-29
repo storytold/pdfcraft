@@ -227,7 +227,7 @@ impl Layouter<'_> {
         let idx = self.preferred_area.filter(eligible).or_else(|| (0..self.areas.len()).find(eligible)).unwrap_or_else(|| {
             if self.areas.iter().any(|a| a.qualifiers.is_some()) {
                 self.warn_once("no page master matches the next content page, so a fallback master is used");
-                if let Some(i) = self.areas.iter().rposition(|a| a.qualifiers.is_some_and(|q| q.first || q.odd_rest || q.even_rest)) {
+                if let Some(i) = self.areas.iter().rposition(|a| a.qualifiers.is_some_and(|q| q.content)) {
                     return i;
                 }
             }

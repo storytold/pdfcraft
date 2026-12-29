@@ -893,6 +893,8 @@ pub struct PageSet {
 /// Nonblank pages a master can take as the content flows (XFA 3.3 pp. 302–306).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageQualifiers {
+    /// Eligible for a content page even if no position and face combination matches.
+    pub content: bool,
     pub first: bool,
     pub odd_rest: bool,
     pub even_rest: bool,
