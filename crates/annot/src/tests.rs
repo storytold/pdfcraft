@@ -1526,6 +1526,135 @@ fn stamps_draw_their_label_and_by_line() {
     assert!(StampKind::ALL.iter().all(|k| k.size().0 >= 80.0));
 }
 
+/// Where a stamp's text line starts and ends, from its appearance's `content`; the line ends in Helvetica.
+fn stamp_line_ends(content: &str) -> [f64; 2] {
+    let line = &content[content.find("/Helv ").expect("a line")..];
+    let size: f64 = line.split(' ').nth(1).unwrap().parse().unwrap();
+    let x = |shown: &str| shown.split(' ').next().unwrap().parse::<f64>().unwrap();
+    let last = line.rsplit("1 0 0 1 ").next().unwrap();
+    // The ellipsis of a cut line is one WinAnsi byte, which isn't UTF-8.
+    let text = last[last.find('(').unwrap() + 1..last.rfind(')').unwrap()].replace('\u{FFFD}', "…");
+    [x(line.split("1 0 0 1 ").nth(1).unwrap()), x(last) + pdfcraft_fonts::helvetica_width(&text, size)]
+}
+
+/// A name in any script the build's faces have is drawn on a dynamic or custom stamp, never as `?`,
+/// and the line stays centred inside the stamp however long the name or narrow the stamp (#10955).
+#[test]
+fn a_stamp_line_draws_names_outside_winansi_and_fits_the_stamp() {
+    let long = "Bartholomew ".repeat(20);
+    let mut names = vec!["Ada", "Łukasz Dvořak", "Дмитрий Иванов", "Łukasz 'Лев' Ada", long.trim()];
+    if pdfcraft_fonts::document_thai_font().is_some() {
+        names.extend(["ผู้ใช้งาน", "Łukasz ผู้ใช้งาน Ada"]);
+    }
+    let at = "1:37 pm, Dec 24, 2026";
+    let mut doc = fixture();
+    let picture = doc.add(Object::Dict(Dict::new()));
+    for name in names {
+        let line = format!("By {name} at {at}");
+        for width in [160.0, 90.0] {
+            let rect = [100.0, 100.0, 100.0 + width, 142.0];
+            let dynamic = Shape::Stamp { rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line.clone()) };
+            for shape in [dynamic, custom] {
+                let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: name.into() };
+                let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
+                let reopened = reopen(&doc);
+                let d = &list(&reopened, 0)[i];
+                let content = ap_content(&reopened, d);
+                assert!(!content.contains('?') && content.contains(at) && pdfcraft_fonts::undrawn_mark(d).is_none(), "{name}: {content}");
+                let [left, right] = stamp_line_ends(&content);
+                assert!(rect[0] < left && right < rect[2], "{name}: {left}..{right} in {rect:?}");
+                assert!((left + right - rect[0] - rect[2]).abs() < 1.0, "{name}: {left}..{right} is centred in {rect:?}");
+            }
+        }
+    }
+}
+
+/// The size and text of the line of a dynamic stamp `width` by `height` signed by `name`; `None`
+/// when it has no line.
+fn dynamic_stamp_line(name: &str, width: f64, height: f64) -> Option<(f64, String)> {
+    let shape = Shape::Stamp {
+        rect: [100.0, 100.0, 100.0 + width, 100.0 + height],
+        stamp: StampKind::DynApproved,
+        by: Some(format!("By {name} at 10:37 pm, Dec 24, 2026")),
+    };
+    let mut doc = fixture();
+    let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: name.into() };
+    let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
+    let content = ap_content(&doc, &list(&doc, 0)[i]);
+    let line = &content[content.find("/Helv ")?..];
+    let size = line.split(' ').nth(1)?.parse().ok()?;
+    Some((size, line[line.find('(')? + 1..line.rfind(')')?].replace('\u{FFFD}', "…")))
+}
+
+/// A stamp's line that shrinks to a size one can still read is shown whole, and the date stays in
+/// one that is cut, however narrow the stamp (#10955).
+#[test]
+fn a_stamp_line_is_cut_only_when_too_small_to_read() {
+    let (new_width, new_height) = StampKind::DynApproved.size();
+    let forty_eight = "Abcdefg ".repeat(6);
+    // A new stamp, a narrow one, and one enlarged so that its usual size is large.
+    for (name, width, height) in [(forty_eight.trim(), new_width, new_height), ("Ada Lovelace", 60.0, 42.0), (forty_eight.trim(), 300.0, 400.0)] {
+        let (_, line) = dynamic_stamp_line(name, width, height).expect("a line");
+        assert_eq!(line, format!("By {name} at 10:37 pm, Dec 24, 2026"), "{width}x{height}");
+    }
+    let long = "Bartholomew ".repeat(20);
+    for width in [new_width, 60.0, 40.0, 20.0] {
+        let (size, line) = dynamic_stamp_line(long.trim(), width, 42.0).expect("a line");
+        assert!(size > 0.0 && line.starts_with("By Bart") && line.contains('…'), "{width}: {size} {line}");
+        assert!(line.ends_with(" at 10:37 pm, Dec 24, 2026"), "{width}: {line}");
+    }
+    assert_eq!(dynamic_stamp_line("Ada", 12.0, 42.0), None, "no room: no line, rather than one at size 0 or mirrored");
+}
+
+/// A stamp is marked for a character drawn as `?`, and only for one that is drawn: a line with no
+/// room, or one whose cut removed the character, was reported too (review on #11067).
+#[test]
+fn a_stamp_is_marked_only_for_a_character_it_draws() {
+    let long = "Bartholomew ".repeat(10);
+    let (cut_out, kept) = (format!("{long}王 {long}"), format!("王 {long}{long}"));
+    // The name, the stamp's displayed size, and whether its line shows a `?`.
+    let cases = [("王", 160.0, 42.0, true), ("王", 3.0, 42.0, false), (&cut_out, 160.0, 42.0, false), (&kept, 160.0, 42.0, true)];
+    for turn in [0, 90, 180] {
+        let mut doc = fixture();
+        let page = page_ref(&doc, 0).unwrap();
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(turn))).unwrap();
+        let picture = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), Vec::new())));
+        for (name, width, height, shown) in cases {
+            let (w, h) = if turn == 90 { (height, width) } else { (width, height) };
+            let rect = [100.0, 100.0, 100.0 + w, 100.0 + h];
+            let line = format!("By {name} at 10:37 pm, Dec 24, 2026");
+            let dynamic = Shape::Stamp { rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line) };
+            for shape in [dynamic, custom] {
+                let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() };
+                let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
+                let d = &list(&doc, 0)[i];
+                let case = format!("{name}, {width} wide, turned {turn}: {}", ap_content(&doc, d));
+                assert_eq!(ap_content(&doc, d).contains('?'), shown, "{case}");
+                assert_eq!(pdfcraft_fonts::undrawn_mark(d), shown.then_some('王'), "{case}");
+            }
+        }
+    }
+}
+
+/// A stamp keeps its drawing when it is resized, so one made too narrow for its line has room for it
+/// later: it can still be restyled, which draws the line and marks it.
+#[test]
+fn a_widened_stamp_that_had_no_line_can_be_restyled() {
+    let stamp =
+        Shape::Stamp { rect: [100.0, 100.0, 112.0, 142.0], stamp: StampKind::DynApproved, by: Some("By 王 at 10:37 pm, Dec 24, 2026".into()) };
+    let mut doc = fixture();
+    let new = NewAnnotation { page: 0, style: Style::default_for(&stamp), shape: stamp, contents: String::new(), author: "王".into() };
+    let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
+    set_rect(&mut doc, 0, i, [100.0, 100.0, 260.0, 142.0], &meta("")).unwrap();
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[i]), None, "still drawn without its line");
+    set_style(&mut doc, 0, i, StyleChange::new(Some([1.0, 0.0, 0.0]), None, None, None), &meta("")).expect("our own drawing");
+    let d = &list(&doc, 0)[i];
+    assert!(ap_content(&doc, d).contains("(By ? at"), "{}", ap_content(&doc, d));
+    assert_eq!(pdfcraft_fonts::undrawn_mark(d), Some('王'));
+}
+
 #[test]
 fn links_are_added_edited_listed_and_removed() {
     use crate::links::{self, Highlight, LinkAction, LinkStyle, LinkZoom};
@@ -2407,6 +2536,73 @@ fn the_eraser_cuts_strokes_and_removes_empty_drawings() {
     assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
 }
 
+/// A tap of the pen is a stroke of one point, such as the dot on an "i".
+#[test]
+fn the_eraser_keeps_the_dots_it_does_not_touch() {
+    let mut doc = fixture();
+    let dot = [300.0, 600.0];
+    let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![dot]] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    let kept = |doc: &Document| -> Vec<Vec<f64>> {
+        let strokes = list(doc, 0)[i].get(b"InkList").unwrap().as_array().unwrap().clone();
+        strokes.iter().map(|s| s.as_array().unwrap().iter().filter_map(Object::as_f64).collect()).collect()
+    };
+    // Across the middle of the line, far from the dot.
+    assert!(erase_ink(&mut doc, 0, i, &[[200.0, 530.0], [200.0, 470.0]], 5.0, &meta("e")).unwrap());
+    let strokes = kept(&doc);
+    assert_eq!(strokes.len(), 3, "the line cut in two, and the dot");
+    assert!(strokes.contains(&dot.to_vec()), "{strokes:?}");
+    // With the rest of the line gone, the dot is still a drawing.
+    assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).unwrap());
+    assert_eq!(kept(&doc), [dot.to_vec()]);
+    // Rubbing out the dot itself removes it, and the drawing with it.
+    assert!(erase_ink(&mut doc, 0, i, &[dot], 5.0, &meta("e")).unwrap());
+    assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
+}
+
+/// The rectangle left after erasing has room for the width the dot is redrawn with, wherever the
+/// file says it: `/Border` alone, or a border style given by reference.
+#[test]
+fn the_eraser_leaves_room_for_the_width_it_redraws_with() {
+    for by_reference in [false, true] {
+        let mut doc = fixture();
+        let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![[300.0, 600.0]]] };
+        let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+        let (_, r) = crate::lookup::annot_ref(&mut doc, 0, i).unwrap();
+        let mut bs = Dict::new();
+        bs.set(b"W".to_vec(), Object::Int(20));
+        let bs = doc.add(Object::Dict(bs));
+        doc.update_dict(r, |d| {
+            d.remove(b"BS");
+            if by_reference {
+                d.set(b"BS".to_vec(), Object::Ref(bs));
+            } else {
+                d.set(b"Border".to_vec(), num_array(&[0.0, 0.0, 20.0]));
+            }
+        })
+        .unwrap();
+        assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).unwrap());
+        let r = rect(&list(&doc, 0)[i]);
+        assert!(r[0] <= 290.0 && r[1] <= 590.0 && r[2] >= 310.0 && r[3] >= 610.0, "by reference {by_reference}: {r:?}");
+    }
+}
+
+/// An erase whose redraw is refused (a drawing with no stroke colour) leaves the drawing as it was.
+#[test]
+fn a_refused_erase_leaves_the_drawing_unchanged() {
+    let mut doc = fixture();
+    let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![[300.0, 600.0]]] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    let (_, r) = crate::lookup::annot_ref(&mut doc, 0, i).unwrap();
+    doc.update_dict(r, |d| {
+        d.remove(b"C");
+    })
+    .unwrap();
+    let before = list(&doc, 0)[i].clone();
+    assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).is_err());
+    assert_eq!(list(&doc, 0)[i], before);
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {
@@ -3192,7 +3388,7 @@ fn a_stamp_by_line_is_sized_to_the_question_marks_it_paints() {
     rubber.set(b"PCStamp".to_vec(), Object::Bool(true));
     rubber.set(b"PCByLine".to_vec(), PdfString::text(line));
     let content = String::from_utf8_lossy(&appearance::build(&bare_doc(), &rubber).expect("rubber stamp").decoded().expect("decoded")).into_owned();
-    let painted = rubber_at(appearance::by_line_width);
+    let painted = rubber_at(appearance::stamp_line_width);
     assert!(content.contains(&shown) && content.contains(&painted), "by-line placed on the question marks:\n{content}");
     if pdfcraft_fonts::document_japanese_font().is_some() {
         let shaped = rubber_at(appearance::text_width);
@@ -3224,7 +3420,7 @@ fn a_stamp_by_line_is_sized_to_the_question_marks_it_paints() {
         tw = measure(line, size);
         format!("/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (width - tw) / 2.0), n(y0 + (band - size * 0.72) / 2.0))
     };
-    let painted = custom_at(appearance::by_line_width);
+    let painted = custom_at(appearance::stamp_line_width);
     assert!(content.contains(&shown) && content.contains(&painted), "custom by-line:\n{content}");
     if pdfcraft_fonts::document_japanese_font().is_some() {
         let shaped = custom_at(appearance::text_width);
@@ -3234,7 +3430,7 @@ fn a_stamp_by_line_is_sized_to_the_question_marks_it_paints() {
 
     let (stamp_w, stamp_h) = custom_stamp_size((1.0, 40.0), Some(line));
     let at = stamp_h * CUSTOM_LINE_BAND * CUSTOM_LINE_TEXT;
-    let painted_w = appearance::by_line_width(line, at) + 8.0;
+    let painted_w = appearance::stamp_line_width(line, at) + 8.0;
     assert!((stamp_w - painted_w).abs() < 1e-6, "stamp width {stamp_w} is not the question-mark width {painted_w}");
     if pdfcraft_fonts::document_japanese_font().is_some() {
         let shaped_w = appearance::text_width(line, at) + 8.0;
@@ -3320,6 +3516,74 @@ fn text_box_font_size_changes_the_da_and_grows_the_box() {
         assert!(set_font_size(&mut doc, 0, i, 12.0, &meta("")).is_err());
         assert_eq!(props(&doc, 0, i).unwrap().font_size, None);
     }
+}
+
+/// #7277: a size is in displayed points, so `/UserUnit` scales the user-unit value in `/DA`. On a
+/// page whose unit is 2.5 a 2 pt text box or callout keeps 0.8 user units rather than being raised
+/// to 1 (2.5 pt), and an edit to 2 pt is accepted while one below 1 pt stays refused.
+#[test]
+fn font_sizes_below_one_user_unit_are_kept_on_a_user_unit_page() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 160 160] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 2.5 >>",
+    ]);
+    let shapes = [
+        Shape::TextBox { rect: [10.0, 100.0, 100.0, 120.0], font_size: 0.8 },
+        Shape::Callout { rect: [10.0, 10.0, 100.0, 30.0], knee: [5.0, 5.0], point: [2.0, 2.0], font_size: 0.8, ending: LineEnding::OpenArrow },
+    ];
+    for shape in shapes {
+        let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+        assert_eq!(props(&doc, 0, index).unwrap().font_size, Some(0.8), "created {index}");
+    }
+    // An edit to 2 pt (0.8 user units) is accepted; 0.3 user units (0.75 pt) is still refused.
+    set_font_size(&mut doc, 0, 0, 0.8, &meta("")).unwrap();
+    assert!(matches!(set_font_size(&mut doc, 0, 0, 0.3, &meta("")), Err(AnnotError::Invalid(_))));
+    let doc = reopen(&doc);
+    let da = text(&list(&doc, 0)[0], b"DA");
+    assert!(da.ends_with(" 0.8 Tf"), "{da}");
+}
+
+/// #7277: on a `/UserUnit 4096` page 1 pt is 0.000244 user units. `/DA`, `/DS` and `/RC` keep that
+/// size rather than rounding it to 0, so the size read back (and kept by a later restyle) is it.
+#[test]
+fn tiny_font_sizes_keep_their_precision_on_a_huge_user_unit_page() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 4096 >>",
+    ]);
+    let size = 1.0 / 4096.0;
+    let shape = Shape::TextBox { rect: [1.0, 1.0, 8.0, 4.0], font_size: size };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| ((g - want) / want).abs() < 1e-4);
+    assert!(near(props(&doc, 0, index).unwrap().font_size, size), "created");
+    set_border_color(&mut doc, 0, index, Some([1.0, 0.0, 0.0]), &meta("")).unwrap();
+    assert!(near(props(&doc, 0, index).unwrap().font_size, size), "kept by a restyle");
+    set_font_size(&mut doc, 0, index, 3.0 * size, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[index];
+    assert!(near(props(&doc, 0, index).unwrap().font_size, 3.0 * size), "edited");
+    for key in [&b"DA"[..], b"DS", b"RC"] {
+        assert!(text(d, key).contains("0.000732422"), "{}: {}", String::from_utf8_lossy(key), text(d, key));
+    }
+}
+
+/// #7277: the size stored in `/DA` is rounded to six digits (on a `/UserUnit 75000` page 1 pt is
+/// 1.33333e-5, below 1/75000), and passing a size read back from `props` to `set_font_size`
+/// is accepted, while one clearly under the minimum is refused.
+#[test]
+fn a_size_read_back_from_the_comment_is_accepted_at_the_minimum() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 75000 >>",
+    ]);
+    let shape = Shape::TextBox { rect: [1.0, 1.0, 8.0, 4.0], font_size: 1.0 / 75000.0 };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+    let read = props(&doc, 0, index).unwrap().font_size.unwrap();
+    set_font_size(&mut doc, 0, index, read, &meta("")).unwrap();
+    assert!(matches!(set_font_size(&mut doc, 0, index, read * 0.9, &meta("")), Err(AnnotError::Invalid(_))));
 }
 
 #[test]
