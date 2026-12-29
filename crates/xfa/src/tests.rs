@@ -2150,6 +2150,36 @@ fn non_interactive_date_defaults_follow_the_display_picture() {
     assert_eq!(shown("pending", display, bind), "pending");
 }
 
+#[test]
+fn a_cleared_non_interactive_multi_select_stays_blank_on_reopen() {
+    let template = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <field name="grains" access="nonInteractive" w="2in" h="0.5in">
+          <ui><choiceList open="multiSelect"/></ui>
+          <items><text>Rye</text><text>Oats</text></items>
+          <items save="1"><text>R</text><text>O</text></items>
+          <value><text>R</text></value>
+        </field>"#,
+    );
+    let shown = |xml: &str| texts(&layout_xml(xml).unwrap().pages[0]).concat();
+    assert_eq!(shown(&template), "Rye", "missing data uses the default");
+    let xml = template.replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><grains><value>O</value></grains></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    assert_eq!(shown(&xml), "Oats");
+    let mut doc = Document::open(Arc::new(crate::fixtures::shell(&xml))).unwrap();
+    let path = som_to_path("form[0].grains[0]");
+    assert!(write_data_value(&mut doc, &path, "").unwrap().written);
+    let saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let reopened = crate::read_packets(&saved).unwrap().unwrap().xdp;
+    assert!(parse_datasets(&reopened).unwrap().get(&path).unwrap().group);
+    assert_eq!(shown(&reopened), "", "the saved empty group has no selection");
+    assert_eq!(shown(&reopened.replace("<ui>", r#"<bind match="none"/><ui>"#)), "Rye");
+}
+
 /// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
 /// the template's default, and a date in its display pattern. It used to draw the default.
 #[test]
