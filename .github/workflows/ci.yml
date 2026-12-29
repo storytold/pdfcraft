@@ -52,6 +52,11 @@ jobs:
       command: |
         pwsh -NoProfile -File packaging/windows/test-font-notices.ps1
         cargo xtask ci
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      # plus the hosts this app's build reached in the audit logs.
+      egress-policy: block
+      allowed-endpoints: >
+        getartcraft.com:443
 
   # Windows on main, manual runs and pull requests labelled `full-ci`. It is a call of its own, not
   # a leg of `gate`, because `warm-command` applies to every leg of a call: with it the Linux gate

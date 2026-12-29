@@ -232,10 +232,30 @@ impl Walker<'_> {
 /// Text-positioning operators alone don't break words: producers that place every glyph with its
 /// own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
+    mcid_texts_in(doc, &sub(doc, page, b"Resources"), &page_content(doc, page))
+}
+
+/// [`mcid_texts`] for the marked content of a form XObject, which numbers its marked content on
+/// its own: the text each id shows in `form`'s content, read with its `/Resources`, or the page's
+/// when it has none. Empty when `form` isn't a stream or doesn't decode within a page's allowance.
+pub(crate) fn form_mcid_texts(doc: &Document, form: ObjRef, page: Option<&Dict>) -> HashMap<i64, String> {
+    let target = doc.get(form);
+    let Object::Stream(s) = &*target else { return HashMap::new() };
+    // Through the document, so a `/DecodeParms` given by reference is read.
+    let Ok((data, _)) = pdfcraft_cos::DecodeBudget::page().decode_with_damage(doc, s, usize::MAX) else { return HashMap::new() };
+    let res = match s.dict.get(b"Resources") {
+        Some(_) => sub(doc, &s.dict, b"Resources"),
+        None => page.map(|p| sub(doc, p, b"Resources")).unwrap_or_default(),
+    };
+    mcid_texts_in(doc, &res, &data)
+}
+
+/// The text each marked-content id shows in decoded `content` drawn with resources `res`.
+fn mcid_texts_in(doc: &Document, res: &Dict, content: &[u8]) -> HashMap<i64, String> {
     let mut out: HashMap<i64, String> = HashMap::new();
     // Where each id's last glyph ended, in user space.
     let mut ends: HashMap<i64, (f64, f64)> = HashMap::new();
-    crate::glyphs::for_each_glyph(doc, page, |g| {
+    crate::glyphs::for_each_glyph_in(doc, res, content, |g| {
         let Some(id) = g.id else { return };
         // A glyph's text is only built while its id still takes more.
         if out.get(&id).is_none_or(|t| t.len() < MAX_TITLE * 4)

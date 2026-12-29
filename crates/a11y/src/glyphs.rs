@@ -105,13 +105,17 @@ struct Walk<'d> {
 }
 
 /// Calls `f` for each glyph the page's own content shows, in content order.
-pub(crate) fn for_each_glyph(doc: &Document, page: &Dict, mut f: impl FnMut(&Glyph<'_>)) {
-    let res = sub(doc, page, b"Resources");
+pub(crate) fn for_each_glyph(doc: &Document, page: &Dict, f: impl FnMut(&Glyph<'_>)) {
+    for_each_glyph_in(doc, &sub(doc, page, b"Resources"), &page_content(doc, page), f);
+}
+
+/// Calls `f` for each glyph shown in decoded `content` drawn with resources `res`, in content order.
+pub(crate) fn for_each_glyph_in(doc: &Document, res: &Dict, content: &[u8], mut f: impl FnMut(&Glyph<'_>)) {
     let mut walk = Walk {
         doc,
-        fonts: sub(doc, &res, b"Font"),
-        props: sub(doc, &res, b"Properties"),
-        ext_g_states: sub(doc, &res, b"ExtGState"),
+        fonts: sub(doc, res, b"Font"),
+        props: sub(doc, res, b"Properties"),
+        ext_g_states: sub(doc, res, b"ExtGState"),
         metrics: HashMap::new(),
         by_font: HashMap::new(),
         stack: Vec::new(),
@@ -122,7 +126,7 @@ pub(crate) fn for_each_glyph(doc: &Document, page: &Dict, mut f: impl FnMut(&Gly
         tlm: Matrix::IDENTITY,
         unplaced: false,
     };
-    for op in pdfcraft_content::parse(&page_content(doc, page)).ops {
+    for op in pdfcraft_content::parse(content).ops {
         crate::count_mark_reads(1);
         walk.state(&op);
         if matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") {
