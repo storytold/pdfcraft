@@ -163,8 +163,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
-    let check_style_get =
-        getter!(ctx, n, |f, _c| f.check_style.map(s).ok_or_else(|| error("style is only available on check boxes and radio buttons"))?);
+    let check_style_get = getter!(ctx, n, |f, _c| f.check_style.map(s).unwrap_or_else(JsValue::undefined));
     let check_style_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             if !matches!(kind_of(c, name)?, FieldType::CheckBox | FieldType::RadioButton) {
@@ -380,6 +379,9 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     // Keep this back-reference non-enumerable so JSON.stringify(field) does not
     // recurse through its document. See the Acrobat API Reference, Field.doc.
     let document = ctx.global_object();
+    // Only check boxes and radio buttons expose a mark during field enumeration.
+    // Keep the setter on other fields so invalid assignments still report an error.
+    let style_attributes = if matches!(kind_of(ctx, &n), Ok(FieldType::CheckBox | FieldType::RadioButton)) { rw } else { Attribute::CONFIGURABLE };
     ObjectInitializer::new(ctx)
         .property(js_string!("doc"), document, Attribute::READONLY)
         .accessor(js_string!("value"), Some(value_get), Some(value_set), rw)
@@ -400,7 +402,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("textSize"), Some(text_size_get), Some(text_size_set), rw)
         .accessor(js_string!("lineWidth"), Some(line_width_get), Some(line_width_set), rw)
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)
-        .accessor(js_string!("style"), Some(check_style_get), Some(check_style_set), rw)
+        .accessor(js_string!("style"), Some(check_style_get), Some(check_style_set), style_attributes)
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)

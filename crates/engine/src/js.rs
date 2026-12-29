@@ -1256,6 +1256,20 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
+        let console = target.is_none() && event_name.is_none() && !opening;
+        let result = if console {
+            self.apply_console_outcome(id, &states, o)
+        } else {
+            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
+        };
+        if discard || result.is_err() {
+            self.invalidate_javascript(id);
+        }
+        result
+    }
+
+    /// Both interactive and synchronous consoles commit under the same form permissions.
+    fn apply_console_outcome(&mut self, id: DocId, states: &[pdfcraft_js::FieldState], o: Outcome) -> Result<Outcome, EditError> {
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
         // items or actions) is a change to the form (Table 22, bit 4).
@@ -1300,21 +1314,15 @@ impl Session {
                 || options.is_some()
                 || !actions.is_empty()
         };
-        let console = target.is_none() && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
         let fill_only = {
             let doc = self.get(id).ok_or(EditError::NoDocument)?;
             doc.allows_form_filling() && !doc.allows_modification()
         };
-        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
-            Err(EditError::NotPermitted("changes to the document"))
-        } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
-        };
-        if discard || result.is_err() {
-            self.invalidate_javascript(id);
+        if !o.execution_refused && fill_only && changes(states, &o.changed, &o.formatted).iter().any(properties) {
+            return Err(EditError::NotPermitted("changes to the document"));
         }
-        result
+        self.apply_script_outcome(id, states, o, false, may_change_pages(None, &[]))
     }
 
     /// Convert the worker snapshot delta and reset requests into permission-checked atomic document edits.
@@ -1911,10 +1919,17 @@ pub fn resolve_javascript_document_path(source: Option<&std::path::Path>, raw: &
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq, Eq)]
+enum ScriptSource {
+    Console,
+    Button,
+    Link,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub struct PendingScript {
     pub id: DocId,
-    /// A link action's: a failed one commits nothing.
-    link: bool,
+    source: ScriptSource,
     generation: u64,
     runtime: Runtime,
     states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
@@ -1982,7 +1997,7 @@ impl Session {
         let may_change_pages = may_change_pages(target, &fields);
         Ok(PendingScript {
             id,
-            link: false,
+            source: if target.is_none() { ScriptSource::Console } else { ScriptSource::Button },
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2008,7 +2023,7 @@ impl Session {
         let click: XfaClick = Default::default();
         let pending = PendingScript {
             id,
-            link: false,
+            source: ScriptSource::Button,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states: Default::default(),
@@ -2051,7 +2066,7 @@ impl Session {
         let may_change_pages = may_change_pages(None, &[]);
         Ok(PendingScript {
             id,
-            link: true,
+            source: ScriptSource::Link,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2104,7 +2119,7 @@ impl Session {
             }
             return Ok(xfa_click_outcome(out));
         }
-        if p.link {
+        if p.source == ScriptSource::Link {
             drop_failed_link_effects(&mut out);
         }
         if !self.script_pending_current(&p) {
@@ -2112,11 +2127,15 @@ impl Session {
             return Err(EditError::Invalid("document changed while the script was running".into()));
         }
         p.runtime.lock().map_err(|_| EditError::Invalid("script runtime unavailable".into()))?.acknowledge_completion();
-        if p.link {
+        if p.source == ScriptSource::Link {
             self.keep_read_only_link_requests(p.id, &p.states, &mut out);
         }
         let discard = out.execution_refused && !out.realm_untouched;
-        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages);
+        let result = if p.source == ScriptSource::Console {
+            self.apply_console_outcome(p.id, &p.states, out)
+        } else {
+            self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages)
+        };
         if discard || result.is_err() {
             self.invalidate_javascript(p.id);
         }

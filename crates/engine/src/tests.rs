@@ -7690,6 +7690,11 @@ fn scripted_check_mark_style_updates_every_widget_and_round_trips() {
         s.run_javascript(restricted, "getField('check').style=style.cr;", None).map(|_| ()),
         Err(EditError::NotPermitted("changes to the document"))
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pending = s.start_javascript(restricted, "getField('check').style=style.cr;", None).unwrap();
+        assert_eq!(answer_click(&mut s, pending, &[], &[]).map(|_| ()), Err(EditError::NotPermitted("changes to the document")));
+    }
     assert!(!s.get(restricted).unwrap().dirty);
 }
 

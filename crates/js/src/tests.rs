@@ -28,6 +28,18 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn only_checkable_fields_enumerate_style_and_a_script_can_reuse_the_global_name() {
+    let output = go(
+        "var text = getField('qty'), check = getField('agree'); \
+         var mark = style.cr; var style = 'bold'; \
+         [typeof text.style, Object.keys(text).includes('style'), JSON.parse(JSON.stringify(check)).style, mark, style].join('/');",
+        &Event::doc("Console"),
+    );
+    assert_eq!(output.error, None);
+    assert_eq!(output.result.as_deref(), Some("undefined/false/check/cross/bold"));
+}
+
+#[test]
 fn calculate_now_reports_errors_and_continues() {
     let calculations = vec![(0, "getField('price').value = 'partial'; throw new Error('broken');".into()), (1, "event.value = 'ok';".into())];
     let state = Arc::new(vec![

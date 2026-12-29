@@ -551,7 +551,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         style.property(JsString::from(key), s(value), Attribute::all());
     }
     let style = style.build();
-    ctx.register_global_property(js_string!("style"), style, Attribute::CONFIGURABLE)?;
+    ctx.register_global_property(js_string!("style"), style, Attribute::CONFIGURABLE | Attribute::WRITABLE)?;
     let global = ctx.global_object();
     global.define_property_or_throw(
         js_string!("zoom"),
