@@ -264,7 +264,13 @@ fn apply_char_limit(doc: &mut Document, f: &Field, change: &FieldChange) -> Resu
     if f.kind != FieldKind::Text || f.has(flags::FILE_SELECT) {
         return Err(FormError::Invalid("charLimit needs a text field without file selection".into()));
     }
-    crate::author::set_props_object(doc, &change.name, f.obj, &crate::FieldProps { max_len: Some(limit), ..Default::default() })?;
+    if f.locked() || (f.is_comb() && limit.is_none_or(|m| m == 0)) {
+        return Err(FormError::Invalid("cannot change the character limit on this field".into()));
+    }
+    // A script changes only MaxLen. The authoring path also normalizes flags
+    // and redraws with the raw value, losing a custom Format appearance.
+    let inherited = crate::author::ancestor_sets(doc, f.obj, b"MaxLen");
+    doc.update_dict(f.obj, |d| crate::author::write_max_len(d, limit, inherited))?;
     Ok(())
 }
 
@@ -302,6 +308,16 @@ pub(crate) fn apply_changes(
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
         apply_char_limit(doc, f, c)?;
+        if let Some(limit) = c.max_len
+            && f.has(flags::COMB)
+            && c.value.as_ref().is_none_or(|v| *v == f.value)
+        {
+            let mut updated = f.clone();
+            updated.max_len = limit;
+            if updated.is_comb() {
+                crate::redraw_calculated_value(doc, &updated, &updated.value, scripts)?;
+            }
+        }
         // New items go first, so a value among them is written against them.
         let reread;
         let f = match &c.options {

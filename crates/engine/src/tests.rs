@@ -7560,6 +7560,18 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
 }
 
 #[test]
+fn scripted_char_limit_preserves_the_display_of_a_formatted_field() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+    let before = page_texts(&s, id);
+    assert!(before[0].contains("USD 10.00"));
+    s.run_javascript(id, "getField('total').charLimit = 9;", None).unwrap();
+    assert_eq!(page_texts(&s, id), before);
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().max_len, Some(9));
+}
+
+#[test]
 fn scripted_char_limit_is_undoable_and_survives_reopening() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

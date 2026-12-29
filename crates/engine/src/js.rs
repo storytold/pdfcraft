@@ -323,7 +323,8 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
     s.char_limit = f.max_len;
-    s.comb = f.has(pdfcraft_forms::flags::COMB);
+    s.locked = f.locked();
+    s.comb = f.has(pdfcraft_forms::flags::COMB) && !f.has(pdfcraft_forms::flags::PASSWORD | pdfcraft_forms::flags::MULTILINE);
     s.file_select = f.has(pdfcraft_forms::flags::FILE_SELECT);
     s.options = match f.kind {
         FieldKind::CheckBox | FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on_state.clone()).map(|o| (o.clone(), o)).collect(),

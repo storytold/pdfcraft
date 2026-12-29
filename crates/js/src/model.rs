@@ -55,6 +55,8 @@ pub struct FieldState {
     /// values, one per widget.
     pub options: Vec<(String, String)>,
     pub char_limit: Option<usize>,
+    /// A widget lock protects field properties but still allows filling.
+    pub locked: bool,
     /// A comb needs a character limit. A file selector cannot take one.
     pub comb: bool,
     pub file_select: bool,
@@ -100,6 +102,7 @@ impl FieldState {
             display: DISPLAY_VISIBLE,
             options: Vec::new(),
             char_limit: None,
+            locked: false,
             comb: false,
             file_select: false,
             text_color: None,

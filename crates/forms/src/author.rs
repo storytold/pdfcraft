@@ -21,7 +21,7 @@ pub(crate) use tree::ancestor_sets;
 
 pub use copy::paste_field;
 pub use edit::set_props;
-pub(crate) use edit::set_props_object;
+pub(crate) use edit::{set_props_object, write_max_len};
 pub use lifecycle::{add_field, copy_field, copyable_widget, delete_field, delete_field_object, delete_widget, duplicate_field};
 pub(crate) use look::button_appearance;
 pub(crate) use look::redraw_field_object;

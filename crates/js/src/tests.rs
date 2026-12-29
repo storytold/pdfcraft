@@ -204,6 +204,14 @@ fn scripted_char_limit_rejects_invalid_writes_and_keeps_existing_text() {
     assert_eq!(out.changed[0].value, ["02134"]);
     let mut restricted = fields();
     restricted[0].comb = true;
+    let no_change = run("getField('price').charLimit = 0;", &event, &doc(), &restricted, &[], Limits::default());
+    assert!(no_change.error.is_none() && no_change.changed.is_empty());
+    restricted[0].locked = true;
+    let other = run("getField('price').charLimit = 4; getField('qty').value = 7;", &event, &doc(), &restricted, &[], Limits::default());
+    assert!(other.error.is_none() && other.console.iter().any(|line| line.contains("locked")));
+    assert_eq!(other.changed.len(), 1);
+    assert_eq!(other.changed[0].name, "qty");
+    restricted[0].locked = false;
     restricted[0].char_limit = Some(5);
     restricted[1].file_select = true;
     for script in ["getField('price').charLimit = 0;", "getField('qty').charLimit = 5;"] {

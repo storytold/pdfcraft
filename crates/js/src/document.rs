@@ -108,6 +108,13 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
             if field.kind != FieldType::Text || field.file_select {
                 return Err(error("charLimit needs a text field without file selection"));
             }
+            if field.char_limit.unwrap_or(0) as f64 == limit {
+                return Ok(JsValue::undefined());
+            }
+            if field.locked {
+                host(c)?.borrow_mut().notice("charLimit unchanged because the field is locked");
+                return Ok(JsValue::undefined());
+            }
             if field.comb && limit == 0.0 {
                 return Err(error("a comb needs a positive charLimit"));
             }

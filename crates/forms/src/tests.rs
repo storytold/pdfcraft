@@ -3736,6 +3736,19 @@ fn a_merged_field_with_a_kid_that_is_not_a_widget_keeps_itself_as_widget() {
 }
 
 #[test]
+fn script_limit_preserves_password_flags_even_with_an_invalid_comb_flag() {
+    let mut doc = fixture();
+    let obj = field(&fields(&doc), "zip").obj;
+    doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(i64::from(flags::COMB | flags::PASSWORD)))).unwrap();
+    let change = FieldChange { name: "zip".into(), max_len: Some(Some(8)), ..Default::default() };
+    apply_script_changes(&mut doc, &[change], &mut NoScripts).unwrap();
+    let all = fields(&doc);
+    let zip = field(&all, "zip");
+    assert!(zip.has(flags::PASSWORD) && !zip.is_comb());
+    assert_eq!(zip.max_len, Some(8));
+}
+
+#[test]
 fn locked_fields_only_take_unlocking() {
     let mut doc = one_page();
     let name = add_field(&mut doc, 0, [50.0, 700.0, 250.0, 720.0], &NewField::Text { multiline: false }, Some("ID")).unwrap();

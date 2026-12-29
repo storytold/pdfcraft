@@ -5,6 +5,17 @@ use super::tree::{
 };
 use super::{Dict, Document, Field, FieldKind, FieldProps, FormError, MIN_FIELD_SIDE, ObjRef, Object, PdfString, fields, flags, invalid};
 
+pub(crate) fn write_max_len(d: &mut Dict, m: Option<usize>, parent_limit: bool) {
+    match m {
+        Some(m) => d.set(b"MaxLen".to_vec(), Object::Int(m as i64)),
+        // An absent key would inherit the parent's limit; zero is "no limit" (`read.rs`).
+        None if parent_limit => d.set(b"MaxLen".to_vec(), Object::Int(0)),
+        None => {
+            d.remove(b"MaxLen");
+        }
+    }
+}
+
 /// Re-point a choice field's `/I`, positions in `/Opt`, at the new list `exports` after `/Opt` was
 /// replaced (ISO 32000-2 §12.7.5.4): the positions of the selected `values` still offered. `kept`
 /// are the old `/I` positions carried into the new list, which tell apart options sharing an
@@ -267,14 +278,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             }
         }
         if let Some(m) = props.max_len {
-            match m {
-                Some(m) => d.set(b"MaxLen".to_vec(), Object::Int(m as i64)),
-                // An absent key would inherit the parent's limit; zero is "no limit" (`read.rs`).
-                None if parent_limit => d.set(b"MaxLen".to_vec(), Object::Int(0)),
-                None => {
-                    d.remove(b"MaxLen");
-                }
-            }
+            write_max_len(d, m, parent_limit);
         }
         // The export values in `/Opt` order once it is rewritten, for re-pointing `/I`.
         let mut new_exports: Option<Vec<String>> = None;
