@@ -3267,6 +3267,21 @@ fn af_simple_calculate_expands_groups_and_duplicate_names() {
     }
 }
 #[test]
+fn af_make_number_shares_work_with_selector_lookups() {
+    let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];
+    let out = run(
+        "AFSimple_Calculate('SUM', ['x'.repeat(4094)]); AFMakeNumber('1'.repeat(3000)); AFMakeNumber('2'.repeat(3000));",
+        &Event::field("Calculate", "total", ""),
+        &Default::default(),
+        &fields,
+        &[],
+        Default::default(),
+    );
+    assert!(out.calculation_limit_exceeded);
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("AFMakeNumber")), "{:?}", out.error);
+}
+
+#[test]
 fn af_simple_calculate_bounds_selector_work_before_expansion() {
     let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];
     let out =
