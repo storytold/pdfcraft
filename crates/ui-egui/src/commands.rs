@@ -566,7 +566,7 @@ impl PdfCraftApp {
             }
             "app.preferences" => self.open_preferences(),
             "protect.remove_hidden" => self.open_remove_hidden(),
-            "print.dialog" => self.open_print(),
+            "print.dialog" => self.commit_and_open_print(ctx),
             "optimize.advanced" => crate::optimize_ui::open_optimizer(self, ctx),
             "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
