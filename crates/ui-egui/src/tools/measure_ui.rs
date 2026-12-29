@@ -555,7 +555,7 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let Some(style) = cx.style() else { return };
-        let accent = style.color(style.tokens.color.accent.solid);
+        let accent = style.color(style.tokens.color.accent.indicator);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
         if let Some(page) = self.view.page
@@ -652,6 +652,24 @@ fn unit_kind(unit: PageUnit) -> UnitKind {
 /// The page unit a unit select entry stands for.
 fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
     PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
+}
+
+/// How many measurements the document has, and what was left out of the list.
+fn listing_notices(ui: &mut egui::Ui, listing: &measure::Listing) {
+    Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
+    if listing.truncated {
+        Notice::new(Tone::Warn, tl!("PdfCraft reached its limit for reading measurements. Any later ones are not listed.")).show(ui);
+    }
+    if !listing.unsupported.is_empty() {
+        let reasons: Vec<String> = listing
+            .unsupported
+            .iter()
+            .map(|u| crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)]))
+            .collect();
+        Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
+            .lines(reasons)
+            .show(ui);
+    }
 }
 
 /// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
@@ -797,19 +815,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     match state.listing.as_ref().map(|(_, l)| l) {
         None => {}
         Some(Ok(listing)) => {
-            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
-            if !listing.unsupported.is_empty() {
-                let reasons: Vec<String> = listing
-                    .unsupported
-                    .iter()
-                    .map(|u| {
-                        crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)])
-                    })
-                    .collect();
-                Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
-                    .lines(reasons)
-                    .show(ui);
-            }
+            listing_notices(ui, listing);
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
@@ -934,6 +940,13 @@ fn export_csv(app: &mut PdfCraftApp) {
                     &[("n", &listing.unsupported.len().to_string())],
                 ));
             }
+            // Said once the file is written: a notice posted before the picker can be gone by the time it closes.
+            let incomplete = listing.truncated.then(|| {
+                crate::i18n::fmt(
+                    tl!("Incomplete export: PdfCraft reached its limit for reading measurements. The file has {n}; any later ones are missing."),
+                    &[("n", &listing.measurements.len().to_string())],
+                )
+            });
             let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
             app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
                 let Some(path) = picked.first_path() else { return };
@@ -943,7 +956,12 @@ fn export_csv(app: &mut PdfCraftApp) {
                 let done = if matches!(picked, Picked::Saved { .. }) { tl!("Saved measurements.") } else { tl!("Downloaded measurements.") };
                 let written = app.host.files().write(&path, csv.as_bytes(), WriteIntent::SaveAs).map(|_| done).map_err(|e| e.to_string());
                 match written {
-                    Ok(done) => app.notify(done),
+                    Ok(done) => {
+                        app.notify(done);
+                        if let Some(incomplete) = incomplete {
+                            app.notify(incomplete);
+                        }
+                    }
                     Err(e) => app.notify(e),
                 }
             });
@@ -975,6 +993,61 @@ mod tests {
         let written = out.exists() || app.host.files().exists(&out);
         let _ = std::fs::remove_file(&out);
         assert!(!written, "nothing is written outside the agent folders");
+    }
+
+    /// A one-page PDF with a distance, `areas` areas and another distance. The areas share one vertex
+    /// list a point too long to be read: each is charged to the listing's work limit in full, and
+    /// refused before any of that work is done.
+    fn distances_around_areas(areas: usize) -> Vec<u8> {
+        let format = "[<< /Type /NumberFormat /U (m) /C 1 /D 100 >>]";
+        let line =
+            |y: u32| format!("<< /Type /Annot /Subtype /Line /IT /LineDimension /Rect [10 {y} 60 {}] /L [10 {y} 60 {y}] /Measure 5 0 R >>", y + 10);
+        let area = "<< /Type /Annot /Subtype /Polygon /IT /PolygonDimension /Rect [0 0 300 300] /Vertices 6 0 R /Measure 5 0 R >>";
+        let annots: Vec<String> = (7..).take(areas + 2).map(|n| format!("{n} 0 R")).collect();
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [{}] >>", annots.join(" ")))
+            .stream("", "")
+            .obj(format!("<< /Type /Measure /Subtype /RL /R (scale) /X {format} /D {format} /A {format} >>"))
+            .obj(format!("[{}]", "0 0 ".repeat(measure::MAX_POINTS + 1)))
+            .obj(line(40))
+            .objs(vec![area; areas])
+            .obj(line(80))
+            .build()
+    }
+
+    /// A list that stopped at its limit must not pass for the whole one, in the panel or in the file.
+    #[test]
+    fn a_measurement_list_cut_short_says_so_in_the_panel_and_after_the_export() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        for (areas, listed, cut) in [(0, 2, false), (13, 1, true)] {
+            let out = std::path::PathBuf::from("/scripted/measurements.csv");
+            let files = Arc::new(craft::host::ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
+            let host = Arc::new(Host::builder(crate::APP_INFO).files(files.clone()).build());
+            let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1200.0)).build_eframe(|cc| {
+                PdfCraftApp::install_runtime(&cc.egui_ctx);
+                let mut app = PdfCraftApp::for_unit_tests_on(host);
+                app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+                app.open_bytes(&cc.egui_ctx, "plan.pdf", None, distances_around_areas(areas)).unwrap();
+                app
+            });
+            let ctx = h.ctx.clone();
+            assert!(h.state_mut().execute(&ctx, "measure.scale"));
+            h.run_steps(4);
+            assert!(h.query_all_by_label_contains(&format!("Saved measurements: {listed}")).next().is_some(), "{areas} areas");
+            assert_eq!(h.query_all_by_label_contains("later ones are not listed").next().is_some(), cut, "{areas} areas: the panel");
+
+            let app = h.state_mut();
+            app.posted_notices.clear();
+            export_csv(app);
+            assert!(!format!("{:?}", app.posted_notices).contains("Incomplete export"), "not before there is a file");
+            app.process_picks(&ctx);
+            let csv = String::from_utf8(files.file(&out).unwrap()).unwrap();
+            assert_eq!(csv.lines().count(), 1 + listed, "a header and the measurements read: {csv}");
+            let notices = format!("{:?}", app.posted_notices);
+            assert_eq!(notices.contains("Incomplete export"), cut, "{areas} areas: {notices}");
+        }
     }
 
     /// A snapping read queue that runs a job only when the test says so.

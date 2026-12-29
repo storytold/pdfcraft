@@ -76,6 +76,30 @@ fn bare_template_measurements_lay_out_as_inches() {
     assert!((fill_rect.w - 216.0).abs() < 0.01 && (fill_rect.h - expected_h).abs() < 0.01, "draw size: {fill_rect:?}");
 }
 
+#[test]
+fn named_typeface_styles_measure_and_draw_like_explicit_styles() {
+    let face = |name: &str, attrs: &str| {
+        let body = format!(r#"<draw w="3in" h="1in"><font typeface="{name}" {attrs}/><value><text>Invoice</text></value></draw>"#);
+        let form = layout_xml(&one_area_form("", &body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(span) => Some(span.face.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let normal = face("Arial", "");
+    let bold = face("Arial-BoldMT", "");
+    assert!(bold.width("iiii") > normal.width("iiii"));
+    assert_eq!(bold, face("Arial", r#"weight="bold""#));
+    assert_eq!(face("TimesNewRomanPS-BoldItalicMT", ""), face("Times New Roman", r#"weight="bold" posture="italic""#));
+    assert_eq!(face("Helvetica-BoldOblique", r#"weight="normal""#), face("Helvetica", r#"posture="italic""#));
+    assert_eq!(face("Arial-BoldItalicMT", r#"weight="normal" posture="normal""#), normal);
+    assert_eq!(face("Example-Boldness", ""), normal);
+}
+
 /// Template `<font size="1"/>` is a 1-inch (72 pt) font per XFA 3.3 §Measurements Example 2.5,
 /// while rich-text XHTML/CSS `style="font-size:12"` keeps treating a bare number as 12 pt.
 #[test]
@@ -1466,6 +1490,29 @@ fn rich_draw_form(w: &str, body: &str) -> String {
     )
 }
 
+#[test]
+fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
+    let lines = |width, body| {
+        let form = layout_xml(&rich_draw_form(width, body)).unwrap();
+        form.pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter_map(|i| match i {
+                Item::Text(s) => Some(s.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let marked = r#"<span style="xfa-spacerun: yes"><b>one&#160;&#160;two</b></span>"#;
+    let ordinary = "<b>one  two</b>";
+    assert_eq!(lines("4in", marked), ["one  two"]);
+    let wrapped = lines("27pt", ordinary);
+    assert!(wrapped.len() > 1);
+    assert_eq!(lines("27pt", marked), wrapped);
+    let mixed = r#"<span style="xfa-spacerun:yes">a&#160;<span style="xfa-spacerun:no">b&#160;</span></span>c&#160;d"#;
+    assert_eq!(lines("4in", mixed).concat(), "a b\u{a0}c\u{a0}d");
+}
+
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
 fn text_links(doc: &Document) -> Vec<(String, [f64; 4])> {
     let catalog = doc.get(doc.root().unwrap());
@@ -2199,8 +2246,8 @@ fn a_refreshed_field_takes_its_value_from_its_own_template_field() {
 </template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><x>a</x></form></xfa:data></xfa:datasets></xdp:xdp>"#;
     let (tpl, _) = parse(xml).unwrap();
     let data = parse_datasets(xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"));
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].x[1]"), Some(false), "nothing to change");
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"), "not the first x's default");
@@ -2215,8 +2262,8 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     let xml = bound_date_template("<form><page><due>20261018</due><when>2026-10-18</when></page></form>");
     let (tpl, _) = parse(&xml).unwrap();
     let data = parse_datasets(&xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-18"));
     assert_eq!(value(&live, "form[0].page[0].when[0]").as_deref(), Some("2026-10-18"));
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
@@ -2619,7 +2666,7 @@ fn huge_som_indices_are_capped_not_built() {
 fn the_form_tree_carries_values_presence_instances_and_the_events() {
     let xml = scripted_template();
     let (tpl, _) = parse(&xml).unwrap();
-    let crate::script::LiveForm { root, events, truncated } = form_tree(&tpl, None, &Overrides::default());
+    let crate::script::LiveForm { root, events, truncated, .. } = form_tree(&tpl, None, &Overrides::default());
     assert!(!truncated);
     assert_eq!((root.name.as_str(), root.som.as_str()), ("form", "form[0]"));
     let page = &root.children[0];
@@ -9347,6 +9394,51 @@ two"
     }
 }
 
+/// A field binds to a data node it shares with others by `match="global"` or an explicit
+/// reference, on a master page or in the form's own content; other fields, and objects that
+/// aren't fields, don't (#5485).
+#[test]
+fn binds_shared_data_tells_global_and_referenced_fields_from_the_rest() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="master"><contentArea w="540pt" h="648pt"/><medium short="612pt" long="792pt"/>
+  <field name="client"><ui><textEdit/></ui><bind match="global"/></field>
+  <field name="stamp"><ui><textEdit/></ui></field>
+  <subform name="box"><field name="office"><ui><textEdit/></ui><bind ref="$record.office"/></field></subform>
+ </pageArea></pageSet>
+ <subform name="page1"><field name="client"><ui><textEdit/></ui><bind match="global"/></field><field name="note"><ui><textEdit/></ui></field></subform>
+</subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    assert!(has_shared_bindings(&tpl));
+    let unshared = xml.replace(r#"<bind match="global"/>"#, "").replace(r#"<bind ref="$record.office"/>"#, "");
+    assert!(!has_shared_bindings(&parse(&unshared).unwrap().0));
+    for (som, shared) in [
+        ("master[0].client[0]", true),
+        ("master[2].client[0]", true),
+        ("master[1].box[0].office[0]", true),
+        ("master[1].stamp[0]", false),
+        ("master[1].box[0]", false),
+        ("master[1]", false),
+        ("form[0].page1[0].client[0]", true),
+        ("form[0].page1[0].note[0]", false),
+        ("form[0].page1[0]", false),
+        ("form[0].page1[0].missing[0]", false),
+        ("elsewhere[0].client[0]", false),
+    ] {
+        assert_eq!(binds_shared_data(&tpl, som), shared, "{som}");
+    }
+    // What a shared bind names: its reference as written, trimmed, never resolved; a global bind
+    // without one names none.
+    assert_eq!(shared_bind(&tpl, "master[1].box[0].office[0]"), Some(Some("$record.office".to_string())));
+    assert_eq!(shared_bind(&tpl, "master[1].client[0]"), Some(None));
+    assert_eq!(shared_bind(&tpl, "master[1].stamp[0]"), None);
+    let padded = xml.replace(r#"ref="$record.office""#, r#"ref="  $record.other ""#);
+    assert_eq!(shared_bind(&parse(&padded).unwrap().0, "master[0].box[0].office[0]"), Some(Some("$record.other".to_string())));
+    // The copies of a master page's global field bind to one node; a page-local one doesn't.
+    assert_eq!(data_path(&tpl, "master[0].client[0]"), data_path(&tpl, "master[2].client[0]"));
+    assert_ne!(data_path(&tpl, "master[0].stamp[0]"), data_path(&tpl, "master[2].stamp[0]"));
+}
+
 /// A line draw without a width is vertical; one without a height is horizontal,
 /// even when the template declares a default slope="/".
 #[test]
@@ -9469,4 +9561,106 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert!(limited.truncated);
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
+}
+
+#[test]
+fn repeated_script_pictures_and_formatted_values_share_the_live_form_limit() {
+    let raw = "14:05:29";
+    let picture = "time{h:MM A}";
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><subform name="row"><occur initial="2" max="-1"/>
+<field name="at"><ui><dateTimeEdit/></ui><value><time>{raw}</time></value>
+<format><picture>{picture}</picture></format>
+<event activity="initialize"><script contentType="application/x-javascript">this.rawValue</script></event>
+</field></subform></subform></template>"#
+    );
+    let (tpl, _) = crate::parse::parse(&xml).unwrap();
+    let build = |limit| crate::script::form_tree_with_byte_limit(&tpl, None, &Overrides::default(), &Default::default(), limit);
+    let events = build(usize::MAX).events;
+    assert_eq!(events.len(), 2);
+    let event_bytes: usize = events.iter().map(|e| e.som.len() + e.activity.len() + e.script.len()).sum();
+    let both = event_bytes + 2 * (raw.len() + picture.len() + "2:05 PM".len());
+    let fit = build(both);
+    assert!(!fit.truncated);
+    assert_eq!(fit.root.children[1].children[0].display_picture.as_deref(), Some(picture));
+
+    // The second picture would fit on its own, but the formatted value would not.
+    let limited = build(both - 1);
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].children[0].display_picture.as_deref(), Some(picture));
+    let second = &limited.root.children[1].children[0];
+    assert_eq!(second.value, raw);
+    assert!(second.display_picture.is_none());
+
+    // The first row's formatting must not displace the second row's raw time or event.
+    let tight = build(event_bytes + 2 * raw.len());
+    assert_eq!(tight.events, events);
+    assert!(tight.truncated);
+    for row in &tight.root.children {
+        assert_eq!(row.children[0].value, raw);
+        assert!(row.children[0].display_picture.is_none());
+    }
+}
+
+/// A refresh charges the growth of a kept picture's output to what the form has left, and
+/// rebuilds only when that does not fit, or when a left-out picture may fit after a shrink.
+#[test]
+fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
+    let template = |data: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="at"><ui><dateTimeEdit/></ui><value><time/></value>
+<format><picture>time{{h:MM A}}</picture></format></field></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><at>{data}</at></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        )
+    };
+    let (tpl, _) = parse(&template("")).unwrap();
+    let data = |v: &str| parse_datasets(&template(v)).unwrap();
+    let (early, late) = (data("09:05:00"), data("10:05:00"));
+    let build = |data: &crate::data::DataNode, limit| {
+        crate::script::form_tree_with_byte_limit(&tpl, Some(data), &Overrides::default(), &Default::default(), limit)
+    };
+    let shown = |live: &crate::script::LiveForm| {
+        let n = &live.root.children[0];
+        n.display_picture.as_deref().and_then(|p| crate::formatted_value(p, &n.value))
+    };
+    let som = "form[0].at[0]";
+    let roomy = build(&early, usize::MAX);
+    let picture = roomy.root.children[0].display_picture.clone().expect("a time field keeps its picture");
+    let (short, long) = (shown(&roomy).unwrap(), crate::formatted_value(&picture, &roomy.root.children[0].value.replace("09", "10")).unwrap());
+    assert_eq!(long.len(), short.len() + 1);
+
+    // Room for the longer output: refreshed in place, and charged.
+    let mut live = build(&early, usize::MAX);
+    let before = live.bytes_left;
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&late), som), Some(true));
+    assert_eq!(shown(&live).as_deref(), Some(long.as_str()));
+    assert_eq!(live.bytes_left, before - 1);
+    // Shrinking gives the bytes back.
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&early), som), Some(true));
+    assert_eq!(live.bytes_left, before);
+
+    // Exactly at the limit the new output does not fit: rebuild.
+    let used = usize::MAX - before;
+    let mut full = build(&early, used);
+    assert_eq!((full.bytes_left, full.pictures_left_out), (0, false));
+    assert_eq!(crate::script::refresh_value(&mut full, &tpl, Some(&late), som), None);
+    // One byte of room is enough.
+    let mut spare = build(&early, used + 1);
+    assert_eq!(crate::script::refresh_value(&mut spare, &tpl, Some(&late), som), Some(true));
+
+    // A picture left out for want of room: a value that shrinks may let it in, so rebuild;
+    // one that does not shrink changes in place.
+    let mut left_out = build(&late, used - 1);
+    assert!(left_out.pictures_left_out && left_out.root.children[0].display_picture.is_none());
+    // The left-out picture's own field: same raw length, shorter output.
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&early), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("09:05")), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("11:05:00")), som), Some(true));
+
+    // An event lookup reserves no pictures and finds the same events.
+    let events_only = crate::form_events_paged(&tpl, Some(&early), &Overrides::default(), &Default::default());
+    assert!(events_only.root.children[0].display_picture.is_none());
+    assert_eq!(events_only.events, roomy.events);
 }
