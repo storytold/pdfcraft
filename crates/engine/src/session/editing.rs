@@ -382,6 +382,10 @@ impl Session {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }
+        // An import's scope was decided before its file was read, so it was everything. Now that it
+        // ran, one that changed comments alone is a comment edit: the view, and Undo and Redo, read
+        // the comments again and not the whole document.
+        scope = scope_of_import(&edit, is_xfa, &editor.cos, &next).unwrap_or(scope);
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
         // over the page as the renderer shows it, so the renderer has the last word: on every
         // apply the edit ran, a batch's included.
@@ -1076,6 +1080,149 @@ fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::
         a.index = n.index;
     }
     true
+}
+
+/// [`Scope::Comments`] when `edit` was an import that changed nothing but comments, so that the
+/// refresh of a comment edit shows all of it (`before`: the document it ran on, `after`: with the
+/// import). `None`, which leaves the scope as it was, whenever that is not certain:
+/// - an import inside a batch, whose other edits change what they change, and not always in an
+///   object: document properties can go into the trailer;
+/// - one into an XFA form, which is synchronised with its data once the edit has run;
+/// - one that changed more than comments ([`changed_comments_alone`]): it set a field, or a comment
+///   brought a layer, an attached file, a link or a form field along.
+fn scope_of_import(edit: &Edit, is_xfa: bool, before: &pdfcraft_cos::Document, after: &pdfcraft_cos::Document) -> Option<Scope> {
+    (matches!(edit, Edit::ImportData { .. }) && !is_xfa && changed_comments_alone(before, after)).then_some(Scope::Comments)
+}
+
+/// Whether the objects of `after`, a copy of `before` that was edited, differ from it in comments
+/// alone. Each object that differs is one of these:
+/// - a new object, which counts where a page lists it;
+/// - a comment or a pop-up that is another comment or pop-up now, with the annotations it had if
+///   it had any;
+/// - a page of which nothing changed but the comments and pop-ups among its annotations
+///   ([`differ_in_comments`]).
+///
+/// A comment that attaches a file (`/Subtype /FileAttachment`, with or without the file) is none of
+/// these, before or after, changed or listed: the Attachments list tells such a file by its
+/// comment's place on the page, so it is read from the whole document.
+///
+/// The objects read are those with unsaved edits, this edit's and earlier ones, and the annotations
+/// of the pages that changed: the cost follows the edits and not the size of the document. What is
+/// no object is not compared (the trailer, the encryption, the notes on repairs): an import writes
+/// none of it but the notes, which are not kept from an inspection. `false` when no object differs,
+/// or when `after` is not such a copy (another file, or without an edit that `before` has): then
+/// the unsaved edits do not tell what changed.
+fn changed_comments_alone(before: &pdfcraft_cos::Document, after: &pdfcraft_cos::Document) -> bool {
+    use pdfcraft_cos::Object;
+    if !Arc::ptr_eq(before.bytes(), after.bytes()) || !before.modified_objects().into_iter().all(|num| after.is_edited(num)) {
+        return false;
+    }
+    let (mut changed, mut comments) = (false, std::collections::HashSet::new());
+    for num in after.modified_objects() {
+        // A freed object has no generation now: it had one before.
+        let Some(generation) = after.accepted_generations(num).into_iter().chain(before.accepted_generations(num)).next() else { continue };
+        let object = pdfcraft_cos::ObjRef::new(num, generation);
+        let (was, is) = (before.get(object), after.get(object));
+        // A copy shares the objects it did not edit.
+        if Arc::ptr_eq(&was, &is) || was == is {
+            continue;
+        }
+        changed = true;
+        let alone = match (listed(before, &was), listed(after, &is)) {
+            (Listed::Attachment, _) | (_, Listed::Attachment) => false,
+            (Listed::Comment, Listed::Comment) => was.as_dict().map(|d| d.get(b"Annots")) == is.as_dict().map(|d| d.get(b"Annots")),
+            _ if matches!(*was, Object::Null) => true,
+            (Listed::Comment, _) => false,
+            (Listed::Unsure | Listed::Other, _) => differ_in_comments(before, &was, after, &is, &mut comments),
+        };
+        if !alone {
+            return false;
+        }
+    }
+    changed
+}
+
+/// What an object is as an entry of a page's annotations.
+enum Listed {
+    /// A comment, or a pop-up, to both readers of the comments: the inspection of the whole file,
+    /// and the comment list that the refresh of a comment edit reads.
+    Comment,
+    /// A comment that attaches a file.
+    Attachment,
+    /// A comment to one of the two readers, or perhaps: they differ on a `/Subtype` behind a
+    /// reference and on a `/Type` that is not `/Annot`, and a stream should be no annotation. A font
+    /// and a drawn form are among these, which are no entries.
+    Unsure,
+    /// Anything else: a link, a form field or the child of one (also with the subtype of a
+    /// comment), a 3D model, an entry that is no annotation at all.
+    Other,
+}
+
+fn listed(cos: &pdfcraft_cos::Document, object: &pdfcraft_cos::Object) -> Listed {
+    let Some(d) = object.as_dict() else { return Listed::Other };
+    let subtype = d.get(b"Subtype").map(|s| cos.resolve(s));
+    let Some(name) = subtype.as_deref().and_then(|s| s.as_name()) else { return Listed::Other };
+    let written_out = matches!(object, pdfcraft_cos::Object::Dict(_))
+        && d.name(b"Subtype").is_some()
+        && d.get(b"Type").is_none_or(|t| t.as_name() == Some(b"Annot".as_slice()));
+    match name {
+        b"FileAttachment" => Listed::Attachment,
+        name if name != b"Popup" && !pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(name)) => Listed::Other,
+        _ if !written_out => Listed::Unsure,
+        // A field, or the child of one: a comment has no `/Parent`, and a pop-up's is its comment.
+        _ if d.contains(b"FT") || (name != b"Popup" && d.contains(b"Parent")) => Listed::Other,
+        _ => Listed::Comment,
+    }
+}
+
+/// Whether `was` (of `before`) and `is` (of `after`) are one page of which only the annotation
+/// list changed, and the two lists differ in comments and pop-ups alone.
+///
+/// The other entries are the same at the same places: the refresh of a comment edit does not read
+/// them again, and an import can change them. A comment of a PDF may name a link or a form field as
+/// its pop-up, which is copied or replaced with it; a form field that a page holds as a bare
+/// dictionary becomes an object; a new object can take the number of an entry that led nowhere;
+/// and a comment that replaces one of the same name takes that one's pop-up off the list, which
+/// moves what follows, and a link is told by its place.
+///
+/// Each comment and pop-up that `is` lists was on this page or is a new object, and is on no other
+/// page that changed (`comments` takes them): a comment of a PDF may name a comment of another page
+/// as its pop-up, and then the comment list of a comment edit has it on both pages where the
+/// inspection has it once. Neither list has a comment that attaches a file, or one the two readers
+/// of comments differ on.
+fn differ_in_comments(
+    before: &pdfcraft_cos::Document,
+    was: &pdfcraft_cos::Object,
+    after: &pdfcraft_cos::Document,
+    is: &pdfcraft_cos::Object,
+    comments: &mut std::collections::HashSet<pdfcraft_cos::ObjRef>,
+) -> bool {
+    use pdfcraft_cos::{Document, ObjRef, Object};
+    // Of `list`: the comments and pop-ups that are objects, and the entries that are neither, each
+    // with its place, as the list has it (a reference, or the dictionary itself) and whether it
+    // leads to an object. `None` with a comment that attaches a file or that the readers differ on.
+    type Entries = (Vec<ObjRef>, Vec<(usize, Object, bool)>);
+    fn entries(cos: &Document, list: Option<&Object>) -> Option<Entries> {
+        let list = list.map(|list| cos.resolve(list));
+        let (mut comments, mut beside) = (Vec::new(), Vec::new());
+        for (place, entry) in list.as_deref().and_then(Object::as_array).into_iter().flatten().enumerate() {
+            let object = cos.resolve(entry);
+            match listed(cos, &object) {
+                Listed::Attachment | Listed::Unsure => return None,
+                Listed::Comment => comments.extend(entry.as_ref()),
+                Listed::Other => beside.push((place, entry.clone(), matches!(*object, Object::Null))),
+            }
+        }
+        Some((comments, beside))
+    }
+    let (Object::Dict(was), Object::Dict(is)) = (was, is) else { return false };
+    let (mut rest_was, mut rest_is) = (was.clone(), is.clone());
+    let (list_was, list_is) = (rest_was.remove(b"Annots"), rest_is.remove(b"Annots"));
+    let (Some(was), Some(is)) = (entries(before, list_was.as_ref()), entries(after, list_is.as_ref())) else { return false };
+    let here: std::collections::HashSet<ObjRef> = was.0.into_iter().collect();
+    rest_was == rest_is
+        && was.1 == is.1
+        && is.0.into_iter().all(|comment| (here.contains(&comment) || matches!(*before.get(comment), Object::Null)) && comments.insert(comment))
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
