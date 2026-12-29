@@ -143,7 +143,9 @@ pub(crate) fn run_here(
     };
     ctx.runtime_limits_mut().set_loop_iteration_limit(limits.loop_iterations);
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
-    let mut host_state = XHost::for_event(root, reuse, event, doc);
+    let Some(mut host_state) = XHost::for_event(root, reuse, event, doc) else {
+        return XfaOutcome { error: Some("the focus event source is unavailable".into()), ..Default::default() };
+    };
     host_state.answers = event.answers.clone();
     let current = host_state.current;
     ctx.insert_data(RefCell::new(host_state));

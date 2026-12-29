@@ -118,14 +118,12 @@ pub(crate) struct XHost {
 }
 
 impl XHost {
-    pub(crate) fn for_event(root: Arc<XfaNode>, reuse: bool, event: &super::model::XfaEvent, doc: &XfaDoc) -> XHost {
+    pub(crate) fn for_event(root: Arc<XfaNode>, reuse: bool, event: &super::model::XfaEvent, doc: &XfaDoc) -> Option<XHost> {
         let mut h = Self::new(root, reuse, &event.target, doc);
-        if let Some(source) = &event.source
-            && let Some(index) = h.nodes.iter().position(|n| &*n.som == source && n.kind != XfaKind::Form)
-        {
-            h.event_target = index;
+        if let Some(source) = &event.source {
+            h.event_target = h.nodes.iter().position(|n| &*n.som == source && n.kind != XfaKind::Form)?;
         }
-        h
+        Some(h)
     }
 
     /// The host for a script on `root` (the template's root subform), with `this` at the node

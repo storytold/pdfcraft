@@ -140,7 +140,9 @@ pub(crate) fn run_formcalc_at(
         Ok(b) => b,
         Err(e) => return XfaOutcome { error: Some(e), ..Default::default() },
     };
-    let mut host = XHost::for_event(root, reuse, event, doc);
+    let Some(mut host) = XHost::for_event(root, reuse, event, doc) else {
+        return XfaOutcome { error: Some("the focus event source is unavailable".into()), ..Default::default() };
+    };
     host.answers = event.answers.clone();
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;

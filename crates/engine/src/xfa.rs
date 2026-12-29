@@ -447,6 +447,18 @@ pub(crate) fn som_after_removals(som: &str, removals: impl IntoIterator<Item = i
     target
 }
 
+/// A queued event must still refer to the same owner and source after earlier
+/// listeners remove instances. A deleted occurrence has no remaining handler.
+fn shifted_event(mut event: ScriptEvent, removed: &[String]) -> Option<ScriptEvent> {
+    if !removed.is_empty() {
+        event.som = som_after_removals(&event.som, removed)?;
+        if let Some(source) = &event.source {
+            event.source = Some(som_after_removals(source, removed)?);
+        }
+    }
+    Some(event)
+}
+
 /// Adjust a pending target when a sibling is deleted and its later instances are renumbered.
 fn shift_som_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
     let Some((index, suffix)) = target
@@ -1259,6 +1271,17 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.live().events.iter().filter(|e| e.listens_to(som, activity)).cloned().collect()
     }
 
+    fn dispatch(&mut self, events: Vec<ScriptEvent>, value: &str) -> Result<bool, String> {
+        let start = self.run.instances_removed.len();
+        let mut ran = false;
+        for event in events {
+            if let Some(event) = shifted_event(event, &self.run.instances_removed[start..]) {
+                ran |= self.run(&event, value)?.is_some();
+            }
+        }
+        Ok(ran)
+    }
+
     /// Every script of `activity`, in document order (parents before their children).
     fn events_named(&mut self, activity: &str) -> Vec<ScriptEvent> {
         self.live().events.iter().filter(|e| e.activity == activity).cloned().collect()
@@ -1610,11 +1633,8 @@ pub(crate) fn on_changes(
             }
         }
         if let Some(b) = button {
-            let mut ran_exit = false;
-            for ev in r.events_of(b, "exit") {
-                ran_exit |= r.run(&ev, &value)?.is_some();
-            }
-            if ran_exit {
+            let events = r.events_of(b, "exit");
+            if r.dispatch(events, &value)? {
                 exited.push(b.to_string());
             }
         }
@@ -1623,11 +1643,8 @@ pub(crate) fn on_changes(
         // again would repeat that and the error. One the event's budget skipped, or one never
         // reached because an earlier script stopped the run, is still to run when the field
         // loses focus.
-        let mut ran_exit = false;
-        for ev in r.events_of(&som, "exit") {
-            ran_exit |= r.run(&ev, &value)?.is_some();
-        }
-        if ran_exit {
+        let events = r.events_of(&som, "exit");
+        if r.dispatch(events, &value)? {
             exited.push(som.clone());
         }
         for ev in r.events_of(&som, "validate") {
@@ -1692,9 +1709,7 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
-    for ev in events {
-        r.run(&ev, "")?;
-    }
+    r.dispatch(events, "")?;
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
@@ -1712,9 +1727,7 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     }
     // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
     let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
-    for ev in events {
-        r.run(&ev, &value)?;
-    }
+    r.dispatch(events, &value)?;
     if !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.
         r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
@@ -1857,6 +1870,39 @@ mod tests {
         assert_eq!(hits, 0);
         assert!(targets.matches("form1[0].page1[0].other49999[0]"));
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn queued_focus_handlers_follow_the_source_and_owner_across_row_removal() {
+        let (tpl, _) = pdfcraft_xfa::parse(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+          <subform name="form"><subform name="row"><occur min="3" max="4"/>
+          <field name="probe"/><field name="listener.with.dot">
+          <event activity="enter" ref="probe"><script>$ = 1</script></event>
+          </field></subform></subform></template>"#,
+        )
+        .unwrap();
+        let live = pdfcraft_xfa::form_tree(&tpl, None, &Default::default());
+        let event = live.events.iter().find(|e| e.listens_to("form[0].row[2].probe[0]", "enter")).unwrap();
+        let shifted = shifted_event(event.clone(), &["form[0].row[0]".into()]).unwrap();
+        assert_eq!(shifted.som, "form[0].row[1].listener.with.dot[0]");
+        assert!(shifted.listens_to("form[0].row[1].probe[0]", "enter"));
+        assert!(shifted_event(shifted, &["form[0].row[1]".into()]).is_none());
+    }
+
+    #[test]
+    fn container_focus_handlers_resolve_sources_in_their_own_scope() {
+        let (tpl, _) = pdfcraft_xfa::parse(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+          <subform name="form"><subform name="outer"><subform>
+          <event activity="exit" ref="probe"><script>$ = 1</script></event><field name="probe"/></subform>
+          <exclGroup name="options"><event activity="enter" ref="option"><script>$ = 1</script></event>
+          <field name="option"/></exclGroup></subform></subform></template>"#,
+        )
+        .unwrap();
+        let live = pdfcraft_xfa::form_tree(&tpl, None, &Default::default());
+        assert!(live.events.iter().any(|e| e.listens_to("form[0].outer[0].probe[0]", "exit")));
+        assert!(live.events.iter().any(|e| e.listens_to("form[0].outer[0].options[0].option[0]", "enter")));
     }
 
     /// Verify that a shared layout name cannot cause a data-binding index to redirect pending focus.

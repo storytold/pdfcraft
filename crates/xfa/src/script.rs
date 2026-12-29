@@ -227,7 +227,15 @@ impl Walker<'_> {
     }
 
     /// Record the scripts of the object at `som` as events, within the event count and shared byte allowance.
-    fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+    fn push_events(
+        &mut self,
+        som: &str,
+        scope: &str,
+        scripts: &[Script],
+        calculate: Option<&Script>,
+        validate: Option<&Script>,
+        message: Option<&str>,
+    ) {
         if self.suppress_events {
             return;
         }
@@ -244,10 +252,7 @@ impl Walker<'_> {
             if s.text.trim().is_empty() {
                 continue;
             }
-            let source = s.focus_ref.as_ref().map(|(name, index)| {
-                let parent = som.rsplit_once('.').map_or("", |(parent, _)| parent);
-                child_som(parent, Some(name), *index)
-            });
+            let source = s.focus_ref.as_ref().map(|(name, index)| child_som(scope, Some(name), *index));
             let owned = s
                 .text
                 .len()
@@ -300,7 +305,7 @@ impl Walker<'_> {
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
         let value = self.keep_value(value);
-        self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
+        self.push_events(&som, parent_som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
@@ -366,7 +371,7 @@ impl Walker<'_> {
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
                         let suppress = self.suppress_events;
                         self.suppress_events |= sf.common.name.is_none() && sf.common.presence == Presence::Inactive;
-                        self.push_events(&som, &sf.scripts, None, None, None);
+                        self.push_events(&som, &som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
                         self.suppress_events = suppress;
                         out.push(FormNode {
@@ -428,7 +433,7 @@ impl Walker<'_> {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
                     let selected =
                         self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-                    self.push_events(&som, &g.scripts, None, None, None);
+                    self.push_events(&som, &som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
                     let mut children = Vec::new();
