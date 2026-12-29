@@ -199,11 +199,62 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// A fixed-decimal numeric edit with an explicit US locale (#8410). Accept
+/// optional leading z slots, a units digit, optional thousands grouping and
+/// required fractional digits. Keep the digits exact, including beyond f64.
+fn numeric_edit(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
+    if text.len() > 128 || !text.contains('.') {
+        return None;
+    }
+    let field = super::template_field(tpl?, som)?;
+    if field.ui != super::Ui::NumericEdit || field.data_picture.is_some() {
+        return None;
+    }
+    let picture = field.picture.as_deref()?.strip_prefix("num(en_US){")?.strip_suffix('}')?;
+    if picture.len() > 128 {
+        return None;
+    }
+    let (mask, number, negative) = if let Some(inner) = picture.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
+        match text.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+            Some(value) => (inner, value, true),
+            None => (inner, text, false),
+        }
+    } else {
+        (picture, text.strip_prefix('-').unwrap_or(text), text.starts_with('-'))
+    };
+    let (whole, places) = mask.split_once('.')?;
+    let (integer, fraction) = number.split_once('.')?;
+    if places.is_empty() || !places.bytes().all(|b| b == b'9') || fraction.len() != places.len() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let optional = |s: &str| s.bytes().all(|b| b == b'z');
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let integer = if let Some((left, "zz9")) = whole.split_once(',') {
+        if !(1..=3).contains(&left.len()) || !optional(left) {
+            return None;
+        }
+        match integer.split_once(',') {
+            Some((a, b)) if digits(a) && a.len() <= left.len() && digits(b) && b.len() == 3 => format!("{a}{b}"),
+            None if digits(integer) && integer.len() <= 3 => integer.to_string(),
+            _ => return None,
+        }
+    } else if optional(whole.strip_suffix('9')?) && digits(integer) && integer.len() <= whole.len() {
+        integer.to_string()
+    } else {
+        return None;
+    };
+    let units = integer.trim_start_matches('0');
+    let tail = fraction.trim_end_matches('0');
+    let sign = if negative && !(units.is_empty() && tail.is_empty()) { "-" } else { "" };
+    let units = if units.is_empty() { "0" } else { units };
+    Some(if tail.is_empty() { format!("{sign}{units}") } else { format!("{sign}{units}.{tail}") })
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once when needed by time or numeric fields.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -225,7 +276,11 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => t.clone(),
+                None => match numeric_edit(tpl, &som, t) {
+                    // A save of another field must not rewrite unedited data.
+                    Some(value) => data().as_ref().and_then(|d| d.value_at(&path)).filter(|old| old.trim() == t).unwrap_or(value),
+                    None => t.clone(),
+                },
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
