@@ -2625,6 +2625,167 @@ fn a_two_digit_reference_over_spaces_stays_by_its_word() {
     assert_eq!(text.split_whitespace().collect::<String>(), "theword12followshere");
 }
 
+/// `text` in /F`font` at `size` from (`x`, `y`), as one show string, or as one show string per glyph when `apart`.
+fn shown(font: u8, size: f32, x: f32, y: f32, text: &str, apart: bool) -> String {
+    let strings: Vec<String> = if apart { text.chars().map(String::from).collect() } else { vec![text.to_string()] };
+    format!("BT /F{font} {size} Tf 1 0 0 1 {x} {y} Tm {} ET\n", strings.iter().map(|s| format!("({s}) Tj ")).collect::<String>())
+}
+
+/// #5641: a form value set on a line of dots, underscores or dashes in another size reads as its own words, whatever its
+/// size, its shift, the leader and the drawing order. A long value leaves a leader of one repeated glyph whole too.
+#[test]
+fn a_value_of_another_size_drawn_over_a_leader_stays_whole() {
+    for leader in [".".repeat(40), "_".repeat(20), "-".repeat(20), "=".repeat(20), ". ".repeat(20), ". - ".repeat(10)] {
+        for value in ["Walter Example", "Jo", "ill", "12", "[12]", "1,234.56"] {
+            for (font, size) in [(1, 5.0), (1, 8.0), (1, 10.0), (1, 14.0), (2, 8.0)] {
+                for shift in [-3.0, -1.5, -1.0, 0.0, 1.0, 2.0, 3.0] {
+                    for (value_first, apart) in [(false, false), (false, true), (true, false)] {
+                        let line = shown(font, 10.0, 40.0, 300.0, &format!("Name: {leader}"), apart);
+                        let over = shown(1, size, 81.0, 300.0 + shift, value, apart);
+                        let text = page_text(&if value_first { over + &line } else { line + &over });
+                        let case =
+                            format!("{value:?} at {size} pt, {shift} pt up, F{font} {leader:.4}, first {value_first}, apart {apart}: {text:?}");
+                        assert!(text.contains(value), "{case}");
+                        assert!(text.contains("Name:"), "{case}");
+                        assert!(value.len() < 8 || leader.starts_with(". -") || text.contains(leader.trim_end()), "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// #5641: the characters of a comb field, set apart over a leader, read one after another behind it.
+#[test]
+fn characters_set_apart_over_a_leader_are_not_mixed_with_it() {
+    for leader in [".".repeat(40), "_".repeat(20), "_ ".repeat(15)] {
+        for (size, pitch) in [(6.0, 7.0), (8.0, 8.0), (8.0, 14.0), (12.0, 20.0)] {
+            for shift in [-1.5, 0.0, 1.0, 2.0] {
+                let cells: String = "4711"
+                    .chars()
+                    .zip(0u8..)
+                    .map(|(c, k)| shown(1, size, 81.0 + pitch * f32::from(k), 300.0 + shift, &c.to_string(), false))
+                    .collect();
+                let text = page_text(&(shown(1, 10.0, 40.0, 300.0, &format!("Name: {leader}"), false) + &cells));
+                let packed = text.split_whitespace().collect::<String>();
+                assert!(packed.contains("4711"), "{size} pt every {pitch} pt, {shift} up, {leader:.4}: {text:?}");
+            }
+        }
+    }
+}
+
+/// #5641: a short blank drawn after its words, touching the letters on both sides, stays between them.
+#[test]
+fn a_short_blank_drawn_after_its_words_stays_between_them() {
+    let width = |size: f32, text: &str| page_glyphs(&shown(1, size, 40.0, 300.0, text, false)).glyphs.last().map_or(0.0, |g| g.rect[2] - 40.0);
+    for blank in ["____", "....", "......", "- - - -", "*****", "____________"] {
+        for (before, after) in [("The cat", "on the mat."), ("Date", "/"), ("5 +", "= 8"), ("pages", "12")] {
+            for overlap in [-0.3, 0.0, 0.3, 0.6, 1.0] {
+                for size in [8.0, 10.0] {
+                    let x = 40.0 + width(10.0, before) - overlap;
+                    let words = shown(1, 10.0, 40.0, 300.0, before, false) + &shown(1, 10.0, x + width(size, blank) - overlap, 300.0, after, false);
+                    let text = page_text(&(words + &shown(1, size, x, 300.0, blank, false)));
+                    let packed = |s: &str| s.split_whitespace().collect::<String>();
+                    assert_eq!(packed(&text), packed(&format!("{before}{blank}{after}")), "{size} pt, {overlap} over: {text:?}");
+                }
+            }
+        }
+    }
+}
+
+/// #5641: values drawn over the leaders of one line follow the line, in their own order.
+#[test]
+fn values_over_the_leaders_of_one_line_follow_it_in_order() {
+    let form = format!("I, {}, born on {}.", "_".repeat(20), "_".repeat(12));
+    for shift in [-1.0, 1.5, 2.0] {
+        let values = shown(1, 8.0, 56.0, 300.0 + shift, "John Doe", false) + &shown(1, 8.0, 208.0, 300.0 + shift, "1 May 80", false);
+        let text = page_text(&(shown(1, 10.0, 40.0, 300.0, &form, false) + &values));
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>().join(" "), format!("{form} John Doe 1 May 80"), "{shift} up: {text:?}");
+    }
+}
+
+/// The same in turned text and with a right-to-left value: the frame and the reversal of the line keep the word whole.
+#[test]
+fn a_value_over_a_leader_stays_whole_in_turned_and_right_to_left_text() {
+    for degrees in [0.0f64, 37.0, 90.0, 180.0, 270.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let (x, y) = (200.0 + 20.0 * c - 1.5 * s, 200.0 + 20.0 * s + 1.5 * c);
+        let ops = turned(degrees, 1, 10.0, 200.0, 200.0, "(........................................) Tj")
+            + &turned(degrees, 1, 8.0, x, y, "(Walter Example) Tj");
+        let text = page_text(&ops);
+        assert!(text.contains("Walter Example") && text.contains(&".".repeat(40)), "{degrees}: {text:?}");
+    }
+    // Hebrew letters 6 pt wide and 8 pt high, drawn right to left over dots 3 pt wide and 10 pt high.
+    let word = ["ש", "ל", "ו", "ם"];
+    let boxed = |t: &str, x: f32, y0: f32, w: f32, h: f32| TextGlyph {
+        text: t.into(),
+        rect: [x, y0, x + w, y0 + h],
+        quad: [[x, y0], [x + w, y0], [x + w, y0 + h], [x, y0 + h]],
+        direction: [1.0, 0.0],
+    };
+    for leftwards in [true, false] {
+        let mut v: Vec<TextGlyph> = (0..30).map(|i| boxed(".", 10.0 + 3.0 * i as f32, 10.0, 3.0, 10.0)).collect();
+        let mut letters: Vec<TextGlyph> = word.iter().enumerate().map(|(i, t)| boxed(t, 50.0 - 6.0 * i as f32, 9.5, 6.0, 8.0)).collect();
+        if !leftwards {
+            letters.reverse();
+        }
+        v.extend(letters);
+        let text = layout(v).plain_text();
+        assert!(text.contains("שלום"), "leftwards {leftwards}: {text:?}");
+    }
+}
+
+/// A raised or lowered reference beside or over punctuation, a letter's edge or a space stays by its word (#5641 must
+/// not take it for a value drawn over a leader).
+#[test]
+fn references_ordinals_and_units_stay_by_their_word() {
+    // `before` ends at `x` and `after` starts 1.5 pt past the reference, which starts `kern` left of `x`.
+    for (before, reference, after, rise) in [
+        ("the word.", "12", "Next words", 4.0),
+        ("the word,", "[12]", "and more", 4.0),
+        ("the end...", "3", "Next words", 4.0),
+        ("on the 1", "st", "of May", 4.0),
+        ("20 m", "2", "; wide", 4.0),
+        ("CO", "2", ", then", -2.0),
+        ("x", "ij", "= five", -2.0),
+    ] {
+        for kern in [0.0, 0.5, 1.0, 1.5] {
+            for last in [true, false] {
+                let glyphs = page_glyphs(&shown(1, 12.0, 40.0, 300.0, before, false)).glyphs;
+                let x = glyphs.last().map_or(0.0, |g| g.rect[2]) - kern;
+                let w = page_glyphs(&shown(1, 8.0, 40.0, 300.0, reference, false)).glyphs.last().map_or(0.0, |g| g.rect[2] - 40.0);
+                let mark = shown(1, 8.0, x, 300.0 + rise, reference, false);
+                let rest = shown(1, 12.0, x + w + 1.5, 300.0, after, false);
+                let line = shown(1, 12.0, 40.0, 300.0, before, false);
+                let text = page_text(&if last { line + &rest + &mark } else { line + &mark + &rest });
+                let packed = |s: &str| s.split_whitespace().collect::<String>();
+                assert_eq!(packed(&text), packed(&format!("{before}{reference}{after}")), "kern {kern}, reference last {last}: {text:?}");
+            }
+        }
+    }
+}
+
+/// #5641: a run of spaces in another size drawn over a line neither splits its words nor doubles its word gaps, also when
+/// the spaces are wider than the words, and the line's own superscript stays by its word.
+#[test]
+fn spaces_of_another_size_drawn_over_a_line_leave_it_whole() {
+    for (font, size) in [(1, 6.0), (1, 11.0), (1, 14.0), (2, 9.0), (2, 14.0), (2, 24.0)] {
+        for shift in [-3.0, -1.5, 0.0, 1.0, 1.5, 3.0] {
+            for offset in [0.0, 1.0, 2.5] {
+                let spaces = shown(font, size, 40.0 + offset, 300.0 + shift, &" ".repeat(12), false);
+                let line = shown(1, 8.0, 40.0, 300.0, "a quick brown fox is ill", false);
+                let text = page_text(&(line + &spaces));
+                let case = format!("F{font} {size} pt, {shift} up, {offset} on: {text:?}");
+                assert_eq!(text.trim(), "a quick brown fox is ill", "{case}");
+            }
+        }
+    }
+    let line =
+        shown(1, 10.0, 40.0, 300.0, "E = mc", false) + &shown(1, 7.0, 74.0, 304.0, "2", false) + &shown(1, 10.0, 80.0, 300.0, "is energy", false);
+    let text = page_text(&(line + &shown(1, 13.0, 40.0, 301.5, &" ".repeat(20), false)));
+    assert_eq!(text.split_whitespace().collect::<String>(), "E=mc2isenergy", "{text:?}");
+}
+
 /// A superscript and a subscript at the same x, drawn after the body text, both attach to the line: the first
 /// one attached does not count as a glyph the second is drawn across.
 #[test]
