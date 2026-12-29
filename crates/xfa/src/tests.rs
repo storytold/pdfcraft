@@ -2594,9 +2594,21 @@ fn retail_barcodes_flag_non_digits_in_the_displayed_value() {
         let (shown, flagged) = render(kind, "12345670", "<Product>12A45670</Product>");
         assert!(flagged && shown.contains("[!]") && shown.contains("12A45670"), "{kind}: {shown}");
         assert!(render(kind, "012-345", "").1);
+        assert!(!render(kind, " 12345670 ", "").1);
+        assert!(!render(kind, "", "<Product> 12345670 </Product>").1);
+        assert!(render(kind, "1234 5670", "").1);
     }
     assert_eq!(render("ean8", "wrong", "<Product>12345670</Product>"), ("12345670".into(), false));
     assert_eq!(render("code128", "A-12", ""), ("A-12".into(), false));
+    let narrow = one_area_form(
+        r#"layout="tb""#,
+        r#"<field name="Product" w="48pt" h="12pt"><ui><barcode type="ean8"/></ui>
+      <value><text>1234567A</text></value></field>"#,
+    );
+    let spans = draw_spans(&narrow);
+    let marker = spans.first().unwrap();
+    assert!(spans.iter().any(|s| s.text.contains("1234567A")));
+    assert!(spans.iter().all(|s| (s.baseline - marker.baseline).abs() < 0.01));
     assert_eq!(render("ean13", "", ""), (String::new(), false));
 }
 

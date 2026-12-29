@@ -117,14 +117,22 @@ impl Layouter<'_> {
                 if !value.trim().is_empty() {
                     // Report invalid content at the field (XFA 3.3 p. 422), without
                     // changing the stored value or including it in the warning.
-                    if f.retail_barcode && !value.bytes().all(|b| b.is_ascii_digit()) {
-                        let name = f.common.name.as_deref().unwrap_or("barcode");
-                        self.warn_once(format!("{name}: EAN and UPC barcodes require digits 0 through 9"));
-                        value.insert_str(0, "[!] ");
-                    }
+                    let area = ui.inset(&f.ui_margin);
+                    let mut font = fctx.font.clone();
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
-                    self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;
+                    if f.retail_barcode && !value.trim().bytes().all(|b| b.is_ascii_digit()) {
+                        self.warn_once(format!("{}: EAN and UPC barcodes require digits 0 through 9", som_path()));
+                        value.insert_str(0, "[!] ");
+                        // Keep the marker and a single-line value together in a tight box.
+                        let face = Face::of(&font);
+                        let available = (area.w - para.margin_left - para.margin_right - para.text_indent).max(0.0);
+                        let width = face.width(&value);
+                        if width > available {
+                            font.h_scale = face.h_scale * available / width;
+                        }
+                    }
+                    self.draw_value_text(&Value::Text(value), area, &font, &para, &fctx.som)?;
                 }
                 return Ok(());
             }
