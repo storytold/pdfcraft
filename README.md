@@ -543,7 +543,10 @@ installed by another user. On a managed Mac, ask your administrator to install t
 
 1. With PdfCraft open, Control-click its Dock icon and choose **Options → Show in Finder**.
    Note the folder, save your documents and quit PdfCraft.
-2. Download the matching `.dmg` from [PdfCraft releases](https://github.com/storytold/pdfcraft/releases).
+2. Download the `.dmg` for your Mac’s processor from the
+   [latest stable release](https://github.com/storytold/pdfcraft/releases/latest).
+   If you were updating to a release candidate, choose that version from
+   [all releases](https://github.com/storytold/pdfcraft/releases).
    Open it and drag `PdfCraft.app` into the folder you found. If you were running from a
    mounted disk image, copy the app to **Applications** instead.
 3. Choose **Replace** if Finder asks. If Finder requires an administrator’s password you don’t
