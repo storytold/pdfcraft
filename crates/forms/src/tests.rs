@@ -5017,6 +5017,28 @@ fn named_scripts_keep_chain_order_without_listing_children_as_editable_scripts()
 }
 
 #[test]
+fn a_rejected_document_script_keeps_its_successor_and_a_closed_cycle_is_complete() {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+        "<< /Names [(a) 4 0 R] >>".into(),
+        format!("<< /S /JavaScript /JS ({}) /Next 5 0 R >>", "x".repeat(1 << 20)),
+        "<< /S /JavaScript /JS (helper) >>".into(),
+    ];
+    let (scripts, omitted) = document_scripts_with_status(&document(&objects));
+    assert!(omitted);
+    assert_eq!(scripts, ["helper"]);
+    objects.truncate(3);
+    for id in 4..260 {
+        let next = if id == 259 { 4 } else { id + 1 };
+        objects.push(format!("<< /S /JavaScript /JS (part) /Next {next} 0 R >>"));
+    }
+    let (scripts, omitted) = document_scripts_with_status(&document(&objects));
+    assert!(!omitted);
+    assert_eq!(scripts.len(), objects.len() - 3);
+}
+
+#[test]
 fn shared_successors_cannot_crowd_out_later_document_scripts() {
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>".into(),
