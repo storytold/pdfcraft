@@ -249,7 +249,8 @@ fn tags_where(doc: &Document, keep: impl Fn(&Dict) -> bool) -> alt::Listing<TagI
             let language_dropped = budget.refused();
             // A `/Summary` may be an indirect string: it is resolved before the allowance sees it,
             // or the listing drops the summary and reports nothing as left out.
-            let summary = table_attribute(doc, &e.dict, class_map, b"Summary").and_then(|o| doc.resolve(&o).as_string().and_then(|s| budget.string(s)));
+            let summary =
+                table_attribute(doc, &e.dict, class_map, b"Summary").and_then(|o| doc.resolve(&o).as_string().and_then(|s| budget.string(s)));
             // A missing attribute leaves `refused` from the read before it; that one is counted
             // already, so a stale answer here can only keep `truncated` true.
             let summary_dropped = budget.refused();
