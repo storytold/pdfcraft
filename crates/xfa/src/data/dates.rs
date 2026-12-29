@@ -5,6 +5,12 @@ use super::{Field, Template};
 /// `date{YYYY-MM-DD}`, or `None` when it has none this reads (empty, or with symbols beyond
 /// years, months, days and separators).
 pub(crate) fn date_letters(picture: &str) -> Option<String> {
+    date_letters_for(picture, false)
+}
+
+// Bind pictures are read and written here, so they can keep the distinct weekday
+// numbers that native PDF date patterns cannot express (XFA 3.3, ch. 26).
+fn date_letters_for(picture: &str, binding: bool) -> Option<String> {
     let inner = picture
         .find('{')
         .and_then(|a| {
@@ -13,6 +19,13 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
         })
         .unwrap_or(picture)
         .trim();
+    if binding && inner.contains(['E', 'e']) {
+        let pattern = inner.replace("EEEE", "dddd").replace("EEE", "ddd");
+        if inner.contains("EEEEE") || pattern.contains("EE") || pattern.contains("ee") || inner.chars().any(|c| !"YMDEeJ-/., :".contains(c)) {
+            return None;
+        }
+        return Some(pattern.chars().map(|c| if c == 'E' { c } else { c.to_ascii_lowercase() }).collect());
+    }
     if inner.is_empty() || inner.chars().any(|c| !"YMDEJ-/., :".contains(c)) {
         return None;
     }
@@ -23,7 +36,7 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
 /// year, a month or a day can't hold the date the field shows, so such a field's data keeps
 /// ISO dates.
 pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
-    let letters = f.data_picture.as_deref().and_then(date_letters)?;
+    let letters = date_letters_for(f.data_picture.as_deref()?, true)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
     (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"])).then_some(letters)
@@ -129,6 +142,8 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
                     _ => out.push_str(name),
                 }
             }
+            "E" => out.push_str(&(weekday(y, m, d) + 1).to_string()),
+            "e" => out.push_str(&((weekday(y, m, d) + 6) % 7 + 1).to_string()),
             "ddd" | "dddd" => {
                 let name = WEEKDAYS.get(weekday(y, m, d)).copied().unwrap_or_default();
                 match t.len() {
@@ -147,7 +162,7 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
 pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     let text = text.trim();
     let (mut y, mut m, mut d) = (None, None, None);
-    let mut day_name = None;
+    let mut day_of_week = None;
     let mut rest = text;
     let tokens = date_tokens(pattern);
     for (i, t) in tokens.iter().enumerate() {
@@ -175,9 +190,20 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
                 m = Some(i as u32 + 1);
                 rest = rest.get(len..)?;
             }
-            "ddd" | "dddd" => {
-                let (i, len) = name_at(rest, &WEEKDAYS, t.len() == 3)?;
-                day_name = Some(i);
+            "E" | "e" | "ddd" | "dddd" => {
+                let (i, len) = if matches!(t.as_str(), "E" | "e") {
+                    let digit = usize::from(rest.as_bytes().first()?.checked_sub(b'0')?);
+                    if !(1..=7).contains(&digit) {
+                        return None;
+                    }
+                    // Internally Sunday is zero. E starts at Sunday, e at Monday.
+                    (if t == "E" { digit - 1 } else { digit % 7 }, 1)
+                } else {
+                    name_at(rest, &WEEKDAYS, t.len() == 3)?
+                };
+                if day_of_week.replace(i).is_some_and(|prev| prev != i) {
+                    return None;
+                }
                 rest = rest.get(len..)?;
             }
             run if is_date_run(run) => return None,
@@ -191,7 +217,7 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
         return None;
     }
     let (y, m, d) = (y?, m?, d?);
-    if day_name.is_some_and(|w| w != weekday(y, m, d)) {
+    if day_of_week.is_some_and(|w| w != weekday(y, m, d)) {
         return None;
     }
     (1..=12).contains(&m).then(|| format!("{y:04}-{m:02}-{d:02}")).filter(|_| (1..=31).contains(&d))

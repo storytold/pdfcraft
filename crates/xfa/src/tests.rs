@@ -2119,6 +2119,34 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
     assert_eq!(days.display_picture, None);
 }
 
+#[test]
+fn date_bindings_round_trip_numeric_weekdays_and_check_their_numbering() {
+    use crate::data::{data_date_letters, data_to_iso, iso_to_data};
+    for unsupported in ["EE", "ee", "EEEEE"] {
+        let xml = bound_date_template("").replace("date{YYYYMMDD}", &format!("date{{YYYYMMDD-{unsupported}}}"));
+        let (tpl, _) = parse(&xml).unwrap();
+        let field = crate::data::template_field(&tpl, "form[0].page[0].due[0]").unwrap();
+        assert_eq!(data_date_letters(field), None);
+    }
+    for (symbol, sunday, monday) in [("E", "1", "2"), ("e", "7", "1")] {
+        let data = format!("<form><page><due>20261018-{sunday}</due></page></form>");
+        let xml = bound_date_template(&data).replace("date{YYYYMMDD}", &format!("date{{YYYYMMDD-{symbol}}}"));
+        let form = layout_xml(&xml).unwrap();
+        let due = form.pages.iter().flat_map(widgets).find(|w| w.name == "due").unwrap();
+        assert_eq!(due.value.as_deref(), Some("10/18/2026"));
+        let (tpl, _) = parse(&xml).unwrap();
+        let field = crate::data::template_field(&tpl, "form[0].page[0].due[0]").unwrap();
+        let pattern = data_date_letters(field);
+        let written = iso_to_data("2026-10-19".into(), pattern.as_deref());
+        assert_eq!(written, format!("20261019-{monday}"));
+        assert_eq!(data_to_iso(&written, pattern.as_deref()), "2026-10-19");
+        for bad in [sunday, "0", "8", "x"] {
+            let raw = format!("20261019-{bad}");
+            assert_eq!(data_to_iso(&raw, pattern.as_deref()), raw);
+        }
+    }
+}
+
 /// A date field's data picture (`<bind><picture>`) is how its value is written in the data:
 /// `due` keeps `20261018` there and shows `10/18/2026`. The stored text used to be shown as it
 /// was, because the data was taken to hold ISO dates only.
