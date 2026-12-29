@@ -45,6 +45,8 @@ url = "2.5"
 idna = "1.1"
 icu_properties = "2.3"
 unicode-segmentation = "1.13"
+# NFC normalisation of user text before it is drawn or searched (#6839).
+unicode-normalization = "0.1"
 # Words of Thai, Lao, Khmer and Burmese; the same version and features as in pdfcraft-edit.
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 

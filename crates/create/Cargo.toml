@@ -13,6 +13,8 @@ pdfcraft-cos = { workspace = true }
 pdfcraft-filters = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-fonts = { workspace = true }
+# NFC normalisation of user text before the drawability check (#6839).
+unicode-normalization = "0.1"
 # For `image::bmp_with_pixel_offset`, shared with XFA pictures.
 pdfcraft-xfa = { workspace = true }
 craft-image-codecs = { workspace = true }

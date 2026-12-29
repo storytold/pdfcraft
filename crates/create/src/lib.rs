@@ -852,7 +852,15 @@ fn turkish_code_page(bytes: &[u8]) -> bool {
 /// draws all of it (Latin, Greek and Cyrillic letters); anything else is refused with
 /// [`CreateError::Invalid`] naming the line and the first character neither face draws. Text
 /// PdfCraft generates goes through [`from_text_escaped`] instead.
+/// NFC-normalise a string: the NFD form (`e` + U+0301) becomes the composed `é`, so it is drawn
+/// and searched as one character instead of being refused or written loose (#6839).
+fn nfc(s: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(s).collect()
+}
+
 pub fn from_text(title: &str, text: &str, page: (f64, f64), font_size: f64) -> Result<Document, CreateError> {
+    let text = nfc(text);
+    let text = text.as_str();
     // Helvetica in WinAnsiEncoding draws it: set as it always was.
     if first_undrawable_line(text).is_none() {
         return set_text(title, text, page, font_size, false);
@@ -881,6 +889,8 @@ pub const ESCAPED_NOTE: &str = "Characters Helvetica can't draw are written as [
 /// line says so ([`ESCAPED_NOTE`]). Returns the document and how many characters were written
 /// that way.
 pub fn from_text_escaped(title: &str, text: &str, page: (f64, f64), font_size: f64) -> Result<(Document, usize), CreateError> {
+    let text = nfc(text);
+    let text = text.as_str();
     if first_undrawable_line(text).is_some() && text_font::first_missing(text).is_none() {
         return Ok((set_text(title, &text.chars().map(text_font::drawn_as).collect::<String>(), page, font_size, true)?, 0));
     }

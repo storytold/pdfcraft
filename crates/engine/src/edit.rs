@@ -762,3 +762,40 @@ pub enum Edit {
         edits: Vec<Edit>,
     },
 }
+
+/// NFC-normalise a string: the NFD form (`e` + U+0301) becomes the composed `é`. See
+/// <https://en.wikipedia.org/wiki/Unicode_equivalence>.
+fn nfc(s: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(s).collect()
+}
+
+impl Edit {
+    /// Normalise the user's display text — added text and its retype, watermarks, headers and
+    /// footers, comments and replaced text — to NFC (#6839), so an NFD form is stored and drawn as
+    /// the composed characters the fonts cover: it is neither refused by the drawability check
+    /// nor rendered loose, and it is found by search. Identifiers (field names, bookmark paths,
+    /// labels) are left exactly as typed.
+    pub fn nfc_text(mut self) -> Self {
+        match &mut self {
+            Edit::AddText { text, .. } => text.text = nfc(&text.text),
+            Edit::UpdateContent { content, .. } | Edit::PasteContent { content, .. } => {
+                if let AddedContent::Text(t) = content {
+                    t.text = nfc(&t.text);
+                }
+            }
+            Edit::AddWatermark { settings, .. } => settings.text = nfc(&settings.text),
+            Edit::AddHeaderFooter { settings, .. } | Edit::UpdateHeaderFooter { settings, .. } => {
+                for t in settings.text.iter_mut() {
+                    *t = nfc(t);
+                }
+            }
+            Edit::ReplaceText { text, .. } => *text = nfc(text),
+            Edit::SetAnnotationContents { text, .. } => *text = nfc(text),
+            Edit::ReplyToAnnotation { text, .. } => *text = nfc(text),
+            Edit::AddAnnotation(a) => a.contents = nfc(&a.contents),
+            Edit::PasteComments { xfdf, .. } => *xfdf = nfc(xfdf),
+            _ => {}
+        }
+        self
+    }
+}
