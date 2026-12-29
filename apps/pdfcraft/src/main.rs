@@ -13,7 +13,9 @@
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
 //!  --combine-view grid|list  --combine-zoom 60..200`
 //! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
-//! PdfCraft", #585), of the PdfCraft already running when there is one.
+//! PdfCraft", #585; its files arrive one process per file, so their order is not guaranteed there,
+//! unlike `--combine a b c`, which lists them as given), of the PdfCraft already running when there is one (Windows and Linux; macOS has
+//! no single-instance socket, so there a second `--combine` opens a window of its own).
 //!
 //! `--new-window` opens a window of its own. Without it, on Windows, a launch that only names files
 //! hands them to the PdfCraft already running, where they open as tabs (`single_instance`).
@@ -54,11 +56,14 @@ mod process_identity;
 mod profile_root;
 mod reopen;
 mod single_instance;
+mod start_failure;
 mod startup;
 #[cfg(target_os = "windows")]
 mod window_frame;
 #[cfg(target_os = "windows")]
 mod window_placement;
+#[cfg(target_os = "windows")]
+mod window_raise;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
@@ -170,7 +175,8 @@ Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
   --create-images [images…]   put the images in one PDF and ask for the page DPI
-  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
+  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one (not on macOS);
+                              every argument after it is a file
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
   --page N, --zoom 150, --layout continuous, --theme dark, …
@@ -259,8 +265,10 @@ fn migrate_legacy_folders() {
         if !old.is_dir() || new.exists() {
             continue;
         }
-        if let Some(parent) = new.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = new.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            log::warn!("could not create {}: {error}", parent.display());
         }
         match std::fs::rename(&old, &new) {
             Ok(()) => log::info!("moved {} to {}", old.display(), new.display()),
@@ -504,6 +512,15 @@ fn main() -> eframe::Result {
         other => other,
     };
     nightly_session::finish_once(&nightly_watch, started.get());
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &final_result {
+        // The dialog keeps the process alive, but no window will open any more files: a launch
+        // during it must open its own window, not hand its files to this one (`Server::close`).
+        if let Some(server) = &instance {
+            server.close();
+        }
+        start_failure::report(e);
+    }
     final_result
 }
 
@@ -798,6 +815,9 @@ fn app_creator<'a>(
                 app.window_frame = window_frame::guard(window);
             }
             set_taskbar_icon(window);
+            // Files from another launch bring the window forward without the Left Alt press
+            // winit's focus sends to the whole system (#10340).
+            app.raise_window = window_raise::raiser(window);
         }
         app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
@@ -859,40 +879,11 @@ fn app_creator<'a>(
             app.notify(warning.clone());
         }
         startup_stage(startup_time, "restoring session and opening requested documents");
-        let defer_layout = two_paged && !files.is_empty() && !create_images;
-        if create_images {
-            // As for an image that can't be read: the import stops, rather than making a PDF
-            // without the image.
-            if !skipped.is_empty() {
-                app.notify_fmt("Couldn't read {name}: {e}", &[("name", &skipped.join(", ")), ("e", "the name is not UTF-8")]);
-            } else if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
-                app.notify(e);
-            }
-        } else if combine {
-            app.reopen_last_files(&[]);
-            app.combine_paths(&cc.egui_ctx, &files);
-        } else {
-            // With the preference on, last session's files come back first; files named on
-            // the command line open after them, in front (#442).
-            app.reopen_last_files(&files);
-            startup::open_files(&mut app, &files, two_paged);
-        }
-        // An update that failed after the last session closed (#5546). Only the Windows update
-        // helper records one, and only Windows builds take craft-update. After the files open, so
-        // a file error shows with it instead of replacing it.
-        #[cfg(windows)]
-        if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
-            notify_failed_update(&mut app, &paths);
-        }
-        for (k, v) in options {
-            let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
-            if let Err(e) = result {
-                log::warn!("--{k} {v}: {e}");
-            }
-        }
-        if !create_images && !skipped.is_empty() {
-            app.notify_fmt("Left out because the name is not UTF-8, so PdfCraft can't use it: {names}", &[("names", &skipped.join(", "))]);
-        }
+        startup::open_requested(
+            &mut app,
+            &cc.egui_ctx,
+            startup::Arguments { files, options, create_images, combine, two_paged, skipped, ..Default::default() },
+        );
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
         Ok(Box::new(app))
@@ -930,13 +921,8 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
             error.to_owned()
         };
         log::warn!("the last update didn't install: {shown}");
-        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
-        // such as the software renderer's, above the reason instead of losing it.
-        let earlier = app.toast.take().map(|(message, _)| message);
+        // Queue the update failure without replacing any earlier startup notices.
         app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
-        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
-            *message = format!("{earlier}\n{message}");
-        }
     }
 }
 
@@ -1160,7 +1146,15 @@ fn is_internal_panel(connector: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
     let read_hex = |p: std::path::PathBuf| -> Option<u32> {
-        let s = std::fs::read_to_string(p).ok()?;
+        let s = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("could not read {}: {error}", p.display());
+                }
+                return None;
+            }
+        };
         u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
     };
     let mut gpus: Vec<DisplayGpu> = Vec::new();

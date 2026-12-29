@@ -286,6 +286,8 @@ mod tests {
             destination: None,
             progress: optimize_progress.clone(),
             stage: Arc::new(Mutex::new(OptimizeStage::Discarding)),
+            source_len: 0,
+            standards: Vec::new(),
         });
         h.state_mut().scan_clean_run = Some(ScanCleanRun { doc: DocId(1), progress: scan_progress.clone() });
         h.get_by_label("Cancel").click();

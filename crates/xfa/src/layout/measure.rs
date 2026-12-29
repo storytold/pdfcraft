@@ -90,7 +90,14 @@ impl Layouter<'_> {
         let w = clamp_opt(w, c.min_w, c.max_w);
         let h = match c.h {
             Some(h) => h,
-            None => self.content_height(node, (w - c.margin.horizontal()).max(1.0), ctx, &som, outer_para, depth) + c.margin.vertical(),
+            None => {
+                let content = self.content_height(node, (w - c.margin.horizontal()).max(1.0), ctx, &som, outer_para, depth);
+                match node {
+                    // A row's cells already take its margins ([`Self::cells`]), as it is drawn.
+                    Node::Subform(s) if s.layout == Layout::Row => content,
+                    _ => content + c.margin.vertical(),
+                }
+            }
         };
         // A subform without a height is as tall as what it holds, flowed or positioned. XFA 3.3
         // p. 847 makes `minH` its minimum; Adobe Acrobat doesn't stretch one to it (IRCC's

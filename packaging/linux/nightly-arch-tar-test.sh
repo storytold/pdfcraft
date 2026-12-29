@@ -21,8 +21,16 @@ RECORDER
 chmod 755 "$stage/bin/pdfcraft"
 cp "$stage/bin/pdfcraft" "$stage/bin/pdfcraft-cli"
 
+for menu in kio/servicemenus/x.desktop nemo/actions/x.nemo_action file-manager/actions/x.desktop pdfcraft/nautilus-scripts/x; do
+  mkdir -p "$stage/share/${menu%/*}" && : >"$stage/share/$menu"
+done
+
 bash "$HERE/nightly-arch-tar.sh" "$stage" "$work/stage" "$dst" "$base"
 tar -xzf "$dst/$base.tar.gz" -C "$work/extract"
+# Stable owns the file-manager entries; Nightly must not ship them (pacman file conflicts).
+for gone in kio nemo file-manager pdfcraft-nightly/nautilus-scripts; do
+  [[ ! -e "$work/extract/$base/share/$gone" ]] || { echo "Nightly Arch tar still ships share/$gone" >&2; exit 1; }
+done
 bin="$work/extract/$base/bin"
 # Simulate the existing Arch bin-tree copy and public launcher rename.
 mkdir -p "$work/installed"
@@ -31,7 +39,7 @@ bin="$work/installed/bin"
 mv "$bin/pdfcraft" "$bin/pdfcraft-nightly"
 mv "$bin/pdfcraft-cli" "$bin/pdfcraft-nightly-cli"
 
-test ! -e "$stage/bin/.pdfcraft-nightly"
+[[ ! -e "$stage/bin/.pdfcraft-nightly" ]]
 cmp "$stage/bin/pdfcraft" "$bin/.pdfcraft-nightly/pdfcraft"
 cmp "$stage/bin/pdfcraft-cli" "$bin/pdfcraft-nightly-cli"
 export HOME="$work/home with space"
