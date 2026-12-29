@@ -5,10 +5,11 @@
 
 use base64::Engine as _;
 use craft::behavior::selection::Selection;
-use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId, PressState, keyed};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId, PressState, Proposal, keyed};
 use craft::keymap::CommandRef;
 use craft::review::ui::signature::{SignatureSettings, paint_signature};
 use craft::review::{SavedSignature, SignatureImage as SavedImage};
+use craft::ui::buttons::{Arrangement, Button};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing};
 use craft::ui::list::ThumbAspect;
@@ -611,11 +612,11 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
 fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList) -> Option<&'static str> {
     let picked = app.quick_tool == crate::QuickTool::Fill(list.tool);
     let library = if list.initials { &app.initials } else { &app.signatures };
-    let what = if list.initials { "initials" } else { "signature" };
-    let about = |template: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
+    let what = if list.initials { tl!("initials") } else { tl!("signature") };
+    let about = |template: &str| crate::i18n::fmt(template, &[("what", what)]);
     let grid = if list.initials { tl!("Saved initials") } else { tl!("Saved signatures") };
     let add = match (library.is_empty(), list.initials) {
-        (true, _) => about("Add {what}"),
+        (true, _) => about(tl!("Add {what}")),
         (false, false) => tl!("Add another signature").to_owned(),
         (false, true) => tl!("Add other initials").to_owned(),
     };
@@ -629,14 +630,14 @@ fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList
         let entries = library.entries();
         let keys: Vec<usize> = (0..entries.len()).collect();
         let source = keyed(&keys, |k: &usize| *k);
-        let named = |template: &str, label: &str| crate::i18n::fmt(tl!(template), &[("label", label)]);
+        let named = |template: &str, label: &str| crate::i18n::fmt(template, &[("label", label)]);
         // A card's caption and its Change and Remove names.
         let single = entries.len() == 1;
         let names = |label: &str| {
             if single {
-                (about("Use {what}"), about("Change {what}"), about("Remove saved {what}"))
+                (about(tl!("Use {what}")), about(tl!("Change {what}")), about(tl!("Remove saved {what}")))
             } else {
-                (label.to_owned(), named("Change {label}", label), named("Remove {label}", label))
+                (label.to_owned(), named(tl!("Change {label}"), label), named(tl!("Remove {label}"), label))
             }
         };
         // The grid places the actions of every tile; a tile never sets it. In the panel body, which scrolls, the grid
@@ -678,8 +679,15 @@ fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList
     if full {
         // In place of Add: why there is none.
         craft::ui::display::Text::new(crate::dialogs::signature::full_note(list.initials)).show(ui);
-    } else if craft::ui::buttons::Button::new(add).icon(IconId::new("plus")).show(ui).clicked() {
-        command = Some(list.add_id);
+    } else {
+        let mut add = Button::new(add).icon(IconId::new("plus"));
+        // Give the translated label its own line when the plus would crowd it out.
+        if add.measure_in(ui, Proposal::Ideal).x > ui.available_width() {
+            add = add.arrangement(Arrangement::Stacked).sizing(Sizing::FillWidth);
+        }
+        if add.show(ui).clicked() {
+            command = Some(list.add_id);
+        }
     }
     command
 }
