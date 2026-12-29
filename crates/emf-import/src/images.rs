@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use craft_metafile::{Item, PlacedItem, Tile};
+use craft_metafile::{Item, PlacedClip, PlacedItem, Tile};
+use kurbo::BezPath;
 use pdfcraft_cos::{Dict, ObjRef, Object};
 
 use crate::emit::Emitter;
@@ -15,7 +16,7 @@ impl Emitter<'_> {
     pub(crate) fn bitmap_item(&mut self, item: &PlacedItem) -> Result<(), EmfImportError> {
         let PlacedItem::Bitmap { index, transform, region, clips, .. } = item else { return Ok(()) };
         let Some(Item::Bitmap { width, height, rgba, .. }) = self.pic.items.get(*index) else { return Ok(()) };
-        let Some(image) = self.image_xobject(*width, *height, rgba)? else {
+        let Some(image) = self.image_xobject(*width, *height, rgba, false)? else {
             self.notes.dropped_items = self.notes.dropped_items.saturating_add(1);
             return Ok(());
         };
@@ -29,10 +30,13 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// A path filled with a repeating tile.
+    /// A path filled with a tile: repeated, or placed once when the tile is sampled.
     pub(crate) fn pattern_item(&mut self, item: &PlacedItem) -> Result<(), EmfImportError> {
         let PlacedItem::Pattern { index, path, even_odd, tile, region, clips } = item else { return Ok(()) };
         let Some(Item::Pattern { tile: t, .. }) = self.pic.items.get(*index) else { return Ok(()) };
+        if t.sampled {
+            return self.sampled_item(t, path, *even_odd, tile.as_coeffs(), region.as_ref(), clips);
+        }
         let key = Arc::as_ptr(t) as usize;
         let id = match self.patterns.get(&key) {
             Some(id) => Some(*id),
@@ -58,10 +62,36 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// A sampled tile (a gradient or texture covering the one shape it fills): its image drawn
+    /// once, smoothed, inside the path. `m` maps tile pixels to the form's space.
+    fn sampled_item(
+        &mut self,
+        t: &Tile,
+        path: &BezPath,
+        even_odd: bool,
+        m: [f64; 6],
+        region: Option<&Arc<BezPath>>,
+        clips: &[Arc<PlacedClip>],
+    ) -> Result<(), EmfImportError> {
+        let Some(image) = self.image_xobject(t.width, t.height, &t.rgba, true)? else {
+            self.notes.dropped_items = self.notes.dropped_items.saturating_add(1);
+            return Ok(());
+        };
+        let (w, h) = (f64::from(t.width), f64::from(t.height));
+        let n = self.canvas.name(Res::XObject, image);
+        self.begin(region, clips);
+        self.clip_path(path, even_odd);
+        // The unit square of an image runs y up; the tile's pixels run y down.
+        self.canvas.cm([w * m[0], w * m[1], -h * m[2], -h * m[3], h * m[2] + m[4], h * m[3] + m[5]]);
+        self.canvas.name_op(&n, "Do");
+        self.end();
+        Ok(())
+    }
+
     /// A tiling pattern (ISO 32000-1 §8.7.3) whose cell is the tile's bitmap; `m` maps tile
     /// pixels to the form's space. `None` when the tile has no usable pixels.
     fn tiling_pattern(&mut self, tile: &Tile, m: [f64; 6]) -> Result<Option<ObjRef>, EmfImportError> {
-        let Some(image) = self.image_xobject(tile.width, tile.height, &tile.rgba)? else { return Ok(None) };
+        let Some(image) = self.image_xobject(tile.width, tile.height, &tile.rgba, false)? else { return Ok(None) };
         let (w, h) = (f64::from(tile.width), f64::from(tile.height));
         let mut xo = Dict::new();
         xo.set(b"Im".to_vec(), Object::Ref(image));
@@ -84,7 +114,7 @@ impl Emitter<'_> {
 
     /// An RGB image XObject, with a soft mask when any pixel is not opaque. `None` for a size
     /// that is zero, over [`MAX_BITMAP_PIXELS`], or does not match the pixel data.
-    fn image_xobject(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<Option<ObjRef>, EmfImportError> {
+    fn image_xobject(&mut self, width: u32, height: u32, rgba: &[u8], smooth: bool) -> Result<Option<ObjRef>, EmfImportError> {
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         let want = usize::try_from(pixels).ok().and_then(|p| p.checked_mul(4));
         if pixels == 0 || pixels > MAX_BITMAP_PIXELS || want != Some(rgba.len()) {
@@ -97,6 +127,9 @@ impl Emitter<'_> {
             alpha.push(px[3]);
         }
         let mut d = image_dict(width, height, b"DeviceRGB");
+        if smooth {
+            d.set(b"Interpolate".to_vec(), Object::Bool(true));
+        }
         if alpha.iter().any(|a| *a != u8::MAX) {
             let mask = self.table.push_stream(image_dict(width, height, b"DeviceGray"), &alpha)?;
             d.set(b"SMask".to_vec(), Object::Ref(mask));

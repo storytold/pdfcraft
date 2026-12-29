@@ -350,6 +350,21 @@ fn a_brush_tile_becomes_one_tiling_pattern_shared_by_the_items_that_use_it() {
 }
 
 #[test]
+fn a_sampled_tile_is_placed_once_inside_its_path_and_not_tiled() {
+    let tile =
+        Arc::new(Tile { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255], cell: [5.0, 5.0], origin: [10.0, 10.0], sampled: true });
+    let (doc, root, _) = import_items(vec![pattern(&tile)]);
+    let c = content(&doc, root);
+    assert!(!c.contains("scn") && !c.contains("/Pattern cs"), "{c}");
+    assert_eq!(c.matches(" Do").count(), 1, "{c}");
+    assert!(c.contains("h\nW\nn\n"), "clipped to the path: {c}");
+    let images = resources(&doc, root, b"XObject");
+    assert_eq!(images.len(), 1);
+    let Object::Stream(i) = &images[0] else { panic!("an image stream") };
+    assert_eq!(i.dict.get(b"Interpolate"), Some(&Object::Bool(true)));
+}
+
+#[test]
 fn text_is_drawn_in_a_standard_14_face_chosen_from_the_font() {
     let items = vec![
         text("a", face("Arial", 400, false), vec![]),
