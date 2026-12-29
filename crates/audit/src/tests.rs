@@ -1957,7 +1957,8 @@ fn white_cover_distinguishes_painted_and_clip_only_glyph_sources() {
         rect: line.rect,
         rgb: [1.0; 3],
         pos: (0, 10),
-        glyph_source: Some(crate::cover::GlyphSource { operators: 0..5, painted: false }),
+        nested: Vec::new(),
+        glyph_source: Some(crate::cover::GlyphSource { operators: 0..5, painted: false, form: None }),
     };
 
     assert!(!crate::hides(&cover, line));
@@ -2037,6 +2038,335 @@ fn nested_marked_content_inside_hidden_oc_is_not_reported() {
     b.add("<< /Type /OCG /Name (Hidden) >>");
     let findings = audit_redactions(&open(b.build())).expect("audit must run");
     assert!(findings.is_empty(), "box inside nested marked content on hidden OC layer must not be reported: {findings:?}");
+}
+
+// Text drawn inside form XObjects (#3218): the audit reads it under covers painted on the page
+// or inside any form, in paint order.
+
+const FORM_TEXT: &[u8] = b"BT /F1 14 Tf 0 10 Td (SECRET 123) Tj ET";
+const FORM_BOX: &[u8] = b"0 0 0 rg -2 5 120 25 re f";
+
+/// One page drawing `content` (moved to `72 600` by its caller's `cm`) with these forms in its
+/// resources: `/FmT` draws the text, `/FmTB` the text then a black box over it, `/FmBT` the box
+/// then the text, `/FmB` the box alone and `/FmO` draws `/FmT`. With `mark`, an unapplied
+/// `/Redact` annotation lies over where the text is drawn.
+fn form_page(content: &[u8], mark: bool) -> Vec<u8> {
+    let form = "/Type /XObject /Subtype /Form /BBox [-10 0 300 60]";
+    let with_font = format!("{form} /Resources << /Font << /F1 5 0 R >> >>");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let annots = if mark { "/Annots [11 0 R]" } else { "" };
+    b.add(&format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {annots} /Resources << /Font << /F1 5 0 R >> \
+         /XObject << /FmT 6 0 R /FmTB 7 0 R /FmBT 8 0 R /FmB 9 0 R /FmO 10 0 R >> >> >>"
+    ));
+    b.add_stream(content);
+    b.add(FONT);
+    b.add_stream_with(FORM_TEXT, &with_font);
+    b.add_stream_with(&[FORM_TEXT, b" ", FORM_BOX].concat(), &with_font);
+    b.add_stream_with(&[FORM_BOX, b" ", FORM_TEXT].concat(), &with_font);
+    b.add_stream_with(FORM_BOX, form);
+    b.add_stream_with(b"/FmT Do", &format!("{form} /Resources << /XObject << /FmT 6 0 R >> >>"));
+    b.add("<< /Type /Annot /Subtype /Redact /Rect [70 605 160 630] /QuadPoints [70 630 160 630 70 605 160 605] >>");
+    b.build()
+}
+
+/// The kinds and covered text of what the audit finds on `form_page(content, mark)`.
+fn form_findings(content: &[u8], mark: bool) -> Vec<(FindingKind, String)> {
+    let findings = audit_redactions(&open(form_page(content, mark))).expect("audit must run");
+    findings.into_iter().map(|f| (f.kind, f.covered_text)).collect()
+}
+
+fn covered() -> Vec<(FindingKind, String)> {
+    vec![(FindingKind::CoveredText, "SECRET 123".to_string())]
+}
+
+#[test]
+fn text_in_a_form_under_a_box_on_the_page_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmT Do 0 0 0 rg -2 5 120 25 re f Q", false), covered());
+}
+
+#[test]
+fn text_in_a_form_under_a_box_in_the_same_form_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmTB Do Q", false), covered());
+}
+
+#[test]
+fn text_two_forms_deep_under_a_box_on_the_page_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmO Do 0 0 0 rg -2 5 120 25 re f Q", false), covered());
+}
+
+#[test]
+fn text_in_a_form_under_a_box_a_later_form_paints_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmT Do /FmB Do Q", false), covered());
+}
+
+#[test]
+fn a_box_painted_before_the_form_text_is_not_a_cover() {
+    // On the page before the `Do`, in an earlier form, and earlier in the same form: the text is
+    // drawn over the box and stays readable.
+    for content in [
+        b"q 1 0 0 1 72 600 cm 0 0 0 rg -2 5 120 25 re f 1 g /FmT Do Q".as_slice(),
+        b"q 1 0 0 1 72 600 cm /FmB Do 1 g /FmT Do Q",
+        b"q 1 0 0 1 72 600 cm /FmBT Do Q",
+    ] {
+        let found = form_findings(content, false);
+        assert!(found.is_empty(), "{}: {found:?}", String::from_utf8_lossy(content));
+    }
+}
+
+#[test]
+fn an_unapplied_mark_over_form_text_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmT Do Q", true), vec![(FindingKind::UnappliedMark, "SECRET 123".to_string())]);
+}
+
+#[test]
+fn page_text_is_still_found_beside_forms() {
+    // The page's own text under its own box, on a page that also draws forms elsewhere.
+    let content = b"q 1 0 0 1 72 600 cm BT /F1 14 Tf 0 10 Td (SECRET 123) Tj ET 0 0 0 rg -2 5 120 25 re f Q q 1 0 0 1 72 300 cm /FmT Do Q";
+    assert_eq!(form_findings(content, false), covered());
+}
+
+/// A page painting a black box over text drawn `depth` forms deep.
+fn text_forms_deep(depth: usize) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"/Fm Do 0 g 70 600 120 30 re f");
+    for i in 0..depth - 1 {
+        b.add_stream_with(b"/Fm Do", &format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /Fm {} 0 R >> >>", 6 + i));
+    }
+    b.add_stream_with(
+        b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET",
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 {} 0 R >> >>", 5 + depth),
+    );
+    b.add(FONT);
+    b.build()
+}
+
+#[test]
+fn text_as_deep_as_the_audit_follows_forms_is_found() {
+    // 12 and 13 levels straddle a reader limit an earlier attempt stopped at silently; 32 is the
+    // deepest nesting the cover walk follows.
+    for depth in [1, 12, 13, 32] {
+        let findings = audit_redactions(&open(text_forms_deep(depth))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "depth {depth}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SECRET 123", "depth {depth}");
+    }
+}
+
+#[test]
+fn text_deeper_than_the_audit_follows_fails_closed() {
+    let result = audit_redactions(&open(text_forms_deep(33)));
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// A page drawing `/Fm` (object 5, with the dictionary entries `form_extra` and content `data`)
+/// then a black box over where its text lies, with `F1` as object 6 and `extra` as object 7.
+fn form_then_box(form_extra: &str, data: &[u8], extra: &str) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"/Fm Do 0 g 70 600 120 30 re f");
+    b.add_stream_with(data, &format!("/Type /XObject /BBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> {form_extra}"));
+    b.add(FONT);
+    b.add(extra);
+    b.build()
+}
+
+#[test]
+fn text_in_a_form_whose_subtype_is_indirect_is_found() {
+    let doc = open(form_then_box("/Subtype 7 0 R", b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET", "/Form"));
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+#[test]
+fn text_in_a_form_with_indirect_decode_parameters_is_found() {
+    // `BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET` as one PNG Sub row, Flate-compressed, with its
+    // predictor parameters in an object of their own.
+    let data = b"\x78\x9c\x01\x2a\x00\xd5\xff\x01\x42\x12\xcc\x0f\x17\xeb\xef\x11\x03\xec\x34\x12\xba\x17\xfb\xee\x16\xfb\xff\xf0\x34\x10\xbc\x08\x2b\xf2\xfe\x0f\xf3\x0f\xcc\x11\x01\x01\xf6\xf7\x34\x16\xb6\x25\x0f\x88\xba\x12\x56";
+    let doc = open(form_then_box("/Subtype /Form /Filter /FlateDecode /DecodeParms 7 0 R", data, "<< /Predictor 15 /Columns 41 >>"));
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+#[test]
+fn null_content_entries_keep_a_later_cover_after_form_text() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [null null 4 0 R 5 0 R] /Resources << /XObject << /Fm 6 0 R >> >> >>");
+    b.add_stream(b"/Fm Do");
+    b.add_stream(b"0 g 70 600 120 30 re f");
+    b.add_stream_with(
+        b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET",
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >>",
+    );
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+/// A page drawing `/Fm` with content `form` (and `/FmT`, the text alone, for `page` to draw too).
+fn clip_form_page(page: &[u8], form: &[u8]) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R /FmT 6 0 R >> >> >>");
+    b.add_stream(page);
+    let resources = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >>";
+    b.add_stream_with(form, resources);
+    b.add_stream_with(b"BT /F1 24 Tf 100 400 Td (OTHER TEXT 456) Tj ET", resources);
+    b.add(FONT);
+    b.build()
+}
+
+#[test]
+fn text_clipping_fill_inside_a_form_is_not_reported_as_cover() {
+    // As on the page (`text_clipping_mode_fill_is_not_reported_as_cover`): the fill through a
+    // `7 Tr` clip paints the glyphs, it doesn't hide them.
+    let clip_fill = b"q BT /F1 24 Tf 7 Tr 100 700 Td (SECRET DATA 123) Tj ET 0 0 0.5 rg 0 0 612 792 re f Q";
+    let findings = audit_redactions(&open(clip_form_page(b"/Fm Do", clip_fill))).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // Paired positive control: once `Q` lifts the clip, the box hides the text.
+    let after_q = b"q BT /F1 24 Tf 7 Tr 100 700 Td (SECRET DATA 123) Tj ET Q 0 g 100 688 220 32 re f";
+    let findings = audit_redactions(&open(clip_form_page(b"/Fm Do", after_q))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+}
+
+#[test]
+fn text_clipping_fill_inside_a_form_still_covers_text_drawn_elsewhere() {
+    // The clip's text has no outlines here (a standard font the audit can't trace), so the fill
+    // keeps its rectangular bound: text another form drew under it is still hidden.
+    let clip_fill = b"q BT /F1 24 Tf 7 Tr 100 700 Td (SECRET DATA 123) Tj ET 0 0 0.5 rg 0 0 612 792 re f Q";
+    let findings = audit_redactions(&open(clip_form_page(b"/FmT Do /Fm Do", clip_fill))).expect("audit must run");
+    assert_eq!(findings.iter().map(|f| f.covered_text.as_str()).collect::<Vec<_>>(), ["OTHER TEXT 456"], "{findings:?}");
+}
+
+#[test]
+fn a_form_drawn_by_the_last_do_operand_is_read() {
+    // `Do` takes one name; with stray operands before it, the cover walk draws the last one, and
+    // so must the text walk.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"/Unused /Fm Do 0 g 70 600 120 30 re f");
+    b.add_stream_with(
+        b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET",
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >>",
+    );
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+/// A page drawing `/Outer`, a form with no `/Resources` of its own, which draws `/Inner` from
+/// the page's resources (content `inner`, `inner_extra` in its dictionary), then a black box over
+/// where `/Inner`'s text lies.
+fn inherited_inner_form(inner_extra: &str, inner: &[u8]) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Outer 5 0 R /Inner 6 0 R >> /Font << /F1 7 0 R >> >> >>");
+    b.add_stream(b"/Outer Do 0 g 70 600 120 30 re f");
+    b.add_stream_with(b"/Inner Do", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    b.add_stream_with(inner, &format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] {inner_extra}"));
+    b.add(FONT);
+    b.build()
+}
+
+#[test]
+fn text_in_a_form_drawn_through_inherited_resources_is_found() {
+    // Paired control for the next test: the nested form is read, so its text under the box is found.
+    let doc = open(inherited_inner_form("", b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET"));
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+#[test]
+fn an_undecodable_form_the_text_walk_enters_fails_the_audit() {
+    // The cover walk doesn't find `/Inner` (it gives a form without `/Resources` none), so it
+    // never decodes it; the text walk does, can't, and must not report the page clean.
+    let doc = open(inherited_inner_form("/Filter /FlateDecode", b"this is not zlib data"));
+    let result = audit_redactions(&doc);
+    assert!(matches!(result, Err(crate::AuditError::FormTextUnread(_))), "{result:?}");
+}
+
+/// A page drawing `/Fm`, a form whose `/BBox [0 0 50 50]` clips away the text it shows at
+/// `100 100` (page `172 700` after the page's `cm`). With `mark`, an unapplied `/Redact` lies over
+/// that text.
+fn clipped_form_page(content: &[u8], mark: bool) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let annots = if mark { "/Annots [7 0 R]" } else { "" };
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {annots} /Resources << /XObject << /Fm 6 0 R >> >> >>"));
+    b.add_stream(content);
+    b.add(FONT);
+    b.add_stream_with(
+        b"BT /F1 14 Tf 100 100 Td (OUTSIDE) Tj ET",
+        "/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << /Font << /F1 5 0 R >> >>",
+    );
+    b.add("<< /Type /Annot /Subtype /Redact /Rect [165 695 260 720] /QuadPoints [165 720 260 720 165 695 260 695] >>");
+    b.build()
+}
+
+#[test]
+fn form_text_its_bbox_clips_away_is_still_audited() {
+    // Clipped text is not shown, but it is in the file and extracts: a mark over it is still
+    // unapplied, and a box over it still hides it, as for clipped text on the page itself.
+    let findings = audit_redactions(&open(clipped_form_page(b"q 1 0 0 1 72 600 cm /Fm Do Q", true))).expect("audit must run");
+    assert!(findings.iter().any(|f| f.kind == FindingKind::UnappliedMark), "{findings:?}");
+    let covered = b"q 1 0 0 1 72 600 cm /Fm Do Q 0 0 0 rg 165 695 95 25 re f";
+    let findings = audit_redactions(&open(clipped_form_page(covered, false))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "OUTSIDE");
+}
+
+#[test]
+fn form_text_on_a_layer_that_is_off_is_still_audited() {
+    // A layer that is off hides paint, not text: the form's text still extracts, so a box over
+    // it hides it, as for text on such a layer on the page (#9615 review).
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 7 0 R >> >> >>");
+    b.add_stream(b"q 1 0 0 1 72 600 cm /Fm Do Q 0 0 0 rg 165 695 95 25 re f");
+    b.add(FONT);
+    b.add("<< /Type /OCG /Name (Hidden) >>");
+    b.add_stream_with(
+        b"BT /F1 14 Tf 100 100 Td (HIDDEN) Tj ET",
+        "/Type /XObject /Subtype /Form /OC 6 0 R /BBox [0 0 500 500] /Resources << /Font << /F1 5 0 R >> >>",
+    );
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "HIDDEN");
+}
+
+#[test]
+fn reading_the_forms_text_stops_at_the_operator_limit() {
+    // The audit's operator limit holds in the form text pass too, page and forms together: past
+    // it the forms read as unread, and the audit fails the page as the cover walk would.
+    let doc = open(form_page(b"q 1 0 0 1 72 600 cm /FmO Do Q", false));
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let (lines, unread) = pdfcraft_edit::glyph_form_text_lines(&doc, page, 1_000).expect("reads");
+    assert!(!unread && lines.iter().any(|l| l.text.contains("SECRET")), "{lines:?}");
+    let (_, unread) = pdfcraft_edit::glyph_form_text_lines(&doc, page, 6).expect("reads");
+    assert!(unread, "six operators are fewer than the page and its two forms hold");
 }
 
 #[test]
