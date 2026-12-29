@@ -443,9 +443,10 @@ Logs, environment variables and other development notes are in [docs/development
 
 ### Check for updates manually
 
-To stop update prompts when you open PdfCraft on the desktop, go to **Menu → Edit → Preferences…**
-(**Command-comma** on macOS, **Ctrl-comma** elsewhere). In **General & Interface**, clear
-**Check for updates when PdfCraft starts** and choose **OK**.
+To stop update prompts when you open PdfCraft, open **PdfCraft → Settings…**
+(**Command-comma**) on macOS or **Edit → Preferences…** (**Ctrl-comma**) on Windows
+and Linux. In **General & Interface**, clear **Check for updates when PdfCraft starts**
+and choose **OK**.
 
 PdfCraft remembers this choice the next time it starts. Choose **Help → Check for updates…**
 whenever you want to check. This setting only controls PdfCraft’s own startup check. If the
