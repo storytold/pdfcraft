@@ -147,7 +147,7 @@ fn layer_options_reset_to_initial_visibility() {
 fn the_layers_panel_shows_the_order_tree() {
     let mut h = harness_with(fixture_with("/Order [[(Colours) 5 0 R]]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
     h.run_steps(2);
-    let title = h.get_by_role_and_label(Role::Label, "Layers");
+    let title = h.get_by_role_and_label(Role::Tab, "Layers");
     title.parent().unwrap().get_by_role_and_label(Role::Label, "1"); // Only Red is listed.
     let label = h.get_by_role_and_label(Role::TreeItem, "Colours").rect();
     let red = h.get_by_role_and_label(Role::TreeItem, "Red").rect();

@@ -92,8 +92,8 @@ pub use stamp_preview::{CommentLayer, StampPreview};
 pub use text_preview::{TextEditPreview, UnmarkedPages};
 
 pub use pdfcraft_organize::{
-    BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, ScaleMatch, ScaleMode, ScaleOrientation, ScaleRequest,
-    SharedMeasures, SharedScale, SplitBy, Transition, TransitionSpec, mime_for_name, split_ranges, unmapped as outline_unmapped,
+    BoxOutside, BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, ScaleMatch, ScaleMode, ScaleOrientation,
+    ScaleRequest, SharedMeasures, SharedScale, SplitBy, Transition, TransitionSpec, mime_for_name, split_ranges, unmapped as outline_unmapped,
     view_arity as outline_view_arity,
 };
 
@@ -177,7 +177,7 @@ pub use history::{HistoryStep, Label};
 pub use layers::{PageLayers, PageLayersError};
 use layers::{apply_layer_state, print_layer_states, print_preview_layers, set_default_layer_state, use_layer_choices};
 pub use open::{OpenContext, PreparedDocument};
-pub use page_filter::{PageOrientation, PageParity, filter_pages};
+pub use page_filter::{PageOrientation, PageParity, extract_page_range, filter_pages};
 pub use pictures::{MarkFile, image_dimensions};
 use pictures::{embed_image, fit_picture, mark_source, model_poster};
 use protection::unrestricted;
