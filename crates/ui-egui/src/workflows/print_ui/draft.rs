@@ -424,9 +424,11 @@ impl PrintDraft {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
-        // By name, so a custom paper is found again however the list changes.
+        // By name, so an app-added custom paper is found again however the list changes.
+        // Driver forms also need dimensions because they can be absent from the next catalog.
         let setup = PrinterSetup {
             paper: self.paper_name_at(paper).to_string(),
+            driver_paper_size: self.papers.get(paper).filter(|_| paper >= PAPERS.len()).map(|(_, size)| *size),
             size: self.size,
             custom_scale: self.custom_scale,
             duplex: self.duplex,
@@ -448,7 +450,19 @@ impl PrintDraft {
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        if let Some(paper) = self.paper_index(&setup.paper) {
+        let chosen_paper = if let Some(size) = setup.driver_paper_size {
+            // A driver may have supplied a form that was never in its catalog. Keep the
+            // printed dimensions; the background catalog refresh preserves this explicit choice.
+            if let Some(pos) = self.papers.iter().position(|(name, dimensions)| name == &setup.paper && *dimensions == size) {
+                Some(pos)
+            } else {
+                self.papers.push((setup.paper.clone(), size));
+                Some(self.papers.len() - 1)
+            }
+        } else {
+            self.paper_index(&setup.paper)
+        };
+        if let Some(paper) = chosen_paper {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
             } else {

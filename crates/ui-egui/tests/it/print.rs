@@ -1512,7 +1512,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
+    let setup = PrinterSetup { paper: "A3".into(), driver_paper_size: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -1565,10 +1565,10 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
     h.action("paper.match");
     assert_eq!(h.state().print_draft.paper_name(), "A form");
     assert!(h.state().print_draft.paper_overridden);
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), driver_paper_size: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false },
+    ));
     h.state_mut().print_draft.driver_settings_error = Some("A driver error".into());
     h.pick(Some("Printer B"));
     assert_ne!(h.state().print_draft.paper_name(), "A form");
@@ -1594,10 +1594,10 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
     // The user's later choice wins even while the remembered form's refresh is pending.
     h.pick(Some("Printer A"));
     h.settle();
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), driver_paper_size: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false },
+    ));
     h.pick(Some("Printer B"));
     h.set("paper", json!("A4"));
     h.settle();
@@ -1613,6 +1613,50 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
 }
 
 #[test]
+fn a_driver_added_form_is_remembered_across_printers_and_restarts() {
+    let mut h = harness();
+    let size = (347.0, 539.0);
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    let sent = record_spooler(&mut h);
+    h.open();
+    h.settle();
+    // Page Setup and the Properties paper-adoption path share this method.
+    h.state_mut().print_draft.apply_driver_paper("Driver form".into(), size);
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_size(), size);
+    h.ok();
+    h.run_print();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+
+    h.open();
+    h.settle();
+    h.pick(Some("Printer B"));
+    h.settle();
+    assert_ne!(h.state().print_draft.paper_size(), size);
+    assert!(!h.state().print_draft.papers.iter().any(|(name, _)| name == "Driver form"));
+    h.pick(Some("Printer A"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "Driver form");
+    assert_eq!(h.state().print_draft.paper_size(), size);
+
+    // Save while another printer's paper is selected. The global saved paper cannot
+    // accidentally restore A's dimensions, so A must get them from its own saved setup.
+    h.pick(Some("Printer B"));
+    h.settle();
+    let mut restored = harness_restarted(h.state().settings_snapshot());
+    list_printers(&mut restored, &["Printer A", "Printer B"]);
+    restored.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+    restored.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    restored.open();
+    restored.settle();
+    assert_eq!(restored.destination(), Destination::Printer("Printer A".into()));
+    assert_eq!(restored.state().print_draft.paper_name(), "Driver form");
+    assert_eq!(restored.state().print_draft.paper_size(), size);
+}
+
+#[test]
 fn remembered_driver_form_is_restored_after_its_catalog_arrives() {
     use pdfcraft_engine::print::SizeMode;
     use pdfcraft_ui_egui::PrinterSetup;
@@ -1623,10 +1667,10 @@ fn remembered_driver_form_is_restored_after_its_catalog_arrives() {
     h.open();
     h.settle();
     h.set("paper", json!("A3"));
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: true }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), driver_paper_size: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: true },
+    ));
     h.pick(Some("Printer B"));
     assert!(h.state().print_draft.papers_loading(), "the remembered form must wait for B's catalog despite A's override");
     h.settle();
