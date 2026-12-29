@@ -372,8 +372,8 @@ fn an_annotation_rectangle_past_f32_is_not_outlined() {
 
 #[test]
 fn an_image_named_by_stm_is_not_read_as_form_content() {
-    // An image's data is not content, even with a `/BBox` and bytes that parse as operators: the
-    // reference counts the image where the page places it.
+    // An image's data is not content, even with a `/BBox` and bytes that parse as operators, and
+    // marked content cannot live in an image: the reference outlines nothing, as in the tag tree.
     let doc = one_tag(
         "q 10 0 0 10 50 50 cm /Im1 Do Q",
         "/XObject << /Im1 21 0 R >>",
@@ -386,7 +386,7 @@ fn an_image_named_by_stm_is_not_read_as_form_content() {
             ),
         )],
     );
-    assert_eq!(only(&doc, 10), [50.0, 50.0, 60.0, 60.0]);
+    assert!(boxes(&doc, 10).is_empty());
 }
 
 #[test]
@@ -508,4 +508,37 @@ fn an_mcr_with_an_unreadable_stm_outlines_nothing() {
         let doc = own_content(&format!("<< /Type /MCR /Stm {stm} /MCID 0 >>"));
         assert!(boxes(&doc, 10).is_empty(), "{stm}");
     }
+}
+
+/// Two pages: page 1 draws the image (object 31) and holds MCID 0; page 2's content is object 6.
+fn stm_naming(stm: &str) -> Document {
+    build_pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R >>".into()),
+        (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into()),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /XObject << /Im1 31 0 R >> >> >>".into()),
+        (4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>".into()),
+        (5, stream("", "/P << /MCID 0 >> BDC 50 50 40 20 re f EMC q 40 0 0 30 200 690 cm /Im1 Do Q")),
+        (6, stream("", "/P << /MCID 0 >> BDC 10 10 5 5 re f EMC")),
+        (9, "<< /Type /StructTreeRoot /K 10 0 R >>".into()),
+        (10, format!("<< /S /P /Pg 3 0 R /K << /Type /MCR /Stm {stm} /MCID 0 >> >>")),
+        (31, stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "0")),
+    ])
+}
+
+#[test]
+fn an_mcr_naming_an_image_or_another_pages_content_outlines_nothing() {
+    for stm in ["31 0 R", "6 0 R"] {
+        assert!(boxes(&stm_naming(stm), 10).is_empty(), "{stm}");
+    }
+    assert_eq!(boxes(&stm_naming("5 0 R"), 10), [TagBox { page: 0, rect: [50.0, 50.0, 90.0, 70.0] }]);
+}
+
+#[test]
+fn an_mcr_with_a_malformed_pg_outlines_nothing() {
+    for pg in ["3", "null", "/Name", "<< >>"] {
+        let doc = own_content(&format!("<< /Type /MCR /Pg {pg} /MCID 0 >>"));
+        assert!(boxes(&doc, 10).is_empty(), "{pg}");
+    }
+    let doc = own_content("<< /Type /MCR /Pg 3 0 R /MCID 0 >>");
+    assert_eq!(boxes(&doc, 10), [TagBox { page: 0, rect: [50.0, 50.0, 90.0, 70.0] }]);
 }

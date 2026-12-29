@@ -58,7 +58,8 @@ pub fn tag_boxes(doc: &Document, object: ObjRef) -> Result<Vec<TagBox>, TagError
     let Some(element) = alt::elements(doc).list.into_iter().find(|e| e.object == object && tag_type_name(doc, &e.dict).is_some()) else {
         return Err(TagError::NotATag(object));
     };
-    let items = subtree_items(doc, object, &element.dict, element.page)?;
+    let pages = pdfcraft_model::pages(doc);
+    let items = subtree_items(doc, object, &element.dict, element.page, &pages)?;
     let mut by_page: HashMap<ObjRef, Vec<Item>> = HashMap::new();
     let mut kept = HashSet::new();
     for item in items {
@@ -74,7 +75,7 @@ pub fn tag_boxes(doc: &Document, object: ObjRef) -> Result<Vec<TagBox>, TagError
         }
     }
     let mut out = Vec::new();
-    for (index, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+    for (index, page) in pages.iter().enumerate() {
         // A page listed twice in the page tree is still read once.
         if let Some(here) = by_page.remove(&page.obj) {
             page_boxes(doc, &page.dict, &here, |rect| out.push(TagBox { page: index, rect }));
@@ -111,7 +112,7 @@ fn is_type(doc: &Document, d: &Dict, name: &[u8]) -> bool {
 
 /// Everything the tag's subtree refers to, in structure order without repeats. Child tags are
 /// walked through, whether indirect or inline, with `/Pg` inherited from the nearest one that has it.
-fn subtree_items(doc: &Document, root: ObjRef, dict: &Dict, page: Option<ObjRef>) -> Result<Vec<Item>, TagError> {
+fn subtree_items(doc: &Document, root: ObjRef, dict: &Dict, page: Option<ObjRef>, pages: &[pdfcraft_model::Page]) -> Result<Vec<Item>, TagError> {
     let mut seen = HashSet::from([root]);
     let mut found = HashSet::new();
     let mut out = Vec::new();
@@ -135,7 +136,7 @@ fn subtree_items(doc: &Document, root: ObjRef, dict: &Dict, page: Option<ObjRef>
                 stack.push(((*doc.get(r)).clone(), pg, depth + 1));
                 None
             }
-            Object::Dict(d) if is_type(doc, &d, b"MCR") => mcr_item(doc, &d, pg),
+            Object::Dict(d) if is_type(doc, &d, b"MCR") => mcr_item(doc, &d, pg, pages),
             Object::Dict(d) if is_type(doc, &d, b"OBJR") => {
                 let page = d.get(b"Pg").and_then(Object::as_ref).or(pg);
                 d.get(b"Obj").and_then(Object::as_ref).map(|object| Item::Object { page, object })
@@ -159,9 +160,9 @@ fn subtree_items(doc: &Document, root: ObjRef, dict: &Dict, page: Option<ObjRef>
 }
 
 /// A marked-content reference: in the page's content (no `/Stm`, or one naming a stream of the
-/// page's own `/Contents`), or in the stream `/Stm` names. A `/Stm` that is not a reference, or
-/// names no stream, outlines nothing.
-fn mcr_item(doc: &Document, d: &Dict, pg: Option<ObjRef>) -> Option<Item> {
+/// page's own `/Contents`), or in the form `/Stm` names. A `/Stm` that is not a reference, or
+/// names no form XObject (an image, or another page's content), outlines nothing.
+fn mcr_item(doc: &Document, d: &Dict, pg: Option<ObjRef>, pages: &[pdfcraft_model::Page]) -> Option<Item> {
     let page = alt::mcr_page(d, pg)?;
     let stm = alt::mcr_stm(d);
     if alt::stm_unreadable(stm) {
@@ -169,7 +170,7 @@ fn mcr_item(doc: &Document, d: &Dict, pg: Option<ObjRef>) -> Option<Item> {
     }
     let own = alt::page_streams(doc, doc.get(page).as_dict());
     match alt::content_stream(stm, &own) {
-        Some(stream) if matches!(&*doc.get(stream), Object::Stream(_)) => Some(Item::Stream { page, stream, mcid: mcid(doc, d) }),
+        Some(stream) if alt::is_form(doc, stream, pages) => Some(Item::Stream { page, stream, mcid: mcid(doc, d) }),
         Some(_) => None,
         None => mcid(doc, d).map(|mcid| Item::Mark { page, mcid }),
     }
