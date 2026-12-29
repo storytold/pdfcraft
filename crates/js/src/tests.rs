@@ -1427,6 +1427,24 @@ mod xfa_model {
     }
 
     #[test]
+    fn xfa_timer_failures_identify_the_call_and_allow_a_fallback() {
+        let target = "form1[0].page1[0].go[0]";
+        for method in ["setTimeOut", "setInterval", "clearTimeOut", "clearInterval"] {
+            let call = format!("app.{method}('private callback', 100)");
+            let script = format!(
+                "try {{ {call} }} catch (e) {{ if (e instanceof Error && e.name === 'NotSupportedError') console.println(e.message); else throw e; }}"
+            );
+            let caught = go(&script, target, "click");
+            assert_eq!(caught.error, None);
+            assert!(caught.console.iter().any(|line| line.contains(&format!("app.{method}"))), "{caught:?}");
+            let uncaught = go(&call, target, "click");
+            let error = uncaught.error.as_deref().unwrap();
+            assert!(error.contains(&format!("app.{method}")) && !error.contains("private callback"), "{error}");
+            assert!(uncaught.effects.is_empty());
+        }
+    }
+
+    #[test]
     fn validate_scripts_give_a_verdict_and_errors_are_reported() {
         let o = go("this.rawValue === null || this.rawValue <= 3", "form1[0].page1[0].qty[0]", "validate");
         assert_eq!(o.result_bool, Some(false));
