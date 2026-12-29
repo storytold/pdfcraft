@@ -403,3 +403,22 @@ fn an_unreadable_break_condition_is_reported_and_keeps_the_existing_break() {
     assert_eq!(names(&laid), [vec!["first"], vec!["second"]]);
     assert!(laid.warnings.iter().any(|w| w.contains("break condition")), "{:?}", laid.warnings);
 }
+
+#[test]
+fn odd_and_even_breaks_leave_only_page_background_on_the_intervening_sheet() {
+    for (before, after) in
+        [(r#"<breakBefore targetType="pageOdd"/>"#, r#"<breakAfter targetType="pageEven"/>"#), (r#"<break before="pageOdd" after="pageEven"/>"#, "")]
+    {
+        let body = format!(r#"{}<subform name="section" layout="tb">{before}{}{after}</subform>{}"#, field("one"), field("three"), field("four"));
+        let xml = form(&body, "")
+            .replace("<pageArea name=\"Body\">", r#"<pageArea name="Body"><draw w="2in" h="20pt"><value><text>Header</text></value></draw>"#);
+        let laid_out = layout_xml(&xml).unwrap();
+        let pages = names(&laid_out);
+        assert_eq!(pages.len(), 4, "{pages:?}");
+        assert_eq!(pages[0], ["one"]);
+        assert!(pages[1].is_empty());
+        assert!(laid_out.pages[1].items.iter().any(|i| matches!(i, Item::Text(s) if s.text == "Header")));
+        assert_eq!(pages[2], ["three"]);
+        assert_eq!(pages[3], ["four"]);
+    }
+}
