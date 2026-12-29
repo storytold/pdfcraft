@@ -76,8 +76,8 @@ fn reset_data(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 /// `xfa.host.print(…)`: asks to print; its arguments are ignored.
-fn print(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    effect(ctx, XfaEffect::Print)?;
+fn print(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    host(ctx)?.borrow_mut().request_print(!args.is_empty());
     Ok(JsValue::undefined())
 }
 

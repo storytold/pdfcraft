@@ -99,6 +99,7 @@ pub(crate) struct XHost {
     clipped_values: usize,
     dropped_alerts: usize,
     dropped_console: usize,
+    print_options_noticed: bool,
     /// Bytes of text kept in effects, console lines and values written, against [`MAX_PAYLOAD`].
     kept: usize,
     dropped_bytes: usize,
@@ -152,6 +153,7 @@ impl XHost {
             clipped_values: 0,
             dropped_alerts: 0,
             dropped_console: 0,
+            print_options_noticed: false,
             kept: 0,
             dropped_bytes: 0,
             prop_writes: super::props::PropWrites::new(),
@@ -294,6 +296,16 @@ impl XHost {
             self.barrier = self.effects.len() + 1;
         }
         self.effects.push(e);
+    }
+
+    /// A script may request the dialog. Its settings, including silent
+    /// printing, cannot be passed to the viewer through this request.
+    pub(crate) fn request_print(&mut self, has_options: bool) {
+        if has_options && !self.print_options_noticed {
+            self.print_options_noticed = true;
+            self.notice("PdfCraft ignored xfa.host.print settings. Check the page range and options in the Print dialog.");
+        }
+        self.push(XfaEffect::Print);
     }
 
     pub(crate) fn print(&mut self, line: String) {
