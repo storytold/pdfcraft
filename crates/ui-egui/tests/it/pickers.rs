@@ -1636,10 +1636,11 @@ fn a_document_that_forbids_changes_refuses_an_emf_drawing() {
     h.state_mut().open_bytes(&ctx, "locked.pdf", None, pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
     h.steps(2);
     for command in ["edit.emf", "page.insert_emf"] {
-        // Disabled up front, like the other additions the permissions forbid: no picker opens.
+        // Disabled up front, like the other additions the permissions forbid.
+        let notices_before = support::shown_notices(&h).len();
         assert!(!h.execute(command), "{command}: refused before any file is asked for");
         h.steps(2);
-        assert!(!support::shown_notice(&h).unwrap_or_default().is_empty(), "{command}: the refusal is explained");
+        assert_eq!(support::shown_notices(&h).len(), notices_before + 1, "{command}: the refusal is explained");
         assert_eq!(pages(h.state(), 0), 3, "{command}: no page was added");
         assert_eq!(emf_undo_label(h.state()), None, "{command}: nothing was drawn");
     }
