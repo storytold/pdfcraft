@@ -406,6 +406,11 @@ impl PdfCraftApp {
             v.pane.place = place;
             v.pane.placed = true;
         }
+        // The vector interleaves panes. Reapply the destination pane's pin boundary
+        // before announcing the moved tab's index, which may have changed.
+        let pinned = self.views.get(index)?.pinned;
+        self.set_tab_pinned(index, pinned);
+        let index = self.tab_with_key(key)?;
         self.active = Some(index);
         self.combine_tab.focused = false;
         Some(index)

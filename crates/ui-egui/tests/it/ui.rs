@@ -2825,6 +2825,36 @@ fn tab_menu_moves_the_tab_clicked_without_switching_documents() {
 }
 
 #[test]
+fn moving_tabs_in_a_split_pane_keeps_the_pinned_boundary() {
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::panes::Place;
+
+    let mut h = harness(|app| {
+        for name in ["first.pdf", "middle.pdf", "pinned.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+        }
+    });
+    h.set_size(egui::vec2(2000.0, 900.0));
+    // Pin only after the two earlier documents have left the main pane. Their
+    // indices still precede the pinned tab when it joins them in the second pane.
+    h.state_mut().move_tab_to(0, Place::Second);
+    h.state_mut().move_tab_to(1, Place::Second);
+    h.state_mut().set_tab_pinned(2, true);
+    h.state_mut().move_tab_to(2, Place::Second);
+    h.run_steps(4);
+
+    let tab_left = |h: &Harness<'static, PdfCraftApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect().left();
+    assert!(tab_left(&h, "pinned.pdf (pinned)") < tab_left(&h, "first.pdf"));
+    assert!(tab_left(&h, "first.pdf") < tab_left(&h, "middle.pdf"));
+    h.get_by_role_and_label(Role::Tab, "middle.pdf").click();
+    h.run_steps(2);
+    assert!(h.execute("tab.move_left"));
+    h.run_steps(3);
+    assert!(tab_left(&h, "pinned.pdf (pinned)") < tab_left(&h, "middle.pdf"));
+    assert!(tab_left(&h, "middle.pdf") < tab_left(&h, "first.pdf"));
+}
+
+#[test]
 fn command_palette_moves_the_active_tab_with_the_keyboard() {
     let mut h = three_tab_harness();
     let original: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
