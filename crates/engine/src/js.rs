@@ -575,7 +575,10 @@ impl JsRunner {
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
-            requires_full_save: Session::requires_full_save(cos),
+            // Save preserves the original bytes of an untouched signed file even
+            // when its cross-reference table had to be reconstructed on open.
+            requires_full_save: Session::requires_full_save(cos)
+                && !(cos.reconstructed() && !cos.is_modified() && pdfcraft_sign::has_signatures(cos)),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
