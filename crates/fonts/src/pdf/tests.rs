@@ -98,7 +98,11 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     assert_eq!(to_unicode_without(built_on, 1, &shown, &HashSet::from([0x41])), None, "a map built on another");
     for past in ["1 beginbfchar <0142> <0042> endbfchar", "1 beginbfrange <0061> <0161> <0061> endbfrange"] {
         let past = format!("1 beginbfchar <0041> <0041> endbfchar {past}");
-        assert_eq!(to_unicode_without(past.as_bytes(), 1, &shown, &HashSet::from([0x41])), None, "a code past the font's last one: {past}");
+        assert_eq!(
+            to_unicode_without(past.as_bytes(), 1, &(0..=0xFFFF).collect(), &HashSet::from([0x41])),
+            None,
+            "a code past the font's last one: {past}"
+        );
     }
     let cut = format!("1 beginbfchar <42> <{}> endbfchar", "0042".repeat(MAX_DESTINATION_UNITS + 1));
     for damaged in [
@@ -115,6 +119,7 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
         "1 beginbfrange <61> <62> [<0061>] endbfrange",
         "1 beginbfrange <61> <61> [<0061> <0062>] endbfrange",
         "1 beginbfrange <63> <61> [] endbfrange",
+        "1 beginbfrange <61> <61> [<0061> <0062> endbfrange",
         "1 beginbfrange <61> <62> <D7FF> endbfrange",
         "1 beginbfrange <61> <62> <FFFF> endbfrange",
         "1 beginbfchar <41> <0042> endbfchar",
