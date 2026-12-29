@@ -31,8 +31,12 @@ fn composite(more: &str, w: &str, encoding: &str) -> Document {
     doc
 }
 
-/// The CIDs with a width, those with a glyph in the `/CIDToGIDMap`, and F1's ToUnicode map.
-fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
+type Widths = Vec<(i64, f64)>;
+type Glyphs = Vec<(usize, u16)>;
+
+/// The width of each CID that has one, the glyph of each that has one in the `/CIDToGIDMap`, and F1's
+/// ToUnicode map.
+fn lists(doc: &Document) -> (Widths, Glyphs, String) {
     let dict = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
     let data = |font: Dict, key: &[u8]| match &*doc.resolve(font.get(key).unwrap()) {
         Object::Stream(s) => doc.with_direct_parms(s).decoded().unwrap(),
@@ -41,12 +45,12 @@ fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
     let (mut widths, mut first) = (Vec::new(), 0);
     for entry in doc.resolve(dict(6).get(b"W").unwrap()).as_array().unwrap() {
         match entry {
-            Object::Array(run) => widths.extend((first..).take(run.len())),
+            Object::Array(run) => widths.extend((first..).zip(run.iter().map(|w| w.as_f64().unwrap()))),
             cid => first = cid.as_int().unwrap(),
         }
     }
     let gids = data(dict(6), b"CIDToGIDMap");
-    let mapped: Vec<usize> = gids.as_chunks::<2>().0.iter().enumerate().filter(|(_, gid)| **gid != [0; 2]).map(|(cid, _)| cid).collect();
+    let mapped = gids.as_chunks::<2>().0.iter().map(|gid| u16::from_be_bytes(*gid)).enumerate().filter(|(_, gid)| *gid != 0).collect();
     (widths, mapped, String::from_utf8(data(dict(5), b"ToUnicode")).unwrap())
 }
 
@@ -58,7 +62,7 @@ fn characters_only_the_redacted_text_used_leave_a_composite_font() {
         let mut doc = composite("", w, "Identity-H");
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
         let (widths, mapped, map) = lists(&doc);
-        assert_eq!((widths, mapped), (vec![0, 1, 2], vec![1, 2]), "{w}");
+        assert_eq!((widths, mapped), (vec![(0, 700.0), (1, 500.0), (2, 500.0)], vec![(1, 9), (2, 8)]), "{w}");
         let descriptor = doc.get(ObjRef::new(7, 0)).as_dict().cloned().unwrap();
         let Object::Stream(set) = &*doc.resolve(descriptor.get(b"CIDSet").unwrap()) else { panic!("no /CIDSet") };
         assert_eq!(set.decoded().unwrap(), [0b1111_1000]);
@@ -94,7 +98,7 @@ fn a_character_another_font_over_the_same_cid_font_shows_stays() {
         let mut doc = composite(&format!("BT /F2 10 Tf 20 50 Td {shows} Tj ET"), "[1 4 500]", "Identity-H");
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
         let (widths, mapped, map) = lists(&doc);
-        assert_eq!((widths, mapped), (vec![1, 2, 3], vec![1, 2, 3]), "{shows}");
+        assert_eq!((widths, mapped), (vec![(1, 500.0), (2, 500.0), (3, 500.0)], vec![(1, 9), (2, 8), (3, 7)]), "{shows}");
         assert!(map.contains("<0003> <0051>") && !map.contains("<005A>"), "{map}");
     }
 }
@@ -157,8 +161,8 @@ fn lists_that_cannot_be_judged_are_left_alone() {
 
     let mut whole = composite("", "[1 [500 500 500 500 500]]", "Identity-H");
     assert_eq!(apply(&mut whole, None).unwrap().glyphs, 2);
-    assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5], "a width for glyph 5");
-    assert_eq!(lists(&whole).1, [1, 2], "the other lists are judged on their own");
+    assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5].map(|cid| (cid, 500.0)), "a width for glyph 5");
+    assert_eq!(lists(&whole).1, [(1, 9), (2, 8)], "the other lists are judged on their own");
 
     for damaged in ["[1 [500 500 500 500] 4 3 500]", "[1 [500 (wide) 500 500]]", "[1 4 /Wide]", "[1 [500 500 500 500] 1 4 700]"] {
         let mut doc = composite("", damaged, "Identity-H");
@@ -186,5 +190,5 @@ fn a_damaged_list_is_left_alone() {
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
     let after = lists(&doc);
     assert_eq!((after.1, after.2), (before.1, before.2));
-    assert_eq!(after.0, [1, 2], "the widths are not in a stream");
+    assert_eq!(after.0, [(1, 500.0), (2, 500.0)], "the widths are not in a stream");
 }

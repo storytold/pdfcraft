@@ -131,7 +131,11 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     }
     let two_bytes = b"3 beginbfchar <0041> <0041> <0042> <0042> <0061> <FFFD> endbfchar";
     let out = to_unicode_without(two_bytes, 1, &shown, &HashSet::from([0x41])).unwrap();
-    assert!(String::from_utf8(out).unwrap().contains("<42> <0042>"), "codes written with two bytes throughout, and one without a known text");
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("<42> <0042>") && text.contains("<61> <FFFD>"),
+        "codes written with two bytes throughout, one of them with the text U+FFFD: {text}"
+    );
     let two = b"2 beginbfchar <41> <0041> <42> <0042> endbfchar";
     assert!(exact_entries(two, 0xFF, 2).is_some() && exact_entries(two, 0xFF, 1).is_none(), "a map with one entry more than is read");
     let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><0041>".repeat(MAX_CMAP_ENTRIES));
