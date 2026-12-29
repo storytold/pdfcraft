@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect};
+use super::model::{MAX_DEPTH, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -244,6 +244,10 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "index" | "instanceIndex" => JsValue::from(index as f64),
         "presence" => s(&presence),
         "access" => s(&access),
+        "x" | "y" if kind == XfaKind::Field => {
+            let h = host(ctx)?.borrow();
+            s(h.nodes[idx].coordinate(&key))
+        }
         "isNull" => JsValue::from(value.is_empty()),
         "mandatory" => s(&props::node_mandatory(&host(ctx)?.borrow(), idx)),
         "fillColor" | "fontColor" | "borderColor" => {
@@ -348,6 +352,12 @@ fn node_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         // write names that child too, and doesn't reach the property; writes to a child by name
         // are not modelled, as for every other child name.
         k if props::NODE_MEMBERS.contains(&k) && child_named(&h, idx, k).is_some() => {}
+        "x" | "y" if n.kind == XfaKind::Field => {
+            if value.len() > 64 {
+                return Err(error("field coordinate too long"));
+            }
+            h.set_state(idx, XfaEffect::SetCoordinate { som, vertical: key == "y", value });
+        }
         "mandatory" | "validationMessage" | "formatMessage" | "mandatoryMessage" => h.set_validation(idx, &key, clip(value)),
         "fillColor" | "fontColor" | "borderColor" => h.set_color(idx, &key, clip(value)),
         _ => {}
