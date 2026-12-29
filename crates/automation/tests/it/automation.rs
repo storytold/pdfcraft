@@ -7131,7 +7131,6 @@ fn an_inserted_field_keeps_its_font_when_filled() {
         assert_eq!(appearance_fonts(saved, "destination"), ["Helvetica"], "{source}");
         ok(&mut a, "doc_close", json!({ "doc": doc }));
     }
-    }
 }
 
 /// `page_insert_file` follows Combine's whole-file rule for document-level attachments: inserting
