@@ -10851,14 +10851,7 @@ fn mode_tabs_keep_the_hand_over_page_text_scrolled_under_them() {
     h.state_mut().views[0].view.go_to = Some(craft::pages::ui::GoTo::Top { page: 0, fraction: 0.3 });
     h.run_steps(4);
     let top = h.state().views[0].page_screen_rect(0).expect("on screen").top();
-    let mut cursor = egui::CursorIcon::Default;
-    let text_cursor = crate::support::step_until(&mut h, |h| {
-        h.hover_at(text.center() + egui::vec2(0.0, top));
-        h.run_steps(2);
-        cursor = h.output().platform_output.cursor_icon;
-        cursor == egui::CursorIcon::Text
-    });
-    assert!(text_cursor, "the I-beam over page text, not {cursor:?}");
+    crate::support::wait_for_page_ibeam(&mut h, text.center() + egui::vec2(0.0, top));
     hover_mode_tabs(&mut h, text);
 }
 

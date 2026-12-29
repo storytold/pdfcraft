@@ -49,6 +49,20 @@ pub fn step_until(h: &mut Harness<'static, PdfCraftApp>, mut ready: impl FnMut(&
     }
 }
 
+/// Page selection draws the outlined I-beam itself. The platform cursor
+/// does not identify a painted cursor, so wait for the framework's choice.
+pub fn wait_for_page_ibeam(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
+    use craft::behavior::{Cursor, PaintedCursor};
+    use craft::ui::runtime::cursor::current;
+
+    let shown = step_until(h, |h| {
+        h.hover_at(at);
+        h.run_steps(2);
+        current(&h.ctx) == Some(Cursor::Painted(PaintedCursor::IBeam))
+    });
+    assert!(shown, "expected the painted I-beam over page text, got {:?}", current(&h.ctx));
+}
+
 /// Step frames until nothing is waiting to be rendered, and fail the test if that takes over 30
 /// seconds: what a test checks next is on the rendered page.
 pub fn settle(h: &mut Harness<'static, PdfCraftApp>) {
