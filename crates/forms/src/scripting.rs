@@ -7,6 +7,7 @@
 //! for: the event's value, `rc`, and changes to other fields.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
@@ -588,10 +589,13 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
     let mut seen: HashSet<u32> = HashSet::new();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
+    let mut steps = 0usize;
     let mut out = Vec::new();
     while let Some(raw) = pending.pop() {
-        visited += 1;
-        if visited > MAX_CHAINED_ACTIONS {
+        // Each action may have one /Next array. Bound malformed input separately
+        // so array containers never use up a valid action's place.
+        steps += 1;
+        if steps > 2 * MAX_CHAINED_ACTIONS + 1 || visited == MAX_CHAINED_ACTIONS {
             break;
         }
         if let Some(r) = raw.as_ref()
@@ -602,10 +606,12 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
         let action = doc.resolve(&raw);
         if let Some(list) = action.as_array() {
             // Pushed in reverse so they run in the order listed.
-            pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());
+            let room = MAX_CHAINED_ACTIONS.saturating_sub(visited + pending.len());
+            pending.extend(list.iter().take(room).rev().cloned());
             continue;
         }
         let Some(d) = action.as_dict() else { continue };
+        visited += 1;
         if d.name(b"S") == Some(b"JavaScript".as_slice())
             && let Some(js) = crate::script(doc, &raw, &mut budget)
         {
@@ -663,48 +669,104 @@ fn page_action_dictionary(doc: &Document, page: usize) -> Result<(ObjRef, pdfcra
     let object = doc.get(page_ref);
     let d = object.as_dict().ok_or_else(|| FormError::Invalid("the page is not a dictionary".into()))?;
     let aa = match d.get(b"AA") {
-        Some(value) => {
+        Some(value) if !matches!(&*doc.resolve(value), Object::Null) => {
             doc.resolve(value).as_dict().cloned().ok_or_else(|| FormError::Invalid("the page's additional actions are not a dictionary".into()))?
         }
-        None => Default::default(),
+        _ => Default::default(),
     };
     Ok((page_ref, aa))
 }
 
-/// Count and validate the continuation before an author changes the primary action. Never
-/// copy an unbounded array or retain a reference back to an action being replaced/removed.
-fn continuation_count(doc: &Document, next: Option<&Object>, primary: Option<ObjRef>, unique: bool) -> Result<usize, FormError> {
-    let mut pending: Vec<Object> = next.cloned().into_iter().collect();
-    let mut seen = HashSet::new();
-    let mut visited = 0;
-    let mut count = 0;
-    while let Some(raw) = pending.pop() {
-        visited += 1;
-        if visited > MAX_CHAINED_ACTIONS {
-            return Err(FormError::Invalid("the action chain exceeds the editing limit".into()));
+const MAX_CONTINUATION: usize = MAX_CHAINED_ACTIONS - 1;
+
+/// Resolve an action or an action array, retaining the identities of indirect aliases. A chain
+/// that refers back to a replaced action through an alias would otherwise keep its old script.
+fn resolve_action(doc: &Document, raw: Object) -> Result<(Arc<Object>, Vec<u32>), FormError> {
+    let mut resolved = Arc::new(raw);
+    let mut references = Vec::new();
+    while let Object::Ref(r) = *resolved {
+        if references.len() >= 32 || references.contains(&r.num) {
+            return Err(FormError::Invalid("the action contains a long or cyclic reference chain".into()));
         }
-        if let Some(r) = raw.as_ref() {
-            if primary.is_some_and(|p| p.num == r.num) {
-                return Err(FormError::Invalid("the action chain refers back to its primary action".into()));
-            }
-            if !seen.insert(r.num) {
-                if unique {
-                    return Err(FormError::Invalid("the action chain shares or repeats an action; its first action cannot be copied safely".into()));
+        references.push(r.num);
+        resolved = doc.get(r);
+    }
+    Ok((resolved, references))
+}
+
+/// Enter and leave indirect action objects explicitly, so a shared acyclic continuation is
+/// distinct from a cycle back to an active ancestor.
+enum ChainFrame {
+    Enter { object: Object, array_allowed: bool },
+    Leave(Vec<u32>),
+}
+
+/// Count and validate the continuation before editing. The array containers don't count
+/// against the action budget, and oversized arrays are refused before queueing their entries.
+fn continuation_count(doc: &Document, next: Option<&Object>, primary: &[u32], unique: bool) -> Result<usize, FormError> {
+    let mut pending: Vec<_> = next.cloned().map(|object| ChainFrame::Enter { object, array_allowed: true }).into_iter().collect();
+    // Only the first sibling is copied during promotion. Sharing any other
+    // descendant leaves that action's identity and execution order intact.
+    let copied = match next.filter(|_| unique).map(|n| doc.resolve(n)).as_deref().and_then(Object::as_array).and_then(|a| a.first()) {
+        Some(first) => resolve_action(doc, first.clone())?.1,
+        None => Vec::new(),
+    };
+    let mut active = HashSet::new();
+    let mut completed = HashSet::new();
+    let mut processed = 0;
+    let mut queued = 0;
+    let mut count = 0;
+    while let Some(frame) = pending.pop() {
+        let (object, array_allowed) = match frame {
+            ChainFrame::Enter { object, array_allowed } => (object, array_allowed),
+            ChainFrame::Leave(references) => {
+                for r in references {
+                    active.remove(&r);
+                    completed.insert(r);
                 }
                 continue;
             }
+        };
+        if !array_allowed {
+            queued -= 1;
         }
-        let resolved = doc.resolve(&raw);
-        if let Some(list) = resolved.as_array() {
-            if visited.saturating_add(pending.len()).saturating_add(list.len()) > MAX_CHAINED_ACTIONS {
+        let (resolved, references) = resolve_action(doc, object)?;
+        match &*resolved {
+            Object::Dict(_) => {
+                processed += 1;
+                if processed + queued > MAX_CONTINUATION {
+                    return Err(FormError::Invalid("the action chain exceeds the editing limit".into()));
+                }
+            }
+            Object::Array(_) if array_allowed => {}
+            Object::Null if array_allowed => continue,
+            _ => return Err(FormError::Invalid("the action chain contains an invalid entry".into())),
+        }
+        if references.iter().any(|r| primary.contains(r) || active.contains(r)) {
+            return Err(FormError::Invalid("the action chain contains a cycle".into()));
+        }
+        if references.iter().any(|r| completed.contains(r)) {
+            if references.iter().any(|r| copied.contains(r)) {
+                return Err(FormError::Invalid("the action chain repeats an action; its first action cannot be copied safely".into()));
+            }
+            completed.extend(references);
+            continue;
+        }
+        if !references.is_empty() {
+            active.extend(references.iter().copied());
+            pending.push(ChainFrame::Leave(references));
+        }
+        if let Some(items) = resolved.as_array() {
+            if processed.saturating_add(queued).saturating_add(items.len()) > MAX_CONTINUATION {
                 return Err(FormError::Invalid("the action chain exceeds the editing limit".into()));
             }
-            pending.extend(list.iter().cloned());
-        } else if let Some(d) = resolved.as_dict() {
+            queued += items.len();
+            pending.extend(items.iter().rev().cloned().map(|object| ChainFrame::Enter { object, array_allowed: false }));
+        } else if let Some(action) = resolved.as_dict() {
             count += 1;
-            pending.extend(d.get(b"Next").cloned());
-        } else {
-            return Err(FormError::Invalid("the action chain contains an invalid entry".into()));
+            if let Some(object) = action.get(b"Next") {
+                pending.push(ChainFrame::Enter { object: object.clone(), array_allowed: true });
+            }
         }
     }
     Ok(count)
@@ -713,16 +775,16 @@ fn continuation_count(doc: &Document, next: Option<&Object>, primary: Option<Obj
 /// Inspect only the page's own `/AA /O` or `/C`, independent of its annotations' actions.
 pub fn page_action_script(doc: &Document, page: usize, event: PageEvent) -> Result<PageActionScript, FormError> {
     let (_, aa) = page_action_dictionary(doc, page)?;
-    let Some(action) = aa.get(event.action_key()) else {
+    let Some(action) = aa.get(event.action_key()).filter(|a| !matches!(&*doc.resolve(a), Object::Null)) else {
         return Ok(PageActionScript { chained_actions: Some(0), ..Default::default() });
     };
-    let resolved = doc.resolve(action);
+    let (resolved, references) = resolve_action(doc, action.clone())?;
     let d = resolved.as_dict().ok_or_else(|| FormError::Invalid("the page action is not a dictionary".into()))?;
     let mut budget = crate::script_budget();
     Ok(PageActionScript {
         action_type: Some(d.name(b"S").map_or_else(|| "Unknown".into(), |name| String::from_utf8_lossy(name).into_owned())),
         script: javascript(doc, action, &mut budget),
-        chained_actions: continuation_count(doc, d.get(b"Next"), action.as_ref(), false).ok(),
+        chained_actions: continuation_count(doc, d.get(b"Next"), &references, false).ok(),
     })
 }
 
@@ -732,6 +794,9 @@ pub fn page_action_script(doc: &Document, page: usize, event: PageEvent) -> Resu
 fn promote_continuation(doc: &Document, next: Option<&Object>) -> Result<Option<Object>, FormError> {
     let Some(next) = next else { return Ok(None) };
     let resolved = doc.resolve(next);
+    if matches!(&*resolved, Object::Null) {
+        return Ok(None);
+    }
     let Some(items) = resolved.as_array() else { return Ok(Some(next.clone())) };
     let Some((first, rest)) = items.split_first() else { return Ok(None) };
     let first_dict = doc.resolve(first);
@@ -741,8 +806,8 @@ fn promote_continuation(doc: &Document, next: Option<&Object>) -> Result<Option<
     }
     let mut action = first_dict.clone();
     let mut continuation = match action.get(b"Next") {
-        Some(next) => doc.resolve(next).as_array().cloned().unwrap_or_else(|| vec![next.clone()]),
-        None => Vec::new(),
+        Some(next) if !matches!(&*doc.resolve(next), Object::Null) => doc.resolve(next).as_array().cloned().unwrap_or_else(|| vec![next.clone()]),
+        _ => Vec::new(),
     };
     continuation.extend(rest.iter().cloned());
     action.set(b"Next".to_vec(), Object::Array(continuation));
@@ -758,19 +823,23 @@ pub fn set_page_action_script(doc: &mut Document, page: usize, event: PageEvent,
     }
     let (page_ref, mut aa) = page_action_dictionary(doc, page)?;
     let key = event.action_key();
-    let previous = aa.get(key).cloned();
-    let mut action = match &previous {
-        Some(old) => doc.resolve(old).as_dict().cloned().ok_or_else(|| FormError::Invalid("the page action is not a dictionary".into()))?,
+    let previous = aa.get(key).filter(|a| !matches!(&*doc.resolve(a), Object::Null)).cloned();
+    let (mut action, references) = match &previous {
+        Some(old) => {
+            let (resolved, references) = resolve_action(doc, old.clone())?;
+            (resolved.as_dict().cloned().ok_or_else(|| FormError::Invalid("the page action is not a dictionary".into()))?, references)
+        }
         None => Default::default(),
     };
     let was_script = action.name(b"S") == Some(b"JavaScript");
     if source.is_none() && !was_script {
         return Ok(());
     }
-    if was_script {
-        let next = action.get(b"Next");
-        let unique = source.is_none() && next.is_some_and(|n| doc.resolve(n).as_array().is_some_and(|items| items.len() > 1));
-        continuation_count(doc, next, previous.as_ref().and_then(Object::as_ref), unique)?;
+    let next = action.get(b"Next");
+    let unique = source.is_none() && next.is_some_and(|n| doc.resolve(n).as_array().is_some_and(|items| items.len() > 1));
+    let count = continuation_count(doc, next, &references, unique)?;
+    if source.is_some() && !was_script && previous.is_some() && count >= MAX_CONTINUATION {
+        return Err(FormError::Invalid("the action chain exceeds the editing limit".into()));
     }
     let replacement = match source {
         Some(js) => {

@@ -8491,6 +8491,24 @@ fn page_actions_fixture() -> Document {
 }
 
 #[test]
+fn page_actions_validate_the_whole_chain_before_wrapping_a_non_script() {
+    for next in ["42", "5 0 R", "[[5 0 R]]"] {
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /AA << /O 4 0 R /C null >> >>".into(),
+            format!("<< /S /GoTo /D [3 0 R /Fit] /Next {next} >>"),
+            "<< /S /JavaScript /JS (loop) /Next 5 0 R >>".into(),
+        ]);
+        assert_eq!(page_action_script(&doc, 0, PageEvent::Open).unwrap().chained_actions, None);
+        assert!(set_page_action_script(&mut doc, 0, PageEvent::Open, Some("new")).is_err());
+        assert_eq!(page_action_script(&doc, 0, PageEvent::Open).unwrap().action_type.as_deref(), Some("GoTo"));
+        set_page_action_script(&mut doc, 0, PageEvent::Close, Some("close")).unwrap();
+        assert_eq!(page_action_script(&doc, 0, PageEvent::Close).unwrap().script.as_deref(), Some("close"));
+    }
+}
+
+#[test]
 fn page_script_authoring_preserves_other_actions_and_promotes_continuations() {
     let mut doc = document(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),

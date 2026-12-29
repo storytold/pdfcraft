@@ -177,11 +177,11 @@ impl Automation {
     pub(crate) fn js_page_actions(&self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let doc = self.doc(a)?;
-        let action = |event| -> Result<Value> {
-            let state = doc.page_action_script(page, event).map_err(|e| failed(e.to_string()))?;
-            Ok(json!({ "type": state.action_type, "script": state.script, "chained_actions": state.chained_actions }))
+        let action = |event| match doc.page_action_script(page, event) {
+            Ok(state) => json!({ "type": state.action_type, "script": state.script, "chained_actions": state.chained_actions }),
+            Err(error) => json!({ "error": error.to_string() }),
         };
-        Ok(json!({ "page": page + 1, "open": action(pdfcraft_engine::PageEvent::Open)?, "close": action(pdfcraft_engine::PageEvent::Close)? }))
+        Ok(json!({ "page": page + 1, "open": action(pdfcraft_engine::PageEvent::Open), "close": action(pdfcraft_engine::PageEvent::Close) }))
     }
 
     pub(crate) fn js_set_page_action(&mut self, a: &Args) -> Result<Value> {

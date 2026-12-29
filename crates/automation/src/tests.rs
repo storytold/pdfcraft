@@ -39,6 +39,21 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn page_action_edit_reports_a_malformed_sibling_separately() {
+    let mut pdf = pdfcraft_cos::Document::open(Arc::new(numbered_pages(1))).unwrap();
+    let mut aa = pdfcraft_cos::Dict::new();
+    aa.set(b"O".to_vec(), pdfcraft_cos::Object::Null);
+    aa.set(b"C".to_vec(), pdfcraft_cos::Object::Int(42));
+    pdf.update_dict(pdfcraft_cos::ObjRef::new(4, 0), |d| d.set(b"AA".to_vec(), pdfcraft_cos::Object::Dict(aa))).unwrap();
+    let bytes = pdfcraft_cos::write_full(&pdf, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut a = Automation::new();
+    let id = a.session.open("actions.pdf", None, Arc::new(bytes), None).unwrap();
+    let set = json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":1,"event":"open","script":"ok"}));
+    assert_eq!(set["open"]["script"], "ok");
+    assert!(set["close"]["error"].is_string());
+}
+
+#[test]
 fn page_action_tools_edit_run_remove_and_undo_page_scripts() {
     let mut a = Automation::new();
     let id = search_document(&mut a, 2);
@@ -59,6 +74,8 @@ fn page_action_tools_edit_run_remove_and_undo_page_scripts() {
     let removed = json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":2,"event":"open"}));
     assert!(removed["open"]["script"].is_null());
     assert_eq!(removed["close"]["script"], close);
+    json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":2,"event":"open"}));
+    json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":2,"event":"close","script":close}));
     json(&mut a, "edit_undo", json!({"doc":id.0}));
     assert_eq!(json(&mut a, "js_page_actions", page)["open"]["script"], open);
     assert!(a.call("js_set_page_action", &json!({"doc":id.0,"page":2,"event":"bad","script":open})).is_err());

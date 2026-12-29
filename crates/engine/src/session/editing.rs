@@ -38,6 +38,29 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     })
 }
 
+// Only skip an entire batch when every child leaves the original state unchanged.
+// A changing child can affect the meaning of any later assignment.
+fn page_action_no_op(doc: &pdfcraft_cos::Document, edit: &Edit) -> Result<bool, EditError> {
+    match edit {
+        Edit::SetPageActionScript { page, event, script } => {
+            let state = pdfcraft_forms::page_action_script(doc, *page, *event)?;
+            Ok(match script {
+                Some(js) => state.script.as_ref() == Some(js),
+                None => state.action_type.as_deref() != Some("JavaScript"),
+            })
+        }
+        Edit::Batch { edits, .. } if !edits.is_empty() => {
+            for child in edits {
+                if !page_action_no_op(doc, child)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Whether `edit` changes which pages the document has, or their order, size or rotation, by
 /// the pages' places as shown ([`crate::document::Document::check_page_tree`]).
 fn edits_pages(edit: &Edit) -> bool {
@@ -283,6 +306,9 @@ impl Session {
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };
+        if page_action_no_op(&editor.cos, &edit)? {
+            return Ok(None);
+        }
         // Nothing to bake: leave undo history and the dirty flag alone.
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
