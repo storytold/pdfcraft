@@ -1342,28 +1342,40 @@ fn script_config(root: XmlNode, warnings: &mut Vec<String>) -> std::collections:
     if root.tag_name().name() != "xdp" {
         return options;
     }
-    let Some(config) = child(root, "config") else { return options };
-    let mut pending = vec![(config, String::new())];
+    let packet = children(root, "config")
+        .find(|c| c.tag_name().namespace().is_some_and(|ns| ns.starts_with("http://www.xfa.org/schema/xci/")))
+        .or_else(|| children(root, "config").find(|c| c.tag_name().namespace().is_none()));
+    let Some(config) = packet else { return options };
+    // Visit repeated containers in document order. Only the first value of a path
+    // uses space, but later containers may supply previously unseen children.
+    let mut pending = vec![(config.children(), 0)];
+    let mut path = String::new();
     let mut remaining = 64_usize << 10;
-    while let Some((node, prefix)) = pending.pop() {
-        for c in node.children().filter(|n| n.is_element()) {
-            let name = c.tag_name().name();
-            if name.contains('.') || matches!(name, "value" | "className" | "toString" | "__proto__") {
-                continue;
-            }
+    while let Some((siblings, prefix)) = pending.last_mut() {
+        let Some(c) = siblings.find(|n| n.is_element()) else {
+            pending.pop();
+            continue;
+        };
+        let name = c.tag_name().name();
+        if name.contains('.') || matches!(name, "value" | "className" | "toString" | "__proto__") {
+            continue;
+        }
+        path.truncate(*prefix);
+        if !path.is_empty() {
+            path.push('.');
+        }
+        path.push_str(name);
+        if !options.contains_key(&path) {
             let value = c.text().unwrap_or_default().trim();
-            let size = prefix.len().saturating_add(name.len()).saturating_add(value.len()).saturating_add(1);
+            let size = path.len().saturating_add(value.len());
             if size > remaining || options.len() >= 512 {
                 warnings.push("the configuration is too large for scripts to read every option".into());
-                return options;
+                break;
             }
             remaining -= size;
-            let path = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}.{name}") };
-            if !options.contains_key(&path) {
-                options.insert(path.clone(), value.to_owned());
-                pending.push((c, path));
-            }
+            options.insert(path.clone(), value.to_owned());
         }
+        pending.push((c.children(), path.len()));
     }
     options
 }

@@ -183,7 +183,8 @@ fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
 
 /// Assemble the read-only configuration from leaves to root. A parent path
 /// precedes all its descendants in the sorted map.
-fn configuration(ctx: &mut Context, doc: &XfaDoc) -> JsValue {
+fn configuration(ctx: &mut Context, doc: &XfaDoc) -> JsResult<JsValue> {
+    use boa_engine::object::IntegrityLevel;
     fn value(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         this.to_object(ctx)?.get(js_string!("value"), ctx)
     }
@@ -199,13 +200,17 @@ fn configuration(ctx: &mut Context, doc: &XfaDoc) -> JsValue {
         for (key, child) in children.remove(path.as_str()).unwrap_or_default() {
             node.property(JsString::from(key), child, Attribute::READONLY);
         }
-        children.entry(parent).or_default().push((name, node.build().into()));
+        let node = node.build();
+        node.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+        children.entry(parent).or_default().push((name, node.into()));
     }
     let mut root = ObjectInitializer::new(ctx);
     for (key, child) in children.remove("").unwrap_or_default() {
         root.property(JsString::from(key), child, Attribute::READONLY);
     }
-    root.build().into()
+    let root = root.build();
+    root.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    Ok(root.into())
 }
 
 /// The bare `event`'s `name` and `type` for an XFA `activity`. The activities that are field
@@ -324,7 +329,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let (name, kind) = field_event(event.script_name());
     let acrobat_ev = event_object(ctx, name, kind, acrobat_doc.into());
     let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();
-    let config = configuration(ctx, doc);
+    let config = configuration(ctx, doc)?;
     ctx.register_global_property(js_string!("$config"), config.clone(), Attribute::READONLY)?;
     let template = sink(ctx)?;
     let resolve_one = xfa_resolve(ctx, false)?;

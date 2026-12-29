@@ -117,6 +117,7 @@ impl Interp<'_> {
             Val::Null => 0.0,
             Val::Num(n) => *n,
             Val::Str(s) => parse_num(s).unwrap_or(0.0),
+            Val::Config(path) => self.h.doc.config.get(path).and_then(|s| parse_num(s)).unwrap_or(0.0),
             Val::Node(i) => self.to_num(&self.node_value(*i)),
             Val::List(items) => items.first().map_or(0.0, |x| self.to_num(x)),
             _ => 0.0,
@@ -145,6 +146,7 @@ impl Interp<'_> {
             Val::Null => false,
             Val::Num(n) => *n != 0.0 && !n.is_nan(),
             Val::Str(s) => parse_num(s).is_some_and(|n| n != 0.0),
+            Val::Config(_) => self.to_num(v) != 0.0,
             Val::Node(i) => {
                 let d = self.node_value(*i);
                 self.truthy(&d)
