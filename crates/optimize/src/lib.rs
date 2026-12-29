@@ -49,6 +49,7 @@ mod predict;
 mod samples;
 mod similar;
 mod tiles;
+pub mod unembed;
 mod unused;
 
 pub use audit::{SpaceCategory, SpaceUse, audit_space};
