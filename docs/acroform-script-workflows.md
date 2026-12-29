@@ -194,8 +194,12 @@ the app's Save and Print and the `doc_save` and `doc_print` tools call it first.
 action is reported and never stops the save or print. Printer's marks are checked twice: before
 the Will Print action, so marks that can't fit stop the print before it runs (also when the action
 would have hidden the page that doesn't fit, as what it does isn't known before it runs), and again
-on the pages as the action leaves them, as it can add one from a template. A print the Print window refuses in preparing it (settings, the print copy) after an
-action ran says so, and that what it changed stays. `Session::field_trigger` runs a
+on the pages as the action leaves them, as it can add one from a template. The pages (every page by default, so one the action
+appended), the selection and the sheets' orientation are worked out again after the action, from the document as it is
+then. Any failure after an action ran (checking the destination or settings, building the print copy, laying out the
+sheets, writing the file, submitting to the printer) says that the action has already run and that what it changed stays:
+`doc_print` fails with `ToolError::FailedAfterAction`, and the Print window marks the refusal, or the notice for a failure
+that comes later (a spooled job, a chosen file), as after the action. `Session::field_trigger` runs a
 widget's Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur JavaScript; the app
 queues them from the pointer and the focus, and `js_event` runs them headlessly. A check
 box's or radio button's Mouse Up runs after its click has stored the new value (#247).

@@ -310,17 +310,8 @@ impl Automation {
     /// `doc_print`: lay the document out with the Print dialog's options, then save the
     /// print-ready PDF to `path` or send it to `printer` with the chosen paper.
     pub(crate) fn doc_print(&mut self, a: &Args) -> Result<Value> {
-        let doc = self.doc(a)?;
-        let (id, count) = (doc.id, doc.info.pages.len());
-        let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
-        let subset = match a.opt_str("subset")?.unwrap_or("all") {
-            "all" => Subset::All,
-            "odd" => Subset::Odd,
-            "even" => Subset::Even,
-            s => return Err(bad(format!("unknown subset {s:?}"))),
-        };
-        let pages = print::select_pages(count, a.opt_str("pages")?, &labels, subset, a.opt_bool("reverse")?.unwrap_or(false))
-            .map_err(|e| bad(e.to_string()))?;
+        let id = self.doc(a)?.id;
+        let pages = self.selected_pages(a)?;
         let layout = match a.opt_str("layout")?.unwrap_or("fit") {
             "custom" => Layout::Size(SizeMode::Custom(a.opt_num("scale")?.ok_or_else(|| bad("custom needs scale (percent)"))?)),
             "multiple" => {
@@ -447,24 +438,14 @@ impl Automation {
                 "printer marks print with the pages as they are, not as pictures: a document that allows only low-resolution printing always prints as pictures",
             ));
         }
-        let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
-        // Print a selected area: points from the top-left of the displayed page, as other tools
-        // take rectangles; the print crate takes it y up.
-        let area = match crate::content::rect_arg(a, "area")? {
-            None => None,
-            Some(r) => {
-                let [page] = pages.as_slice() else { return Err(bad("area prints one page: give pages as a single page")) };
-                let Some(&(_, h)) = sizes.get(*page) else { return Err(bad("area's page is not in the document")) };
-                Some([r[0].min(r[2]), h - r[1].max(r[3]), r[0].max(r[2]), h - r[1].min(r[3])])
-            }
-        };
+        let sizes = self.page_sizes(a)?;
+        let area = print_area(a, &pages, &sizes)?;
         if marks.is_some() && area.is_some() {
             return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
         }
         let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
         let allows = self.doc(a)?.allows_printing();
-        let laid_out = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
-        let sheets = laid_out.len();
+        self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.
         let destination = match (a.opt_str("path")?, printer) {
@@ -478,7 +459,7 @@ impl Automation {
                     duplex,
                     media.as_deref(),
                     settings.raster.as_ref(),
-                    &laid_out,
+                    &[],
                 )?)
             }
             _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
@@ -487,18 +468,47 @@ impl Automation {
         let will_print = pdfcraft_engine::js::DocumentScriptEvent::WillPrint;
         let ran = allows && self.session.has_document_actions(id, will_print);
         let scripts = if allows { self.session.run_document_actions(id, will_print) } else { Default::default() };
-        // Marks were checked before the action ran; this checks them on the pages it left.
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| {
-            let after = if ran { " The document's own print action has already run, and what it changed stays." } else { "" };
-            failed(format!("{e}{after}"))
-        })?;
-        let mut out = json!({ "sheets": sheets, "pages": settings.pages.len(), "bytes": bytes.len() });
+        // What the action changed stays, so a failure from here on says that it ran.
+        let plan = PrintPlan { id, marks: marks.as_ref().filter(|_| allows), settings, destination };
+        self.print_after_action(a, plan, &scripts).map_err(|e| after_action(e, ran))
+    }
+
+    /// The pages `doc_print` is asked for (`pages`, `subset`, `reverse`) on the document as it is now.
+    fn selected_pages(&self, a: &Args) -> Result<Vec<usize>> {
+        let doc = self.doc(a)?;
+        let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
+        let subset = match a.opt_str("subset")?.unwrap_or("all") {
+            "all" => Subset::All,
+            "odd" => Subset::Odd,
+            "even" => Subset::Even,
+            s => return Err(bad(format!("unknown subset {s:?}"))),
+        };
+        print::select_pages(doc.info.pages.len(), a.opt_str("pages")?, &labels, subset, a.opt_bool("reverse")?.unwrap_or(false))
+            .map_err(|e| bad(e.to_string()))
+    }
+
+    /// The displayed size of each page of the document as it is now.
+    fn page_sizes(&self, a: &Args) -> Result<Vec<(f64, f64)>> {
+        Ok(self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect())
+    }
+
+    /// The rest of `doc_print`, on the document as the Will Print actions left it: the pages (all of
+    /// them by default, so any the action added), their sizes and so the sheets and their
+    /// orientation are worked out again, then the print is written or sent.
+    fn print_after_action(&mut self, a: &Args, plan: PrintPlan, scripts: &pdfcraft_engine::js::JsOutput) -> Result<Value> {
+        let PrintPlan { id, marks, mut settings, destination } = plan;
+        settings.pages = self.selected_pages(a)?;
+        let sizes = self.page_sizes(a)?;
+        settings.area = print_area(a, &settings.pages, &sizes)?;
+        let laid_out = self.printed_sheets(id, &sizes, &settings, marks)?;
+        let bytes = self.session.print_pdf_marked(id, &settings, marks).map_err(failed)?;
+        let mut out = json!({ "sheets": laid_out.len(), "pages": settings.pages.len(), "bytes": bytes.len() });
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =
                 json!({ "profile": c.profile.name(), "rendering_intent": c.intent.id(), "black_point_compensation": c.black_point });
         }
         if !scripts.is_empty() {
-            out["will_print"] = crate::a11y::form_tools::js_output_json(&scripts);
+            out["will_print"] = crate::a11y::form_tools::js_output_json(scripts);
         }
         match destination {
             Destination::File(path) => {
@@ -506,6 +516,8 @@ impl Automation {
                 out["path"] = json!(path.to_string_lossy());
             }
             Destination::Printer(mut job) => {
+                // CUPS is told which way the sheets run, as they are now laid out.
+                print::add_cups_orientation(&mut job.options, &laid_out);
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS
                 // (v4) drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
@@ -534,6 +546,34 @@ impl Automation {
         };
         print::layout(marked.as_deref().unwrap_or(sizes), settings).map_err(|e| bad(e.to_string()))
     }
+}
+
+/// What `doc_print` has settled before the Will Print actions run, and carries past them.
+struct PrintPlan<'a> {
+    id: pdfcraft_engine::DocId,
+    marks: Option<&'a PrinterMarks>,
+    settings: print::Settings,
+    destination: Destination,
+}
+
+/// `error` for a print that failed after the document's own print action `ran`: it names that
+/// action, and is [`ToolError::FailedAfterAction`] so a caller can tell without reading words.
+fn after_action(error: ToolError, ran: bool) -> ToolError {
+    match error {
+        ToolError::Failed(m) | ToolError::InvalidArgs(m) if ran => {
+            ToolError::FailedAfterAction(format!("{m} The document's own print action has already run, and what it changed stays."))
+        }
+        other => other,
+    }
+}
+
+/// `area` (points from the top-left of the displayed page, as other tools take rectangles) as
+/// the print crate takes it, y up; it is one page's.
+fn print_area(a: &Args, pages: &[usize], sizes: &[(f64, f64)]) -> Result<Option<[f64; 4]>> {
+    let Some(r) = crate::content::rect_arg(a, "area")? else { return Ok(None) };
+    let [page] = pages else { return Err(bad("area prints one page: give pages as a single page")) };
+    let Some(&(_, h)) = sizes.get(*page) else { return Err(bad("area's page is not in the document")) };
+    Ok(Some([r[0].min(r[2]), h - r[1].max(r[3]), r[0].max(r[2]), h - r[1].min(r[3])]))
 }
 
 /// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.

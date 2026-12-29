@@ -1,6 +1,7 @@
 //! The Print dialog's printer's marks section: what it prints, when it is off and what it keeps.
 
-use crate::print::{harness, harness_restarted};
+use crate::print::{harness, harness_restarted, rig_on};
+use craft::host::{Picked, ScriptedFiles};
 use egui_kittest::kittest::Queryable as _;
 use pdfcraft_engine::print::SizeMode;
 use pdfcraft_ui_egui::{PrintHandling, PrintWhich};
@@ -201,7 +202,7 @@ fn pages(h: &crate::print::Rig) -> usize {
 fn a_page_the_will_print_action_adds_is_checked_for_marks_too() {
     let mut h = marks_on(with_template("getTemplate\\('Extra'\\).spawn\\(0, true, false\\);", 14_400, true));
     let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("the added page has no room for marks");
-    assert!(refused.contains("print action has already run"), "{refused}");
+    assert!(refused.after_action(), "{refused:?}");
     assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 2), "the action's changes stay");
 }
 
@@ -210,7 +211,7 @@ fn a_page_the_will_print_action_adds_is_checked_for_marks_too() {
 fn a_page_the_will_print_action_would_hide_still_stops_the_print() {
     let mut h = marks_on(with_template(HIDE_EXTRA, 14_400, false));
     let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("the second page has no room for marks");
-    assert!(!refused.contains("print action"), "{refused}");
+    assert!(!refused.after_action(), "{refused:?}");
     assert_eq!((log(&h).as_str(), pages(&h)), ("", 2), "the action did not run");
     // The action does hide the page once it runs.
     h.set("marks", json!(false));
@@ -225,7 +226,7 @@ fn a_range_the_will_print_action_made_invalid_says_the_action_ran() {
     h.state_mut().print_draft.which = PrintWhich::Range;
     h.state_mut().print_draft.range = "2".into();
     let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("page 2 is gone");
-    assert!(refused.contains("print action has already run"), "{refused}");
+    assert!(refused.after_action(), "{refused:?}");
     assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 1));
 }
 
@@ -237,7 +238,7 @@ fn a_refusal_names_no_action_when_javascript_is_off() {
     h.state_mut().print_draft.which = PrintWhich::Range;
     h.state_mut().print_draft.range = "9".into();
     let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("there is no page 9");
-    assert!(!refused.contains("print action"), "{refused}");
+    assert!(!refused.after_action(), "{refused:?}");
     assert_eq!((log(&h).as_str(), pages(&h)), ("", 2));
 }
 
@@ -263,9 +264,82 @@ fn marks_that_cannot_fit_stop_the_print_before_the_will_print_action() {
     assert!(refused.is_err(), "the second page has no room for marks");
     assert_eq!(log(&h), "", "the Will Print action did not run");
     assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "nothing in the document changed");
-    assert!(!refused.unwrap_err().contains("print action has already run"), "the refusal doesn't claim an action that never ran");
+    assert!(!refused.unwrap_err().after_action(), "the refusal doesn't claim an action that never ran");
     // Without marks the same print goes ahead, and the action runs.
     h.set("marks", json!(false));
     let _ = h.state_mut().print_now(&egui::Context::default());
     assert_eq!(log(&h), "ran", "the action runs when nothing refuses the print");
+}
+
+/// The spawn script of a Will Print action that adds a page the draft did not see.
+const SPAWN_EXTRA: &str = "getTemplate\\('Extra'\\).spawn\\(0, true, false\\);";
+
+/// The app on `pdf`, with a Save as PDF pick answered with `out0.pdf` that `files` may fail to write.
+fn saving(pdf: Vec<u8>, files: ScriptedFiles) -> crate::print::Rig {
+    rig_on(files, move |app| {
+        app.open_bytes(&egui::Context::default(), "action.pdf", None, pdf).unwrap();
+    })
+}
+
+fn answers_with_out0() -> ScriptedFiles {
+    ScriptedFiles::answering([Picked::Paths(vec![std::path::PathBuf::from("out0.pdf")])])
+}
+
+/// The default is every page of the document as the action leaves it: the dialog showed one page, and the
+/// print has the page the action added.
+#[test]
+fn default_all_pages_includes_a_page_the_will_print_action_adds() {
+    let mut h = saving(with_template(SPAWN_EXTRA, 300, true), answers_with_out0());
+    h.open();
+    h.pick(None);
+    assert_eq!(pages(&h), 1, "the dialog was opened on one page");
+    h.ok();
+    h.settle();
+    assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 2), "the action ran and added its page");
+    let printed = h.saved_bytes(0);
+    h.state_mut().open_bytes(&egui::Context::default(), "printed.pdf", None, printed).unwrap();
+    assert_eq!(pages(&h), 2, "both pages are in the print");
+}
+
+/// A file that cannot be written after the action ran: the failure is marked as after it. With no action to run it isn't.
+#[test]
+fn a_file_that_fails_to_write_after_the_will_print_action_is_marked() {
+    let mut h = saving(with_template(SPAWN_EXTRA, 300, true), answers_with_out0().failing_writes("out0.pdf"));
+    h.open();
+    h.pick(None);
+    h.ok();
+    h.settle();
+    assert_eq!(log(&h), "ran");
+    let failure = h.state().last_print_failure().expect("the write failed");
+    assert!(failure.after_action(), "{failure:?}");
+
+    let mut h = saving(with_template(SPAWN_EXTRA, 300, true), answers_with_out0().failing_writes("out0.pdf"));
+    h.state_mut().session.set_javascript(false);
+    h.open();
+    h.pick(None);
+    h.ok();
+    h.settle();
+    assert_eq!(log(&h), "", "no action ran");
+    let failure = h.state().last_print_failure().expect("the write failed");
+    assert!(!failure.after_action(), "{failure:?}");
+}
+
+/// A printer that refuses the job after the action ran: the failure is marked as after it, with the spooler the
+/// test supplies standing in for the device.
+#[test]
+fn a_job_the_spooler_refuses_after_the_will_print_action_is_marked() {
+    let mut h = saving(with_template(SPAWN_EXTRA, 300, true), ScriptedFiles::new());
+    h.state_mut().print_draft.printer = Some("Office".into());
+    let received: std::sync::Arc<std::sync::Mutex<usize>> = Default::default();
+    let seen = received.clone();
+    h.state_mut().spooler = Some(std::sync::Arc::new(move |_pdf: &[u8], _job: &_| {
+        *seen.lock().unwrap() += 1;
+        Err("the test printer is offline".to_string())
+    }));
+    assert!(h.state_mut().print_now(&egui::Context::default()).is_ok(), "the job is queued");
+    h.run_print();
+    assert_eq!(*received.lock().unwrap(), 1, "the job reached the test spooler");
+    let failure = h.state().last_print_failure().expect("the spooler refused");
+    assert!(failure.after_action(), "{failure:?}");
+    assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 2));
 }

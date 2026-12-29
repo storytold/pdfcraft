@@ -229,7 +229,7 @@ impl Rig {
     }
 
     /// Runs the jobs and frames a Print to a printer needs to reach the spooler.
-    fn run_print(&mut self) {
+    pub(crate) fn run_print(&mut self) {
         self.jobs.run_all();
         self.run_steps(3);
         self.jobs.run_all();

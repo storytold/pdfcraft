@@ -238,9 +238,3 @@ impl PdfCraftApp {
         }
     }
 }
-
-/// `reason` a print was refused, with a word that the document's own print action has already run
-/// (and what it changed stays) when `action_ran`: the refusal came after it, on the pages it left.
-pub(super) fn refused_after_action(reason: String, action_ran: bool) -> String {
-    if action_ran { format!("{reason} {}", tl!("The document's own print action has already run, and what it changed stays.")) } else { reason }
-}

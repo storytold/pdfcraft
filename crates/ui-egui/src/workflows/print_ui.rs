@@ -12,11 +12,13 @@ use craft::print::ui::HostedPrint;
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Layout, Orientation, PageOrder, SizeMode, Subset, spool};
 
 use crate::PdfCraftApp;
+pub use refusal::PrintRefusal;
 
 mod body;
 mod dialog;
 mod draft;
 mod marks;
+mod refusal;
 mod setups;
 mod sheet;
 
@@ -87,6 +89,8 @@ pub(crate) struct RunningPrint {
     pub(crate) printer: String,
     /// `(sent, sheets)`, set by the job as the spooler takes each sheet.
     pub(crate) count: Arc<super::job_count::JobCount>,
+    /// Whether the document's own print action had run before the job was sent.
+    pub(crate) action_ran: bool,
 }
 
 /// The Print dialog's work in the background: the printer list, the per-printer reads and the
@@ -113,6 +117,8 @@ pub(crate) struct PrintTasks {
     /// The ticket the next job gets.
     #[cfg(not(target_arch = "wasm32"))]
     next_ticket: u64,
+    /// The latest print that failed after `print_now` had answered (a spooled job, a chosen file).
+    last_failure: Option<PrintRefusal>,
     /// Cached papers and default paper per printer so switching printers avoids re-querying.
     #[cfg(not(target_arch = "wasm32"))]
     papers_cache: std::collections::HashMap<String, PaperInfo>,
@@ -130,6 +136,9 @@ pub(crate) struct PrintTasks {
     /// The last browser print's PDF and name, for that fallback.
     #[cfg(target_arch = "wasm32")]
     web_last: Option<(String, std::sync::Arc<Vec<u8>>)>,
+    /// Whether the document's own print action had run before the browser print was started.
+    #[cfg(target_arch = "wasm32")]
+    web_action_ran: bool,
 }
 
 impl PrintTasks {
@@ -151,6 +160,7 @@ impl PrintTasks {
                 jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
                 running: Vec::new(),
                 next_ticket: 0,
+                last_failure: None,
                 papers_cache: std::collections::HashMap::new(),
                 listed: Vec::new(),
                 wake,
@@ -160,7 +170,15 @@ impl PrintTasks {
         {
             // A browser has no threads to queue on.
             let _ = jobs;
-            Self { listed: Vec::new(), wake, web_job: None, web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), web_last: None }
+            Self {
+                listed: Vec::new(),
+                wake,
+                web_job: None,
+                web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                web_last: None,
+                last_failure: None,
+                web_action_ran: false,
+            }
         }
     }
 
@@ -474,7 +492,8 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result);
+            let result = done.result.map_err(|e| self.note_failure(PrintRefusal::after(e, finished.action_ran)));
+            self.report_print_job(&finished.printer, result);
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -550,6 +569,18 @@ impl PdfCraftApp {
         }
     }
 
+    /// Record `refusal` as the latest print failure, and give its message.
+    fn note_failure(&mut self, refusal: PrintRefusal) -> String {
+        self.print_tasks.last_failure = Some(refusal.clone());
+        refusal.into_message()
+    }
+
+    /// The latest print that failed after [`Self::print_now`] had answered: whether the document's own print
+    /// action had run is on it.
+    pub fn last_print_failure(&self) -> Option<&PrintRefusal> {
+        self.print_tasks.last_failure.as_ref()
+    }
+
     /// Run the document's Will Print action, if it may be printed: what it changes is printed. Whether there was one to run.
     fn run_will_print(&mut self, ctx: &egui::Context, id: crate::DocId) -> bool {
         if !self.session.get(id).is_some_and(|d| d.allows_printing()) {
@@ -567,54 +598,54 @@ impl PdfCraftApp {
     /// Print (or save) with the dialog's settings. `Err` is the reason the held OK shows. Save as
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
-    pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
+    pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, PrintRefusal> {
         if let Some(error) = &self.print_draft.driver_settings_error {
-            return Err(error.clone());
+            return Err(error.clone().into());
         }
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
         if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
-            return Err(tl!("Looking for printers…").to_string());
+            return Err(tl!("Looking for printers…").to_string().into());
         }
-        let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
+        let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string().into()) };
         // What's typed in a form field (#166) or an open text box (#10895) is part of what's printed.
         let pages = self.page_count(id);
         let before = self.session.get(id).map(|d| d.edit_generation());
         let committed = self.commit_typing_in(ctx, id);
         self.refresh_label_crops(id, before);
         if !committed {
-            return Err(tl!("The text being typed can't be kept yet.").to_string());
+            return Err(tl!("The text being typed can't be kept yet.").to_string().into());
         }
         // An XFA form can be laid out on other pages by it, so the chosen range would name different ones.
         if self.page_count(id) != pages {
-            return Err(tl!("The text being typed changed the number of pages. Check the preview, then print again.").to_string());
+            return Err(tl!("The text being typed changed the number of pages. Check the preview, then print again.").to_string().into());
         }
         // Marks that can't fit stop the print here, before the action runs. They are checked again on the pages it
         // leaves: it can add one from a template that is too big.
         self.check_marks_before_print(id)?;
         let action_ran = self.run_will_print(ctx, id);
-        self.print_after_action(id, action_ran)
+        self.print_after_action(id, action_ran).map_err(|reason| PrintRefusal::after(reason, action_ran))
     }
 
-    /// The rest of [`Self::print_now`], on the document as the Will Print action left it. What the action changed
-    /// stays, so a refusal in preparing the print says that it ran; one in handing it on (writing, submitting) doesn't.
+    /// The rest of [`Self::print_now`], on the document as the Will Print action left it: the pages (every one
+    /// by default, so any the action added), their sizes and so the sheets' orientation are read again here.
+    /// What the action changed stays, so [`Self::print_now`] says it ran for any refusal from here on.
     fn print_after_action(&mut self, id: crate::DocId, action_ran: bool) -> Result<PrintStart, String> {
-        let refused = |reason: String| marks::refused_after_action(reason, action_ran);
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         let (name, count) = (doc.name.clone(), doc.info.pages.len());
         let page_sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
         // `settings` words its errors for the person already.
-        let settings = self.print_draft.settings(count, &labels).map_err(refused)?;
+        let settings = self.print_draft.settings(count, &labels)?;
         let marks = self.dialog_marks(id);
         // The sheets run the way the marked pages do: the marks can turn a page landscape.
         let sizes = self.marked_pages(id, &settings.pages).map_or(page_sizes, |m| m.iter().map(|p| p.size).collect());
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| refused(e.to_string()))?;
+        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
             Some(printer) if printer == crate::web_print::BROWSER_PRINTER => {
                 let sheets = print::layout(&sizes, &settings).map_err(|e| e.to_string())?;
-                self.print_in_browser(name, bytes, sheets.iter().map(|s| s.size).collect())
+                self.print_in_browser(name, bytes, sheets.iter().map(|s| s.size).collect(), action_ran)
             }
             Some(printer) => {
                 let mut job = self.print_draft.job(&name);
@@ -623,9 +654,9 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_to_printer(printer, bytes, job, action_ran)
             }
-            None => self.save_print_pdf(&name, bytes),
+            None => self.save_print_pdf(&name, bytes, action_ran),
         }?;
         // What this printer printed with is what it starts with next time (#2001).
         if to_printer {
@@ -639,7 +670,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, action_ran: bool) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -665,14 +696,14 @@ impl PdfCraftApp {
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
-        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
+        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count, action_ran });
         self.show_print_progress(&printer, None);
         Ok(PrintStart::Sent)
     }
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, _action_ran: bool) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)
@@ -682,10 +713,11 @@ impl PdfCraftApp {
     /// print-ready `bytes`), a sheet a frame in [`PdfCraftApp::poll_print`]. A print still being
     /// prepared is replaced. The dialog closes at once.
     #[cfg(target_arch = "wasm32")]
-    fn print_in_browser(&mut self, name: String, bytes: Vec<u8>, sheets: Vec<(f64, f64)>) -> Result<PrintStart, String> {
+    fn print_in_browser(&mut self, name: String, bytes: Vec<u8>, sheets: Vec<(f64, f64)>, action_ran: bool) -> Result<PrintStart, String> {
         let job = crate::web_print::WebPrintJob::new(bytes, sheets, name)?;
         let n = job.total().to_string();
         self.print_tasks.web_job = Some(job);
+        self.print_tasks.web_action_ran = action_ran;
         self.notify_fmt("Preparing {n} sheets for printing…", &[("n", &n)]);
         self.print_tasks.wake.wake();
         Ok(PrintStart::Sent)
@@ -702,6 +734,7 @@ impl PdfCraftApp {
         if !job.finished() {
             if let Err(e) = job.step(&mut crate::web_print::blob_url) {
                 self.print_tasks.web_job = None;
+                let e = self.note_failure(PrintRefusal::after(e, self.print_tasks.web_action_ran));
                 self.notify_error(e);
                 return;
             }
@@ -724,6 +757,7 @@ impl PdfCraftApp {
     /// print-ready PDF as a download instead, so the work isn't lost.
     #[cfg(target_arch = "wasm32")]
     fn web_print_failed(&mut self, error: &str) {
+        let error = &self.note_failure(PrintRefusal::after(error.to_string(), self.print_tasks.web_action_ran));
         let Some((name, pdf)) = self.print_tasks.web_last.take() else {
             self.notify_error(error);
             return;
@@ -743,13 +777,13 @@ impl PdfCraftApp {
     /// Print ▸ Save as PDF on the desktop: ask where, and write on a later frame. The write
     /// answers the dialog's held OK; a cancelled pick gives the OK back with the settings kept.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>, action_ran: bool) -> Result<PrintStart, String> {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let request = craft::host::PickRequest::save("print").file_name(format!("{stem} (print).pdf")).filter("PDF", &["pdf"]);
         self.pick_file(request, None, move |app, _, picked| {
             let answer = match picked {
                 // A picker that can't open refuses the held OK; only a cancel gives it back.
-                craft::host::Picked::Unavailable(reason) => Err(reason),
+                craft::host::Picked::Unavailable(reason) => Err(app.note_failure(PrintRefusal::after(reason, action_ran))),
                 picked => match picked.first_path() {
                     None => {
                         if let Some(print) = app.dialogs.get_mut::<HostedPrint>() {
@@ -763,7 +797,7 @@ impl PdfCraftApp {
                             Ok(())
                         }
                         Err(e) => {
-                            let reason = e.to_string();
+                            let reason = app.note_failure(PrintRefusal::after(e.to_string(), action_ran));
                             app.notify_fmt("Could not save: {e}", &[("e", &reason)]);
                             Err(reason)
                         }
@@ -780,7 +814,7 @@ impl PdfCraftApp {
     /// Print ▸ Save as PDF in a browser: download it, as Save does (#170). There is no folder to
     /// choose and no file system to write to.
     #[cfg(target_arch = "wasm32")]
-    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>, _action_ran: bool) -> Result<PrintStart, String> {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let file = format!("{stem} (print).pdf");
         match self.host.files().write(std::path::Path::new(&file), &bytes, craft::host::WriteIntent::SaveAs) {
@@ -1038,7 +1072,7 @@ mod tests {
         };
 
         let count = Arc::new(crate::JobCount::default());
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone() });
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), action_ran: false });
         app.show_print_progress("Office", None);
         let (started, cancellable) = card(&mut app).expect("a card shows while the job runs");
         assert!(!cancellable);
@@ -1064,7 +1098,12 @@ mod tests {
         assert!(posted.last().is_some_and(|m| m.contains("Office")), "it names the printer: {posted:?}");
 
         // A job the spooler refuses ends its card too, and says why.
-        app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
+        app.print_tasks.running.push(RunningPrint {
+            ticket: 1,
+            printer: "Office".into(),
+            count: Arc::new(crate::JobCount::default()),
+            action_ran: false,
+        });
         app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
         jobs.run_all();
         app.poll_print();
