@@ -96,10 +96,7 @@ impl ValidationCache {
             let fields = sig_fields(&rev);
             Rc::new(RevisionFields { doc: rev, fields })
         });
-        if !self.revision_summaries.contains_key(&end) {
-            let summary = loaded.as_ref().map(|r| Rc::new(summarize_fields(&r.doc, &r.fields)));
-            self.revision_summaries.insert(end, summary);
-        }
+        self.revision_summaries.entry(end).or_insert_with(|| loaded.as_ref().map(|r| Rc::new(summarize_fields(&r.doc, &r.fields))));
         if self.revisions.len() < MAX_KEPT_REVISIONS {
             self.revisions.insert(end, loaded.clone());
         }
@@ -1344,14 +1341,53 @@ mod cache_tests {
 
     #[test]
     fn shared_doc_timestamp_value_is_cached() {
-        let mut doc = Document::new_empty();
-        let mut ts = Dict::new();
-        ts.set(b"Type".to_vec(), Object::Name(b"DocTimeStamp".to_vec()));
-        ts.set(b"SubFilter".to_vec(), Object::Name(b"ETSI.RFC3161".to_vec()));
-        ts.set(b"ByteRange".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(1), Object::Int(3), Object::Int(1)]));
-        ts.set(b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString { bytes: b"00".to_vec(), hex: true }));
-        let ts_ref = doc.add(Object::Dict(ts.clone()));
-        let bytes = b"0<00>0".to_vec();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        raw.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let ts_prefix = b"3 0 obj\n<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /Contents <";
+        let ts_hex = b"00";
+        let l0 = raw.len() + ts_prefix.len() - 1;
+        let o1 = l0 + 1 + ts_hex.len() + 1;
+        raw.extend_from_slice(ts_prefix);
+        raw.extend_from_slice(ts_hex);
+        raw.extend_from_slice(b"> /ByteRange [0 ");
+        raw.extend_from_slice(l0.to_string().as_bytes());
+        raw.extend_from_slice(b" ");
+        raw.extend_from_slice(o1.to_string().as_bytes());
+        raw.extend_from_slice(b" 0] >>\nendobj\n");
+        let covered = raw.len();
+        // Patch l1 to cover the rest of the file.
+        let br_str = format!("/ByteRange [0 {l0} {o1} {}]", covered - o1);
+        let old_br = format!("/ByteRange [0 {l0} {o1} 0]");
+        let padded = format!("{br_str:<width$}", width = old_br.len());
+        let final_bytes = if padded.len() == old_br.len() {
+            String::from_utf8_lossy(&raw).replace(&old_br, &padded).into_bytes()
+        } else {
+            let l1 = covered - o1;
+            let mut r = Vec::new();
+            r.extend_from_slice(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            r.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+            let p = b"3 0 obj\n<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /Contents <";
+            let l0b = r.len() + p.len() - 1;
+            let o1b = l0b + 1 + ts_hex.len() + 1;
+            r.extend_from_slice(p);
+            r.extend_from_slice(ts_hex);
+            r.extend_from_slice(b"> /ByteRange [0 ");
+            r.extend_from_slice(l0b.to_string().as_bytes());
+            r.extend_from_slice(b" ");
+            r.extend_from_slice(o1b.to_string().as_bytes());
+            r.extend_from_slice(b" ");
+            let tail = format!("{l1:04}] >>\nendobj\n");
+            r.extend_from_slice(tail.as_bytes());
+            let _ = l1;
+            r
+        };
+        let bytes = std::sync::Arc::new(final_bytes);
+        let doc = Document::open(bytes.clone()).unwrap();
+        let ts_ref = ObjRef::new(3, 0);
+        let ts = doc.get(ts_ref).as_dict().cloned().unwrap();
+        let br = nums(&doc, &ts, b"ByteRange").unwrap();
+        let covered = (br[2] + br[3]) as usize;
         let trust = TrustStore::default();
         let digests = DigestCache::default();
         let mut kept = ValidationCache::default();
@@ -1402,13 +1438,13 @@ mod cache_tests {
             &ts,
         );
         assert_eq!(first.status, Status::Invalid);
-        assert!(kept.values.contains_key(&(ts_ref, 4)), "timestamp outcome is cached by (v_ref, covered)");
+        assert!(kept.values.contains_key(&(ts_ref, covered)), "timestamp outcome is cached by (v_ref, covered)");
 
         // Replace cached entry with a sentinel to prove the second call hits the cache.
         let mut sentinel = make_info();
         sentinel.status = Status::Valid;
         sentinel.details.push(Detail::plain("cached"));
-        kept.values.insert((ts_ref, 4), ValueCheck::Early(Box::new(sentinel)));
+        kept.values.insert((ts_ref, covered), ValueCheck::Early(Box::new(sentinel)));
 
         let mut second = make_info();
         validate_doc_timestamp(
