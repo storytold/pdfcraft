@@ -336,10 +336,14 @@ fn a_survivor_in_a_compressed_object_stream_is_found() {
 fn a_survivor_in_a_page_thumbnail_is_found() {
     // The page's /Thumb holds a picture of the page as it was, secret included (uncompressed
     // pixels, so the stored bytes are the pixels). A thumbnail is not page content, so only
-    // the object sweep can find it.
+    // the object sweep can find it. Applying removes it (#6749), so the test puts it back afterwards,
+    // as a redaction that missed it would have left it.
     let thumb = stream("/Type /XObject /Subtype /Image /Width 7 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8", b"junk SECRETVALUE junk");
     let mut doc = marked(Spec { page: "/Thumb 7 0 R", extra: vec![thumb], ..Spec::default() });
-    let (_, proof) = run(&mut doc);
+    let mut snap = Snapshot::capture(&doc, None).unwrap();
+    applied(&mut doc, &mut snap).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Thumb".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+    let proof = snap.prove(&doc, None, &ProofOptions::default());
     let s = surface(&proof, Surface::DecodedStreams);
     assert_eq!(s.verdict, Verdict::Survivor, "{}", proof.to_text());
     assert!(s.locations.iter().any(|l| l.contains("(raw)")), "{:?}", s.locations);
@@ -630,6 +634,19 @@ fn text_that_cannot_be_decoded_makes_a_region_unverifiable() {
 }
 
 #[test]
+fn letters_a_font_maps_to_spaces_leave_a_region_unverifiable() {
+    // The page shows (SECRET), and the font's /ToUnicode says each letter is a space.
+    let cmap = b"/CIDInit /ProcSet findresource begin 1 begincmap 1 begincodespacerange <00> <FF> endcodespacerange 5 beginbfchar <53> <0020> <45> <0020> <43> <0020> <52> <0020> <54> <0020> endbfchar endcmap end";
+    let spec = Spec { extra: vec![stream("", cmap)], ..Spec::default() };
+    let mut doc = open(build_with(b"BT /F1 10 Tf 10 200 Td (SECRET) Tj ET", spec));
+    doc.update_dict(ObjRef::new(5, 0), |font| font.set(b"ToUnicode".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+    mark(&mut doc, &[[150.0, 20.0, 200.0, 40.0]]);
+    let (_, proof) = run(&mut doc);
+    assert_eq!(proof.entries[0].status, Status::Unverifiable, "{}", proof.to_text());
+    assert!(!proof.passed());
+}
+
+#[test]
 fn removed_text_of_an_undecodable_font_is_swept_by_its_codes() {
     let content = b"BT /F2 10 Tf 10 100 Td <0041004200430044> Tj ET";
     let mut doc = open(build_with(content, opaque_spec()));
@@ -786,8 +803,20 @@ fn a_shading_under_a_region_must_be_clipped() {
     r.unwrap();
     assert!(proof.passed(), "{}", proof.to_text());
 
-    let proof = prove_unapplied(&mut marked_region(b"/Sh1 sh", spec()));
-    assert_eq!(proof.entries[0].status, Status::Failed);
+    // A clip the file came with is not trusted to hide a shading, wherever its box lies.
+    for left in [&b"/Sh1 sh"[..], b"q 0 0 50 50 re W n /Sh1 sh Q"] {
+        let proof = prove_unapplied(&mut marked_region(left, spec()));
+        assert_eq!(proof.entries[0].status, Status::Failed);
+    }
+}
+
+#[test]
+fn a_path_with_a_point_that_is_no_number_is_left_alone_away_from_a_mark() {
+    // A number too large for the file's reals: times zero, it is no number at all.
+    let huge = "9".repeat(400);
+    let mut doc = marked_region(format!("BT /F1 10 Tf 110 110 Td (GONE) Tj ET {huge} 0 m 1 1 l S").as_bytes(), Spec::default());
+    let (r, _) = run(&mut doc);
+    assert_eq!(r.unwrap().paths_removed, 0);
 }
 
 #[test]
