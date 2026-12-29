@@ -10,16 +10,18 @@
 
 use craft::behavior::{IconId, Selection};
 use craft::pages::ui::PageRangeField;
+use craft::theme::TypeRole;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow, RowInk};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use pdfcraft_engine::Edit;
 
-use super::tools::{Rows, caption_row};
+use super::tools::Rows;
 use crate::canvas::ViewAction;
 use crate::{LeftPanel, PdfCraftApp};
 
@@ -95,7 +97,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut act: Option<Act> = None;
     let Some(view) = app.views.get_mut(index) else { return };
 
-    caption_row(ui, tl!("Pages selected"), true);
+    let _ = Text::new(tl!("Pages selected").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
     let current = view.current();
     let selected: Vec<usize> = view.selected.items.clone();
     let entries = page_menu(info, n);
@@ -106,7 +108,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let targets = view.target_pages();
     let last = targets.last().copied().unwrap_or(0);
-    caption_row(ui, tl!("Page options"), true);
+    let _ = Text::new(tl!("Page options").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
     // A document keeps at least one page.
     let can_delete = editable && targets.len() < n;
     Row::new().show(ui, |ui, _| {
