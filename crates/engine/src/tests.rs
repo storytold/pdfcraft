@@ -19410,6 +19410,8 @@ fn a_fill_that_removes_an_unreadable_rich_value_says_so() {
     s.apply(id, Edit::SetFieldValue { name: "note".into(), value: crate::FieldValue::Text("abd".into()) }).unwrap();
     let said: Vec<String> = s.get(id).unwrap().edit_notices.iter().map(ToString::to_string).collect();
     assert_eq!(said, ["form field \"note\": saved as plain text, its rich text formatting could not be kept"], "a plain fill");
+}
+
 #[test]
 fn an_area_is_saved_with_the_layers_as_shown() {
     let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (ONATFIRST) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (OFFATFIRST) Tj ET EMC";
