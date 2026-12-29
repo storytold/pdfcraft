@@ -295,6 +295,14 @@ impl DocumentCopyJob {
     }
 }
 
+/// One command-line file's view overrides, kept with it through preparation and password retries.
+#[derive(Clone, Copy)]
+pub(crate) struct LaunchView {
+    pub display: Option<(craft::pages::PageDisplay, bool)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub zoom: Option<f32>,
+}
+
 pub struct PasswordPrompt {
     pub name: String,
     pub path: Option<String>,
@@ -313,7 +321,7 @@ pub struct PasswordPrompt {
     /// A link destination to apply after the linked PDF is unlocked.
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     /// A launch-time display override, applied only after this PDF is unlocked.
-    pub(crate) display_override: Option<(craft::pages::PageDisplay, bool)>,
+    pub(crate) display_override: Option<LaunchView>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
     pub(crate) target_group: Option<crate::last_session::OpenGroup>,
     /// The bytes are a PDF attachment: once unlocked, its tab is recorded as one.
