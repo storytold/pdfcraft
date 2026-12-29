@@ -1816,6 +1816,20 @@ fn locale_time_patterns_reach_widgets_by_inheritance_and_language() {
         .replace("<template xmlns=", "<config><common><locale>fr_CA</locale></common></config><template xmlns=");
     let form = layout_xml(&ambient).unwrap();
     assert_eq!(widgets(&form.pages[0])[1].value, fields[1].value);
+    let configured = ambient.replace("<config>", "<config><present>").replace("</config>", "</present></config>");
+    let form = layout_xml(&configured).unwrap();
+    assert_eq!(widgets(&form.pages[0])[1].value, fields[1].value);
+    let med = xml.replace(r#"name="medium""#, r#"name="med""#);
+    for picture in ["time.medium{}", "time.default{}"] {
+        let form = layout_xml(&med.replace("time.medium{}", picture)).unwrap();
+        assert_eq!(widgets(&form.pages[0])[0].display_date, fields[0].display_date);
+    }
+    let unsupported = xml.replace(
+        "</localeSet>",
+        r#"<locale name="fr_CA"><timePatterns><timePattern name="short">h:MM A</timePattern></timePatterns></locale></localeSet>"#,
+    );
+    let form = layout_xml(&unsupported).unwrap();
+    assert_eq!(widgets(&form.pages[0])[1].value.as_deref(), Some("09:02:00"));
     let nested = xml.replace("<localeSet ", "<data><localeSet ").replace("</localeSet>", "</localeSet></data>");
     let other = layout_xml(&nested).unwrap();
     assert_eq!(widgets(&other.pages[0])[0].value.as_deref(), Some("14:05:08"));
