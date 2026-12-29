@@ -1657,6 +1657,70 @@ fn a_driver_added_form_is_remembered_across_printers_and_restarts() {
 }
 
 #[test]
+fn remembered_and_catalog_forms_with_the_same_name_are_selectable() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+
+    let remembered_size = (347.0, 539.0);
+    let catalog_size = (350.0, 550.0);
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(move |_| vec![("Form".into(), catalog_size)]));
+    h.state_mut().print_draft.setups.push((
+        "Office".into(),
+        PrinterSetup {
+            paper: "Form".into(),
+            driver_paper_size: Some(remembered_size),
+            size: SizeMode::Fit,
+            custom_scale: 100.0,
+            duplex: None,
+            reverse: false,
+        },
+    ));
+    h.open();
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_size(), remembered_size);
+    let remembered_choice = h.listed()["paper"].clone();
+    assert_ne!(remembered_choice, json!("Form"));
+    h.set("paper", json!("Form"));
+    assert_eq!(h.state().print_draft.paper_size(), catalog_size);
+    h.set("paper", remembered_choice);
+    assert_eq!(h.state().print_draft.paper_size(), remembered_size);
+}
+
+#[test]
+fn label_custom_stock_survives_restoring_a_driver_form() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling, PrinterSetup};
+
+    let mut d = PrintDraft::default();
+    d.set_handling(PrintHandling::Label);
+    d.add_custom_paper(serde_json::from_value(json!({"name": "Stock", "width": 300.0, "height": 500.0})).unwrap());
+    let form_size = (347.0, 539.0);
+    d.printer = Some("Office".into());
+    d.setups.push((
+        "Office".into(),
+        PrinterSetup {
+            paper: "Form".into(),
+            driver_paper_size: Some(form_size),
+            size: SizeMode::Fit,
+            custom_scale: 100.0,
+            duplex: None,
+            reverse: false,
+        },
+    ));
+    d.change_printer_papers();
+    d.apply_setup();
+    assert!(d.paper_is_custom());
+    assert_eq!(d.paper_size(), (300.0, 500.0));
+    // A late catalog refresh must still keep custom stock and the remembered printer form.
+    d.apply_printer_papers(vec![("Catalog form".into(), (350.0, 550.0))]);
+    assert!(d.paper_is_custom());
+    assert_eq!(d.paper_size(), (300.0, 500.0));
+    assert_eq!(d.paper_before_label.map(|idx| d.papers[idx].1), Some(form_size));
+}
+
+#[test]
 fn remembered_driver_form_is_restored_after_its_catalog_arrives() {
     use pdfcraft_engine::print::SizeMode;
     use pdfcraft_ui_egui::PrinterSetup;

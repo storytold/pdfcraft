@@ -323,6 +323,12 @@ impl PrintDraft {
                 }
             });
         }
+        // The paper before Label may have been appended after the custom selection was rebased.
+        if let Some(c_idx) = custom_paper_idx
+            && c_idx < self.custom_papers.len()
+        {
+            self.paper = self.papers.len() + c_idx;
+        }
     }
 
     /// Auto-select the printer's configured default paper (from DEVMODE / driver settings).
@@ -456,7 +462,13 @@ impl PrintDraft {
             if let Some(pos) = self.papers.iter().position(|(name, dimensions)| name == &setup.paper && *dimensions == size) {
                 Some(pos)
             } else {
+                let custom_paper_idx = self.paper.checked_sub(self.papers.len()).filter(|idx| *idx < self.custom_papers.len());
                 self.papers.push((setup.paper.clone(), size));
+                // In Label, the selected app-added stock stays selected while the restored
+                // driver form is the paper to return to on leaving Label.
+                if let Some(idx) = custom_paper_idx {
+                    self.paper = self.papers.len() + idx;
+                }
                 Some(self.papers.len() - 1)
             }
         } else {
