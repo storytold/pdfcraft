@@ -1337,7 +1337,7 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
 
 /// Configuration's `versionControl sourceAbove` applies to the actual template packet.
 /// XFA 3.3 is the newest template schema this processor understands.
-fn source_version_warning(root: XmlNode<'_>, template: XmlNode<'_>) -> Result<Option<String>, XfaError> {
+fn source_version_warning(root: XmlNode<'_>, template: XmlNode<'_>, laying_out: bool) -> Result<Option<String>, XfaError> {
     let version = template.tag_name().namespace().and_then(|ns| ns.strip_prefix("http://www.xfa.org/schema/xfa-template/"));
     let Some((major, minor)) = version.and_then(|s| s.strip_suffix('/')).and_then(|s| s.split_once('.')) else { return Ok(None) };
     let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else { return Ok(None) };
@@ -1354,11 +1354,21 @@ fn source_version_warning(root: XmlNode<'_>, template: XmlNode<'_>) -> Result<Op
         None
     };
     let message = format!("template declares newer XFA version {major}.{minor}; PdfCraft supports XFA 3.3");
-    if policy == Some("error") { Err(XfaError::Malformed(message)) } else { Ok(Some(message)) }
+    if laying_out && policy == Some("error") { Err(XfaError::Malformed(message)) } else { Ok(Some(message)) }
 }
 
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
+    parse_packet(xml, false)
+}
+
+/// Only a request for a new layout enforces versionControl. Scripts and data
+/// operations still need to inspect fields in an existing document.
+pub(crate) fn parse_for_layout(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
+    parse_packet(xml, true)
+}
+
+fn parse_packet(xml: &str, laying_out: bool) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
     // what parsing keeps of it (item lists are held by the field and its properties) stays within
     // a few times that, whoever calls it.
@@ -1392,7 +1402,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
-    let version_warning = source_version_warning(root, template)?;
+    let version_warning = source_version_warning(root, template, laying_out)?;
     let (expanded, mut warnings) = crate::proto::expand(template);
     warnings.splice(0..0, version_warning);
     let expanded_doc;

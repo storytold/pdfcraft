@@ -150,7 +150,7 @@ pub fn is_dynamic(doc: &Document) -> bool {
 
 /// Lay a template packet (or whole XDP, whose datasets then fill the fields) out.
 pub fn layout_xml(xml: &str) -> Result<Form, XfaError> {
-    let (tpl, warnings) = parse(xml)?;
+    let (tpl, warnings) = parse::parse_for_layout(xml)?;
     let data = parse_datasets(xml);
     let mut form = layout(&tpl, data.as_ref())?;
     form.warnings.splice(0..0, warnings);
@@ -169,7 +169,7 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
     if packets.xdp.trim().is_empty() {
         return Err(XfaError::Malformed("the XFA packets hold no template".into()));
     }
-    let (mut tpl, mut parse_warnings) = parse(&packets.xdp)?;
+    let (mut tpl, mut parse_warnings) = parse::parse_for_layout(&packets.xdp)?;
     parse_warnings.extend(linked_images::resolve(&mut tpl, doc));
     let data = parse_datasets(&packets.xdp);
     let ov = overrides(doc);

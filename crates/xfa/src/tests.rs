@@ -499,6 +499,15 @@ fn newer_template_version_honours_the_xdp_source_above_policy() {
     assert!(render_into(&mut pdf).is_err());
     assert!(is_dynamic(&pdf), "refusing a newer template must leave the original shell unlaid out");
 
+    let saved = rejected
+        .replace("</template>", "</template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form><pin>sample</pin></form></xfa:data></xfa:datasets>")
+        .replace(r#"<subform name="head""#, r#"<field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field><subform name="head""#);
+    let mut existing = Document::open(Arc::new(shell(&saved))).unwrap();
+    assert!(crate::script::template_of(&existing).is_ok());
+    assert!(has_password_values(&existing));
+    assert_eq!(clear_password_values(&mut existing).unwrap(), 1);
+    assert!(!has_password_values(&existing));
+
     for version in ["2.8", "3.3"] {
         let supported = strict(&newer.replace("xfa-template/3.10/", &format!("xfa-template/{version}/")));
         let form = layout_xml(&supported).unwrap();
