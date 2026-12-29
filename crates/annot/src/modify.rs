@@ -668,8 +668,9 @@ fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, mod
 
 /// Resolve an optional geometry entry without turning a dangling, freed, stale-generation, cyclic
 /// or unreadable reference into `null`. A direct `null` or a live indirect chain to `null` is
-/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`.
-fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
+/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`,
+/// which names the entry as `what`.
+pub fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
     let broken = || AnnotError::Invalid(format!("{what} is not a list of numbers"));
     let mut cur = match o {
         Object::Null => return Ok(None),
@@ -731,6 +732,8 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
         (b"L", "the comment's /L", false),
         (b"CL", "the comment's /CL", true),
         (b"Vertices", "the comment's /Vertices", true),
+        // The box an outside mark keeps is where its strips are drawn around, so it moves with them.
+        (crate::types::REDACT_KEEP_KEY, "the redaction mark's kept box (/PCKeep)", true),
     ] {
         let Some(o) = annot.get(k) else { continue };
         let Some(resolved) = resolve_present(doc, o, name)? else { continue };

@@ -32,6 +32,10 @@ pub(super) struct Geo<'a> {
     pub(super) doc: &'a Document,
     pub(super) ctx: &'a Ctx,
     pub(super) regions: &'a [[f64; 4]],
+    /// For each mark that removes everything outside a kept box: the index in `regions` of one
+    /// of its outside areas, and the box. Paint clear of the box is reported under that area
+    /// however far out it lies: the areas end at a finite distance.
+    pub(super) kept: &'a [(usize, [f64; 4])],
     pub(super) found: Vec<(usize, Finding)>,
     /// What `found` already holds: each finding is recorded once per region, so a page that
     /// paints thousands of times cannot grow the report (or the memory) with repeats.
@@ -41,12 +45,13 @@ pub(super) struct Geo<'a> {
 }
 
 /// What still paints inside `regions` on a page of the output (the overlay boxes excepted):
-/// images with pixels there, paths and shadings not clipped away from there.
-pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx) -> Vec<(usize, Finding)> {
+/// images with pixels there, paths and shadings not clipped away from there, and anything
+/// painted clear of a box in `kept` (see [`Geo::kept`]).
+pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], kept: &[(usize, [f64; 4])], ctx: &Ctx) -> Vec<(usize, Finding)> {
     let unverifiable = |why: &'static str| (0..regions.len()).map(|i| (i, Finding::Unverifiable(why))).collect();
     // The redaction boxes are painted on purpose.
     let Ok(data) = page_content(doc, page, ctx, true) else { return unverifiable("the page content can't be read in full") };
-    let mut geo = Geo { doc, ctx, regions, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
+    let mut geo = Geo { doc, ctx, regions, kept, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
     let res = page.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     geo.run(&data, &res, Matrix::IDENTITY, Vec::new(), 0);
     geo.appearances(page, &res);
@@ -116,6 +121,11 @@ impl Geo<'_> {
         }
     }
 
+    /// The outside area of a kept box that `b` lies clear of, or has no computable place for.
+    fn beyond_kept(&self, b: [f64; 4]) -> Option<usize> {
+        self.kept.iter().find(|(_, k)| crate::interp::beyond(*k, b)).map(|&(i, _)| i)
+    }
+
     fn touching(&self, b: [f64; 4]) -> Vec<usize> {
         (0..self.regions.len()).filter(|&i| self.regions.get(i).is_some_and(|r| overlaps(*r, b, 0.0))).collect()
     }
@@ -183,7 +193,8 @@ impl Geo<'_> {
                     }
                 }
                 b"BI" => {
-                    for i in self.touching(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
+                    let b = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
+                    for i in self.touching(b).into_iter().chain(self.beyond_kept(b)) {
                         self.report(i, Finding::Image);
                     }
                 }
@@ -193,7 +204,11 @@ impl Geo<'_> {
                     let Object::Stream(s) = &*obj else { continue };
                     match s.dict.name(b"Subtype") {
                         Some(b"Image") => {
-                            for i in self.touching(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
+                            let b = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
+                            if let Some(i) = self.beyond_kept(b) {
+                                self.report(i, Finding::Image);
+                            }
+                            for i in self.touching(b) {
                                 let Some(region) = self.regions.get(i) else { continue };
                                 match image_cleared(self.doc, self.ctx, s, &gs.ctm, *region) {
                                     Ok(true) => {}
@@ -228,6 +243,9 @@ impl Geo<'_> {
                 if self.unclipped(i, b, gs) {
                     self.report(i, Finding::Path);
                 }
+            }
+            if let Some(i) = self.beyond_kept(b) {
+                self.report(i, Finding::Path);
             }
         }
         // An even-odd clip whose subpaths are all axis-aligned rectangles lets through what an
@@ -273,7 +291,10 @@ impl Geo<'_> {
             return;
         };
         let fctm = m.then(&gs.ctm);
+        // Under a mark that keeps a box, every form is walked, as redaction walks it: what it
+        // draws past its box is clipped from view but stays in the file.
         if let Some(bb) = bbox
+            && self.kept.is_empty()
             && self.touching(fctm.bbox(bb)).is_empty()
         {
             return;

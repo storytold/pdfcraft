@@ -298,9 +298,13 @@ fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<P
     Some(Placement { scale: 1.0, dx: x - r[0], dy: y - r[3], size: p.size }).filter(|q| real(&q.dx) && real(&q.dy))
 }
 
+/// The box a redaction mark over everything outside it keeps (`pdfcraft_annot::REDACT_KEEP_KEY`,
+/// in a crate above this one).
+const REDACT_KEEP_KEY: &[u8] = b"PCKeep";
+
 /// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
 /// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's fitted `/PCMeasurePoints`,
-/// the arrays of point arrays `/InkList` and `/Path`, and the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
+/// a redaction mark's kept box `/PCKeep`, the arrays of point arrays `/InkList` and `/Path`, and the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
 /// corner and keeps its size: its points move with that corner and its lengths stay. An
 /// appearance follows its `/Rect` by itself (§12.5.5).
 fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> {
@@ -316,7 +320,7 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
         }
     }
     let p = &points;
-    for key in [&b"QuadPoints"[..], b"Vertices", b"L", b"CL", b"PCMeasurePoints"] {
+    for key in [&b"QuadPoints"[..], b"Vertices", b"L", b"CL", b"PCMeasurePoints", REDACT_KEEP_KEY] {
         if let Some(m) = annot.get(key).and_then(|o| pairs(doc, o, p)) {
             out.set(key.to_vec(), m);
             changed = true;

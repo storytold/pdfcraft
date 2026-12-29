@@ -1239,6 +1239,40 @@ fn a_redaction_mark_that_cannot_move_in_full_is_refused() {
     }
 }
 
+/// The box a mark over everything outside it keeps scales with the strips around it, and one that
+/// can't refuses the scaling: applying a mark whose box stayed would remove the wrong area.
+#[test]
+fn a_redaction_marks_kept_box_scales_with_its_strips_or_refuses() {
+    let marked = |keep: &str| {
+        let annots = format!("/Annots [<< /Subtype /Redact /Rect [0 0 612 792] /QuadPoints [0 792 612 792 0 200 612 200] /PCKeep {keep} >>]");
+        build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {annots} >>"),
+            CONTENT,
+            "null",
+        ])
+    };
+    let mark = |doc: &Document| {
+        let annots = page(doc, 0).get(b"Annots").cloned().unwrap();
+        doc.resolve(&annots).as_array().unwrap()[0].as_dict().cloned().unwrap()
+    };
+    let mut doc = marked("[0 0 612 200]");
+    scale_pages(&mut doc, &[0], request(1224.0, 1584.0)).unwrap();
+    assert_eq!(rect_at(&doc, &mark(&doc), REDACT_KEEP_KEY), [0.0, 0.0, 1224.0, 400.0]);
+    for none in ["null", "5 0 R"] {
+        let mut doc = marked(none);
+        assert!(scale_pages(&mut doc, &[0], request(1224.0, 1584.0)).is_ok(), "{none} is no kept box");
+    }
+    for keep in ["[0 0 (x) 200]", "9999 0 R", "5 1 R", "[0 0 2e38 200]"] {
+        let mut doc = marked(keep);
+        let before = page(&doc, 0);
+        let refused = scale_pages(&mut doc, &[0], request(1224.0, 1584.0)).map(|_| ());
+        assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("redaction")), "{keep}: {refused:?}");
+        assert_eq!(page(&doc, 0), before, "{keep}: nothing moved");
+    }
+}
+
 #[test]
 fn a_no_zoom_redaction_mark_still_covers_the_content_it_marked() {
     let mut doc = letter("/Annots [<< /Subtype /Redact /F 8 /Rect [100 100 200 200] /QuadPoints [100 200 200 200 100 100 200 100] >>]");

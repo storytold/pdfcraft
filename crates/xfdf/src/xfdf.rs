@@ -69,6 +69,19 @@ fn portable(o: &Object, depth: usize) -> bool {
     }
 }
 
+/// A redaction mark's kept box as numbers of its own, whatever the file keeps by reference. A box
+/// that is there but can't be read is given as an empty one, which refuses the apply: left out, the
+/// mark would come back as one that covers only its strips.
+fn kept_box(doc: &Document, d: &Dict) -> Option<Object> {
+    let held = d.get(pdfcraft_annot::REDACT_KEEP_KEY)?;
+    let numbers = match pdfcraft_annot::resolve_present(doc, held, "/PCKeep") {
+        Ok(None) => return None,
+        Ok(Some(o)) => o.as_array().filter(|a| a.len() == 4).and_then(|a| a.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<Vec<f64>>>()),
+        Err(_) => None,
+    };
+    Some(arr(&numbers.unwrap_or_default()))
+}
+
 /// Whether an annotation's entry `k` travels in `pdfcraft:keys`: PdfCraft's own (`/PC…`), and the
 /// fill's opacity (`/ca`, PDF 2.0), which this writer has no attribute for (`opacity`
 /// is `/CA`). Without it, a copy with a faint fill has an opaque one as soon as it is drawn again.
@@ -85,8 +98,10 @@ fn travels(k: &[u8], v: &Object) -> bool {
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
 /// angle, …) and its fill's opacity ([`is_own_key`]) as one PDF dictionary, for a copy that is what
 /// the original was. Values that point into this document stay behind, and a dictionary longer than
-/// import reads (`MAX_OWN_KEYS`) is cut down to the fill's opacity.
-fn own_keys(d: &Dict) -> Option<String> {
+/// import reads (`MAX_OWN_KEYS`) is cut down to the fill's opacity and the kept box. `keep_only`:
+/// just a redaction mark's kept box, which any XFDF of the mark carries, since without it the mark
+/// covers only its strips.
+fn own_keys(doc: &Document, d: &Dict, keep_only: bool) -> Option<String> {
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
     let writes_as_text = |v: &Object| {
@@ -94,8 +109,12 @@ fn own_keys(d: &Dict) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         std::str::from_utf8(&out).is_ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| travels(k, v) && writes_as_text(v)) {
+    let own = |k: &[u8]| !keep_only && k != pdfcraft_annot::REDACT_KEEP_KEY;
+    for (k, v) in d.iter().filter(|(k, v)| own(k) && travels(k, v) && writes_as_text(v)) {
         keys.set(k.clone(), v.clone());
+    }
+    if let Some(keep) = kept_box(doc, d) {
+        keys.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), keep);
     }
     if keys.is_empty() {
         return None;
@@ -103,10 +122,17 @@ fn own_keys(d: &Dict) -> Option<String> {
     let mut out = Vec::new();
     pdfcraft_cos::serialize(&Object::Dict(keys.clone()), &mut out);
     if out.len() > MAX_OWN_KEYS {
-        // Import would drop all of it: keep what is small and matters for how the copy is drawn.
-        let ca = keys.get(b"ca").cloned()?;
+        // Import would drop all of it: keep what is small and matters for how the copy is drawn, or
+        // for what applying the mark removes.
         let mut only = Dict::new();
-        only.set(b"ca".to_vec(), ca);
+        for k in [&b"ca"[..], pdfcraft_annot::REDACT_KEEP_KEY] {
+            if let Some(v) = keys.get(k) {
+                only.set(k.to_vec(), v.clone());
+            }
+        }
+        if only.is_empty() {
+            return None;
+        }
         out.clear();
         pdfcraft_cos::serialize(&Object::Dict(only), &mut out);
     }
@@ -461,7 +487,9 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             if let Some(irt) = d.get(b"IRT").and_then(Object::as_ref).and_then(|r| names.get(&r)) {
                 let _ = write!(attrs, " inreplyto=\"{}\"", esc(irt));
             }
-            if own && let Some(keys) = own_keys(&d) {
+            if (own || sub == b"Redact")
+                && let Some(keys) = own_keys(doc, &d, !own)
+            {
                 let _ = write!(attrs, " pdfcraft:keys=\"{}\"", esc(&keys));
             }
             let _ = write!(out, "<{tag}{attrs}>");
@@ -743,7 +771,7 @@ fn translate(d: &mut Dict, dx: f64, dy: f64) {
         let v: Vec<f64> = o.as_array()?.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()?;
         Some(arr(&v.iter().enumerate().map(|(i, x)| if i % 2 == 0 { x + dx } else { x + dy }).collect::<Vec<f64>>()))
     };
-    for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL"] {
+    for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL", pdfcraft_annot::REDACT_KEEP_KEY] {
         if let Some(moved) = d.get(key).and_then(shift) {
             d.set(key.to_vec(), moved);
         }
@@ -756,7 +784,10 @@ fn translate(d: &mut Dict, dx: f64, dy: f64) {
 
 /// XFDF with the document's comments and/or field values.
 pub fn export_xfdf(doc: &Document, comments: bool, fields: bool, file: &str) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xml:space=\"preserve\">\n");
+    // The namespace of the kept box an outside mark's XFDF carries.
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xmlns:pdfcraft=\"{PDFCRAFT_NS}\" xml:space=\"preserve\">\n"
+    );
     if comments {
         out.push_str("<annots>\n");
         xfdf_annots(doc, &mut out, None, false);

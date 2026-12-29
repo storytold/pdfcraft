@@ -6577,6 +6577,47 @@ endstream",
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
 
+/// The area a set of axis-aligned quads (in [`rect_quad`]'s order) covers, summed.
+fn quads_area(quads: &[[f64; 8]]) -> f64 {
+    quads.iter().map(|q| (q[2] - q[0]) * (q[1] - q[5])).sum()
+}
+
+#[test]
+fn a_kept_box_in_the_middle_leaves_four_strips_that_cover_the_rest() {
+    let quads = outside_quads([10.0, 20.0, 30.0, 40.0], [0.0, 0.0, 100.0, 100.0]);
+    assert_eq!(quads.len(), 4);
+    assert!((quads_area(&quads) - (10_000.0 - 400.0)).abs() < 1e-9, "{}", quads_area(&quads));
+    // No strip reaches into the kept box.
+    for q in &quads {
+        let (x0, y0, x1, y1) = (q[0], q[5], q[2], q[1]);
+        assert!(x1 <= 10.0 || x0 >= 30.0 || y1 <= 20.0 || y0 >= 40.0, "{q:?} overlaps the kept box");
+    }
+}
+
+#[test]
+fn a_kept_box_on_an_edge_drops_that_strip() {
+    let quads = outside_quads([0.0, 0.0, 50.0, 100.0], [0.0, 0.0, 100.0, 100.0]);
+    assert_eq!(quads, vec![rect_quad([50.0, 0.0, 100.0, 100.0])]);
+}
+
+#[test]
+fn a_kept_box_over_everything_leaves_nothing() {
+    assert!(outside_quads([-5.0, -5.0, 200.0, 200.0], [0.0, 0.0, 100.0, 100.0]).is_empty());
+    // Corners given the other way round are the same box.
+    assert_eq!(outside_quads([30.0, 40.0, 10.0, 20.0], [0.0, 0.0, 100.0, 100.0]).len(), 4);
+}
+
+#[test]
+fn a_nan_outer_box_gives_no_strips_and_is_refused() {
+    let keep = [10.0, 20.0, 30.0, 40.0];
+    for outer in [[f64::NAN, 0.0, f64::NAN, 100.0], [0.0, f64::NAN, 100.0, f64::NAN], [0.0, 0.0, f64::INFINITY, 100.0]] {
+        assert!(outside_quads(keep, outer).is_empty(), "{outer:?}");
+        let mut doc = fixture();
+        let made = add_annotation(&mut doc, &new(0, Shape::RedactOutside { keep, outer }), &meta("x"));
+        assert!(matches!(made, Err(AnnotError::Invalid(_))), "{outer:?}: {made:?}");
+    }
+}
+
 /// Geometry stored as indirect objects (`/Rect 5 0 R`) is valid. Moving the comment moves it,
 /// writes direct arrays, and leaves the shared source object as it was.
 #[test]
@@ -6599,6 +6640,44 @@ fn moving_a_comment_with_indirect_geometry_moves_it() {
     assert_eq!(numbers(b"QuadPoints"), [110.0, 130.0, 210.0, 130.0, 110.0, 80.0, 210.0, 80.0]);
     let source: Vec<f64> = doc.get(rect).as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
     assert_eq!(source, [100.0, 100.0, 200.0, 150.0], "the source object is unchanged");
+}
+
+/// The box an outside mark keeps moves with the mark though it is an object of its own, which
+/// stays as it was. A box that can't be read refuses the move, like any other geometry: strips
+/// moved without their box would no longer be the strips around it.
+#[test]
+fn moving_an_outside_mark_moves_its_indirect_kept_box_or_refuses() {
+    let made = |keep: Object| {
+        let mut doc = fixture();
+        let shape = Shape::RedactOutside { keep: [90.0, 90.0, 210.0, 130.0], outer: [0.0, 0.0, 612.0, 792.0] };
+        add_annotation(&mut doc, &new(0, shape), &meta("x")).unwrap();
+        let at = list(&doc, 0).len() - 1;
+        let (_, mark) = annot_ref(&mut doc, 0, at).unwrap();
+        let source = doc.add(keep);
+        doc.update_dict(mark, |d| d.set(REDACT_KEEP_KEY.to_vec(), Object::Ref(source))).unwrap();
+        (reopen(&doc), at, source)
+    };
+    let boxed = num_array(&[90.0, 90.0, 210.0, 130.0]);
+    let (mut doc, at, source) = made(boxed.clone());
+    let before = list(&doc, 0)[at].clone();
+    move_annotation(&mut doc, 0, at, 10.0, 20.0, &meta("m")).unwrap();
+    let moved = list(&doc, 0)[at].clone();
+    let numbers = |d: &Dict, key: &[u8]| -> Vec<f64> { d.get(key).unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect() };
+    assert_eq!(numbers(&moved, REDACT_KEEP_KEY), [100.0, 110.0, 220.0, 150.0]);
+    let shifted: Vec<f64> = numbers(&before, b"QuadPoints").chunks(2).flat_map(|p| [p[0] + 10.0, p[1] + 20.0]).collect();
+    assert_eq!(numbers(&moved, b"QuadPoints"), shifted, "as far as the strips");
+    let source: Vec<f64> = doc.get(source).as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(source, [90.0, 90.0, 210.0, 130.0], "the source object is unchanged");
+
+    for lost in [Object::Ref(ObjRef::new(9999, 0)), Object::Array(vec![Object::Int(1), Object::Bool(true)])] {
+        let (mut doc, at, _) = made(lost.clone());
+        let before = list(&doc, 0)[at].clone();
+        match move_annotation(&mut doc, 0, at, 10.0, 20.0, &meta("m")) {
+            Err(AnnotError::Invalid(m)) => assert!(m.contains("/PCKeep"), "{m}"),
+            other => panic!("{lost:?}: expected Invalid, got {other:?}"),
+        }
+        assert_eq!(list(&doc, 0)[at], before, "{lost:?}: nothing was written");
+    }
 }
 
 /// Geometry that is there but cannot be read as numbers refuses the move before anything is

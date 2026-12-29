@@ -191,6 +191,73 @@ fn line_leaders_and_caption_round_trip() {
     assert_eq!(f64s(&dst, sub_dict(&dst, &d, b"BS").get(b"D")), vec![4.0, 3.0, 2.0, 3.0]);
 }
 
+/// An outside mark: strips around a kept box, which the mark itself records.
+fn outside_mark(keep: [f64; 4]) -> Dict {
+    let mut rd = annot("Redact", "out", [0.0, 0.0, 300.0, 300.0]);
+    let quads: Vec<f64> = pdfcraft_annot::outside_quads(keep, [0.0, 0.0, 300.0, 300.0]).concat();
+    rd.set(b"QuadPoints".to_vec(), nums(&quads));
+    rd.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), nums(&keep));
+    rd
+}
+
+#[test]
+fn an_outside_mark_keeps_its_kept_box_through_xfdf() {
+    let mut src = pages(1);
+    put(&mut src, outside_mark([100.0, 90.0, 200.0, 130.0]));
+    let (xml, dst) = round_trip_xfdf(&src);
+    assert!(xml.contains("pdfcraft:keys"), "{xml}");
+    let d = named(&dst, "out");
+    assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![100.0, 90.0, 200.0, 130.0]);
+}
+
+/// A kept box the file holds by reference goes out as numbers. One that is lost comes back as a
+/// box that can't be read, which refuses the apply, not as a mark that covers only its strips.
+#[test]
+fn an_outside_mark_with_an_indirect_kept_box_keeps_it_through_xfdf() {
+    let mut src = pages(1);
+    let mut mark = outside_mark([100.0, 90.0, 200.0, 130.0]);
+    let left = src.add(Object::Real(100.0));
+    let keep = src.add(Object::Array(vec![Object::Ref(left), Object::Int(90), Object::Int(200), Object::Int(130)]));
+    mark.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Ref(keep));
+    put(&mut src, mark.clone());
+    let (_, dst) = round_trip_xfdf(&src);
+    assert_eq!(f64s(&dst, named(&dst, "out").get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![100.0, 90.0, 200.0, 130.0]);
+
+    let mut src = pages(1);
+    mark.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(9999, 0)));
+    put(&mut src, mark);
+    let (_, dst) = round_trip_xfdf(&src);
+    assert_eq!(named(&dst, "out").get(pdfcraft_annot::REDACT_KEEP_KEY), Some(&Object::Array(vec![])));
+}
+
+/// A copied mark whose own keys together are longer than import reads still carries its kept box.
+#[test]
+fn a_copied_outside_mark_with_oversized_keys_keeps_its_kept_box() {
+    let mut src = pages(1);
+    let mut mark = outside_mark([100.0, 90.0, 200.0, 130.0]);
+    mark.set(b"PCNote".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(vec![b'x'; 64 * 1024])));
+    put(&mut src, mark);
+    let xml = export_xfdf_comments(&src, &[(0, 0)], "src.pdf");
+    let mut dst = pages(1);
+    import_comments(&mut dst, &xml, None, Some("copy"), Some([10.0, 20.0])).unwrap();
+    let d = named(&dst, "copy-1");
+    assert!(!d.contains(b"PCNote"), "the long key is what goes");
+    assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![110.0, 110.0, 210.0, 150.0]);
+}
+
+#[test]
+fn a_pasted_outside_mark_moves_its_kept_box_with_its_strips() {
+    let mut src = pages(1);
+    put(&mut src, outside_mark([100.0, 90.0, 200.0, 130.0]));
+    let xml = export_xfdf(&src, true, false, "src.pdf");
+    let mut dst = pages(1);
+    import_comments(&mut dst, &xml, None, Some("copy"), Some([10.0, 20.0])).unwrap();
+    let d = named(&dst, "copy-1");
+    assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![110.0, 110.0, 210.0, 150.0]);
+    let moved = pdfcraft_annot::outside_quads([110.0, 110.0, 210.0, 150.0], [10.0, 20.0, 310.0, 320.0]).concat();
+    assert_eq!(f64s(&dst, d.get(b"QuadPoints")), moved);
+}
+
 #[test]
 fn square_circle_caret_and_redaction_attributes_round_trip() {
     let mut src = pages(1);
