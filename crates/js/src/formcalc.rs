@@ -91,8 +91,8 @@ struct Func {
 pub(crate) struct Globals {
     values: HashMap<String, Val>,
     functions: HashMap<String, Rc<Func>>,
-    /// Charge each script that contributed functions once, including its dynamic Eval source.
-    function_bytes: usize,
+    /// All functions from one run share one charge, released with its last binding.
+    sources: HashMap<String, Rc<usize>>,
 }
 
 impl Globals {
@@ -102,11 +102,17 @@ impl Globals {
         if values.len().saturating_add(interp.funcs.len()) > 1024 {
             return Err("too many FormCalc globals in this event".into());
         }
-        let mut function_bytes = self.function_bytes;
-        if interp.funcs.iter().any(|(name, f)| !self.functions.get(name).is_some_and(|old| Rc::ptr_eq(old, f))) {
-            function_bytes = function_bytes.saturating_add(source_len).saturating_add(interp.evaluated);
+        let current = Rc::new(source_len.saturating_add(interp.evaluated));
+        let mut sources = HashMap::new();
+        let mut charged = HashSet::new();
+        let mut total = 0usize;
+        for (name, f) in &interp.funcs {
+            let source = self.functions.get(name).filter(|old| Rc::ptr_eq(old, f)).and_then(|_| self.sources.get(name)).unwrap_or(&current);
+            if charged.insert(Rc::as_ptr(source)) {
+                total = total.saturating_add(**source);
+            }
+            sources.insert(name.clone(), Rc::clone(source));
         }
-        let mut total = function_bytes;
         for (name, value) in &values {
             total = total.saturating_add(name.len());
             if let Val::Str(s) = value {
@@ -116,7 +122,7 @@ impl Globals {
         if total > crate::MAX_SCRIPT_BYTES {
             return Err("FormCalc globals in this event exceed the script size limit".into());
         }
-        *self = Self { values, functions: interp.funcs, function_bytes };
+        *self = Self { values, functions: interp.funcs, sources };
         Ok(())
     }
 }
@@ -224,12 +230,13 @@ pub(crate) fn run_formcalc_at(
             ..Default::default()
         };
     }
-    if out.error.is_none()
-        && let Some(globals) = globals
-    {
-        out.error = globals.save(interp, script.len()).err();
-    }
+    let rejected = if out.error.is_none() { globals.and_then(|g| g.save(interp, script.len()).err()) } else { None };
     out.notes = host.notes();
+    // A limit on publishing the next snapshot does not invalidate this
+    // calculation or validation. The previous bindings are still usable.
+    if let Some(reason) = rejected {
+        out.notes.push(format!("FormCalc bindings were not updated: {reason}"));
+    }
     out.effects = host.effects;
     out.console = host.console;
     out.messages = host.messages;

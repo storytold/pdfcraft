@@ -2824,13 +2824,31 @@ mod session {
     }
 
     #[test]
+    fn formcalc_replacing_a_helper_releases_its_source_and_keeps_other_bindings() {
+        let target = "form1[0].page1[0].total[0]";
+        let calc = |source: &str| script(source, true, target, "calculate");
+        let mut session = XfaSession::new(XfaDoc::default());
+        let padding = " ".repeat(crate::MAX_SCRIPT_BYTES / 2);
+        for n in [2, 3] {
+            let result = session.run(calc(&format!("func Cost(n) do n * {n} endfunc{padding}")));
+            assert!(result.error.is_none() && result.notes.is_empty(), "{result:?}");
+        }
+        session.update_view(5, true);
+        let view = session.run(script("xfa.layout.pageCount() + '|' + app.runtimeHighlight", false, target, "calculate"));
+        assert_eq!(view.result.as_deref(), Some("5|true"));
+        assert_eq!(session.run(calc("Cost(qty)")).result.as_deref(), Some("12"));
+    }
+
+    #[test]
     fn oversized_formcalc_globals_do_not_replace_the_last_usable_bindings() {
         let target = "form1[0].page1[0].total[0]";
         let calc = |source: &str| script(source, true, target, "calculate");
         let mut session = XfaSession::new(XfaDoc::default());
         assert!(session.run(calc("var label = \"ok\"")).error.is_none());
-        let result = session.run(calc("label = Space(300000)"));
-        assert!(result.error.as_deref().is_some_and(|e| e.contains("FormCalc globals")));
+        let result = session.run(calc("label = Space(300000)\n7"));
+        assert!(result.notes.iter().any(|n| n.contains("FormCalc globals")));
+        assert_eq!(result.error, None);
+        assert_eq!(result.result.as_deref(), Some("7"));
         assert_eq!(session.run(calc("label")).result.as_deref(), Some("ok"));
     }
 

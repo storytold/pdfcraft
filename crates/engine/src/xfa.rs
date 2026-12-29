@@ -923,9 +923,10 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.embedded_changed = false;
         let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
         if report.pages != self.run.page_count {
-            // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
-            self.session = None;
+            if let Some(session) = &mut self.session {
+                session.update_view(report.pages, self.run.highlight);
+            }
         }
         self.console(report.warnings);
         crate::xfa_redraw(self.doc)?;
@@ -1136,9 +1137,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::Beep => self.run.out.requests.push(Request::Beep),
                 XfaEffect::Highlight(on) => {
                     self.run.highlight = *on;
-                    // The session's scripts read the setting it started with: the next script
-                    // gets a session that reads the new one.
-                    self.session = None;
+                    if let Some(session) = &mut self.session {
+                        session.update_view(self.run.page_count, *on);
+                    }
                     self.run.out.requests.push(Request::Highlight(*on));
                 }
                 XfaEffect::Recalculate => {}

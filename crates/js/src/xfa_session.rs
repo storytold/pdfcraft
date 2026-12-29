@@ -1,15 +1,13 @@
 //! One script engine for a whole form event. Every script of the event runs on one thread
 //! (with the script stack), each on a fresh copy of the form as the caller holds it.
 //! JavaScript contexts are fresh. FormCalc shares scalar variables and functions within the
-//! event, publishing bindings only after a successful run. What a script changed (up to its
-//! error, when it failed) reaches the next one only through the caller, which applies the
-//! effects and sends the form as it then is. Before,
-//! every script also got a thread of its own and the caller rebuilt the form for each: a form
-//! with hundreds of calculations spent its open-time budget on that.
+//! event, publishing bindings only after a successful run. Changes to the form itself
+//! reach the next script through the caller, which applies the effects and sends the
+//! updated form, page count and highlight setting.
 //!
 //! A script that runs past its time limit is abandoned on the thread and the session is dead
-//! from then on. A script that fails from a fault in the engine (a panic) loses only itself:
-//! the thread is replaced for the next script. On wasm there are no threads: scripts run here.
+//! from then on. A worker fault also loses that worker's bindings and is reported to
+//! the caller. On wasm there are no threads and scripts run here.
 
 use crate::Limits;
 use crate::xfa::{XfaDoc, XfaEvent, XfaNode, XfaOutcome};
@@ -96,7 +94,7 @@ mod native {
 
     /// The engine's thread, started for the first script and kept for the event.
     struct Worker {
-        to: Sender<Box<Script>>,
+        to: Sender<(Box<Script>, usize, bool)>,
         from: Receiver<Reply>,
     }
 
@@ -114,6 +112,12 @@ mod native {
     }
 
     impl XfaSession {
+        /// Refresh the viewer state without discarding this event's FormCalc bindings.
+        pub fn update_view(&mut self, page_count: usize, highlight: bool) {
+            self.doc.page_count = page_count;
+            self.doc.highlight = highlight;
+        }
+
         pub fn new(doc: XfaDoc) -> XfaSession {
             XfaSession { doc, worker: None, dead: None, start_limit: ENGINE_START_LIMIT, prompts: None }
         }
@@ -146,9 +150,9 @@ mod native {
         /// with a fault in the engine). `Err`: it could not start.
         fn worker(&mut self) -> Result<&mut Worker, String> {
             if self.worker.is_none() {
-                let (to, inbox) = channel::<Box<Script>>();
+                let (to, inbox) = channel::<(Box<Script>, usize, bool)>();
                 let (reply, from) = channel::<Reply>();
-                let doc = self.doc.clone();
+                let mut doc = self.doc.clone();
                 let asking = self.prompts.is_some();
                 let spawned = std::thread::Builder::new().name("pdfcraft-xfa-session".into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
                     // The scripts' questions reach the session (which passes them on and stops
@@ -173,7 +177,9 @@ mod native {
                     // The caller is gone when a send fails: nothing to report then.
                     let _ = reply.send(Reply::Ready);
                     let mut globals = crate::formcalc::Globals::default();
-                    while let Ok(s) = inbox.recv() {
+                    while let Ok((s, page_count, highlight)) = inbox.recv() {
+                        doc.page_count = page_count;
+                        doc.highlight = highlight;
                         let started = reply.clone();
                         let o = run_script(*s, &doc, &mut globals, &move || {
                             let _ = started.send(Reply::Started);
@@ -209,11 +215,12 @@ mod native {
             let timeout = script.timeout;
             let start_limit = self.start_limit;
             let prompts = self.prompts.clone();
+            let request = (Box::new(script), self.doc.page_count, self.doc.highlight);
             let worker = match self.worker() {
                 Ok(w) => w,
                 Err(why) => return failed(why),
             };
-            if worker.to.send(Box::new(script)).is_err() {
+            if worker.to.send(request).is_err() {
                 // The thread is gone (a fault in the engine): the next script gets a new one.
                 self.worker = None;
                 return failed("the script engine stopped with an internal error".into());
@@ -271,7 +278,7 @@ mod native {
                     }
                     Err(RecvTimeoutError::Disconnected) => {
                         self.worker = None;
-                        return failed("the script stopped with an internal error".into());
+                        return failed("the script stopped with an internal error and its worker lost the event’s FormCalc bindings".into());
                     }
                 }
             }
@@ -293,6 +300,12 @@ mod native {
     impl XfaSession {
         pub fn new(doc: XfaDoc) -> XfaSession {
             XfaSession { doc, globals: Default::default() }
+        }
+
+        /// Refresh the viewer state without discarding this event's FormCalc bindings.
+        pub fn update_view(&mut self, page_count: usize, highlight: bool) {
+            self.doc.page_count = page_count;
+            self.doc.highlight = highlight;
         }
 
         /// No engine to start on wasm: nothing to scale.
