@@ -15,6 +15,8 @@ fn raised(range: std::ops::Range<usize>, size: f64, rise: f64) -> text::BlockSty
         char_spacing: None,
         scale: None,
         rise: Some(rise),
+        bold: None,
+        italic: None,
     };
     text::BlockStyle { ranges: vec![range], ..Default::default() }
 }

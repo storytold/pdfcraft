@@ -25,8 +25,6 @@ pub(crate) struct EditTextTool<'a> {
     geo: PageGeometry<'a>,
     /// A pointer button is down this pass.
     button_held: bool,
-    /// The pointer is on the Pages panel, whose Delete removes a page: the tool leaves the key to it.
-    over_pages_panel: bool,
 }
 
 impl<'a> EditTextTool<'a> {
@@ -40,14 +38,7 @@ impl<'a> EditTextTool<'a> {
         press: &'a PressState,
         geo: PageGeometry<'a>,
     ) -> Self {
-        Self { session, doc, info, placed, press, geo, button_held: false, over_pages_panel: false }
-    }
-
-    /// The tool with the pointer on the Pages panel (`over`): Delete is the panel's.
-    #[must_use]
-    pub(crate) fn over_pages_panel(mut self, over: bool) -> Self {
-        self.over_pages_panel = over;
-        self
+        Self { session, doc, info, placed, press, geo, button_held: false }
     }
 
     /// The tool with a pointer button down this pass (`held`): Delete waits for it to come up.
@@ -104,11 +95,7 @@ impl CanvasTool for EditTextTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {}
 
     fn claims(&self) -> ToolClaims {
-        match (self.has_selection(), self.over_pages_panel) {
-            (false, _) => ToolClaims::NONE,
-            (true, false) => ToolClaims::NONE.deletes().nudges(),
-            (true, true) => ToolClaims::NONE.nudges(),
-        }
+        if self.has_selection() { ToolClaims::NONE.deletes().nudges() } else { ToolClaims::NONE }
     }
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
@@ -122,7 +109,7 @@ impl CanvasTool for EditTextTool<'_> {
                 true
             }
             ToolKey::Delete { .. } => {
-                if !self.has_selection() || self.over_pages_panel {
+                if !self.has_selection() {
                     return false;
                 }
                 // Delete waits for the button to come up: the press held would then name another item, whose

@@ -3,7 +3,7 @@
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Gap, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
@@ -11,10 +11,12 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::text::TextField;
 use edit_session::EditSession;
-use pdfcraft_engine::Document;
+use pdfcraft_engine::{DocId, Document};
 use serde_json::Value;
+use std::sync::PoisonError;
 
 use crate::PdfCraftApp;
 use crate::properties_session::{
@@ -239,7 +241,10 @@ impl PdfCraftApp {
     /// Builds the dialog and its session from the live document and opens it, replacing an open one.
     fn show_properties(&mut self, ctx: &egui::Context, tab: PropsTab) {
         let Some((_, id)) = self.active_ids() else { return };
-        self.session.refresh_fonts(id);
+        // Reading the fonts can take a while on a large file, so the other tabs don't wait for it.
+        if tab == PropsTab::Fonts {
+            self.session.refresh_fonts(id);
+        }
         if tab == PropsTab::SpaceAudit {
             self.measure_space_audit();
         }
@@ -248,14 +253,36 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(id) else { return };
         let (values, context, tabs) = (Values::read(doc), Context::read(doc), self.properties_tabs(doc, space));
         let fields = values.to_fields();
+        *self.props_fonts.lock().unwrap_or_else(PoisonError::into_inner) = font_rows(doc);
+        let fonts = self.props_fonts.clone();
         self.props_session = Some(EditSession::new(values, context));
         let dialog = HostedParamDialog::new(ctx, PROPERTIES_KEY, fields, move |fields| {
-            PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs.clone(), Bind::bound(fields)).into_param_dialog()
+            let mut tabs = tabs.clone();
+            if let Some(tab) = tabs.get_mut(PropsTab::Fonts.index()) {
+                tab.rows.clone_from(&fonts.lock().unwrap_or_else(PoisonError::into_inner));
+            }
+            PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs, Bind::bound(fields))
+                .into_param_dialog()
+                .row_gap(Gap::Item)
+                .shaped(|dialog| dialog.roomy(true).least_width(LeastWidth::WideDialog).initial_focus(Initial::Keep))
         })
         .tab(tab.index())
         .held_ok();
         // PLAN: assumed `dialogs::host::open(app: &mut PdfCraftApp, dialog: impl StackDialog) -> DialogId` (pdf-hub-w2)
         crate::dialogs::host::open(self, dialog);
+    }
+
+    /// Reads document `id`'s fonts if that is still to do, and gives the open dialog their rows.
+    fn show_fonts(&mut self, ctx: &egui::Context, id: DocId) {
+        self.session.refresh_fonts(id);
+        let Some(rows) = self.session.get(id).map(font_rows) else { return };
+        let mut shown = self.props_fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        if *shown != rows {
+            *shown = rows;
+            // This pass drew the old rows, which may say that no fonts are used: it is not shown.
+            ctx.request_discard("the Fonts tab read its fonts");
+            ctx.request_repaint();
+        }
     }
 
     /// Rebuilds the open dialog on the tab it shows, from the live document.
@@ -307,17 +334,22 @@ impl PdfCraftApp {
             }
             return;
         }
-        // The Fonts tab shows the fonts as they are after any content edit.
+        // The Fonts tab reads the fonts when it is first shown, and again after an edit.
         if let (Some((_, id)), Some((_, PropsTab::Fonts))) = (self.active_ids(), self.properties_fields()) {
-            self.session.refresh_fonts(id);
+            self.show_fonts(ctx, id);
         }
         // The Space Audit tab measures the live document when opened and again after an edit.
         if let (Some((_, id)), Some((_, PropsTab::SpaceAudit))) = (self.active_ids(), self.properties_fields())
             && let Some(doc) = self.session.get(id)
         {
             let key = (id, doc.edit_generation());
-            if self.space_audit_of != Some(key) && !self.space_audit_jobs.contains(&key) {
+            // An outstanding job for this key still needs `measure_space_audit` to put "Measuring…" back up: it submits nothing then.
+            if self.space_audit_of != Some(key) {
+                let shown = self.space_audit_shown();
                 self.measure_space_audit();
+                if self.space_audit_shown() != shown {
+                    ctx.request_repaint();
+                }
             }
         }
         if self.prepare_properties(ctx) {
@@ -349,7 +381,8 @@ impl PdfCraftApp {
             own(tab("Description", self.description_rows(doc))),
             own(tab("Initial View", initial_view_rows(doc))),
             tab("Security", security_rows(doc)),
-            tab("Fonts", font_rows(doc)),
+            // Its rows are `props_fonts`, which the dialog reads each pass.
+            tab("Fonts", Vec::new()),
             tab("Custom", vec![custom_row(doc.custom_info().len(), editable, doc.custom_info())]),
             tab("Advanced", self.advanced_rows(doc, editable)),
             tab("Space Audit", vec![PropertyRow::field(space)]),
@@ -360,7 +393,7 @@ impl PdfCraftApp {
         let i = &doc.info;
         let mut rows = vec![value("File", doc.name.clone())];
         for key in crate::properties_session::INFO_KEYS {
-            let lines = matches!(key, "Subject" | "Keywords").then_some(1);
+            let lines = matches!(key, "Subject" | "Keywords").then_some(3);
             rows.push(text_row(&description_key(key), key, lines));
         }
         rows.push(value("Application", i.creator.clone().unwrap_or_default()));
@@ -517,7 +550,7 @@ fn font_rows(doc: &Document) -> Vec<PropertyRow> {
             if let Some(e) = &f.encoding {
                 detail.push_str(&format!(" · {e}"));
             }
-            detail.push_str(if f.subset {
+            detail.push_str(if f.subset && f.embedded {
                 " · Embedded subset"
             } else if f.embedded {
                 " · Embedded"
