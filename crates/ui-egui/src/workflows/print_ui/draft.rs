@@ -13,68 +13,6 @@ pub enum Which {
     Area,
 }
 
-#[cfg(test)]
-mod private_driver_tests {
-    use super::*;
-
-    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
-        let mut bytes = vec![marker; 228];
-        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
-        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
-        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
-    }
-
-    #[test]
-    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
-        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
-        let accepted = settings("Office", 0x5a);
-        draft
-            .driver_dialog_with(|job| {
-                job.driver_settings = Some(accepted.clone());
-                Ok(true)
-            })
-            .unwrap();
-        draft
-            .driver_dialog_with(|job| {
-                assert!(job.driver_settings.is_some());
-                job.driver_settings = None;
-                Ok(false)
-            })
-            .unwrap();
-        let mut sent = None;
-        let mut fake_spooler = |job: spool::Job| sent = Some(job);
-        fake_spooler(draft.job("fixture"));
-        let job = sent.unwrap();
-        assert!(job.driver_settings == Some(accepted.clone()));
-        assert_eq!(job.copies, 3);
-        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
-        assert!(!job.options.is_empty());
-        assert!(!format!("{draft:?}").contains("90, 90"));
-        assert!(
-            draft
-                .driver_dialog_with(|job| {
-                    job.driver_settings = None;
-                    Ok(true)
-                })
-                .is_err()
-        );
-        assert!(
-            draft
-                .driver_dialog_with(|job| {
-                    job.driver_settings = Some(settings("Other", 1));
-                    Ok(true)
-                })
-                .is_err()
-        );
-        assert!(draft.job("fixture").driver_settings == Some(accepted));
-        draft.printer = Some("Other".into());
-        assert!(draft.job("fixture").driver_settings.is_none());
-        draft.printer = None;
-        assert!(draft.job("fixture").driver_settings.is_none());
-        assert!(PrintDraft::default().driver_settings.is_none());
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handling {
     Size,
@@ -145,6 +83,8 @@ pub struct PrintDraft {
     /// Print as image (Acrobat's Advanced Print Setup) at `dpi`.
     pub as_image: bool,
     pub dpi: f64,
+    /// Print colours as black: the pages go as pure black and white pictures at `dpi`.
+    pub black_only: bool,
     /// Index into the paper list: the standard sizes, then `custom_papers`.
     pub paper: usize,
     /// Paper sizes added with Custom…, kept with the settings.
@@ -228,6 +168,7 @@ impl Default for PrintDraft {
             orientation: Orientation::Auto,
             content: Content::DocumentAndMarkups,
             as_image: false,
+            black_only: false,
             dpi: 300.0,
             paper: 0,
             custom_papers: Vec::new(),
@@ -477,24 +418,31 @@ impl PrintDraft {
         }
     }
 
-    /// Remember this draft's paper, sizing and two-sided choice for its printer, after printing
-    /// to it (#2001). Save as PDF has none to remember.
+    /// Remember this draft's paper, sizing, two-sided and Reverse pages choices for its printer,
+    /// after printing to it (#2001). Save as PDF has none to remember.
     pub fn remember_setup(&mut self) {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
-        let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+        let setup = PrinterSetup {
+            paper: self.paper_name_at(paper).to_string(),
+            size: self.size,
+            custom_scale: self.custom_scale,
+            duplex: self.duplex,
+            reverse: self.reverse,
+        };
         setups::record(&mut self.setups, &printer, setup);
     }
 
     /// Bring back what the chosen printer was last printed with, when it has been printed to
-    /// (#2001); a printer never printed to keeps the dialog's choices. While Label holds the
-    /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
-    /// off the list since leaves the paper as it is.
+    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
+    /// in order: Reverse pages is the printer's own, so it doesn't follow the last printer to
+    /// the next. While Label holds the label stock, the printer's paper is what leaving Label
+    /// gives back. A custom paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
         self.pending_setup_paper = None;
+        self.reverse = self.remembered_reverse();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
@@ -530,6 +478,20 @@ impl PrintDraft {
             }
             self.paper_overridden = true;
         }
+    }
+
+    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
+    /// the other remembered choices carry over from the session, but this one starts over with
+    /// each job, so the printer's own is what it opens with.
+    pub fn apply_setup_reverse(&mut self) {
+        self.reverse = self.remembered_reverse();
+    }
+
+    /// Whether the chosen printer was last printed with its pages reversed. A printer never
+    /// printed to, and Save as PDF, print in order.
+    fn remembered_reverse(&self) -> bool {
+        let Some(printer) = self.printer.as_deref() else { return false };
+        self.setups.iter().any(|(name, setup)| name == printer && setup.reverse)
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
@@ -611,9 +573,15 @@ impl PrintDraft {
         })
     }
 
-    /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for.
+    /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, black
+    /// and white when colours print as black (which prints as image by itself).
     fn raster(&self) -> Option<print::Raster> {
-        self.as_image.then_some(print::Raster { dpi: self.dpi, grayscale: self.grayscale, colour: None })
+        (self.as_image || self.black_only).then_some(print::Raster {
+            dpi: self.dpi,
+            grayscale: self.grayscale,
+            black_only: self.black_only,
+            colour: None,
+        })
     }
 
     /// Whether multiple pages per sheet should be cut and stacked into sorted piles.
@@ -674,6 +642,69 @@ impl PrintDraft {
             .chain(Some(print::paper_media_option((!self.paper_is_custom()).then(|| self.paper_name()).as_deref(), self.paper_size())))
             .collect(),
             driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
+            windows_route: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod private_driver_tests {
+    use super::*;
+
+    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
+        let mut bytes = vec![marker; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
+        let accepted = settings("Office", 0x5a);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(accepted.clone());
+                Ok(true)
+            })
+            .unwrap();
+        draft
+            .driver_dialog_with(|job| {
+                assert!(job.driver_settings.is_some());
+                job.driver_settings = None;
+                Ok(false)
+            })
+            .unwrap();
+        let mut sent = None;
+        let mut fake_spooler = |job: spool::Job| sent = Some(job);
+        fake_spooler(draft.job("fixture"));
+        let job = sent.unwrap();
+        assert!(job.driver_settings == Some(accepted.clone()));
+        assert_eq!(job.copies, 3);
+        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
+        assert!(!job.options.is_empty());
+        assert!(!format!("{draft:?}").contains("90, 90"));
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = None;
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = Some(settings("Other", 1));
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(draft.job("fixture").driver_settings == Some(accepted));
+        draft.printer = Some("Other".into());
+        assert!(draft.job("fixture").driver_settings.is_none());
+        draft.printer = None;
+        assert!(draft.job("fixture").driver_settings.is_none());
+        assert!(PrintDraft::default().driver_settings.is_none());
     }
 }

@@ -46,6 +46,14 @@ fn settings_of(d: &PrintDraft, looking: bool) -> Settings {
 }
 
 impl PdfCraftApp {
+    /// Open the Print dialog with what's typed in a form field or open text box already in the document,
+    /// so its preview shows it (#10895).
+    pub(crate) fn commit_and_open_print(&mut self, ctx: &egui::Context) {
+        if self.active_ids().is_some_and(|(_, id)| self.commit_typing_in(ctx, id)) {
+            self.open_print();
+        }
+    }
+
     /// Open the Print dialog, preselecting the default printer and reading papers in the background.
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
@@ -80,7 +88,7 @@ impl PdfCraftApp {
         // each time the dialog opens: ISO 32000-2 Table 147 initialises them per document when the print dialog opens
         // (NumCopies, "typically 1"; PrintPageRange). The choices that describe how this computer prints (two-sided,
         // grayscale, collate, sizing, Comments & forms, a booklet's binding) carry over, and are remembered across
-        // restarts (#2001).
+        // restarts (#2001). Reverse pages starts over too, then takes the printer's own choice below.
         let fresh = PrintDraft::default();
         self.print_draft = PrintDraft {
             copies: fresh.copies,
@@ -121,6 +129,10 @@ impl PdfCraftApp {
         if changed {
             self.print_draft.change_printer_papers();
             self.print_draft.apply_setup();
+        } else {
+            // The pages' order is the printer's (it stacks them face up or down), so it comes
+            // back with the printer even when the other choices are this session's.
+            self.print_draft.apply_setup_reverse();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
@@ -278,6 +290,7 @@ impl PdfCraftApp {
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
         let input = SheetInput {
+            doc: id,
             d: &self.print_draft,
             sizes: &sizes,
             labels: &labels,
@@ -287,6 +300,10 @@ impl PdfCraftApp {
             paper_px,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
+        self.print_preview_pictures = match &sheet.content {
+            craft::print::ui::SheetContent::Pages(placed) => placed.iter().map(|p| p.picture).collect(),
+            _ => Vec::new(),
+        };
         // Print waits while the page range or another setting names no job.
         let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
@@ -408,6 +425,17 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {
+            // The driver's dialog runs on the GUI thread, and a print job holds the spooler's provider lock
+            // until the spooler has taken every sheet (`spool::submit_with_progress`), while a paper read
+            // holds it for the read (`spool::printer_papers`) and a two-sided read on any printer holds it
+            // too (`spool::two_sided`): opening it now would freeze the window for as long as that takes.
+            // Say so instead.
+            // A notice, not `driver_settings_error`: that one stops Print until Properties… opens again.
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.print_tasks.holds_spooler(&p) {
+                self.notify_tr("Printer properties can't open while a print job is still being sent, or a printer's papers or two-sided support are still being read. Try again when it finishes.");
+                return;
+            }
             #[cfg(windows)]
             let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
             #[cfg(not(windows))]

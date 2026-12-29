@@ -60,13 +60,17 @@ fn write_atomic_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         if let Err(error) = written {
-            let _ = std::fs::remove_file(&temporary);
+            if let Err(cleanup) = std::fs::remove_file(&temporary) {
+                log::warn!("could not remove {}: {cleanup}", temporary.display());
+            }
             return Err(error);
         }
         return match std::fs::rename(&temporary, path) {
             Ok(()) => Ok(()),
             Err(error) => {
-                let _ = std::fs::remove_file(&temporary);
+                if let Err(cleanup) = std::fs::remove_file(&temporary) {
+                    log::warn!("could not remove {}: {cleanup}", temporary.display());
+                }
                 Err(error)
             }
         };
