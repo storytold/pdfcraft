@@ -7981,6 +7981,23 @@ fn scripts_in_an_xfa_form_see_the_xfa_plugin_installed() {
 }
 
 #[test]
+fn chained_document_script_reports_an_omission_without_losing_other_roots() {
+    let source = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(a) 4 0 R (b) 6 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /S /JavaScript /JS (var factor=4;) /Next 5 0 R >>")
+        .obj(format!("<< /S /JavaScript /JS ({}) >>", "x".repeat(1 << 20)))
+        .obj("<< /S /JavaScript /JS (console.println(factor * 2);) >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("limits.pdf", None, Arc::new(source), None).unwrap();
+    let output = s.take_js_output(id);
+    assert_eq!(output.console, ["8"]);
+    assert!(output.errors.iter().any(|e| e.contains("initialization limits")));
+}
+
+#[test]
 fn chained_document_script_runs_on_open_even_behind_a_non_script_action() {
     let source = pdfcraft_testkit::Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(setup) 4 0 R] >> >> >>")

@@ -1142,13 +1142,19 @@ impl Session {
         }
         let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return };
         // An action can start with a non-script and have JavaScript only in /Next.
-        let has_document_scripts = doc.editor.as_ref().is_some_and(|e| !pdfcraft_forms::document_scripts(&e.cos).is_empty());
+        let (has_document_scripts, omitted) = doc.editor.as_ref().map_or((false, false), |e| {
+            let (scripts, omitted) = pdfcraft_forms::document_scripts_with_status(&e.cos);
+            (!scripts.is_empty(), omitted)
+        });
         let opens =
             doc.editor.as_ref().map(|e| pdfcraft_forms::document_action_scripts(&e.cos, pdfcraft_forms::DocumentTrigger::Open)).unwrap_or_default();
-        if !has_document_scripts && opens.is_empty() {
+        if !has_document_scripts && !omitted && opens.is_empty() {
             return;
         }
         let mut out = JsOutput::default();
+        if omitted {
+            out.errors.push("Some document scripts could not be read or exceeded the initialization limits and were skipped.".into());
+        }
         if has_document_scripts && opens.is_empty() {
             match self.run_opening_javascript(id) {
                 Ok(o) => out.absorb(&o),

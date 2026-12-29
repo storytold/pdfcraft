@@ -577,19 +577,42 @@ pub fn apply_script_changes_each(
 /// Document-level JavaScripts (the catalog's `/Names /JavaScript` tree), in name order: they
 /// define the functions field scripts call.
 pub fn document_scripts(doc: &Document) -> Vec<String> {
-    // Sort whole chains by name, never the individual scripts within one
-    // chain. A shared successor runs once for each name that reaches it.
+    document_scripts_with_status(doc).0
+}
+
+/// Return whether document initialization had to omit scripts. Match the
+/// count and byte limits of the JS session without making forms depend on it.
+pub fn document_scripts_with_status(doc: &Document) -> (Vec<String>, bool) {
     let mut budget = ChainBudget::new();
-    named_actions(doc, |action| {
+    let mut chains = named_actions(doc, |action| {
         if budget.actions == 0 || budget.bytes == 0 {
+            budget.omitted = true;
             return None;
         }
         let scripts = walk_chain(doc, Some(action.clone()), &mut budget, true);
         (!scripts.is_empty()).then_some(scripts)
-    })
-    .into_iter()
-    .flat_map(|(_, chain)| chain)
-    .collect()
+    });
+    let mut slots = 1024usize;
+    let mut bytes = 1usize << 20;
+    // Reserve each name's first script before admitting any successors.
+    // The final list remains sorted by name and in execution order within a chain.
+    let mut admit = |script: &String| {
+        if slots == 0 || script.len() > bytes {
+            budget.omitted = true;
+            return false;
+        }
+        slots -= 1;
+        bytes -= script.len();
+        true
+    };
+    chains.retain(|(_, chain)| chain.first().is_some_and(&mut admit));
+    let mut out = Vec::new();
+    for (_, chain) in chains {
+        let mut scripts = chain.into_iter();
+        out.extend(scripts.next());
+        out.extend(scripts.take_while(&mut admit));
+    }
+    (out, budget.omitted)
 }
 
 /// Most `/Kids` entries the document JavaScript name tree walk reads in all.
@@ -707,11 +730,32 @@ struct ChainBudget {
     decode: crate::DecodeBudget,
     bytes: usize,
     actions: usize,
+    omitted: bool,
 }
 
 impl ChainBudget {
+    /// Match the per-script limit of the JS runtime. Inspect shared literals
+    /// before copying them, including the possible UTF-16 BOM and two bytes
+    /// per character. Stream decoding has its own aggregate work budget.
+    fn named_script(&mut self, doc: &Document, source: &Object) -> Option<String> {
+        const MAX_SOURCE: usize = 256 * 1024;
+        let indirect = source.as_ref().map(|_| doc.resolve(source));
+        let js = match indirect.as_deref().unwrap_or(source) {
+            Object::String(s) if s.bytes.len() <= self.bytes && s.bytes.len() <= 2 * MAX_SOURCE + 2 => s.to_text(),
+            Object::Stream(s) => String::from_utf8_lossy(&self.decode.decode(s).ok()?).into_owned(),
+            _ => return None,
+        };
+        if js.len() > MAX_SOURCE || js.len() > self.bytes {
+            // Charge conversion work separately from the space reserved for
+            // successfully collected scripts in the initialization list.
+            self.bytes = self.bytes.saturating_sub(js.len().min(MAX_SOURCE));
+            return None;
+        }
+        Some(js)
+    }
+
     fn new() -> Self {
-        Self { decode: crate::script_budget(), bytes: crate::read::MAX_SCRIPT_BYTES, actions: 1 << 20 }
+        Self { decode: crate::script_budget(), bytes: crate::read::MAX_SCRIPT_BYTES, actions: 1 << 20, omitted: false }
     }
 }
 
@@ -723,6 +767,7 @@ fn walk_chain(doc: &Document, first: Option<Object>, budget: &mut ChainBudget, n
     while let Some(raw) = pending.pop() {
         visited += 1;
         if visited > MAX_CHAINED_ACTIONS || budget.actions == 0 || budget.bytes == 0 {
+            budget.omitted = true;
             break;
         }
         budget.actions -= 1;
@@ -740,15 +785,20 @@ fn walk_chain(doc: &Document, first: Option<Object>, budget: &mut ChainBudget, n
         let Some(d) = action.as_dict() else { continue };
         // Some named roots omit /S but have /JS, as accepted by the editor.
         let implicit = named && visited == 1 && !d.contains(b"S");
-        if (implicit || d.name(b"S") == Some(b"JavaScript".as_slice()))
-            && let Some(js) = crate::script(doc, &raw, &mut budget.decode)
-        {
-            if js.len() > budget.bytes {
-                budget.bytes = 0;
+        if implicit || d.name(b"S") == Some(b"JavaScript".as_slice()) {
+            let js =
+                if named { d.get(b"JS").and_then(|source| budget.named_script(doc, source)) } else { crate::script(doc, &raw, &mut budget.decode) };
+            if let Some(js) = js {
+                if js.len() > budget.bytes {
+                    budget.omitted = true;
+                    break;
+                }
+                budget.bytes -= js.len();
+                out.push(js);
+            } else if named {
+                budget.omitted = true;
                 break;
             }
-            budget.bytes -= js.len();
-            out.push(js);
         }
         if let Some(next) = d.get(b"Next") {
             pending.push(next.clone());

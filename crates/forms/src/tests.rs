@@ -5017,6 +5017,29 @@ fn named_scripts_keep_chain_order_without_listing_children_as_editable_scripts()
 }
 
 #[test]
+fn shared_successors_cannot_crowd_out_later_document_scripts() {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+        "<< /Names [(a) 4 0 R (b) 4 0 R (c) 4 0 R (d) 4 0 R (e) 4 0 R (last) 5 0 R] >>".into(),
+        "<< /S /JavaScript /JS (root) /Next 6 0 R >>".into(),
+        "<< /S /JavaScript /JS (last) >>".into(),
+    ];
+    for next in 7..=211 {
+        objects.push(format!("<< /S /JavaScript /JS (part) /Next {next} 0 R >>"));
+    }
+    objects.push("<< /S /JavaScript /JS (end) >>".into());
+    let (scripts, omitted) = document_scripts_with_status(&document(&objects));
+    assert!(omitted && scripts.len() <= 1024);
+    assert_eq!(scripts.iter().filter(|s| *s == "root").count(), 5);
+    assert_eq!(scripts.last().unwrap(), "last");
+    objects[5] = format!("<< /S /JavaScript /JS ({}) >>", "x".repeat(1 << 20));
+    let (scripts, omitted) = document_scripts_with_status(&document(&objects));
+    assert!(omitted);
+    assert_eq!(scripts, ["root", "root", "root", "root", "root", "last"]);
+}
+
+#[test]
 fn document_scripts_read_each_name_tree_node_once() {
     // The root lists itself and the leaf twice each.
     let doc = document(&[
