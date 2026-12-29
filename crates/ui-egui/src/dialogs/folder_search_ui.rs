@@ -83,8 +83,9 @@ impl DisplayOrder<ResultRow> for Rows {
     }
 
     fn is_section(&self, at: usize) -> bool {
-        // Headings and skipped-file notices describe the results; only a match can be opened.
-        !matches!(self.rows.get(at), Some(ResultRow::Match(..)))
+        // Skip group titles, but keep the skipped-file reasons and truncation notice reachable
+        // by keyboard. Only matches are opened by the event handler.
+        matches!(self.rows.get(at), Some(ResultRow::File(_) | ResultRow::SkippedHeading))
     }
 }
 
@@ -625,7 +626,8 @@ mod tests {
         assert!(cut.is_section(0), "file heading is not a match to open");
         assert!(!cut.is_section(1));
         assert!(!cut.is_section(2));
-        assert!((3..cut.len()).all(|at| cut.is_section(at)), "skipped files and headings are informational");
+        assert!(cut.is_section(3), "skip the group title");
+        assert!((4..cut.len()).all(|at| !cut.is_section(at)), "keep skipped-file reasons and truncation notice reachable by keyboard");
     }
 
     #[test]

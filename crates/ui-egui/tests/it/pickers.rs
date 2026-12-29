@@ -255,9 +255,40 @@ fn folder_search_distinguishes_same_named_files_in_subfolders() {
     h.steps(4);
     assert_eq!(h.state().views.len(), 1, "an arrow key opens nothing");
     h.key_press(egui::Key::Enter);
-    settle(&mut h, "the first file after moving across the heading", |app| app.views.len() == 2 && app.active == Some(1));
-    let doc = h.state().session.get(h.state().views[1].id).unwrap();
-    assert_eq!(doc.path.as_deref(), files[0].1.to_str());
+    settle(&mut h, "the first file after moving across the heading", |app| {
+        app.views.len() == 2 && app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|doc| doc.path.as_deref() == files[0].1.to_str())
+    });
+}
+
+/// A search with only skipped files must still let a keyboard user read each reason.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_skipped_files_remain_reachable_without_opening_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["first", "second"].map(|subfolder| std::path::Path::new(subfolder).join("a.pdf"));
+    for relative in &paths {
+        let path = dir.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not a PDF").unwrap();
+    }
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.advanced_search"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    type_into(&mut h, "Search", "needle");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Search incomplete.");
+    let first = paths[0].display().to_string();
+    let second = paths[1].display().to_string();
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&first))).focus();
+    h.steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.steps(3);
+    let row = h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&second)));
+    assert!(row.is_focused(), "the second skipped file can be read with the keyboard");
+    h.key_press(egui::Key::Enter);
+    h.steps(3);
+    assert!(h.state().views.is_empty(), "a skipped file is not opened");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
