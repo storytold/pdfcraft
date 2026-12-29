@@ -14,14 +14,13 @@ use crate::model::Rect;
 use crate::text::{Face, Family, Span};
 
 mod common;
+pub(crate) use common::state_name;
 mod strip;
 mod widgets;
 
 pub use common::jpeg_size;
 pub(crate) use common::rounded;
-use common::{
-    all_faces, content_hash, empty_form, hex32, jpeg_info, js_action, js_string, n, parse_hex32, rgb, rgb_array, standard_font, state_name,
-};
+use common::{all_faces, content_hash, empty_form, hex32, jpeg_info, js_action, js_string, n, parse_hex32, rgb, rgb_array, standard_font};
 pub(crate) use strip::USAGE_RIGHTS_REMOVED;
 use strip::drop_usage_rights;
 use strip::earlier_groups;
@@ -29,7 +28,9 @@ pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
 
 /// Private key on generated fields: the template's SOM path, so data can be put back.
 pub const SOM_KEY: &[u8] = b"PCSom";
-/// A radio widget whose value belongs at its own SOM path, not at the group's path.
+/// Bound radio buttons which have no generated widget.
+pub(crate) const HIDDEN_RADIO_KEY: &[u8] = b"PCXfaHiddenRadios";
+/// A radio widget whose value belongs at its own SOM path.
 pub(crate) const INDIVIDUAL_RADIO_KEY: &[u8] = b"PCXfaIndividualRadio";
 /// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
 /// laid out again.
@@ -283,6 +284,11 @@ impl Emitter<'_> {
         g.set(b"Kids".to_vec(), Object::Array(Vec::new()));
         let group_som = w.som.rsplit_once('.').map(|(g, _)| g.to_string()).unwrap_or_else(|| w.som.clone());
         g.set(SOM_KEY.to_vec(), Object::String(PdfString::text(&group_som)));
+        if let WidgetKind::Radio { hidden, .. } = &w.kind
+            && !hidden.is_empty()
+        {
+            g.set(HIDDEN_RADIO_KEY.to_vec(), Object::Array(hidden.iter().map(|som| Object::String(PdfString::text(som))).collect()));
+        }
         let p = self.doc.add(Object::Dict(g));
         self.radio_groups.insert(group.to_string(), (p, Vec::new()));
         self.fields.push(p);
@@ -455,14 +461,14 @@ impl Emitter<'_> {
                 d.set(b"AP".to_vec(), Object::Dict(ap));
                 d.set(b"PCItems".to_vec(), Object::Array(w.items.iter().map(|i| Object::String(PdfString::text(i))).collect()));
             }
-            WidgetKind::Radio { group, on, .. } => {
+            WidgetKind::Radio { group, on, state, .. } => {
                 top_level = false;
                 let parent = self.radio_group(w, group)?;
                 d.set(b"Parent".to_vec(), Object::Ref(parent));
                 // Appearance states are PDF names, so a space becomes an underscore. The datasets
                 // still hold the template's text (`/PCOn`); writing the name back would drop the selection.
                 d.set(b"PCOn".to_vec(), Object::String(PdfString::text(on)));
-                let state = state_name(on);
+                let state = state.clone();
                 let chosen = w.value.is_some();
                 d.set(b"AS".to_vec(), Object::name(if chosen { &state } else { "Off" }));
                 if chosen {

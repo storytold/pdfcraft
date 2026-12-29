@@ -392,15 +392,29 @@ impl Layouter<'_> {
         let group = self.unique_name(g.common.name.as_deref().unwrap_or("group"), g.common.name.is_none());
         let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
         // Each field is measured under the SOM index it is drawn at.
-        let sibs = SomIndices::of(&nodes);
+        let sibs = &g.button_indices;
         let unnamed = g.common.name.is_none();
-        let selected = self.data.and_then(|d| {
-            if unnamed {
-                crate::data::unnamed_selection(self.tpl, d, &ctx.som, &g.fields, &sibs)
-            } else {
-                d.text_at(&data_path(self.tpl, &ctx.som)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        let picked = self.data.filter(|_| unnamed).and_then(|d| crate::data::unnamed_selection(self.tpl, d, &ctx.som, &g.fields, sibs));
+        let selected =
+            self.data.filter(|_| !unnamed).and_then(|d| d.text_at(&data_path(self.tpl, &ctx.som))).map(str::trim).filter(|t| !t.is_empty());
+        // Different items may also become the same PDF name. Reserve the
+        // original state names before allocating any disambiguating ones.
+        let mut states = std::collections::HashSet::new();
+        let mut collisions = std::collections::HashSet::new();
+        let mut hidden = Vec::new();
+        if unnamed {
+            for (i, f) in g.fields.iter().enumerate() {
+                let state = crate::pdf::state_name(&f.radio_item(i));
+                if !states.insert(state.clone()) {
+                    collisions.insert(state);
+                }
+                if f.binds_data() && !self.views.and(f.common.views()).any() {
+                    hidden.push(ctx.with_som(&f.common, sibs.at(i)).som);
+                }
             }
-        });
+        }
+        let hidden: Arc<[String]> = hidden.into();
+        let mut next = 0;
         let placed: Vec<(usize, Rect)> = match g.layout {
             Layout::Tb => {
                 let mut y = 0.0;
@@ -437,9 +451,19 @@ impl Layouter<'_> {
                 if !views.any() {
                     continue;
                 }
-                let on = f.items.first().cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
+                let on = f.radio_item(i);
+                let mut state = crate::pdf::state_name(&on);
+                if collisions.contains(&state) {
+                    loop {
+                        next += 1;
+                        state = format!("PCChoice{next}");
+                        if states.insert(state.clone()) {
+                            break;
+                        }
+                    }
+                }
                 let tip = f.tooltip.clone().or_else(|| g.tooltip.clone());
-                let chosen = selected.as_deref() == Some(on.as_str());
+                let chosen = if unnamed { picked == Some(i) } else { selected == Some(on.as_str()) };
                 // A group that must be answered makes each of its buttons required, as the group
                 // field they make is.
                 let required;
@@ -450,7 +474,15 @@ impl Layouter<'_> {
                     f
                 };
                 let outer = std::mem::replace(&mut self.views, views);
-                let radio = super::field::Radio { group: &group, on: &on, tip, chosen, individual: unnamed && f.binds_data() };
+                let radio = super::field::Radio {
+                    group: &group,
+                    on: &on,
+                    state,
+                    hidden: Arc::clone(&hidden),
+                    tip,
+                    chosen,
+                    individual: unnamed && f.binds_data(),
+                };
                 let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some(radio), sibs.at(i));
                 self.views = outer;
                 drawn?;

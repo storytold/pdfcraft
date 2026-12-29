@@ -247,6 +247,19 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => {
                 let widgets = radio_widgets(doc, f);
                 if widgets.iter().any(|w| w.individual_som.is_some()) {
+                    // A previous choice can be hidden and therefore absent
+                    // from Kids. Clear it when a visible button is selected.
+                    if sel.is_some()
+                        && widgets.iter().any(|w| w.state == *sel)
+                        && let Some(Object::Array(hidden)) = doc.get(f.obj).as_dict().and_then(|g| g.get(crate::pdf::HIDDEN_RADIO_KEY))
+                    {
+                        for som in hidden.iter().filter_map(|s| s.as_string()).map(|s| s.to_text()) {
+                            let path = path_of(tpl, &som);
+                            if !path.is_empty() {
+                                out.push(Want { som, path, text: String::new(), ensure: false });
+                            }
+                        }
+                    }
                     for w in widgets {
                         let Some(som) = w.individual_som else { continue };
                         let path = path_of(tpl, &som);
@@ -294,11 +307,17 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
             let widgets = radio_widgets(doc, f);
             if widgets.iter().any(|w| w.individual_som.is_some()) {
                 let mut present = false;
-                let selected = widgets.into_iter().find_map(|w| {
-                    let som = w.individual_som?;
-                    let text = data.text_at(&path_of(tpl, &som))?;
+                let selected = widgets.iter().find_map(|w| {
+                    let som = w.individual_som.as_ref()?;
+                    let text = data.text_at(&path_of(tpl, som))?;
                     present = true;
-                    w.original.filter(|item| item == text.trim())
+                    let item = w.original.as_ref().filter(|item| *item == text || *item == text.trim())?;
+                    // An export item alone cannot identify duplicate buttons.
+                    if widgets.iter().filter(|other| other.original.as_ref() == Some(item)).nth(1).is_some() {
+                        w.state.clone()
+                    } else {
+                        Some(item.clone())
+                    }
                 });
                 if present {
                     out.push((f.name.clone(), FieldData::Radio(selected)));

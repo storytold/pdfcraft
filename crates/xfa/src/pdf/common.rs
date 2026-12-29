@@ -179,7 +179,7 @@ fn outline(rect: Rect, radii: [f64; 4], inverted: [bool; 4], open: (bool, bool),
 }
 
 /// A PDF appearance-state name for a check button's on value.
-pub(super) fn state_name(on: &str) -> String {
+pub(crate) fn state_name(on: &str) -> String {
     let s: String = on.trim().chars().map(|c| if c.is_whitespace() || "()<>[]{}/%#".contains(c) || c.is_control() { '_' } else { c }).collect();
     if s.is_empty() || s == "Off" { "Yes".into() } else { s }
 }

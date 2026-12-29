@@ -2080,9 +2080,8 @@ fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     assert!(!write_datasets(&mut plain, &[]).unwrap().written);
 }
 
-#[test]
-fn unnamed_exclusion_group_binds_each_button_in_its_parent_scope() {
-    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+fn address_radios() -> &'static str {
+    r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb">
 <pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
@@ -2095,7 +2094,59 @@ fn unnamed_exclusion_group_binds_each_button_in_its_parent_scope() {
 </subform></template>
 <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
 <form><address><first>New York</first><second/><other>keep</other></address></form>
-</xfa:data></xfa:datasets></xdp:xdp>"#;
+</xfa:data></xfa:datasets></xdp:xdp>"#
+}
+
+#[test]
+fn unnamed_radio_groups_keep_the_identity_of_equal_items_across_siblings() {
+    let source = address_radios()
+        .replace("New York", "1")
+        .replace("Boston", "1")
+        .replace("second", "first")
+        .replace("<first>1</first><first/>", "<first>outside</first><first/><first>1</first><first>1</first>")
+        .replace(r#"<exclGroup layout="tb">"#, r#"<field name="first" w="108pt" h="18pt"><ui><textEdit/></ui></field><exclGroup layout="tb">"#)
+        .replace("</exclGroup>", r#"</exclGroup><exclGroup layout="tb"><field name="first" w="108pt" h="18pt"><ui><checkButton/></ui><items><text>1</text></items></field></exclGroup>"#);
+    let mut doc = Document::open(Arc::new(shell(&source))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let radios: Vec<_> = fields.iter().filter(|f| matches!(f.data, FieldData::Radio(_))).collect();
+    assert_eq!(radios.len(), 2);
+    let selected = read_values(&doc, &fields);
+    for f in &radios {
+        assert!(matches!(f.data, FieldData::Radio(Some(_))));
+        assert!(selected.contains(&(f.name.clone(), f.data.clone())));
+    }
+    assert!(!write_datasets(&mut doc, &fields).unwrap().written);
+    let tpl = crate::parse::parse(&source).unwrap().0;
+    let data = parse_datasets(&source).unwrap();
+    let live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let buttons = &live.root.children[0].children[1].children;
+    assert!(buttons[0].value.is_empty());
+    assert_eq!(buttons[1].value, "1");
+    assert_eq!(buttons[1].som, "form[0].address[0].first[2]");
+    fields.iter_mut().find(|f| matches!(f.data, FieldData::Radio(_))).unwrap().data = FieldData::Radio(None);
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let saved = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    let saved_at = |i| saved.text_at(&som_to_path(&format!("form.address.first[{i}]")));
+    assert_eq!([saved_at(0), saved_at(1), saved_at(2), saved_at(3)], [Some("outside"), Some(""), Some(""), Some("1")]);
+}
+
+#[test]
+fn a_new_radio_choice_clears_a_hidden_answer() {
+    let source = address_radios().replace(r#"name="first""#, r#"name="first" presence="hidden""#);
+    let mut doc = Document::open(Arc::new(shell(&source))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    fields[0].data = FieldData::Radio(Some("Boston".into()));
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let saved = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(saved.text_at(&som_to_path("form.address.first")), Some(""));
+    assert_eq!(saved.text_at(&som_to_path("form.address.second")), Some("Boston"));
+}
+
+#[test]
+fn unnamed_exclusion_group_binds_each_button_in_its_parent_scope() {
+    let xdp = address_radios();
     let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
     render_into(&mut doc).unwrap();
     let mut fields = field_data(&doc);

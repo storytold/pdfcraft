@@ -11,6 +11,8 @@ pub(super) struct Radio<'a> {
     pub tip: Option<String>,
     pub chosen: bool,
     pub individual: bool,
+    pub state: String,
+    pub hidden: std::sync::Arc<[String]>,
 }
 
 impl Layouter<'_> {
@@ -232,6 +234,8 @@ impl Layouter<'_> {
                             on: radio.on.to_string(),
                             round: f.check_round,
                             individual: radio.individual,
+                            state: radio.state,
+                            hidden: radio.hidden,
                         },
                         radio.tip.or_else(|| f.tooltip.clone()),
                         radio.chosen,

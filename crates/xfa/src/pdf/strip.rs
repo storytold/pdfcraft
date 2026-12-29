@@ -287,11 +287,12 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
                 }
             })?;
         }
-        let private: Vec<Vec<u8>> = [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, NODE_KEY, super::INDIVIDUAL_RADIO_KEY, b"PCItems".as_slice()]
-            .iter()
-            .filter(|k| d.contains(k))
-            .map(|k| k.to_vec())
-            .collect();
+        let private: Vec<Vec<u8>> =
+            [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, NODE_KEY, super::INDIVIDUAL_RADIO_KEY, super::HIDDEN_RADIO_KEY, b"PCItems".as_slice()]
+                .iter()
+                .filter(|k| d.contains(k))
+                .map(|k| k.to_vec())
+                .collect();
         if !private.is_empty() {
             out.field_keys += private.len();
             doc.update_dict(r, |d| {

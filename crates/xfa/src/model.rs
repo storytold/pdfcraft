@@ -483,15 +483,28 @@ impl Node {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SomIndices(Vec<usize>);
 
 impl SomIndices {
     pub(crate) fn of(children: &[Node]) -> Self {
         let mut seen = std::collections::HashMap::new();
+        let mut unnamed = 0;
         SomIndices(
             children
                 .iter()
                 .map(|c| {
+                    if let Node::ExclGroup(g) = c
+                        && g.common.name.is_none()
+                    {
+                        for f in &g.fields {
+                            if let Some(name) = f.common.name.as_deref() {
+                                *seen.entry(name).or_insert(0) += 1;
+                            }
+                        }
+                        unnamed += 1;
+                        return unnamed - 1;
+                    }
                     c.common().name.as_deref().map_or(0, |name| {
                         let n = seen.entry(name).or_insert(0);
                         *n += 1;
@@ -500,6 +513,36 @@ impl SomIndices {
                 })
                 .collect(),
         )
+    }
+
+    /// An unnamed group contributes its buttons to the parent's sibling list.
+    /// Remember their occurrences while the containing nodes are together.
+    pub(crate) fn index_buttons(children: &mut [Node]) {
+        if !children.iter().any(|c| matches!(c, Node::ExclGroup(_))) {
+            return;
+        }
+        let mut siblings = std::collections::HashMap::new();
+        for c in children {
+            if let Some(name) = &c.common().name {
+                *siblings.entry(name.clone()).or_insert(0) += 1;
+            }
+            if let Node::ExclGroup(g) = c {
+                let mut local = std::collections::HashMap::new();
+                let seen = if g.common.name.is_none() { &mut siblings } else { &mut local };
+                g.button_indices = SomIndices(
+                    g.fields
+                        .iter()
+                        .map(|f| {
+                            f.common.name.as_ref().map_or(0, |name| {
+                                let n = seen.entry(name.clone()).or_insert(0);
+                                *n += 1;
+                                *n - 1
+                            })
+                        })
+                        .collect(),
+                );
+            }
+        }
     }
 
     pub(crate) fn at(&self, i: usize) -> usize {
@@ -575,6 +618,7 @@ pub struct Area {
 /// A radio button group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExclGroup {
+    pub(crate) button_indices: SomIndices,
     pub common: Common,
     pub layout: Layout,
     pub fields: Vec<Field>,
@@ -689,6 +733,10 @@ pub struct Field {
 }
 
 impl Field {
+    pub(crate) fn radio_item(&self, index: usize) -> String {
+        self.items.first().filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| (index + 1).to_string())
+    }
+
     /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
     /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
     pub(crate) fn binds_data(&self) -> bool {

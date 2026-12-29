@@ -272,10 +272,7 @@ impl Walker<'_> {
         let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
-            (Some(selected), _) => {
-                let on = f.items.first().cloned().unwrap_or_default();
-                if selected == on { on } else { String::new() }
-            }
+            (Some(selected), _) => selected.to_string(),
             (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
@@ -407,21 +404,24 @@ impl Walker<'_> {
                 Node::ExclGroup(g) => {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
                     self.push_events(&som, &g.scripts, None, None, None);
-                    let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
-                    let fsibs = SomIndices::of(&fields);
-                    let selected = self.data.and_then(|d| {
-                        if g.common.name.is_none() {
-                            crate::data::unnamed_selection(self.tpl, d, parent_som, &g.fields, &fsibs)
-                        } else {
-                            d.text_at(&data_path(self.tpl, &som)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
-                        }
-                    });
+                    let fsibs = &g.button_indices;
+                    let unnamed = g.common.name.is_none();
+                    let picked =
+                        self.data.filter(|_| unnamed).and_then(|d| crate::data::unnamed_selection(self.tpl, d, parent_som, &g.fields, fsibs));
+                    let selected = if unnamed {
+                        picked.map(|i| g.fields[i].radio_item(i))
+                    } else {
+                        self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                    };
                     let mut children = Vec::new();
                     for (fi, f) in g.fields.iter().enumerate() {
                         if !self.take() {
                             break;
                         }
-                        children.push(self.field(f, &som, fsibs.at(fi), Some(selected.as_deref().unwrap_or(""))));
+                        let on = f.radio_item(fi);
+                        let chosen = if unnamed { picked == Some(fi) } else { selected.as_deref() == Some(&on) };
+                        let parent = if unnamed { parent_som } else { &som };
+                        children.push(self.field(f, parent, fsibs.at(fi), Some(if chosen { &on } else { "" })));
                     }
                     out.push(FormNode {
                         name: g.common.name.clone().unwrap_or_else(|| "group".into()),

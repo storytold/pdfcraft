@@ -99,6 +99,10 @@ pub enum WidgetKind {
         round: bool,
         /// The unnamed group's button binds to its own data node.
         individual: bool,
+        /// Unique appearance state even if two buttons write the same item.
+        state: String,
+        /// Bound buttons with no widget to carry their own SOM.
+        hidden: std::sync::Arc<[String]>,
     },
     Button {
         caption: String,
