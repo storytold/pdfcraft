@@ -1915,6 +1915,24 @@ mod formcalc {
     }
 
     #[test]
+    fn within_keeps_a_blank_field_distinct_from_zero() {
+        assert_eq!(calc("Within(total, -1, 1) == null"), "1");
+        assert_eq!(calc("Within(null, 2, 5) == null"), "1");
+        assert_eq!(calc("Within(0, -1, 1)"), "1");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 n endfunc Within(null, Inc(), Inc()) n"), "2");
+    }
+
+    #[test]
+    fn wordnum_propagates_only_supplied_nulls() {
+        for script in ["WordNum(total)", "WordNum(1, null)", "WordNum(1, 2, total)"] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"WordNum(0, 0, "en_US")"#), calc("WordNum(0)"));
+        assert_eq!(calc("WordNum(0) == null"), "0");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 n endfunc WordNum(null, Inc(), Inc()) n"), "2");
+    }
+
+    #[test]
     fn round_keeps_huge_values_finite() {
         assert_eq!(calc("Round(1e300, 12) == 1e300"), "1");
         assert_eq!(calc("Round(1.2345, 2)"), "1.23");
@@ -2174,6 +2192,31 @@ mod formcalc {
         assert_eq!(calc(r#"Format("999.99", 4.5)"#), "004.50");
         assert_eq!(calc(r#"Format("zzz9", 42)"#), "42");
         assert_eq!(calc(r#"Format("99", 12345)"#), "12345");
+    }
+
+    #[test]
+    fn date2num_reads_the_default_picture_and_keeps_iso_input() {
+        let march = calc(r#"IsoDate2Num("1996-03-15")"#);
+        assert_eq!(calc(r#"Date2Num("Mar 15, 1996")"#), march);
+        assert_eq!(calc(r#"Date2Num("19960315")"#), march);
+        assert_eq!(calc(r#"Date2Num("1996-03-15")"#), march);
+        assert_eq!(calc(r#"Date2Num("Feb 29, 2023")"#), "0");
+        assert_eq!(calc(r#"Date2Num("Mar 15, 1996", "DD/MM/YYYY")"#), "0");
+        for day in [1, 35138, 45350, 2_958_465] {
+            assert_eq!(calc(&format!("Date2Num(Num2Date({day}))")), day.to_string());
+        }
+    }
+
+    #[test]
+    fn isodate2num_keeps_the_date_for_leap_seconds() {
+        let day = calc(r#"Date2Num("2016-12-31", "YYYY-MM-DD")"#);
+        assert_ne!(day, "0");
+        for text in ["2016-12-31T23:59:60Z", "20161231T235960Z", "2016-12-31T23:59:60.5Z", "2016-12-31T20:29:60-03:30"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), day, "{text}");
+        }
+        for text in ["2016-12-31T23:59:61Z", "2016-12-31T23:60:60Z"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
     }
 
     #[test]
@@ -3727,15 +3770,22 @@ fn an_empty_popup_menu_answers_null_without_asking() {
 /// A page request still returns every layer and reports the limitation (#8713).
 #[test]
 fn layer_page_filter_reports_document_wide_results() {
-    let d = DocInfo { layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }], ..doc() };
+    let d = DocInfo {
+        layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }, crate::Layer { name: "Notes".into(), ..Default::default() }],
+        ..doc()
+    };
+    let notice = "PdfCraft ignores the getOCGs page filter and returns all document layers.";
     // Each call runs on its own, so a notice is traced to the argument that made it.
-    for (argument, notices) in [("", 0), ("null", 0), ("undefined", 0), ("-1", 0), ("0", 1)] {
-        let script = format!("getOCGs({argument})[0].name");
+    for (argument, filtered) in [("", false), ("null", false), ("undefined", false), ("-1", false), ("0", true)] {
+        let script = format!("getOCGs({argument}).map(layer => layer.name).join('|')");
         let o = run(&script, &Event::doc("Console"), &d, &[], &[], Default::default());
         assert_eq!(o.error, None, "{script}");
-        assert_eq!(o.result.as_deref(), Some("Plan"), "{script}");
-        assert_eq!(o.console.len(), notices, "{script}: {:?}", o.console);
-        assert!(o.console.iter().all(|line| line.contains("getOCGs")), "{script}: {:?}", o.console);
+        assert_eq!(o.result.as_deref(), Some("Plan|Notes"), "{script}");
+        if filtered {
+            assert_eq!(o.console, [notice], "{script}");
+        } else {
+            assert!(o.console.is_empty(), "{script}: {:?}", o.console);
+        }
         assert!(o.layers.is_empty(), "{script}");
     }
     // Reading page by page reports the limitation once (#10855).

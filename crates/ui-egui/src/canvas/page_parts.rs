@@ -490,6 +490,8 @@ impl Component for PageParts<'_> {
             && arrived.is_none()
             && cx.is_focused()
             && let Some(at) = focus_stop(self.parts, owner)
+            // Each request scrolls the part into view, so asking again every pass would undo the user's scrolling.
+            && cx.active_part() != Some(at)
         {
             cx.focus_part(at);
         }
@@ -534,6 +536,10 @@ impl Component for PageParts<'_> {
             } else if let Some(active) = active
                 && let Some(intent) = Self::field_key(cx, active)
             {
+                // A field scrolled out of view comes back, so a key never changes one unseen. Escape only lets go of it.
+                if !matches!(intent, Intent::Cancel) {
+                    cx.focus_part(active);
+                }
                 self.report.key = Some((owner, intent));
             }
         }

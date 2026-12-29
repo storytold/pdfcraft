@@ -243,6 +243,9 @@ pub struct Declared {
     /// Output intents' condition identifiers: every intent the document lists (each object
     /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
+    /// Whether the document declares PDF/X: an output intent of type `GTS_PDFX`, or a
+    /// `GTS_PDFXVersion` in its Info dictionary.
+    pub pdfx: bool,
 }
 
 const FORBIDDEN_ACTIONS: &[&[u8]] = &[
@@ -296,6 +299,7 @@ pub fn declared(doc: &Document) -> Declared {
         let mut seen = std::collections::HashSet::new();
         for oi in list.iter().filter(|oi| oi.as_ref().is_none_or(|r| seen.insert(r))) {
             if let Some(od) = doc.resolve(oi).as_dict() {
+                d.pdfx |= od.name(b"S") == Some(&b"GTS_PDFX"[..]);
                 let id = od
                     .get(b"OutputConditionIdentifier")
                     .and_then(|v| {
@@ -313,6 +317,7 @@ pub fn declared(doc: &Document) -> Declared {
             }
         }
     }
+    d.pdfx |= info(doc, "GTS_PDFXVersion").is_some_and(|v| !v.trim().is_empty());
     d
 }
 
@@ -1150,6 +1155,11 @@ fn is_annotation(doc: &Document, dict: &Dict, ty: Option<&[u8]>, subtype: Option
         || (subtype.is_some() && dict.get(b"Rect").is_some_and(|r| doc.resolve(r).as_array().is_some()) && (on_page || dict.get(b"P").is_some()))
 }
 
+/// An annotation's flags, `/F` given directly or by reference: 0 without them.
+fn annotation_flags(doc: &Document, d: &Dict) -> i64 {
+    d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0)
+}
+
 fn check_annotation(
     doc: &Document,
     dict: &Dict,
@@ -1162,7 +1172,7 @@ fn check_annotation(
         issue("6.3.1", "{} annotations aren't allowed", Some(name), page, true);
         return true;
     }
-    let flags = dict.int(b"F").unwrap_or(0);
+    let flags = annotation_flags(doc, dict);
     if subtype != Some(b"Popup") && (flags & 4 == 0 || flags & (1 | 2 | 32) != 0) {
         issue("6.3.2", "A {} annotation isn't set to print, or is hidden", Some(name.clone()), page, true);
     }
@@ -1452,7 +1462,7 @@ fn fix_annot_or_field(doc: &Document, nd: &mut Dict, is_annot: bool, sub: Option
     let mut changed = strip_actions(doc, nd);
     *actions += changed as usize;
     if is_annot && sub != Some(b"Popup") {
-        let f = nd.int(b"F").unwrap_or(0);
+        let f = annotation_flags(doc, nd);
         let want = (f | 4) & !(1 | 2 | 32);
         if want != f {
             nd.set(b"F".to_vec(), Object::Int(want));
