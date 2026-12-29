@@ -2392,6 +2392,23 @@ fn numeric_edits_write_canonical_decimals_only_for_matching_pictures() {
 }
 
 #[test]
+fn unchanged_numeric_data_uses_the_same_packet_as_the_writer() {
+    let field = r#"<field name="amount" w="2in" h="20pt"><ui><numericEdit/><picture>num(en_US){zz9.99}</picture></ui></field>"#;
+    let xdp = one_area_form("", field).replace(
+        "</xdp:xdp>",
+        r#"<datasets xmlns="urn:other"/>
+        <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><amount>50.00</amount></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    fields[0].data = FieldData::Text("50.00".into());
+    let result = write_datasets(&mut doc, &fields).unwrap();
+    assert!(!result.written && result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
 fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     let mut doc = Document::open(Arc::new(shell(&template_with_data(1, DATA)))).unwrap();
     render_into(&mut doc).unwrap();
