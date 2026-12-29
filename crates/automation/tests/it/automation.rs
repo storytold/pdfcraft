@@ -18690,3 +18690,201 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
 }
+
+/// #6839: the same text in single characters, then with each accent apart. "Café Müller" is in
+/// every standard font's character set, "Dvořák Việt" and the Korean are not.
+const ACCENT_SPELLINGS: [(&str, &str); 3] = [
+    ("Café Müller", "Cafe\u{301} Mu\u{308}ller"),
+    ("Dvořák Việt", "Dvor\u{30c}a\u{301}k Vie\u{323}\u{302}t"),
+    ("한글", "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}"),
+];
+
+/// What the page they are typed on shows.
+const DECOMPOSED_PAGE: &str = "BT /F1 18 Tf 20 250 Td (Page) Tj 0 -90 Td (Second paragraph) Tj ET";
+
+/// What a person types where, as tool calls on document 1.
+type TypedSteps = Vec<(&'static str, Value)>;
+
+/// The page after `steps`, or the refusal of the first that fails.
+fn drawn_after(dir: &Path, steps: TypedSteps) -> Result<Vec<u8>, String> {
+    let mut a = auto(dir);
+    let mut doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].clone();
+    for (tool, mut args) in steps {
+        if !matches!(tool, "doc_create" | "sign_id_create") {
+            args["doc"] = doc.clone();
+        }
+        let result = a.call(tool, &args).map_err(|e| format!("{tool}: {e}"))?;
+        if tool == "doc_create" {
+            doc = match &result[..] {
+                [Content::Json(created), ..] => created["doc"].clone(),
+                other => panic!("doc_create: {other:?}"),
+            };
+        }
+    }
+    match a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap().remove(0) {
+        Content::Png { data, .. } => Ok(data),
+        other => panic!("not a picture: {other:?}"),
+    }
+}
+
+/// A place text is typed, by name, and the steps that type a text there.
+type TypedPlace = (&'static str, fn(&str) -> TypedSteps);
+
+/// Every place text is typed that ends up drawn on the page.
+fn typed_text() -> Vec<TypedPlace> {
+    vec![
+        ("create", |t| vec![("doc_create", json!({ "from": "text", "text": format!("A line and\n{t} on the next") }))]),
+        ("add text", |t| vec![("page_add_text", json!({ "page": 1, "text": t, "at": [20, 80] }))]),
+        ("add text in Times", |t| vec![("page_add_text", json!({ "page": 1, "text": t, "at": [20, 80], "font": "times", "italic": true }))]),
+        ("add text, wrapped and centred", |t| {
+            vec![("page_add_text", json!({ "page": 1, "text": format!("{t} {t} {t}"), "at": [20, 80], "width": 90, "align": "center" }))]
+        }),
+        ("change added text", |t| {
+            vec![
+                ("page_add_text", json!({ "page": 1, "text": "Old", "at": [20, 80] })),
+                ("content_update", json!({ "page": 1, "index": 1, "text": t })),
+            ]
+        }),
+        ("header", |t| vec![("doc_header_footer", json!({ "header_center": t, "footer_right": format!("{t} <<1>>") }))]),
+        ("watermark", |t| vec![("doc_watermark", json!({ "text": t }))]),
+        ("printer marks", |t| vec![("doc_printer_marks", json!({ "label": t }))]),
+        ("text box", |t| vec![("comment_add", json!({ "page": 1, "type": "textbox", "rect": [20, 80, 90, 160], "contents": format!("{t} {t}") }))]),
+        ("text box, larger text", |t| {
+            vec![
+                ("comment_add", json!({ "page": 1, "type": "textbox", "rect": [20, 80, 90, 100], "contents": format!("{t} {t}") })),
+                ("comment_edit", json!({ "page": 1, "index": 1, "font_size": 20 })),
+            ]
+        }),
+        ("callout", |t| vec![("comment_add", json!({ "page": 1, "type": "callout", "rect": [20, 80, 120, 110], "to": [200, 200], "contents": t }))]),
+        ("change a text box", |t| {
+            vec![
+                ("comment_add", json!({ "page": 1, "type": "textbox", "rect": [20, 80, 120, 110], "contents": "Old" })),
+                ("comment_edit", json!({ "page": 1, "index": 1, "contents": t })),
+            ]
+        }),
+        ("stamp", |t| {
+            vec![("comment_add", json!({ "page": 1, "type": "stamp", "stamp": "approved", "dynamic": true, "author": t, "at": [150, 120] }))]
+        }),
+        ("fill and sign text", |t| vec![("fill_sign_add", json!({ "page": 1, "type": "text", "text": t, "at": [20, 80] }))]),
+        ("fill and sign signature", |t| vec![("fill_sign_add", json!({ "page": 1, "type": "signature", "text": t, "at": [20, 100] }))]),
+        ("redaction overlay", |t| {
+            vec![("redact_mark", json!({ "page": 1, "rect": [10, 80, 200, 120], "overlay": t, "fill": "white" })), ("redact_apply", json!({}))]
+        }),
+        ("edit a paragraph", |t| vec![("text_edit", json!({ "page": 1, "paragraph": 1, "text": format!("Page {t}") }))]),
+        ("edit a line", |t| vec![("text_edit", json!({ "page": 1, "line": 1, "text": format!("Page {t}") }))]),
+        ("edit in bold Times", |t| vec![("text_edit", json!({ "page": 1, "paragraph": 1, "text": t, "font": "times", "bold": true }))]),
+        ("edit with one word in bold", |t| {
+            let range = [5, 5 + t.len()];
+            vec![("text_edit", json!({ "page": 1, "paragraph": 1, "text": format!("Page {t} end"), "ranges": [{ "range": range, "bold": true }] }))]
+        }),
+        ("replace", |t| vec![("text_replace", json!({ "find": "Page", "replace": t }))]),
+        ("text field", |t| {
+            vec![
+                ("form_add_field", json!({ "page": 1, "type": "text", "name": "f", "rect": [20, 80, 200, 110] })),
+                ("form_fill", json!({ "values": { "f": t } })),
+            ]
+        }),
+        ("text field of several lines", |t| {
+            vec![
+                ("form_add_field", json!({ "page": 1, "type": "text", "name": "f", "rect": [20, 80, 100, 160], "multiline": true })),
+                ("form_fill", json!({ "values": { "f": format!("{t} {t} {t}") } })),
+            ]
+        }),
+        ("list items", |t| {
+            vec![("form_add_field", json!({ "page": 1, "type": "list", "name": "f", "rect": [20, 80, 200, 140], "options": ["Other", t] }))]
+        }),
+        ("button caption", |t| {
+            vec![("form_add_field", json!({ "page": 1, "type": "button", "name": "f", "rect": [20, 80, 200, 110], "caption": t }))]
+        }),
+        ("visible signature", |t| {
+            vec![
+                ("sign_id_create", json!({ "name": "Ada", "key": "p256", "password": "secret12", "path": "ada.p12" })),
+                (
+                    "sign_document",
+                    json!({ "id": "ada.p12", "password": "secret12", "page": 1, "rect": [20, 60, 280, 130], "out": "signed.pdf",
+                        "reason": t, "location": t, "appearance": { "reason": true, "location": true } }),
+                ),
+            ]
+        }),
+    ]
+}
+
+#[test]
+fn text_with_separate_accents_is_drawn_as_the_single_characters_are() {
+    let dir = workdir("accents-table");
+    std::fs::write(dir.join("a.pdf"), win_ansi_paragraph_pdf(DECOMPOSED_PAGE)).unwrap();
+    let mut wrong = Vec::new();
+    for (place, steps) in typed_text() {
+        for (composed, decomposed) in ACCENT_SPELLINGS {
+            let expected = drawn_after(&dir, steps(composed));
+            if composed == ACCENT_SPELLINGS[0].0 {
+                // The picture shows the accents, so a tool that dropped them would be noticed.
+                assert!(expected.is_ok(), "{place}: {expected:?}");
+                assert_ne!(expected, drawn_after(&dir, steps("Cafe Muller")), "{place}: the accents are not in the picture");
+            }
+            let got = drawn_after(&dir, steps(decomposed));
+            if got != expected {
+                let say = |r: Result<Vec<u8>, String>| r.map_or_else(|e| e, |png| format!("a picture of {} bytes", png.len()));
+                wrong.push(format!("{place}, {composed}: {} instead of {}", say(got), say(expected)));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A mark that has no single character with its letter is treated as before: named in a refusal by
+/// the tools that draw with the standard fonts, drawn by those that have the bundled face.
+#[test]
+fn an_accent_with_no_single_character_is_named_or_drawn_as_typed() {
+    let dir = workdir("accents-alone");
+    std::fs::write(dir.join("a.pdf"), win_ansi_paragraph_pdf(DECOMPOSED_PAGE)).unwrap();
+    let mut checked = 0;
+    for (place, steps) in typed_text() {
+        match place {
+            "header" | "watermark" | "edit a paragraph" | "edit a line" => {
+                for text in ["i\u{307}x", "Cafe\u{301} i\u{307}x"] {
+                    let refusal = drawn_after(&dir, steps(text)).map(|png| png.len()).expect_err(place);
+                    assert!(refusal.contains("U+0307") || refusal.contains('\u{307}'), "{place}, {text}: {refusal}");
+                    assert!(!refusal.contains("U+0301") && !refusal.contains("\u{301}\""), "{place}, {text}: {refusal}");
+                }
+            }
+            "create" | "add text" | "change added text" => {
+                for (alone, without) in [("i\u{307}x", "ix"), ("<\u{338}x", "<x")] {
+                    let drawn = drawn_after(&dir, steps(alone));
+                    assert!(drawn.is_ok(), "{place}, {alone}: {drawn:?}");
+                    assert_ne!(drawn, drawn_after(&dir, steps(without)), "{place}: the mark of {alone} is not in the picture");
+                    let beside = |cafe: &str| drawn_after(&dir, steps(&format!("{cafe} {alone}")));
+                    assert_eq!(beside("Cafe\u{301}"), beside("Café"), "{place}, beside {alone}");
+                }
+            }
+            _ => continue,
+        }
+        checked += 1;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(checked, 7, "every named place is in the table");
+}
+
+/// Only the drawing composes: a comment, a field's value and added text read back as typed.
+#[test]
+fn text_with_separate_accents_is_kept_as_typed() {
+    let dir = workdir("accents-kept");
+    std::fs::write(dir.join("a.pdf"), win_ansi_paragraph_pdf(DECOMPOSED_PAGE)).unwrap();
+    let typed = ACCENT_SPELLINGS[0].1;
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].clone();
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [20, 80, 120, 110], "contents": typed }));
+    ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "text", "name": "f", "rect": [20, 120, 200, 150] }));
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "f": typed } }));
+    ok(&mut a, "page_add_text", json!({ "doc": doc, "page": 1, "text": typed, "at": [20, 180] }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out.pdf" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "out.pdf" }))["doc"].clone();
+    let comments = ok(&mut a, "comment_list", json!({ "doc": doc }));
+    assert_eq!(comments["comments"][0]["contents"], typed, "{comments}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    assert_eq!(fields["fields"][0]["value"], typed, "{fields}");
+    let content = ok(&mut a, "content_list", json!({ "doc": doc }));
+    assert!(content.to_string().contains(&json!(typed).to_string()), "{content}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

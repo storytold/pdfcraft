@@ -56,6 +56,10 @@ these work in every build, the web one included. Choosing another face
 is explicit. Fonts with restricted embedding, unsupported collections, excluded families or
 no open-licence declaration are refused. Interface fallback fonts are never exported.
 
+Text pasted from macOS file names spells `é` as `e` and a separate accent. It is written as the
+single character `é`, or as pasted when only that spelling keeps the paragraph's own font. Text
+already on the page keeps its spelling.
+
 The full selected program, glyph mappings, widths and Unicode text are embedded in the PDF.
 Saving and reopening therefore needs no locally installed font. Editing the same text again
 reuses the font resource the page already has, and every resource made from one program

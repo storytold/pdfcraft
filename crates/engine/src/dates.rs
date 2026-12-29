@@ -608,7 +608,7 @@ pub fn use_form_date_language(code: &str) {
 /// Japanese, Chinese) would become `?` in the file.
 pub fn unwritable(text: &str) -> String {
     let mut out = String::new();
-    for c in text.chars() {
+    for c in pdfcraft_fonts::composed(text).chars() {
         let mut buf = [0u8; 4];
         if c != '?' && pdfcraft_fonts::win_ansi(c.encode_utf8(&mut buf)) == b"?" && !out.contains(c) {
             out.push(c);
@@ -1027,6 +1027,7 @@ mod tests {
         assert_eq!(unwritable("2026年10月8日"), "年月日");
         assert_eq!(unwritable("sábado, 7 de março – 2026?"), "", "Western European, dashes and ? are fine");
         assert_eq!(unwritable("lørdag 7. mars, søn. 8. mai (æøå ÆØÅ)"), "", "Norwegian letters are Western European");
+        assert_eq!(unwritable("7 de marc\u{327}o, r\u{30c}i\u{307}"), "ř\u{307}", "accents typed as separate characters");
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         s.set_date_format("d. mmmm yyyy").unwrap();
         assert_eq!(s.today_text_for_pdf(None, Some("es")).as_deref(), Ok("14. noviembre 2023"));

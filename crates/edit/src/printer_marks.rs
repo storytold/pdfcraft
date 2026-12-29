@@ -256,7 +256,7 @@ impl PrinterMarks {
                 info.push_str("  ");
                 info.push_str(self.date.trim());
             }
-            let info: String = info.chars().filter(|ch| pdfcraft_fonts::win_ansi_encodable(*ch)).collect();
+            let info: String = pdfcraft_fonts::composed(&info).chars().filter(|ch| pdfcraft_fonts::win_ansi_encodable(*ch)).collect();
             c.push_str(&format!("BT /{font} {} Tf 1 0 0 1 {} {} Tm ", n(INFO_SIZE), n(x0 + LENGTH + GAP + 12.0), n(y0 - GAP - BAR)));
             c.push_str(&ascii_literal(&literal(&win_ansi(&info))));
             c.push_str(" Tj ET\n");

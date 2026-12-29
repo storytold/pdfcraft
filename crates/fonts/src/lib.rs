@@ -9,6 +9,7 @@
 
 #[cfg(test)]
 mod cjk_scripts;
+mod composed;
 mod craft;
 pub mod embedding;
 pub mod fallback;
@@ -18,13 +19,14 @@ mod script;
 pub mod shaped_text;
 mod shaping;
 pub mod source_shaping;
+pub use composed::{composed, compositions};
 pub use craft::{
     CRAFT_FONTS, EmbeddedFace, SHIPPORI_MINCHO, document_arabic_font, document_devanagari_font, document_hebrew_font, document_japanese_font,
     document_japanese_font_for_style, document_japanese_fonts_for_style, document_latin_fonts, document_thai_font, ui_arabic_fonts, ui_chinese_fonts,
     ui_cjk_fonts, ui_devanagari_fonts, ui_hebrew_fonts, ui_japanese_fonts, ui_telugu_fonts, ui_thai_fonts,
 };
 pub use craft_pdf::fonts::{
-    Std14, Std14Match, UnicodeCMap, encodings, first_non_win_ansi, fits_win_ansi, win_ansi, win_ansi_byte, win_ansi_char, win_ansi_encodable,
+    Std14, Std14Match, UnicodeCMap, encodings, first_non_win_ansi, fits_win_ansi, win_ansi_byte, win_ansi_char, win_ansi_encodable,
 };
 pub use plan::{MAX_PLAN_GLYPHS, MAX_TYPE3_GLYPHS, PlannedType3, TextPlan};
 pub use script::{
@@ -36,19 +38,26 @@ pub use shaping::{
     shaped_glyph, thai_has,
 };
 
+/// `s` in WinAnsiEncoding, as the standard fonts write it: its accented letters as single
+/// characters ([`composed`]), and `?` for what the encoding lacks.
+pub fn win_ansi(s: &str) -> Vec<u8> {
+    craft_pdf::fonts::win_ansi(&composed(s))
+}
+
 /// Advance of `s` in Helvetica at `size` points, using the exact standard-14 metrics.
 ///
 /// Kept as a free function because generated appearances overwhelmingly use Helvetica; reach for
 /// [`Std14`] directly for any other face, and never for a scaled approximation of this one.
 pub fn helvetica_width(s: &str, size: f64) -> f64 {
-    Std14::Helvetica.text_width(s, size)
+    Std14::Helvetica.text_width(&composed(s), size)
 }
 
 /// Approximate advance of `s` at `size` points in a CJK font: full-width characters take one
 /// em, half-width forms half of one, and everything else is measured as Helvetica.
 pub fn cjk_width(s: &str, size: f64) -> f64 {
     let mut buf = [0u8; 4];
-    s.chars()
+    composed(s)
+        .chars()
         .map(|c| match c {
             '\u{ff61}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}' => size * 0.5,
             _ if is_wide(c) => size,
@@ -66,7 +75,7 @@ pub fn inter_width(s: &str, size: f64) -> f64 {
     let scale = size / upem;
     let charmap = font.charmap();
     let advances = font.glyph_metrics(skrifa::instance::Size::unscaled(), loc);
-    s.chars().map(|c| charmap.map(c).and_then(|gid| advances.advance_width(gid)).unwrap_or(0.0) as f64 * scale).sum()
+    composed(s).chars().map(|c| charmap.map(c).and_then(|gid| advances.advance_width(gid)).unwrap_or(0.0) as f64 * scale).sum()
 }
 
 /// East Asian wide and full-width characters (Unicode UAX #11 W and F, by block).
@@ -97,11 +106,12 @@ pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
 ///
 /// A line measures as the sum of its words, the spaces between them and the characters of a broken
 /// word, each measured once, so the work stays linear in `text` however much fits on a line.
+/// The lines are what is drawn: accents are [`composed`] first, so none is parted from its letter.
 pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) -> f64) -> Vec<String> {
     let mut lines = Vec::new();
     let space = measure(" ", size);
     // A CRLF pair is one break, a lone CR or LF is one break each.
-    for para in text.replace("\r\n", "\n").split(['\n', '\r']) {
+    for para in composed(text).replace("\r\n", "\n").split(['\n', '\r']) {
         let mut line = String::new();
         let mut line_width = 0.0;
         // No word is on the line yet; an empty word (a leading space) still starts it.
@@ -156,7 +166,7 @@ pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) 
 /// don't count: appearances lay lines out themselves. PdfCraft refuses such text with
 /// [`undrawable_message`] instead of writing `?` (app-agents.md rule 13: never lose work silently).
 pub fn first_undrawable(s: &str) -> Option<char> {
-    s.chars().find(|c| !matches!(c, '\n' | '\r') && !win_ansi_encodable(*c))
+    composed(s).chars().find(|c| !matches!(c, '\n' | '\r') && !win_ansi_encodable(*c))
 }
 
 /// The error for text the standard fonts can't draw ([`first_undrawable`]): which character, in

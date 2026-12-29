@@ -69,6 +69,7 @@ pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>,
             return Err(RedactError::OverlayLimit);
         }
         let look = &m.look;
+        let overlay = pdfcraft_fonts::composed(&m.overlay);
         if !look.size.is_finite() || !look.color.iter().all(|v| v.is_finite()) {
             return Err(RedactError::OverlayLimit);
         }
@@ -83,7 +84,7 @@ pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>,
         for r in &m.rects {
             let (w, h) = (r[2] - r[0], r[3] - r[1]);
             let mut size = if look.size > 0.0 { look.size } else { (h * 0.7).min(12.0) };
-            let tw = width(&m.overlay, size);
+            let tw = width(&overlay, size);
             if look.size <= 0.0 && tw > w - 2.0 && tw > 0.0 {
                 size *= (w - 2.0).max(0.0) / tw;
             }
@@ -91,13 +92,13 @@ pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>,
                 continue;
             }
             let (line, count) = if look.repeat {
-                let unit = width(&format!("{} ", m.overlay), size).max(0.01);
+                let unit = width(&format!("{overlay} "), size).max(0.01);
                 let across = ((w - 2.0) / unit).floor().max(1.0);
                 let down = (h / (size * 1.2)).floor().max(1.0);
-                let (line, count) = repeat_line(&m.overlay, across, down, *c.remaining)?;
+                let (line, count) = repeat_line(&overlay, across, down, *c.remaining)?;
                 (Cow::Owned(line), count)
             } else {
-                (Cow::Borrowed(m.overlay.as_str()), 1)
+                (Cow::Borrowed(&*overlay), 1)
             };
             // Every row is identical: measure and encode it once, without a Vec of copies.
             let encoded = pdfcraft_fonts::literal(&pdfcraft_fonts::win_ansi(&line));

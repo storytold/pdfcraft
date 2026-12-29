@@ -632,7 +632,7 @@ fn appearance(
     opts: &SignOptions,
     shared: &mut SharedParts,
 ) -> Result<Stream, SignError> {
-    use pdfcraft_fonts::{first_undrawable, helvetica_width, inter_width, literal, undrawable_message, win_ansi, wrap, wrap_with};
+    use pdfcraft_fonts::{composed, first_undrawable, helvetica_width, inter_width, literal, undrawable_message, win_ansi, wrap, wrap_with};
     let turn = if matches!(turn, 90 | 180 | 270) { turn } else { 0 };
     let (rw, rh) = ((rect[2] - rect[0]).max(0.0), (rect[3] - rect[1]).max(0.0));
     // The upright layout box: a quarter turn swaps its sides.
@@ -652,7 +652,7 @@ fn appearance(
                 && let Some(s) = text
                 && first_undrawable(s).is_some()
             {
-                for c in s.chars() {
+                for c in composed(s).chars() {
                     if matches!(c, '\n' | '\r') {
                         continue;
                     }
@@ -733,8 +733,9 @@ fn appearance(
     let measure = |s: &str, sz: f64| -> f64 { if needs_unicode { inter_width(s, sz) } else { helvetica_width(s, sz) } };
     let wrap_text =
         |s: &str, sz: f64, max_w: f64| -> Vec<String> { if needs_unicode { wrap_with(s, sz, max_w, inter_width) } else { wrap(s, sz, max_w) } };
-    let encode_line =
-        |l: &str| -> Vec<u8> { if let Some(m) = &metrics { literal(&m.encode(l).unwrap_or_else(|| win_ansi(l))) } else { literal(&win_ansi(l)) } };
+    let encode_line = |l: &str| -> Vec<u8> {
+        if let Some(m) = &metrics { literal(&m.encode(&composed(l)).unwrap_or_else(|| win_ansi(l))) } else { literal(&win_ansi(l)) }
+    };
     if w > 1.0 && h > 1.0 {
         let pad = (h * 0.06).clamp(1.0, 6.0);
         let (left_w, right_x) = match (&opts.graphic, a.name) {

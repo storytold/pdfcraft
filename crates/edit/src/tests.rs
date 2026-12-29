@@ -12925,6 +12925,27 @@ fn selected_program_shapes_a_combining_mark_outside_the_pdf_encoding() {
     assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
+/// #6839: a font that has the accent apart would draw it beside its letter.
+#[test]
+fn a_new_letter_with_a_separate_accent_is_written_as_one_character_and_the_pages_own_is_kept() {
+    for (page, draft, written) in [
+        ("Cafe", "Cafe\u{301} Mu\u{308}ller", "Café Müller"),
+        // The page spells é apart; only the new ü is one character.
+        ("Cafe\u{301}", "Cafe\u{301} Mu\u{308}ller", "Cafe\u{301} Müller"),
+    ] {
+        let mut doc = text_page("");
+        let resource = text::register_text_font(&mut doc, 0, include_bytes!("../../../assets/fonts/Inter-Regular.ttf")).unwrap();
+        let resources = pdfcraft_model::pages(&doc).remove(0).dict.get(b"Resources").and_then(|r| doc.dict(r)).unwrap();
+        let font = resources.get(b"Font").and_then(|f| doc.dict(f)).and_then(|f| f.get(resource.as_bytes()).and_then(|f| doc.dict(f))).unwrap();
+        let shown: String = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, &font).encode(page).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        let content = format!("BT /{resource} 12 Tf 72 700 Td <{shown}> Tj ET");
+        doc.set(pdfcraft_cos::ObjRef::new(4, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, page);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &BlockStyle::default()).unwrap();
+        assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, written);
+    }
+}
+
 #[test]
 fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");

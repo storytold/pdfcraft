@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::types::{AddedImage, AddedText};
 use super::{
     Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
@@ -17,6 +19,15 @@ pub(super) fn latin_width(t: &AddedText, s: &str) -> f64 {
     t.family.width(s, t.size, t.bold, t.italic) + t.char_spacing * s.chars().count() as f64
 }
 
+/// `t` as it is drawn, its accented letters composed ([`pdfcraft_fonts::composed`]). The item keeps
+/// its text as typed.
+pub(super) fn drawn_form(t: &AddedText) -> Cow<'_, AddedText> {
+    match pdfcraft_fonts::composed(&t.text) {
+        Cow::Borrowed(_) => Cow::Borrowed(t),
+        Cow::Owned(text) => Cow::Owned(AddedText { text, ..t.clone() }),
+    }
+}
+
 /// The lines of a text item after wrapping to its box width.
 pub fn lines(t: &AddedText) -> Vec<String> {
     wrapped(t).into_iter().map(|(line, ..)| line).collect()
@@ -33,6 +44,7 @@ thread_local! {
 pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
     #[cfg(test)]
     WRAP_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+    let t = &*drawn_form(t);
     let width = (t.rect[2] - t.rect[0]).max(t.size);
     let mut out = Vec::new();
     for (index, para) in t.text.split('\n').enumerate() {
@@ -208,6 +220,7 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
     }
+    let t = &*drawn_form(t);
     if t.text.chars().any(is_thai) {
         if let Some(c) = t.text.chars().find(|c| is_thai(*c) && !pdfcraft_fonts::thai_has(*c)) {
             return Some(c);
@@ -426,7 +439,10 @@ fn copy_key(c: &Content) -> Content {
 
 /// The widest explicit line before wrapping, measured with the PDF writing fonts.
 pub fn text_width(t: &AddedText) -> f64 {
-    t.text.split('\n').map(|line| shaped_width(t, line, unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl)).fold(0.0, f64::max)
+    pdfcraft_fonts::composed(&t.text)
+        .split('\n')
+        .map(|line| shaped_width(t, line, unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl))
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]

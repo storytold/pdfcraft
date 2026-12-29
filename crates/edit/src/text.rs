@@ -35,6 +35,7 @@ mod containers;
 mod row_style;
 
 mod blocks;
+mod decomposed;
 mod editor;
 mod fallback;
 pub mod forms;
