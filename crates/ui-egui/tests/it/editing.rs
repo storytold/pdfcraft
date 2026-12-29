@@ -9012,6 +9012,8 @@ fn page_deletion_confirmation_can_be_disabled_and_restored() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").click();
     h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
     assert!(!h.state().confirm_page_deletion);
 
     // The setting survives a new app instance and the normal Delete command no longer asks.
@@ -9037,9 +9039,9 @@ fn page_deletion_confirmation_can_be_disabled_and_restored() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").click();
     h.run_steps(2);
-    assert!(h.state().confirm_page_deletion);
-    h.key_press(Key::Escape);
+    h.get_by_label("OK").click();
     h.run_steps(2);
+    assert!(h.state().confirm_page_deletion);
     h.state_mut().views[0].select_pages(&[0]);
     h.run_steps(2);
     assert!(h.execute("page.delete"));
@@ -9073,39 +9075,40 @@ fn immediate_page_delete_refuses_an_inactive_document() {
     }
 }
 
-/// External changes update the open live draft so editing another preference cannot undo them.
+/// External changes update the open draft so saving another preference cannot undo them.
 #[test]
-fn page_deletion_confirmation_external_updates_survive_live_preferences() {
+fn page_deletion_confirmation_external_updates_survive_preferences_edits() {
     let mut h = pages_panel(5);
     h.set_option("confirm-page-deletion", "false").unwrap();
     assert!(!h.state().confirm_page_deletion);
-    assert!(h.execute("app.preferences"));
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").scroll_to_me();
-    h.run_steps(4);
 
-    let mut saved = h.state().settings_snapshot();
-    saved.layout.confirm_page_deletion = Some(true);
-    h.state_mut().apply_settings(&saved);
-    h.run_steps(2);
-    let notice_before = h.state().show_secured_notice;
-    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
-    h.run_steps(2);
-    assert_ne!(h.state().show_secured_notice, notice_before, "the other preference was applied");
-    assert!(h.state().confirm_page_deletion, "the unrelated live edit keeps the externally restored confirmation");
+    // Make each external change after opening Preferences, then commit an unrelated edit
+    // through the actual dialog. OK also works when the Preferences rows apply live.
+    for (from_settings, on) in [(true, true), (false, false), (false, true)] {
+        assert!(h.execute("app.preferences"));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").scroll_to_me();
+        h.run_steps(4);
 
-    h.set_option("confirm-page-deletion", "false").unwrap();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
-    h.run_steps(2);
-    assert!(!h.state().confirm_page_deletion, "the live edit also keeps a new control-channel choice");
-    assert_eq!(h.set_option("confirm-page-deletion", "maybe"), Err("confirm-page-deletion must be true or false".into()));
-    assert!(!h.state().confirm_page_deletion, "invalid values leave the preference unchanged");
-    h.set_option("confirm-page-deletion", "true").unwrap();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
-    h.run_steps(2);
-    assert!(h.state().confirm_page_deletion);
+        if from_settings {
+            let mut saved = h.state().settings_snapshot();
+            saved.layout.confirm_page_deletion = Some(true);
+            h.state_mut().apply_settings(&saved);
+        } else {
+            h.set_option("confirm-page-deletion", if on { "true" } else { "false" }).unwrap();
+        }
+        h.run_steps(2);
+        assert_eq!(h.state().confirm_page_deletion, on, "the external change takes effect");
+        let notice_before = h.state().show_secured_notice;
+        h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert_ne!(h.state().show_secured_notice, notice_before, "the other preference was applied");
+        assert_eq!(h.state().confirm_page_deletion, on, "the unrelated edit keeps the external change");
+        assert_eq!(h.set_option("confirm-page-deletion", "maybe"), Err("confirm-page-deletion must be true or false".into()));
+        assert_eq!(h.state().confirm_page_deletion, on, "invalid values leave the preference unchanged");
+    }
 }
 
 /// Dismissing the pages delete ask (Escape) deletes nothing and drops the ask with it.
