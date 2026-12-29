@@ -669,11 +669,17 @@ fn page_transition(doc: &pdfcraft_cos::Document, page: &pdfcraft_cos::Dict) -> O
     let is = |key: &[u8], name: &[u8]| t.get(key).is_some_and(|o| doc.resolve(o).as_name() == Some(name));
     let axis = if is(b"Dm", b"V") { "Vertical" } else { "Horizontal" };
     let motion = if is(b"M", b"O") { "Out" } else { "In" };
-    let direction = match t.get(b"Di").and_then(|o| doc.resolve(o).as_int()) {
+    // Match the renderer: only integer directions are read, and a
+    // diagonal Fly uses the directionless effect.
+    let direction = match t.get(b"Di").and_then(|o| match *doc.resolve(o) {
+        pdfcraft_cos::Object::Int(n) => Some(n),
+        _ => None,
+    }) {
         Some(90) => "Up",
         Some(180) => "Left",
         Some(270) => "Down",
-        Some(315) if style == Style::Glitter => "DownRight",
+        Some(315) if matches!(style, Style::Glitter | Style::Wipe) => "DownRight",
+        Some(315) if style == Style::Fly => "",
         _ if style == Style::Fly && is(b"Di", b"None") => "",
         _ => "Right",
     };

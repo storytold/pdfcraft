@@ -8125,6 +8125,21 @@ fn inactive_xfa_and_ordinary_pdfs_keep_document_helpers_and_alerts() {
 }
 
 #[test]
+fn js_page_transition_follows_the_rendered_direction() {
+    for (style, direction, expected) in [("Wipe", "90.0", "WipeRight"), ("Wipe", "315", "WipeDownRight"), ("Fly", "315", "FlyIn")] {
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /Trans << /S /{style} /Di {direction} >> >>"),
+        ]);
+        let mut s = Session::new();
+        let id = s.open("transition.pdf", None, Arc::new(pdf), None).unwrap();
+        let out = s.run_javascript(id, "getPageTransition(0)[1]", None).unwrap();
+        assert_eq!(out.result.as_deref(), Some(expected), "{out:?}");
+    }
+}
+
+#[test]
 fn js_page_transition_follows_the_pages_timing_and_undo() {
     let (mut s, id) = session_with(3);
     let mut wipe = Transition::new("Wipe");
