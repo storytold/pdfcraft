@@ -112,8 +112,10 @@ fn a_rectangle_makes_visible_signatures_and_a_bad_one_is_refused_per_file() {
         let sigs = signatures(&mut auto, &dir.path().join("out").join(name));
         assert_eq!(sigs[0]["visible"], true, "{sigs:?}");
     }
-    let tiny = call(&mut auto, args(json!({"out_dir": "out2", "rect": [10, 10, 11, 11]}))).unwrap();
-    assert_eq!((tiny["completed"].clone(), tiny["failed"].clone()), (json!(0), json!(2)), "{tiny}");
+    for rect in [json!([10, 10, 11, 11]), json!([1e300, 0.0, 1.1e300, 100.0])] {
+        let refused = call(&mut auto, args(json!({"out_dir": "out2", "rect": rect}))).unwrap();
+        assert_eq!((refused["completed"].clone(), refused["failed"].clone()), (json!(0), json!(2)), "{refused}");
+    }
 }
 
 #[test]
@@ -156,4 +158,30 @@ fn a_linked_folder_under_out_dir_is_not_written_through() {
     let report = call(&mut auto, args(json!({"paths": [path("in")], "out_dir": path("out"), "id": path("id.p12")}))).unwrap();
     assert_eq!((report["completed"].clone(), report["failed"].clone()), (json!(1), json!(1)), "{report}");
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_colon_in_an_input_name_does_not_reach_the_output_name() {
+    let dir = workspace();
+    std::fs::write(dir.path().join("in/c:d.pdf"), pdf("colon")).unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let report = call(&mut auto, args(json!({"paths": ["in/c:d.pdf"]}))).unwrap();
+    assert_eq!(report["completed"], 1, "{report}");
+    assert!(dir.path().join("out/c_d.pdf").is_file(), "{report}");
+    assert!(!dir.path().join("out/c:d.pdf").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_doc_batch_preview_refuses_what_the_run_would_refuse() {
+    let dir = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("out")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("out/sub")).unwrap();
+    let mut auto = Automation::new();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let preview = json!({"paths": [path("in")], "out_dir": path("out"), "recursive": true, "dry_run": true, "steps": ["optimize"]});
+    let Content::Json(report) = auto.call("doc_batch", &preview).unwrap().remove(0) else { panic!("expected json") };
+    assert_eq!(report["failed"], 1, "{report}");
 }

@@ -84,6 +84,10 @@ pub(crate) fn user_rect(page: Option<&pdfcraft_render::PageInfo>, r: [f64; 4]) -
     let p = page.ok_or_else(|| bad("the document has no page to put the signature on"))?;
     let (u0, u1) = (p.view_to_user(r[0] as f32, r[1] as f32), p.view_to_user(r[2] as f32, r[3] as f32));
     let u = [u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64];
+    // A huge but finite point overflows the page's f32 coordinates.
+    if u.iter().any(|v| !v.is_finite()) {
+        return Err(bad("the signature rectangle is outside the page's coordinate range"));
+    }
     if u[2] - u[0] < 4.0 || u[3] - u[1] < 4.0 {
         return Err(bad("the signature rectangle is too small"));
     }

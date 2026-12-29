@@ -118,11 +118,16 @@ impl Automation {
         Ok(json!({"completed":completed,"failed":failed,"results":results}))
     }
 
-    pub(crate) fn doc_inspect(&self, args: &Args) -> Result<Value> {
-        if args.opt_int("doc")?.is_some() {
-            return Ok(info(self.doc(args)?));
+    pub(crate) fn doc_inspect(&mut self, args: &Args) -> Result<Value> {
+        let one = args.opt_int("doc")?.map(|_| self.doc(args).map(|d| d.id)).transpose()?;
+        // As `doc_info`: the font lists are read on demand.
+        for id in self.session.docs().iter().map(|d| d.id).filter(|id| one.is_none_or(|o| o == *id)).collect::<Vec<_>>() {
+            self.session.refresh_fonts(id);
         }
-        Ok(json!({"documents":self.session.docs().iter().map(info).collect::<Vec<_>>()}))
+        if one.is_some() {
+            return Ok(info(self.doc(args)?, &Default::default()));
+        }
+        Ok(json!({"documents":self.session.docs().iter().map(|d| info(d, &Default::default())).collect::<Vec<_>>()}))
     }
 
     /// A bounded PNG of the page, with its render warnings after it as `page_render` gives them.
