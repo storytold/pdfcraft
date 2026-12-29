@@ -8887,6 +8887,42 @@ fn xfa_enter_and_exit_scripts_run_on_every_focus_change() {
     assert_eq!(field_text(&s, id, "exits"), "2", "each run is its own undo step");
 }
 
+#[test]
+fn xfa_pointer_triggers_address_the_widget_and_keep_focus_separate() {
+    use pdfcraft_forms::Trigger::*;
+    let xdp = pdfcraft_xfa::fixtures::focus_template()
+        .replace("activity=\"enter\"", "activity=\"mouseEnter\"")
+        .replace("activity=\"exit\"", "activity=\"mouseExit\"")
+        .replace(
+            r#"<field name="probe" w="2in" h="0.3in">"#,
+            r#"<field name="probe" w="2in" h="0.3in">
+        <event activity="mouseDown"><script contentType="application/x-javascript">hint.rawValue = event.name;</script></event>
+        <event activity="mouseUp"><script contentType="application/x-javascript">hint.rawValue += "/" + event.name;</script></event>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("pointer.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let group = s.get(id).unwrap().form.iter().find(|f| f.widgets.len() == 2).unwrap();
+    let (name, object) = (group.name.clone(), crate::js::field_object_id(group.obj));
+    assert!(!s.field_trigger(id, "quiet", 0, MouseExit).unwrap());
+    assert!(!s.get(id).unwrap().dirty);
+    assert!(!s.field_trigger(id, "probe", 0, OnFocus).unwrap());
+    assert!(s.field_trigger(id, "probe", 0, MouseEnter).unwrap());
+    assert!(s.field_trigger(id, "probe", 0, MouseDown).unwrap());
+    assert!(s.field_trigger(id, "probe", 0, MouseUp).unwrap());
+    assert_eq!(field_text(&s, id, "hint"), "Mouse Down/Mouse Up");
+    s.undo(id).unwrap();
+    assert_eq!(field_text(&s, id, "hint"), "Mouse Down");
+    assert!(s.field_trigger(id, "probe", 0, MouseExit).unwrap());
+    assert_eq!(field_text(&s, id, "enters"), "1");
+    assert_eq!(field_text(&s, id, "exits"), "1");
+    assert!(!s.field_trigger(id, &name, 0, MouseEnter).unwrap());
+    assert!(!s.field_trigger_target(id, &name, Some(object + 1), 1, MouseEnter).unwrap());
+    assert!(s.field_trigger_target(id, &name, Some(object), 1, MouseEnter).unwrap());
+    assert_eq!(field_text(&s, id, "picks"), "1");
+    s.set_javascript(false);
+    assert!(!s.field_trigger(id, "probe", 0, MouseEnter).unwrap());
+}
+
 /// A value typed into a field runs its exit with the change; losing focus then doesn't run it
 /// again. The next visit runs it as usual.
 #[test]
