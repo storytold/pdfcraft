@@ -1811,6 +1811,24 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
 }
 
 #[test]
+fn empty_writes_to_a_fresh_packet_keep_defaults_and_requested_rows() {
+    use crate::data::{DataOp, write_data_ops};
+    let form =
+        one_area_form(r#"layout="tb""#, r#"<field name="note" w="2in" h="20pt"><ui><textEdit/></ui><value><text>default</text></value></field>"#);
+    let mut doc = Document::open(Arc::new(shell(&form))).unwrap();
+    let ops = [
+        DataOp::Value { path: som_to_path("form.note"), text: String::new() },
+        DataOp::Instances { parent: som_to_path("form"), name: "row".into(), count: 1 },
+    ];
+    write_data_ops(&mut doc, &ops, None).unwrap();
+    let data = crate::data_of(&doc).unwrap();
+    assert!(data.get(&som_to_path("form.note")).is_none());
+    assert!(data.get(&som_to_path("form.row")).is_some());
+    let (tpl, _) = parse(&form).unwrap();
+    assert_eq!(form_tree(&tpl, Some(&data), &Overrides::default()).root.children[0].value, "default");
+}
+
+#[test]
 fn literal_text_data_keeps_empty_values_and_all_whitespace_in_layout_and_scripts() {
     let xdp = crate::fixtures::literal_text_template();
     let data = crate::parse_datasets(xdp).unwrap();

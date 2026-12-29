@@ -140,6 +140,11 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
     let mut root = Build::default();
     let mut budget = NewNodes::new();
     for w in wants {
+        // Clearing a missing value must not suppress a template default on reopen.
+        // An explicitly requested repeat instance still needs an empty element.
+        if w.text.is_empty() && !w.ensure {
+            continue;
+        }
         match root.at(&w.path, &mut budget) {
             Some(node) => node.text = w.text.clone(),
             None => skipped(warnings, TOO_MANY, &w.som),
@@ -155,7 +160,11 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
 
 /// The `xfa:data` element for `fields`, built afresh.
 pub fn build_data(doc: &Document, fields: &[FieldDatum]) -> String {
-    let wants = with_template(doc, None, |t| wanted(doc, fields, t));
+    // A standalone export includes every field, including explicitly empty ones.
+    let mut wants = with_template(doc, None, |t| wanted(doc, fields, t));
+    for field in &mut wants {
+        field.ensure = true;
+    }
     format!("<xfa:data>{}</xfa:data>", build_children(&wants, &mut Vec::new()))
 }
 
