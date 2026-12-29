@@ -1241,9 +1241,8 @@ pub fn discard_forms_and_multimedia(doc: &mut Document) -> Result<usize, RedactE
 /// multimedia goes). What the media pass removes is added to the comments' count. Shared JBIG2
 /// dictionaries are cleaned once, after both removals, against what a full save kept before
 /// either: an image one removal keeps for the other to take (a stamp's, whose data is in another
-/// file) is not mistaken for one that stays. Like `remove_hidden`, it refuses when it finds nothing
-/// to remove (as [`RedactError::NothingToApply`]) and may have changed `doc` by then; but when the
-/// media pass removed something, that stays and the nothing found is not an error.
+/// file) is not mistaken for one that stays. Unlike `remove_hidden`, it doesn't refuse when it finds
+/// nothing to remove: `doc` is then as it was, and the counts are empty.
 pub fn remove_hidden_and_media(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let (comments, flatten) = (which.contains(&Hidden::Comments), which.contains(&Hidden::FormFields));
     let kept_before = crate::globals::kept(doc)?;
