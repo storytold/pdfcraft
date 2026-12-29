@@ -22,6 +22,8 @@
 //! - **Clean up:** drop images and forms that pages list but never draw (such as a deleted
 //!   image); Flate-compress streams that have no filter; remove a redundant outer ASCII85 or
 //!   ASCIIHex layer from streams that have one; store LZW-compressed streams with Flate instead.
+//! - **PNG prediction** (off by default, [`Settings::flate_predictor`]): image samples stored with
+//!   Flate are PNG-predicted first, always or only when that is smaller.
 //! - **Discard embedded search index** (off by default): the search indexes stored in the
 //!   catalog's `/PieceInfo` (see [`Settings::discard_search_index`]).
 //!
@@ -43,8 +45,10 @@ pub mod fragments;
 mod images;
 mod links;
 mod pool;
+mod predict;
 mod samples;
 mod tiles;
+pub mod unembed;
 mod unused;
 
 pub use audit::{SpaceCategory, SpaceUse, audit_space};
@@ -52,8 +56,9 @@ pub use audit::{SpaceCategory, SpaceUse, audit_space};
 use pdfcraft_cos::{Dict, Document, ImageBudget, MAX_PAGE_DECODED, ObjRef, Object, Stream, serialize};
 use pdfcraft_filters::{Filter, Params};
 
-pub use images::{ImageTarget, effective_resolutions, recolour_image};
+pub use images::{ImageMeasurement, ImageTarget, effective_resolutions, image_measurements, recolour_image};
 pub use pool::give_way_to_other_programs;
+pub use predict::FlatePredictor;
 pub use samples::{NotDecoded, Samples, decode_samples, encode_samples};
 pub use tiles::{DOWNSAMPLED_ABOVE, TileReport, tile_large_images};
 
@@ -139,6 +144,8 @@ pub enum Stage {
 pub enum Compression {
     /// JPEG with a quality from 1 to 100.
     Jpeg(u8),
+    /// Recompress only existing unmasked JPEGs, at the given quality.
+    JpegOnly(u8),
     /// Lossless (zlib).
     Flate,
     /// Keep the image's own compression (resampled images become Flate if they weren't JPEG).
@@ -210,6 +217,16 @@ pub struct Settings {
     pub gray: ImageSettings,
     /// Black-and-white images, image masks, and pictures' one-bit masks.
     pub mono: MonoSettings,
+    /// PNG prediction for the image samples the optimizer stores with Flate: colour and grey
+    /// images, the soft mask of any colour or grey image it resamples (JPEG ones included),
+    /// 1-bit Flate images, and unfiltered images Clean Up compresses (`Off` by default, so
+    /// existing output is unchanged). With anything but `Off`, an 8-bit colour or grey image the
+    /// optimizer can recompress and that is set to Flate is also stored again at its size (a JPEG
+    /// one is converted to Flate in any case), kept only if smaller; other already-filtered
+    /// images keep their stream.
+    pub flate_predictor: FlatePredictor,
+    /// Keep image streams byte-for-byte during the unencoded-stream cleanup pass.
+    pub preserve_image_streams: bool,
     pub discard_thumbnails: bool,
     pub discard_alternate_images: bool,
     pub discard_tags: bool,
@@ -250,6 +267,8 @@ impl Settings {
             color: images,
             gray: images,
             mono: MonoSettings { downsample: false, compression: MonoCompression::Retain, ..MonoSettings::REDUCE },
+            flate_predictor: FlatePredictor::Off,
+            preserve_image_streams: true,
             discard_thumbnails: false,
             discard_alternate_images: false,
             lzw_to_flate: false,
@@ -277,6 +296,8 @@ impl Default for Settings {
             color: ImageSettings::REDUCE,
             gray: ImageSettings::REDUCE,
             mono: MonoSettings::REDUCE,
+            flate_predictor: FlatePredictor::Off,
+            preserve_image_streams: false,
             discard_thumbnails: true,
             discard_alternate_images: true,
             discard_tags: false,
@@ -290,6 +311,48 @@ impl Default for Settings {
             remove_unreferenced_dests: true,
             remove_unused_xobjects: true,
             discard_external_refs: false,
+        }
+    }
+}
+
+/// Quality choices for Reduce File Size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReduceQuality {
+    /// The standard reduction for screens and email.
+    #[default]
+    Screen,
+    /// Higher-resolution JPEGs, with lossless image samples preserved.
+    Print,
+}
+
+impl ReduceQuality {
+    /// The name used in preferences and automation.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Screen => "screen",
+            Self::Print => "print",
+        }
+    }
+
+    /// Reads a quality name from preferences or automation.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "screen" => Some(Self::Screen),
+            "print" => Some(Self::Print),
+            _ => None,
+        }
+    }
+
+    /// The optimizer settings for the chosen quality.
+    pub fn settings(self) -> Settings {
+        match self {
+            Self::Screen => Settings::default(),
+            Self::Print => {
+                let images = ImageSettings { downsample: true, target_ppi: 300.0, above_ppi: 450.0, compression: Compression::JpegOnly(85) };
+                let mono = MonoSettings { downsample: false, compression: MonoCompression::Retain, ..MonoSettings::REDUCE };
+                // Both the fragment merger and the monochrome pass can otherwise resample line art.
+                Settings { color: images, gray: images, mono, merge_fragments: false, discard_alternate_images: false, ..Settings::default() }
+            }
         }
     }
 }
@@ -350,6 +413,9 @@ pub struct Report {
     /// Encoded image bytes before and after (images that changed).
     pub image_bytes_before: usize,
     pub image_bytes_after: usize,
+    /// Images (soft masks included) stored with Flate under a PNG predictor, by the image step or
+    /// by Clean Up.
+    pub images_predicted: usize,
     pub thumbnails: usize,
     pub alternate_images: usize,
     pub tags_removed: bool,
@@ -428,18 +494,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         }
     }
     if settings.discard_alternate_images {
-        for num in doc.object_numbers() {
-            let r = ObjRef { num, generation: doc.generation(num) };
-            let alt = matches!(&*doc.get(r), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") && s.dict.contains(b"Alternates"));
-            if alt {
-                if let Object::Stream(s) = &*doc.get(r) {
-                    let mut s = s.clone();
-                    s.dict.remove(b"Alternates");
-                    doc.set(r, Object::Stream(s));
-                }
-                report.alternate_images += 1;
-            }
-        }
+        discard_alternate_images(doc, &mut report);
     }
     let root = doc.root();
     if let Some(chosen) = settings.compatibility.version() {
@@ -513,35 +568,59 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         }
     }
     if settings.flate_unencoded {
-        let retain_images = [settings.color, settings.gray].iter().all(|s| !s.downsample && s.compression == Compression::Retain)
-            && !settings.mono.downsample
-            && settings.mono.compression == MonoCompression::Retain;
-        for num in doc.object_numbers() {
-            let r = ObjRef { num, generation: doc.generation(num) };
-            let obj = doc.get(r);
-            let Object::Stream(s) = &*obj else { continue };
-            if retain_images && s.dict.name(b"Subtype") == Some(b"Image") {
-                continue;
-            }
-            // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
-            if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
-                continue;
-            }
-            let replacement = if s.dict.contains(b"Filter") {
-                strip_ascii_wrapper(s)
-            } else {
-                let mut d = s.dict.clone();
-                d.remove(b"Length");
-                let packed = Stream::flate(d, &s.raw);
-                (packed.raw.len() < s.raw.len()).then_some(packed)
-            };
-            if let Some(replacement) = replacement {
-                doc.set(r, Object::Stream(replacement));
-                report.streams_compressed += 1;
-            }
-        }
+        flate_unencoded(doc, settings, &mut report);
     }
     Ok(report)
+}
+
+/// Remove alternate image references without changing the primary image stream.
+fn discard_alternate_images(doc: &mut Document, report: &mut Report) {
+    for num in doc.object_numbers() {
+        let r = ObjRef { num, generation: doc.generation(num) };
+        let alt = matches!(&*doc.get(r), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") && s.dict.contains(b"Alternates"));
+        if alt {
+            if let Object::Stream(s) = &*doc.get(r) {
+                let mut s = s.clone();
+                s.dict.remove(b"Alternates");
+                doc.set(r, Object::Stream(s));
+            }
+            report.alternate_images += 1;
+        }
+    }
+}
+
+/// Clean Up's pass over streams with no filter: each is stored with Flate (an image predicted as
+/// the settings say), and one with an outer ASCII layer loses it, where that is smaller as stored.
+fn flate_unencoded(doc: &mut Document, settings: &Settings, report: &mut Report) {
+    for num in doc.object_numbers() {
+        let r = ObjRef { num, generation: doc.generation(num) };
+        let obj = doc.get(r);
+        let Object::Stream(s) = &*obj else { continue };
+        // Lossless leaves image streams exactly as they were; customized Standard and Mobile still clean them up.
+        if settings.preserve_image_streams && s.dict.name(b"Subtype") == Some(b"Image") {
+            continue;
+        }
+        // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
+        if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
+            continue;
+        }
+        let replacement = if s.dict.contains(b"Filter") { strip_ascii_wrapper(s) } else { flate_unfiltered(doc, s, settings.flate_predictor) };
+        if let Some(replacement) = replacement {
+            report.images_predicted += usize::from(predict::is_predicted(&replacement));
+            doc.set(r, Object::Stream(replacement));
+            report.streams_compressed += 1;
+        }
+    }
+}
+
+/// Unfiltered `s` stored with Flate, if smaller as stored: predicted as `predictor` says, or
+/// plain when under `png` the predicted copy isn't smaller.
+fn flate_unfiltered(doc: &Document, s: &Stream, predictor: FlatePredictor) -> Option<Stream> {
+    let mut d = s.dict.clone();
+    d.remove(b"Length");
+    let before = stored_len(s)?;
+    let packed = predict::flate_unfiltered(doc, d, &s.raw, predictor, Some(before));
+    (stored_len(&packed)? < before).then_some(packed)
 }
 
 /// Largest decoded LZW stream converted, as for a page's content: the data and its check are
