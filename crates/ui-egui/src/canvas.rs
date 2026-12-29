@@ -1251,8 +1251,8 @@ struct BodyOut {
     turn: Option<bool>,
     /// The Snapshot bar's choice.
     area_choice: Option<crate::zoom_snap::AreaChoice>,
-    /// The selection bar's Copy.
-    copy_selected: bool,
+    /// What was picked on the selection bar.
+    selection_pick: Option<selection::BarPick>,
     /// What the Camera image controls asked the app for.
     action: Option<ViewAction>,
     /// The comment under the pointer (page, index): its pop-up's connector shows while it is.
@@ -1981,7 +1981,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             crate::zoom_snap::area_bar(ui, body, body.pages, session.area_pick, cx.rotation, |page| sizes.get(page).copied().unwrap_or_default());
     }
     if cx.unobstructed && matches!(cx.tool, QuickTool::Select | QuickTool::ColumnSelect) {
-        out.copy_selected =
+        out.selection_pick =
             selection::selection_bar(ui, body, session, cx.info, cx.rotation, cx.prefs, cx.allowed && !cx.comments_hidden, cx.can_copy);
     }
     if cx.unobstructed
@@ -2487,7 +2487,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         image_action,
         page_action: pick.page,
         form_notice,
-        copy_selected: body_out.copy_selected,
+        selection_pick: body_out.selection_pick,
         recolour,
         link_open,
         open_table: prepare.table,
@@ -2509,7 +2509,7 @@ struct FrameRequests {
     image_action: Option<crate::edit_text_ui::ImageAction>,
     page_action: Option<PageMenuAction>,
     form_notice: Option<crate::forms_ui::FormNotice>,
-    copy_selected: bool,
+    selection_pick: Option<selection::BarPick>,
     /// A colour picked for every selected comment (Colour in the page's menu).
     recolour: Option<pdfcraft_engine::Rgb>,
     link_open: Option<LinkOpen>,
@@ -2558,7 +2558,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         image_action,
         page_action,
         form_notice,
-        copy_selected,
+        selection_pick,
         recolour,
         link_open,
         open_table,
@@ -2775,8 +2775,12 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some((name, identity, action)) = app.views[index].session.forms.button.take() {
         run_button(app, ctx, index, &name, identity, action);
     }
-    if copy_selected {
-        app.execute(ctx, "edit.copy");
+    match selection_pick {
+        Some(selection::BarPick::Copy) => {
+            app.execute(ctx, "edit.copy");
+        }
+        Some(selection::BarPick::Translate(at)) => app.translate_selection(index, at),
+        None => {}
     }
     let copy_comments = std::mem::take(&mut app.views[index].session.comments.copy_request);
     if copy_comments {

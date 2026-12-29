@@ -262,6 +262,7 @@ impl PdfCraftApp {
             pinned_jobs: queue(&host, &wake, "pdfcraft-pinned-folders"),
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
+            translating: crate::translate_ui::Translating::new(queue(&host, &wake, "pdfcraft-translate")),
             text_copies_inline: cfg!(target_arch = "wasm32"),
             reveal_jobs: queue(&host, &wake, "pdfcraft-reveal"),
             ocr_runs: queue(&host, &wake, "pdfcraft-ocr"),
@@ -991,6 +992,8 @@ impl PdfCraftApp {
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
         chrome::shell(self, ui);
+        // Before the window's own keys, so Escape closes the popup first.
+        self.show_translation(ui);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
         self.shortcuts(&ctx);

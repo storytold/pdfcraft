@@ -113,6 +113,7 @@ mod stamps;
 mod status_layers;
 mod text_select;
 mod theme;
+mod translate;
 mod trust_signer;
 mod ui;
 mod updates;

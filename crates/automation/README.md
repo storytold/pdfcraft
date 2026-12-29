@@ -59,6 +59,10 @@ open document unchanged.
 and per-page Unicode word/character counts, with optional tagged-table, tagged-code and
 image/OCR exclusions. See [word count](../../docs/word-count.md) for counting rules and limits.
 
+`text_translate` translates text with a language model served on this computer, such as
+`{"text": "By the river", "to": "bn", "address": "http://127.0.0.1:9931", "model": "…"}`. It takes
+loopback addresses only.
+
 Extracted page text is reused in a session-wide LRU cache: at most **64 MiB** of estimated owned
 text storage and **4,096 pages**, shared by all open documents. Accounting includes glyph-vector
 capacity, each glyph string's capacity, line indexes and word-break flags. Cache hits share the

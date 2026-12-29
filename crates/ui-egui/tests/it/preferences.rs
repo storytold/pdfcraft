@@ -40,7 +40,7 @@ fn harness() -> H {
 }
 
 /// Whether the Preferences window is on screen: its search field shows while it is open.
-fn preferences_shown(h: &H) -> bool {
+pub(crate) fn preferences_shown(h: &H) -> bool {
     h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some()
 }
 
@@ -65,7 +65,7 @@ fn preferences_opens_centred_inside_the_current_window() {
     }
 }
 
-fn click(h: &mut H, label: &str) {
+pub(crate) fn click(h: &mut H, label: &str) {
     // The shown page scrolls: bring the row into view first.
     h.get_by(|node| {
         !node.is_hidden()
@@ -85,7 +85,7 @@ fn click(h: &mut H, label: &str) {
 
 /// Picks `option` of the choice row `row`: a short choice is a row of segments (a radio group), a long one a
 /// drop-down whose options show once it opens.
-fn choose(h: &mut H, row: &str, option: &str) {
+pub(crate) fn choose(h: &mut H, row: &str, option: &str) {
     use egui::accesskit::Role;
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();
@@ -99,7 +99,7 @@ fn choose(h: &mut H, row: &str, option: &str) {
 }
 
 /// Replaces the text of the field named `label` through the keyboard, as a user would.
-fn type_into(h: &mut H, label: &str, text: &str) {
+pub(crate) fn type_into(h: &mut H, label: &str, text: &str) {
     let spin = ["Recent files to keep", "Custom zoom (%)"].contains(&label);
     let role = if spin { egui::accesskit::Role::SpinButton } else { egui::accesskit::Role::TextInput };
     h.get_by_role_and_label(role, label).scroll_to_me();

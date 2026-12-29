@@ -291,6 +291,14 @@ pub fn tools() -> Vec<ToolDef> {
             .with(schema(json!({ "doc": doc(), "pages": pages("to count (default: all)"),
                 "exclude_tables": { "type": "boolean" }, "exclude_code": { "type": "boolean" }, "exclude_images": { "type": "boolean" }
             }), &["doc"])),
+        t("text_translate", "Translate text", "Translate text (such as text_extract returns) with a language model served on this computer behind an OpenAI-compatible address. Only a loopback address is accepted, so the text stays on this computer. Lines wrapped by the page are joined first. Returns the text's language when the model names it (source), to, text, and truncated when only the first 6000 characters were translated. Waits for the model, which can take minutes. Changes no document. The Claude, ChatGPT and Antigravity translators are only in the app, where the person chooses them.")
+            .ro()
+            .with(schema(json!({
+                "text": { "type": "string", "minLength": 1 },
+                "to": { "type": "string", "description": "The code of the language to translate into, such as bn, en or zh-tw." },
+                "address": { "type": "string", "description": "The local server's address, such as http://127.0.0.1:9931 (its API root is /v1 when no path is given)." },
+                "model": { "type": "string", "description": "The id of the model, as the server lists it." }
+            }), &["text", "to", "address", "model"])),
         t("text_extract", "Extract text", "Extract the text of some or all pages, in reading order. With rect, only the text inside that rectangle on each page, as Column select takes it: one row per visual line, side-by-side pieces (table cells) separated by a tab. With format \"html\", each page also carries html, the same text as Copy with formatting puts on the clipboard (paragraphs, bold, italic, size, colour and font family), and styles_incomplete when some styles had to be left out. With rect, the html is that text in line order, not split into the column's rows and cells. A page whose content was cut at the renderer's limits carries truncated: true; its text is incomplete. The HTML of one call is capped at 32 MiB in total; pages past the cap carry empty html with styles_incomplete. html_truncated is set when that cap is reached or when a page's own copy was cut at its span or size cap.")
             .ro()
             .cmd("edit.column_select")

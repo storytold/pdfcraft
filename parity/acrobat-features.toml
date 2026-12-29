@@ -1565,6 +1565,17 @@ evidence = ["crates/render/src/text/tests.rs::a_column_selection_takes_one_table
 notes = "Issue #740. Holding Alt (Option on macOS) when a drag starts selects only the text inside the rectangle drawn, with the Select tool, the text markup tools and Redact (with Highlight and Redact the drag must start on text, since off text they draw an area box). Edit ▸ Column select does the same with a plain drag. A glyph counts when its centre is inside. Copy gives one row per visual line, top to bottom; pieces side by side (table cells) are separated by a tab, right to left in right-to-left rows; vertical text keeps reading order. text_extract takes the same rectangle as rect. Platforms: on Linux desktops whose window manager moves windows with Alt-drag (Xfce, Cinnamon and MATE by default; KDE Plasma 5 and other setups with Alt as the window modifier; GNOME and Plasma 6 use Super) the drag never reaches PdfCraft, so use Edit ▸ Column select or change that setting. On Windows, releasing Alt does not open a system menu (the window has no native menu). The web build has the same Linux caveat in the browser. Checked by hand on Linux (Fedora) with the Column select tool; Alt/Option-drag, and macOS and Windows generally, rest on the kittest tests. Missing: selection across pages, ⇧-click extending a column, a default shortcut, and a check of Acrobat's own copied-text format (not observed)."
 
 [[feature]]
+id = "view.translate-text"
+title = "Translate selected text"
+area = "B"
+tier = "P2"
+milestone = "M3"
+status = "shipped"
+tools = ["text_translate"]
+evidence = ["crates/ui-egui/tests/it/translate.rs::the_first_translate_opens_its_settings_and_then_translates", "crates/ui-egui/tests/it/translate.rs::a_translator_that_does_not_answer_says_so_and_can_be_tried_again", "crates/engine/src/translate.rs::text_goes_to_the_native_language_and_native_text_to_english", "crates/automation/tests/it/automation.rs::translating_text_takes_only_an_address_on_this_computer"]
+notes = "Translate on the floating selection bar shows the translation in a popup, with the language found and a choice of the language to translate into: the person's own by default, or English for text already in it. Preferences › Translate chooses what translates: a model served on this computer (the default), or the Claude, ChatGPT or Antigravity app the person has installed and signed in to, run with its tools off. The settings say where the text goes; nothing switches translator by itself. Document copy permission applies. A selection is cut at 6000 characters, and says so. Headless: text_translate, with a model on this computer only. Desktop only. Missing: the Antigravity app has not been tried."
+
+[[feature]]
 id = "view.copy-text"
 title = "Copy selected text"
 area = "B"

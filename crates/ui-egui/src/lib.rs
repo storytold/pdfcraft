@@ -110,6 +110,7 @@ mod platform;
 mod script_dialog;
 mod state;
 mod tools;
+mod translate_ui;
 mod workflows;
 
 pub(crate) use app::same_file;
@@ -604,6 +605,8 @@ pub struct PdfCraftApp {
     /// The progress card of each background job that shows one.
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
+    /// Translate on selected text: its settings, running jobs and popup.
+    pub(crate) translating: translate_ui::Translating,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
     pub(crate) text_copies: Queue<DocId, state::CopyStep>,
     /// `text_copies` has no lanes (the web): the app runs its job itself, a page read per pass

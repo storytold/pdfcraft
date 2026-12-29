@@ -22,6 +22,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::text::TextField;
 use craft::window::policy::TitleBarPref;
 use egui::Ui;
+use pdfcraft_engine::translate::{self, Backend, Settings};
 
 use crate::PdfCraftApp;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
@@ -304,6 +305,7 @@ struct PrefsDraft {
     date_format: String,
     date_language: Option<String>,
     javascript: bool,
+    translate: Settings,
 }
 
 impl PrefsDraft {
@@ -347,6 +349,7 @@ impl PrefsDraft {
             date_format: app.session.date_format().to_string(),
             date_language: app.session.date_language().map(str::to_string),
             javascript: app.session.javascript(),
+            translate: app.translating.settings.clone(),
         }
     }
 
@@ -395,6 +398,7 @@ impl PrefsDraft {
             date_format: engine.date_format().to_string(),
             date_language: engine.date_language().map(str::to_string),
             javascript: engine.javascript(),
+            translate: Settings::default(),
         }
     }
 
@@ -701,7 +705,6 @@ fn date_language_picker_name(ctx: &egui::Context, l: &pdfcraft_engine::dates::Da
 
 impl PreferencesModel for Prefs<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut pages = vec![
             self.general_page(),
             self.appearance_page(),
@@ -710,6 +713,9 @@ impl PreferencesModel for Prefs<'_> {
             self.fill_sign_page(),
             self.javascript_page(),
         ];
+        if translate::AVAILABLE {
+            pages.push(self.translate_page());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.agents.is_some() {
             let keywords = "agents AI MCP ArtCraft Launcher control port folders";
@@ -815,11 +821,22 @@ impl PreferencesModel for Prefs<'_> {
             }
             ("fill.date_language", PrefValue::Choice(id)) => d.date_language = (id != FOLLOW_ID).then_some(id),
             ("javascript.enable", PrefValue::Bool(v)) => d.javascript = v,
+            ("translate.backend", PrefValue::Choice(id)) => {
+                d.translate.backend = Backend::ALL.into_iter().find(|b| b.id() == id).unwrap_or(d.translate.backend);
+            }
+            ("translate.address", PrefValue::Text(v)) => d.translate.address = v.trim().chars().take(300).collect(),
+            ("translate.model", PrefValue::Choice(v) | PrefValue::Text(v)) => {
+                d.translate.models.insert(d.translate.backend, v.trim().chars().take(200).collect());
+            }
+            ("translate.native", PrefValue::Choice(code)) => d.translate.native = code,
             _ => {}
         }
     }
 
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+        if key == "translate.test" {
+            return self.app.translating.test_row(ui, &mut self.draft.translate);
+        }
         if key != "fill.date_pattern" {
             return false;
         }
@@ -932,6 +949,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.date_language = fresh.date_language;
             }
             "javascript" => d.javascript = fresh.javascript,
+            crate::translate_ui::PAGE => d.translate = fresh.translate,
             _ => {}
         }
     }
@@ -986,6 +1004,7 @@ impl PreferencesDraft for Prefs<'_> {
             return Err(refused);
         }
         let d = self.draft.clone();
+        self.app.translating.settings = d.translate.clone();
         let old_defaults = self.app.view_defaults;
         let old_always = self.app.always_default_view;
 
@@ -1073,6 +1092,11 @@ impl Prefs<'_> {
     /// Takes the parts of the draft the app can still refuse: the date pattern and language, the two sides and the agent
     /// settings. [`Self::apply`] puts all but the last back when one is refused.
     fn apply_refusable(&mut self) -> Result<(), String> {
+        // Where a document's text is sent is the person's choice too, not an agent's.
+        if self.draft.translate != self.app.translating.settings && crate::agent_scope::confined() {
+            self.draft.translate = self.app.translating.settings.clone();
+            return Err("agents can't change the translation settings: the person sets them in Preferences › Translate".into());
+        }
         let d = &*self.draft;
         d.date_text(self.app, &d.date_format)?;
         self.app.session.set_date_format(&d.date_format).map_err(|_| tl!("The date pattern can't be used.").to_string())?;
@@ -1270,6 +1294,48 @@ impl Prefs<'_> {
             )),
         ];
         PageSpec::new("javascript", "JavaScript", rows)
+    }
+
+    fn translate_page(&self) -> PageSpec<'_> {
+        let d = &self.draft.translate;
+        let local = d.backend == Backend::Local;
+        let backends = Backend::ALL.map(|b| Entry::new(b.id(), if b == Backend::Local { tl!("Local model") } else { b.app() })).to_vec();
+        let models = self.app.translating.models(d);
+        let model = if models.is_empty() {
+            RowSpec::new("translate.model", tl!("Model"), RowKind::Text(d.model())).placeholder(if local {
+                tl!("Filled in by the test")
+            } else {
+                tl!("The app's own choice")
+            })
+        } else {
+            let mut entries: Vec<_> = models.iter().map(|m| Entry::new(m.as_str(), m.clone())).collect();
+            if !models.iter().any(|m| m == d.model()) {
+                entries.insert(0, Entry::new(d.model(), d.model().to_string()));
+            }
+            RowSpec::new("translate.model", tl!("Model"), RowKind::choice(d.model(), entries))
+        };
+        let rows = vec![
+            RowSpec::new("translate.backend", tl!("Translator"), RowKind::choice(d.backend.id(), backends))
+                .help(if local {
+                    tl!("Uses a model app on this computer. Turn on its local server there and load a model.")
+                } else {
+                    tl!("Uses the app installed on this computer with the account you are signed in to there. Its usage limits apply.")
+                })
+                .keywords("Claude ChatGPT Antigravity AI"),
+            RowSpec::new("translate.address", tl!("Address"), RowKind::Text(&d.address))
+                .placeholder(translate::DEFAULT_ADDRESS)
+                .help(tl!("The address the model app shows for its local server."))
+                .visible(local),
+            model,
+            RowSpec::new(
+                "translate.native",
+                tl!("Your language"),
+                RowKind::choice(crate::translate_ui::native(d).code, crate::translate_ui::language_entries()),
+            )
+            .help(tl!("Selected text is translated into this language, and text already in it into English. The popup can change it each time.")),
+            RowSpec::new("translate.test", tl!("Test translation"), RowKind::CustomRows),
+        ];
+        PageSpec::new(crate::translate_ui::PAGE, tl!("Translate"), rows)
     }
 }
 

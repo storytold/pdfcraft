@@ -69,9 +69,40 @@ pub fn libreoffice() -> Option<std::path::PathBuf> {
     native::libreoffice()
 }
 
+/// What a program run by [`run_captured`] did.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub enum Captured {
+    /// It ended by itself; its output, and whether it reported success.
+    Ended {
+        success: bool,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+    Cancelled,
+    /// It wrote more than the limit and was stopped.
+    TooLarge,
+}
+
+/// Runs `command` in a new private folder that is removed afterwards, with `input` on its standard
+/// input. It and every process it started are stopped after `timeout`, once `cancelled` answers
+/// true, or once it has written more than `max_output` bytes. Its standard streams are files, so
+/// a program that writes a lot never blocks on a full pipe.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_captured(
+    command: std::process::Command,
+    input: &str,
+    timeout: std::time::Duration,
+    max_output: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> std::io::Result<Captured> {
+    native::run_captured(command, input, timeout, max_output, cancelled)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::{CreateError, MAX_PDF, office_extension};
+    use super::{Captured, CreateError, MAX_PDF, office_extension};
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -261,6 +292,7 @@ mod native {
         TimedOut,
         /// The watched folder grew past its limit while the command ran.
         TooLarge,
+        Cancelled,
     }
 
     /// The bytes in the files directly inside `dir` (LibreOffice writes its one output there).
@@ -281,7 +313,12 @@ mod native {
     /// document that converts to an enormous PDF can't fill the disk before it is checked).
     /// `soffice` hands the conversion to its own child, `soffice.bin`, which would
     /// otherwise outlive the kill, holding the profile folder and its memory.
-    pub(super) fn run_limited(mut command: Command, timeout: Duration, watch: Option<(&Path, u64)>) -> std::io::Result<Run> {
+    pub(super) fn run_limited(
+        mut command: Command,
+        timeout: Duration,
+        watch: Option<(&Path, u64)>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::io::Result<Run> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -307,8 +344,56 @@ mod native {
                 kill_tree(&mut child);
                 return Ok(Run::TimedOut);
             }
+            if cancelled() {
+                kill_tree(&mut child);
+                return Ok(Run::Cancelled);
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    pub(super) fn run_captured(
+        mut command: Command,
+        input: &str,
+        timeout: Duration,
+        max_output: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::io::Result<Captured> {
+        let work = WorkDir::new()?;
+        // The input sits outside the output folder, whose size is limited, and outside the folder
+        // the program runs in.
+        let (run, out, stdin) = (work.0.join("run"), work.0.join("out"), work.0.join("input"));
+        std::fs::create_dir(&run)?;
+        std::fs::create_dir(&out)?;
+        std::fs::write(&stdin, input)?;
+        let (stdout, stderr) = (out.join("stdout"), out.join("stderr"));
+        command.current_dir(&run).stdin(std::fs::File::open(&stdin)?).stdout(std::fs::File::create(&stdout)?).stderr(std::fs::File::create(&stderr)?);
+        // The program's own folder comes first: a script beside its interpreter (`node`) finds it there,
+        // which the short `PATH` of an app started from the Dock doesn't name.
+        let own = Path::new(command.get_program()).parent().filter(|dir| dir.is_absolute()).map(Path::to_path_buf);
+        let path = child_path(std::env::var_os("PATH")).unwrap_or_default();
+        match child_path(std::env::join_paths(own.into_iter().chain(std::env::split_paths(&path))).ok()) {
+            Some(path) => command.env("PATH", path),
+            None => command.env_remove("PATH"),
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW: no console window flashes up.
+            command.creation_flags(0x0800_0000);
+        }
+        let status = match run_limited(command, timeout, Some((&out, max_output)), cancelled)? {
+            Run::Exited(status) => status,
+            Run::TimedOut => return Ok(Captured::TimedOut),
+            Run::Cancelled => return Ok(Captured::Cancelled),
+            Run::TooLarge => return Ok(Captured::TooLarge),
+        };
+        // A last burst can pass the limit between two looks at the folder.
+        if folder_size(&out) > max_output {
+            return Ok(Captured::TooLarge);
+        }
+        let text = |path: &Path| std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        Ok(Captured::Ended { success: status.success(), stdout: text(&stdout)?, stderr: text(&stderr)? })
     }
 
     /// Windows' own `taskkill`, not one the PATH or the working folder holds: under `SystemRoot`
@@ -397,9 +482,10 @@ mod native {
             // CREATE_NO_WINDOW: no console window flashes up during the conversion.
             command.creation_flags(0x0800_0000);
         }
-        let status = match run_limited(command, timeout, Some((&out, max_pdf))) {
+        let status = match run_limited(command, timeout, Some((&out, max_pdf)), &|| false) {
             Ok(Run::Exited(status)) => status,
             Ok(Run::TooLarge) => return Err(failed(format!("{}; LibreOffice was stopped", too_large()))),
+            Ok(Run::Cancelled) => return Err(failed("the conversion was cancelled".into())),
             Ok(Run::TimedOut) => return Err(failed(format!("LibreOffice took longer than {} seconds and was stopped", timeout.as_secs()))),
             Err(e) => return Err(failed(format!("couldn't start LibreOffice ({}): {e}", program.display()))),
         };
@@ -454,6 +540,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
+        use super::super::Captured;
         use super::super::native::*;
         use super::DOCX_HEAD;
         use std::ffi::OsString;
@@ -640,8 +727,29 @@ mod tests {
             command.args(["--ignored", "--exact", "office::tests::native::sleeps_for_a_minute", "--nocapture"]);
             command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             let started = std::time::Instant::now();
-            assert!(matches!(run_limited(command, Duration::from_millis(500), None), Ok(Run::TimedOut)));
+            assert!(matches!(run_limited(command, Duration::from_millis(500), None, &|| false), Ok(Run::TimedOut)));
             assert!(started.elapsed() < Duration::from_secs(30));
+        }
+
+        /// What a program reads and writes goes through files in a private folder, and a cancelled
+        /// run stops at once.
+        #[cfg(unix)]
+        #[test]
+        fn captured_programs_read_their_input_and_stop_when_asked() {
+            let sh = |script: &str| {
+                let mut command = std::process::Command::new("/bin/sh");
+                command.args(["-c", script]);
+                command
+            };
+            let long = Duration::from_secs(30);
+            match run_captured(sh("cat; echo oops >&2; exit 3"), "নদী", long, 1000, &|| false).unwrap() {
+                Captured::Ended { success, stdout, stderr } => assert_eq!((success, stdout.as_str(), stderr.trim()), (false, "নদী", "oops")),
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(run_captured(sh("head -c 5000 /dev/zero"), "", long, 1000, &|| false), Ok(Captured::TooLarge)));
+            let started = std::time::Instant::now();
+            assert!(matches!(run_captured(sh("sleep 60"), "", long, 1000, &|| true), Ok(Captured::Cancelled)));
+            assert!(started.elapsed() < long);
         }
 
         /// The stand-in for a LibreOffice that never finishes (run only by the test above).
@@ -669,7 +777,7 @@ mod tests {
             let work = WorkDir::new().unwrap();
             let heartbeat = work.0.join("heartbeat");
             let parent = stand_in("office::tests::native::starts_a_child_that_keeps_beating", &heartbeat);
-            assert!(matches!(run_limited(parent, Duration::from_secs(5), None), Ok(Run::TimedOut)));
+            assert!(matches!(run_limited(parent, Duration::from_secs(5), None, &|| false), Ok(Run::TimedOut)));
             let beats = || std::fs::metadata(&heartbeat).map_or(0, |m| m.len());
             // A killed process may take a moment to go.
             std::thread::sleep(Duration::from_millis(300));
@@ -717,7 +825,7 @@ mod tests {
             command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             let limit = 256 * 1024;
             let started = std::time::Instant::now();
-            let run = run_limited(command, Duration::from_secs(60), Some((&work.0, limit)));
+            let run = run_limited(command, Duration::from_secs(60), Some((&work.0, limit)), &|| false);
             assert!(matches!(run, Ok(Run::TooLarge)), "stopped for size, not for time");
             assert!(started.elapsed() < Duration::from_secs(30), "stopped long before the timeout");
             // A killed process may take a moment to go; after that nothing is written.
