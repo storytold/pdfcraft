@@ -4810,7 +4810,8 @@ fn layout_detection_refuses_a_raster_missing_an_undecodable_image() {
     pdf.extend_from_slice(data);
     pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
     let bytes = Arc::new(pdf);
-    let page = PageRenderer::new(bytes.clone(), RenderConfig::default()).render(RenderRequest::default());
+    let request = RenderRequest { scale: 1.0, ..RenderRequest::default() };
+    let page = PageRenderer::new(bytes.clone(), RenderConfig::default()).render(request);
     assert!(page.error.is_none() && page.warnings.is_empty(), "{page:?}");
     let detected = PageRenderer::new(bytes, RenderConfig::default()).detect_layout(0, &Never);
     assert!(matches!(detected, Err(VisionError::Raster)), "{detected:?}");

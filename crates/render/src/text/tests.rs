@@ -2331,19 +2331,21 @@ fn a_heading_reads_just_before_its_columns_not_before_a_sidebar_beside_them() {
 /// just before it is in the other column: it is found among the lines near it when the one before it is not its host.
 #[test]
 fn a_superscript_drawn_after_both_columns_reads_with_its_host_line() {
-    let mut v = Vec::new();
-    let mut left = Vec::new();
-    for row in 0..4 {
-        let top = 100.0 + row as f32 * 12.0;
-        left.push(prose_line(&mut v, &format!("l{row}"), 100.0, top + 8.0, 20));
+    // A few lines, and columns as long as a page.
+    for rows in [4, 60] {
+        let mut v = Vec::new();
+        for row in 0..rows {
+            let top = 100.0 + row as f32 * 12.0;
+            prose_line(&mut v, &format!("l{row}"), 100.0, top + 8.0, 20);
+        }
+        for row in 0..rows {
+            let top = 103.0 + row as f32 * 12.0;
+            prose_line(&mut v, &format!("r{row}"), 208.0, top + 8.0, 20);
+        }
+        v.push(em_box("9", 205.0, 99.0, 207.0, 104.0));
+        let lines = text_lines(&layout(v));
+        assert!(lines.iter().any(|l| l.starts_with("l0") && l.ends_with('9')), "{rows} rows: {lines:#?}");
     }
-    for row in 0..4 {
-        let top = 103.0 + row as f32 * 12.0;
-        prose_line(&mut v, &format!("r{row}"), 208.0, top + 8.0, 20);
-    }
-    v.push(em_box("9", 205.0, 99.0, 207.0, 104.0));
-    let lines = text_lines(&layout(v));
-    assert!(lines.iter().any(|l| l.starts_with("l0") && l.ends_with('9')), "{lines:#?}");
 }
 
 /// Rows of a short label and a long figure, in two narrow-gutter halves: the label makes no row running text, so the

@@ -548,8 +548,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
 }
 
 /// How many pieces drawn before a superscript or subscript are looked at for its host when the one just before it is
-/// not.
-const SCRIPT_LOOKBACK: usize = 32;
+/// not: more than two full-height columns of small print hold, while a page of many scripts stays bounded.
+const SCRIPT_LOOKBACK: usize = 256;
 
 /// Places `segs` ([`super::xycut::regions`]): each segment's glyphs are parted at gaps a gutter could fill, the
 /// pieces placed, and a segment whose pieces fall in different regions (a run drawn across a gutter) is parted there.
