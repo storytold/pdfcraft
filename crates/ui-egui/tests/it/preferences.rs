@@ -65,7 +65,7 @@ fn preferences_opens_centred_inside_the_current_window() {
     }
 }
 
-fn click(h: &mut H, label: &str) {
+pub(crate) fn click(h: &mut H, label: &str) {
     // The shown page scrolls: bring the row into view first.
     h.get_by(|node| {
         !node.is_hidden()

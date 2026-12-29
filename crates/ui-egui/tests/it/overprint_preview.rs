@@ -102,7 +102,9 @@ fn the_preferences_choice_decides_which_files_open_with_the_preview() {
         let mut h = harness(None, Some(OverprintDefault::Always));
         h.state_mut().open_preferences();
         h.run_steps(4);
+        crate::support::preferences_page(&mut h, "Documents and view");
         crate::preferences::choose(&mut h, "Show overprint preview", choice);
+        crate::preferences::click(&mut h, "OK");
         let ctx = h.ctx.clone();
         let open = |h: &mut H, pdf: &'static [u8]| {
             h.state_mut().open_bytes(&ctx, "p.pdf", None, pdf.to_vec()).expect("opens");
