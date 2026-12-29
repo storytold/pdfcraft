@@ -539,6 +539,9 @@ pub struct Subform {
     pub scripts: Vec<Script>,
     pub page_set: Option<PageSet>,
     pub occur: Occur,
+    /// Tighter limits for instance manager operations from the default data description.
+    /// The template's own occurrence rules still govern loading and layout.
+    pub instance_limits: Option<(usize, Option<usize>)>,
     /// `<breakBefore targetType="pageArea">`: start on a new page.
     pub break_before_page: bool,
     pub break_after_page: bool,
