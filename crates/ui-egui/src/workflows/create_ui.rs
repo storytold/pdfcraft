@@ -33,6 +33,8 @@ pub enum Clip {
         rgba: Vec<u8>,
     },
     Text(String),
+    /// Copied files, a picture copied as a file included. No PDF is made from them.
+    Files(Vec<PathBuf>),
 }
 
 pub(crate) const MAX_IMAGE_SIDE: usize = 16384;
@@ -136,17 +138,24 @@ impl PdfCraftApp {
     /// worker instead ([`Self::open_converted_pdf`]), leaving this for startup and inline opens.
     pub(crate) fn open_converted(&mut self, name: &str, bytes: &[u8]) -> Option<Result<(), String>> {
         use pdfcraft_engine::SourceKind;
-        if !matches!(pdfcraft_engine::source_kind(name, bytes), Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
+        let kind = pdfcraft_engine::source_kind(name, bytes);
+        if !matches!(kind, Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
             return None;
         }
+        let is_image = matches!(kind, Some(SourceKind::Image));
         let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf);
-        Some(self.open_converted_pdf(name, created.map_err(|e| e.to_string())))
+        Some(self.open_converted_pdf(name, created.map_err(|e| e.to_string()), is_image))
     }
 
     /// Open `created`, the PDF converted from the file `name`, as a new, unsaved tab named after
     /// it (`Report.docx` → `Report.pdf`).
-    pub(crate) fn open_converted_pdf(&mut self, name: &str, created: Result<Arc<Vec<u8>>, String>) -> Result<(), String> {
-        created.and_then(|bytes| self.open_new_document(&format!("{}.pdf", stem(name)), bytes))
+    pub(crate) fn open_converted_pdf(&mut self, name: &str, created: Result<Arc<Vec<u8>>, String>, is_image: bool) -> Result<(), String> {
+        let bytes = created?;
+        self.open_new_document(&format!("{}.pdf", stem(name)), bytes)?;
+        if is_image && let Some(view) = self.views.last_mut() {
+            view.imported_image_baseline = self.session.get(view.id).map(|d| d.bytes.clone());
+        }
+        Ok(())
     }
 
     /// Open `bytes`, a PDF the app just made, as a new, unsaved tab called `name`.
@@ -166,8 +175,8 @@ impl PdfCraftApp {
         Ok(())
     }
 
-    /// The system clipboard's text when it has any, else its image: Create ▸ Clipboard takes what the user copied last,
-    /// and a cached image never hides newer text.
+    /// The system clipboard's text when it has any, else its image, else its files: Create ▸ Clipboard takes what the
+    /// user copied last, and a cached image never hides newer text.
     pub(crate) fn read_clipboard(&mut self) -> Option<Clip> {
         if let Ok(Some(flavor)) = self.clipboard.read(&[TEXT])
             && let Ok(text) = String::from_utf8(flavor.data)
@@ -175,8 +184,10 @@ impl PdfCraftApp {
         {
             return Some(Clip::Text(text));
         }
-        let image = self.clipboard.read_image().ok().flatten()?;
-        Some(Clip::Image { width: image.width as usize, height: image.height as usize, rgba: image.rgba })
+        if let Ok(Some(image)) = self.clipboard.read_image() {
+            return Some(Clip::Image { width: image.width as usize, height: image.height as usize, rgba: image.rgba });
+        }
+        self.clipboard.read_files().ok().flatten().map(Clip::Files)
     }
 
     /// Create ▸ Clipboard: a new document from copied pages, or from the image (one page, its
@@ -200,12 +211,12 @@ impl PdfCraftApp {
             sys_clip.or_else(|| self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()))
         };
         match clip {
+            Some(Clip::Files(_)) | None => self.notify_tr("The clipboard has no image or text"),
             Some(c) => {
                 if let Err(e) = self.create_from_clip(c) {
                     self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
                 }
             }
-            None => self.notify_tr("The clipboard has no image or text"),
         }
     }
 
@@ -217,6 +228,7 @@ impl PdfCraftApp {
                 self.session.create_from_images(&[("Clipboard.png".into(), png)])
             }
             Clip::Text(t) => self.session.create_from_text("Clipboard", &t),
+            Clip::Files(_) => return Err(tl!("The clipboard has no image or text").to_string()),
         };
         created.map_err(|e| e.to_string()).and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes))
     }
@@ -334,10 +346,10 @@ impl PdfCraftApp {
             self.notify_tr("Scanned pages are already being enhanced");
             return;
         }
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         let settings = quality.settings();
         // What can't run says so now, before asking where to save.
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
@@ -354,7 +366,13 @@ impl PdfCraftApp {
         let target = self.pick_target(Some(id));
         self.pick_file(request, target, move |app, ctx, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
-                app.run_optimize(ctx, id, Reduce, &settings, &[], Some(path.to_string_lossy().into_owned()));
+                app.run_optimize(
+                    ctx,
+                    id,
+                    Reduce,
+                    &crate::optimize_ui::OptimizeDraft { settings, ..Default::default() },
+                    Some(path.to_string_lossy().into_owned()),
+                );
             }
         });
     }
@@ -622,7 +640,11 @@ mod tests {
         h.state_mut().reduce_file_size(&ctx);
         h.run_steps(2);
         h.get_by_role_and_label(Role::RadioButton, "Print").click();
-        h.state_mut().start_optimize(&ctx, OptimizeKind::Advanced, &ReduceQuality::Screen.settings(), &[]);
+        h.state_mut().start_optimize(
+            &ctx,
+            OptimizeKind::Advanced,
+            &crate::optimize_ui::OptimizeDraft { settings: ReduceQuality::Screen.settings(), ..Default::default() },
+        );
         assert!(h.state().optimize_run.is_some());
         confirm_reduction(&mut h);
         assert_eq!(h.state().reduce_quality, ReduceQuality::Print);
@@ -742,7 +764,7 @@ mod tests {
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
         // The live region announces the notice only in the frame that first shows it.
-        h.step();
+        h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
         h.step();
         assert!(h.state().reduce_target.is_none(), "no second quality chooser");

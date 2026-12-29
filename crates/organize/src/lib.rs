@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 mod attachments;
 mod boxes;
+mod boxes_outside;
 mod comments;
 mod dedupe;
 mod import;
@@ -33,6 +34,7 @@ mod xmp;
 
 pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name, set_attachment_description};
 pub use boxes::{BoxSpec, PageBox, defined_page_boxes, page_boxes, set_page_box};
+pub use boxes_outside::{BoxOutside, boxes_outside_media};
 pub use comments::import_comments;
 pub use dedupe::dedupe_resources;
 pub use import::{
@@ -731,8 +733,7 @@ pub fn duplicate_pages(doc: &mut Document, indices: &[usize], at: Option<usize>)
     let mut order = indices.to_vec();
     order.sort_unstable();
     order.dedup();
-    let src = doc.clone();
-    import_pages(doc, &src, &order, at.unwrap_or(last + 1)).map(|_| ())
+    import::duplicate_own_pages(doc, &order, at.unwrap_or(last + 1)).map(|_| ())
 }
 
 /// Replace Pages: the content of `targets` (in order) is replaced by that of `src_pages` of
