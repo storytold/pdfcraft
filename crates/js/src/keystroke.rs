@@ -24,16 +24,26 @@ impl PartialEq for CommitCheck {
     }
 }
 
+// Conversion can throw (a Symbol or a user-defined conversion). Refuse
+// the commit as for a bad preset, preserving engine limits and interrupts.
+fn converted<T>(result: JsResult<T>) -> JsResult<Option<T>> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.as_engine().is_some() => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 fn bounded(value: &JsValue, limit: usize, ctx: &mut Context) -> JsResult<Option<String>> {
     if value.is_null() || value.is_undefined() {
         return Ok(Some(String::new()));
     }
-    let text = value.to_string(ctx)?;
+    let Some(text) = converted(value.to_string(ctx))? else { return Ok(None) };
     Ok((text.len() <= limit).then(|| text.to_std_string_escaped()))
 }
 
 fn preset(value: &JsValue, ctx: &mut Context) -> JsResult<Option<usize>> {
-    let n = value.to_number(ctx)?;
+    let Some(n) = converted(value.to_number(ctx))? else { return Ok(None) };
     Ok((n >= 0.0 && n.fract() == 0.0).then_some(n as usize))
 }
 

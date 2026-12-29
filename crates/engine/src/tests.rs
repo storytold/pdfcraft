@@ -7630,7 +7630,13 @@ fn script_af_commit_helpers_use_the_live_value_and_report_the_native_refusal() {
         assert_eq!(out.alerts.last().unwrap().text, af::keystroke(&format, "price", invalid).unwrap_err());
     }
     assert!(!run("event.rc=false; AFPercent_Keystroke(2,0);", "7").rc);
-    for script in ["AFDate_Keystroke(99)", "AFSpecial_KeystrokeEx('9'.repeat(10000))", "event.value='1'.repeat(100000); AFPercent_Keystroke(2,0)"] {
+    for script in [
+        "AFDate_Keystroke(99)",
+        "AFDate_Keystroke(Symbol())",
+        "AFTime_KeystrokeEx({toString(){ throw Error('bad picture'); }})",
+        "AFSpecial_KeystrokeEx('9'.repeat(10000))",
+        "event.value='1'.repeat(100000); AFPercent_Keystroke(2,0)",
+    ] {
         let out = run(script, "7");
         assert!(!out.rc && !out.alerts.is_empty(), "{out:?}");
     }
