@@ -118,6 +118,21 @@ fn filled_open_triangle_snaps_to_closing_edge() {
     }
 }
 #[test]
+fn tangents_survive_rounded_quarter_turns_and_endpoint_roundoff() {
+    let opts = snap::SnapOptions { endpoints: false, midpoints: false, intersections: false, paths: false };
+    // Radius 100 around (100, 100), rotated two degrees, rounded to three PDF decimals.
+    let rotated = "199.939 103.49 m 198.012 158.685 151.705 201.867 96.51 199.939 c S";
+    let quarter = "100 0 m 100 55.228 55.228 100 0 100 c S";
+    for (arc, at, from) in [(rotated, [160.0, 180.0], [240.0, 120.0]), (quarter, [100.0, 0.0], [100.0, -20.0])] {
+        let doc = fixture(arc, "", &[]);
+        let paths = snap::geometry(&doc, 0).unwrap();
+        let hit = paths.snap_from(at, 0.1, opts, Some(from)).unwrap().unwrap();
+        assert_eq!(hit.kind, snap::SnapKind::Tangent);
+        assert!(distance(hit.point, at) < 0.1);
+    }
+}
+
+#[test]
 fn tangent_contacts_stay_on_the_painted_circular_span() {
     let opts = snap::SnapOptions { endpoints: false, midpoints: false, intersections: false, paths: false };
     let arc = "100 0 m 100 55.228 55.228 100 0 100 c";

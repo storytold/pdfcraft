@@ -119,7 +119,9 @@ impl CircularArc {
         let u = sub(b, a);
         let v = sub(d, c);
         let turn = cross(u, v);
-        if turn == 0.0 || dot(u, v) < 0.0 {
+        // The handles of a quarter turn are perpendicular before the PDF
+        // rounds the coordinates. Use the same relative tolerance as below.
+        if turn == 0.0 || dot(u, v) < -0.001 * turn.abs() {
             return None;
         }
         // The normals to the two handles must meet at the circle centre.
@@ -155,10 +157,13 @@ impl CircularArc {
         // measuring line. Resolve it along the offset and its normal.
         let along = self.radius * self.radius / squared;
         let across = (along * (1.0 - along)).sqrt();
-        let sweep = cross(self.start, self.end);
+        let direction = cross(self.start, self.end).signum();
+        // These cross products scale with radius squared. Keep contacts
+        // that round just past an endpoint of either winding.
+        let slack = 64.0 * f64::EPSILON * self.radius * self.radius;
         for side in [-across, across] {
             let r = [along * offset[0] - side * offset[1], along * offset[1] + side * offset[0]];
-            if cross(self.start, r) * sweep >= 0.0 && cross(r, self.end) * sweep >= 0.0 {
+            if cross(self.start, r) * direction >= -slack && cross(r, self.end) * direction >= -slack {
                 visit([self.center[0] + r[0], self.center[1] + r[1]]);
             }
         }
