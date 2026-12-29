@@ -1,13 +1,21 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
+fn to_node(n: crate::xml::Node, depth: usize, rules: &std::collections::BTreeMap<String, crate::model::Whitespace>) -> DataNode {
     let name = n.tag_name().name().to_string();
     let children: Vec<DataNode> =
-        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
+        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1, rules)).collect() } else { Vec::new() };
     // The text of a leaf is its value (its text nodes: a comment is not part of it); a
     // container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
+    let text = if !group
+        && children.is_empty()
+        && let Some(rule) = rules.get(&name).or_else(|| rules.get(""))
+    {
+        rule.apply(text)
+    } else {
+        text
+    };
     DataNode { name, text, children, group }
 }
 
@@ -21,7 +29,7 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, &crate::parse::whitespace_rules(doc.root_element())))
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:
@@ -48,7 +56,7 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
         .or_else(|| doc.descendants().find(|n| is(n, "datasets")))?;
     let data = datasets.children().find(|n| is(n, "data"))?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, &Default::default()))
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.

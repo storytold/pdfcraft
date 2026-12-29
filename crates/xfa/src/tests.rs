@@ -2470,6 +2470,42 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn configured_whitespace_normalizes_bound_values_and_preserves_exceptions() {
+    // Add a data-loading configuration to the local static form.
+    let mut doc = Document::open(Arc::new(static_shell(
+        "<form1><page1><name> A&#9;  B&#160;C </name><keep>  a  b  </keep><other>  x  y  </other><side>  z  </side></page1></form1>",
+    )))
+    .unwrap();
+    let xml = String::from_utf8(xfa_bytes(&doc)).unwrap().replace(
+        "</xdp:xdp>",
+        r#"
+        <config xmlns="http://www.xfa.org/schema/xci/3.0/"><common><data>
+        <transform ref=""><whitespace>trim</whitespace></transform>
+        <transform ref="name"><whitespace>normalize</whitespace></transform>
+        <transform ref="name"><whitespace>trim</whitespace></transform>
+        <transform ref="keep"><whitespace>preserve</whitespace></transform>
+        <transform ref="side"><whitespace>ltrim</whitespace></transform>
+        <transform ref="side"><whitespace>rtrim</whitespace></transform>
+        </data></common></config></xdp:xdp>"#,
+    );
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), xml.as_bytes())));
+    let data = parse_datasets(&xml).unwrap();
+    let value = |tag: &str| data.text_at(&som_to_path(&format!("form1.page1.{tag}"))).unwrap();
+    assert_eq!(value("other"), "x  y");
+    assert_eq!(value("keep"), "  a  b  ");
+    assert_eq!(value("side"), "  z");
+    let group = xml.replace(" A&#9;  B&#160;C ", "<value>red</value><value>blue</value>");
+    let picks = parse_datasets(&group).unwrap();
+    assert_eq!(picks.value_at(&som_to_path("form1.page1.name")).as_deref(), Some("red\nblue"));
+    let mut fields = static_fields("", false);
+    assert_eq!(read_values(&doc, &fields)[0].1, FieldData::Text("A B\u{a0}C".into()));
+    fields[0].data = FieldData::Text(" D \n  E ".into());
+    write_datasets(&mut doc, &fields[..1]).unwrap();
+    let saved = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(saved.contains("<name>D E</name>") && saved.contains("<keep>  a  b  </keep>"));
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));

@@ -1408,6 +1408,32 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// XFA 3.3 pp. 511–512. Named transforms supersede the default. For
+/// matching references the higher priority wins, then the last declaration.
+pub(crate) fn whitespace_rules(root: XmlNode) -> std::collections::BTreeMap<String, crate::model::Whitespace> {
+    use crate::model::Whitespace;
+    let mut rules = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return rules;
+    }
+    let Some(data) = child(root, "config").and_then(|n| child(n, "common")).and_then(|n| child(n, "data")) else { return rules };
+    for transform in children(data, "transform") {
+        let name = transform.attribute("ref").unwrap_or("").trim();
+        let rule = match child(transform, "whitespace").and_then(|n| n.text()).map(str::trim) {
+            Some("normalize") => Whitespace::Normalize,
+            Some("trim") => Whitespace::Trim,
+            Some("ltrim") => Whitespace::Left,
+            Some("rtrim") => Whitespace::Right,
+            _ => Whitespace::Preserve,
+        };
+        let current = rules.entry(name.to_owned()).or_insert(Whitespace::Preserve);
+        if rule.priority() >= current.priority() {
+            *current = rule;
+        }
+    }
+    rules
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1479,6 +1505,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        whitespace: whitespace_rules(root),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
