@@ -18,7 +18,10 @@ pub(super) fn expand_dates(root: XmlNode, form: &mut Subform) {
         }
         for date in children(patterns, "datePattern") {
             if let (Some(style @ ("short" | "med" | "long" | "full")), Some(pattern)) = (date.attribute("name"), date.text()) {
-                dates.entry(name).or_default().entry(style).or_insert(pattern.trim());
+                let pattern = pattern.trim();
+                if !pattern.is_empty() {
+                    dates.entry(name).or_default().entry(style).or_insert(pattern);
+                }
             }
         }
     }
@@ -26,11 +29,16 @@ pub(super) fn expand_dates(root: XmlNode, form: &mut Subform) {
         return;
     }
     let ambient = child(root, "config")
-        .and_then(|n| child(n, "common"))
-        .and_then(|n| child(n, "locale"))
-        .and_then(|n| n.text())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .and_then(|config| {
+            let setting = |node| {
+                child(node, "common")
+                    .and_then(|common| child(common, "locale"))
+                    .and_then(|locale| locale.text())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+            };
+            ["present", "acrobat", "agent"].iter().filter_map(|name| child(config, name)).find_map(setting).or_else(|| setting(config))
+        })
         .unwrap_or("en_US");
     subform(form, ambient, ambient, &dates);
 }
@@ -76,7 +84,8 @@ fn field(f: &mut Field, inherited: &str, ambient: &str, dates: &Patterns) {
         return;
     }
     let language = here.split_once('_').map(|(lang, _)| lang);
-    for picture in [&mut f.picture, &mut f.display_picture, &mut f.data_picture].into_iter().flatten() {
+    for (picture, editing) in [(&mut f.picture, true), (&mut f.display_picture, false), (&mut f.data_picture, false)] {
+        let Some(picture) = picture else { continue };
         let style = match picture.trim() {
             "date.short{}" => "short",
             "date.medium{}" | "date.default{}" => "med",
@@ -92,6 +101,13 @@ fn field(f: &mut Field, inherited: &str, ambient: &str, dates: &Patterns) {
             continue;
         }
         let mut parts = crate::data::date_tokens(pattern);
+        // A variable-width day or month consumes the first digit of a following
+        // numeric token. A two-digit edit year can change century on the next save.
+        if parts.windows(2).any(|p| matches!(p[0].as_str(), "m" | "d") && p[1].starts_with(['d', 'm', 'y']))
+            || (editing && parts.iter().any(|p| p == "yy"))
+        {
+            continue;
+        }
         parts.retain(|p| p.starts_with(['d', 'm', 'y']));
         parts.sort();
         if let [day, month, year] = parts.as_slice()

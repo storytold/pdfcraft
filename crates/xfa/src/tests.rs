@@ -1805,6 +1805,27 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
 }
 
 #[test]
+fn locale_set_edit_dates_keep_the_day_and_century_across_binding() {
+    for (pattern, expected) in [("YYYYMD", "2030-01-12"), ("MM/DD/YY", "2030-01-12"), ("D/M/YYYY", "12/1/2030")] {
+        let xml = bound_date_template("<form><page><when>2030-01-12</when></page></form>")
+            .replace(
+                "<template xmlns=",
+                &format!(
+                    r#"<config><present><common><locale>fr_CA</locale></common></present></config>
+                <localeSet>
+                  <locale name="fr_CA"><datePatterns><datePattern name="short"> </datePattern></datePatterns></locale>
+                  <locale name="fr"><datePatterns><datePattern name="short">{pattern}</datePattern></datePatterns></locale>
+                </localeSet><template xmlns="#
+                ),
+            )
+            .replace("date{MM/DD/YYYY}", "date.short{}");
+        let form = layout_xml(&xml).unwrap();
+        let when = form.pages.iter().flat_map(widgets).find(|w| w.name == "when").unwrap();
+        assert_eq!(when.value.as_deref(), Some(expected), "{pattern}");
+    }
+}
+
+#[test]
 fn locale_set_dates_use_inherited_and_ambient_patterns_for_edit_display_and_data() {
     let xml = bound_date_template("<form><page><due>2026.10.18</due><when>2026-10-18</when></page></form>")
         .replace("<template xmlns=", r#"<config><common><locale>fr_CA</locale></common></config>

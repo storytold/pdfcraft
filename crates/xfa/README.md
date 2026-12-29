@@ -20,10 +20,6 @@ that warning and keeps the existing layout and accepted widget values.
 
 - **Packets** (`read_packets`): the XDP from one stream or the `(name, stream)` array; UTF-8
   and UTF-16; capped at 64 MB.
-  Standalone named date pictures on fields use numeric year, month and day patterns
-  from the XDP `localeSet` for editing, display and binding. A field can inherit the
-  locale or request the configured ambient locale. Month and weekday names still
-  need localized calendar symbols.
 - **Template** (`parse`): subforms, areas, fields, draws, exclusion groups, page sets with
   page areas, content areas and media; measurements in mm, cm, in, pt and px; fonts, paragraphs,
   margins, borders (edge order rules), captions with reserves, check-button items, pictures,
@@ -31,6 +27,11 @@ that warning and keeps the existing layout and accepted widget values.
   text-field limits (`text/maxChars` and `exData/maxLength`, carried into AcroForm `/MaxLen`),
   required fields and exclusion groups (`<validate nullTest="error">`), inline JPEG, PNG and GIF images, lines, rectangles, occurrences, `breakBefore`/`breakAfter`, overflow
   leaders, `columnWidths` and `colSpan`.
+  Standalone named date pictures on fields use numeric year, month and day patterns
+  from the XDP `localeSet` for editing, display and binding. A field can inherit the
+  locale or request the configured ambient locale. Month and weekday names still
+  need localized calendar symbols.
+  Ambiguous numeric patterns and two-digit edit years keep the ISO fallback.
 - **Prototypes** (`proto`, XFA 3.3 chapter 6, "Prototypes"): before parsing, every `use` and
   `usehref` reference into the same template is resolved and the template is written again
   with it merged in, so Designer style sheets (`usehref=".#som($template.#subform.styles.X)"`)
