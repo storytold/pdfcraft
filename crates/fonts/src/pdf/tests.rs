@@ -81,7 +81,7 @@ fn unicode_destinations_are_cut_to_the_cmap_limit() {
 
 /// A simple font's map written again without some codes keeps every other code's text, ranges
 /// included, and is left as it is when it maps none of them, maps a code the text never showed,
-/// builds on another map, has a damaged entry, or has entries after the last one that is read.
+/// builds on another map, has an entry that isn't well formed, or has more entries than are read.
 #[test]
 fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0041> <42> <0042> endbfchar 1 beginbfrange <61> <63> <0061> endbfrange";
@@ -114,6 +114,10 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
         "1 beginbfrange <61> <62> [<0061> /b] endbfrange",
         "1 beginbfrange <61> <62> [<0061>] endbfrange",
         "1 beginbfrange <61> <61> [<0061> <0062>] endbfrange",
+        "1 beginbfrange <63> <61> [] endbfrange",
+        "1 beginbfrange <61> <62> <D7FF> endbfrange",
+        "1 beginbfrange <61> <62> <FFFF> endbfrange",
+        "1 beginbfchar <41> <0042> endbfchar",
         "1 beginbfrange <61> <000061> <0061> endbfrange",
         &cut,
     ] {
@@ -124,8 +128,7 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     let out = to_unicode_without(two_bytes, &shown, &HashSet::from([0x41])).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("<42> <0042>"), "codes written with two bytes throughout, and one without a known text");
     let two = b"2 beginbfchar <41> <0041> <42> <0042> endbfchar";
-    let read_within = |budget| parse_to_unicode_within(two, &mut Unicode::default(), budget);
-    assert!(read_within(2) && !read_within(1), "a map is whole when the last entry read is its last one");
+    assert!(exact_entries(two, 0xFF, 2).is_some() && exact_entries(two, 0xFF, 1).is_none(), "a map with one entry more than is read");
     let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><0041>".repeat(MAX_CMAP_ENTRIES));
     assert_eq!(to_unicode_without(long.as_bytes(), &shown, &HashSet::from([0x41])), None, "a map too long to read whole");
 }
