@@ -1,6 +1,7 @@
 //! `model_pick`: what of a page's 3D model lies under a position of the picture `model_render` draws.
 
-use pdfcraft_prc_render::pick;
+use craft_prc::PrcFile;
+use pdfcraft_prc_render::{part_of, pick};
 use serde_json::{Value, json};
 
 use super::Automation;
@@ -18,10 +19,20 @@ impl Automation {
         }
         let ray = view.camera.ray_through(x, y, view.width, view.height).map_err(failed)?;
         let hit = pick(&view.meshes, &ray).map(|h| {
-            json!({ "mesh": h.mesh.saturating_add(1), "triangle": h.triangle.saturating_add(1), "point": h.point, "normal": h.normal, "distance": h.distance })
+            let part = view.meshes.get(h.mesh).and_then(|m| m.placement).and_then(|p| part_node(&view.prc, p));
+            json!({ "mesh": h.mesh.saturating_add(1), "triangle": h.triangle.saturating_add(1), "point": h.point, "normal": h.normal, "distance": h.distance, "part": part })
         });
         Ok(json!({ "hit": hit }))
     }
+}
+
+/// The model-tree node placement `p` belongs to, as `{ node, label }` with `node` 1-based in the
+/// tree's depth-first order; `None` when the tree can't be read or no node holds it.
+fn part_node(prc: &PrcFile, p: usize) -> Option<Value> {
+    let nodes = prc.model_tree().ok()?;
+    let k = part_of(&nodes, p)?;
+    let label = nodes.get(k)?.label();
+    Some(json!({ "node": k.saturating_add(1), "label": label }))
 }
 
 /// `at`: two finite, non-negative numbers.

@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! A reusable picking index: a bounding-volume hierarchy over every triangle of a model, built
 //! once, so repeated picks (hover, measuring, collision) visit only the boxes the ray crosses.
 

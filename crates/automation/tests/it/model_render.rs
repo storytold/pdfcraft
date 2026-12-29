@@ -16,12 +16,17 @@ const COMPRESSED_TRIANGLE_PRC_HEX: &str = "505243c91f0000c91f0000010000000200000
 
 /// A one-page PDF whose page holds a 3D annotation over a stream of `/Subtype /{subtype}`.
 fn pdf(subtype: &str, hex: &str) -> Vec<u8> {
+    pdf_with(subtype, hex, "")
+}
+
+/// As [`pdf`], with `extra` entries in the 3D annotation (a `/3DV`, say).
+fn pdf_with(subtype: &str, hex: &str, extra: &str) -> Vec<u8> {
     let stream = format!("<< /Type /3D /Subtype /{subtype} /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1);
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] >> 4 0 R] >>".into(),
-        "<< /Type /Annot /Subtype /3D /Rect [20 20 180 180] /3DD 5 0 R >>".into(),
+        format!("<< /Type /Annot /Subtype /3D /Rect [20 20 180 180] /3DD 5 0 R {extra} >>"),
         stream,
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -48,6 +53,10 @@ fn setup(test: &str) -> (PathBuf, Automation) {
     std::fs::write(dir.join("in/prc.pdf"), pdf("PRC", TRIANGLE_PRC_HEX)).unwrap();
     std::fs::write(dir.join("in/u3d.pdf"), pdf("U3D", "553344")).unwrap();
     std::fs::write(dir.join("outside.pdf"), pdf("PRC", TRIANGLE_PRC_HEX)).unwrap();
+    // Looking down -z from 10 above, y up, 1 / 0.25 = 4 units across the annotation, on blue.
+    let view = "/3DV << /Type /3DView /XN (Top) /C2W [1 0 0 0 1 0 0 0 -1 0 0 10] /CO 10 \
+                /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0 0 1] >> >>";
+    std::fs::write(dir.join("in/view.pdf"), pdf_with("PRC", TRIANGLE_PRC_HEX, view)).unwrap();
     let a = Automation::new().with_root(dir.join("in")).unwrap();
     (dir, a)
 }
@@ -84,6 +93,67 @@ fn a_prc_model_is_drawn_over_the_background() {
     assert_ne!(rgb(data, 32, 24), [255, 255, 255], "the centre is drawn in perspective too");
     // The same model named explicitly, and the default isometric view, both draw.
     assert!(a.call("model_render", &json!({ "doc": doc, "page": 1, "model": 1 })).is_ok());
+}
+
+#[test]
+fn a_model_is_drawn_as_its_saved_view_shows_it_unless_asked_to_fit() {
+    let (_dir, mut a) = setup("view");
+    let doc = open(&mut a, "view.pdf");
+    let png = |a: &mut Automation, args: Value| match a.call("model_render", &args).unwrap().remove(0) {
+        Content::Png { data, .. } => data,
+        other => panic!("expected a PNG: {other:?}"),
+    };
+    // By default, the saved view: its blue background, and the 2-unit triangle across half of
+    // the 4 units the view spans, centred.
+    let saved = png(&mut a, json!({ "doc": doc, "page": 1, "width": 64, "height": 64 }));
+    assert_eq!(rgb(&saved, 1, 1), [0, 0, 255], "the view's background");
+    assert_eq!(rgb(&saved, 32, 33), [190, 192, 200], "the triangle, head on");
+    assert_eq!(rgb(&saved, 32, 6), [0, 0, 255], "the triangle's apex is a quarter of the way down");
+    assert_eq!(png(&mut a, json!({ "doc": doc, "page": 1, "width": 64, "height": 64, "view": "saved" })), saved);
+    // "fit", or a direction, frames it to fill the image on white instead.
+    let fit = png(&mut a, json!({ "doc": doc, "page": 1, "width": 64, "height": 64, "view": "fit" }));
+    assert_eq!(rgb(&fit, 1, 1), [255, 255, 255]);
+    let along = png(&mut a, json!({ "doc": doc, "page": 1, "width": 64, "height": 64, "direction": [0, 0, -1] }));
+    assert_eq!(rgb(&along, 1, 1), [255, 255, 255]);
+    // A model without a saved view can't be asked for one; a wrong view name is refused.
+    let plain = open(&mut a, "prc.pdf");
+    let err = a.call("model_render", &json!({ "doc": plain, "page": 1, "view": "saved" })).unwrap_err().to_string();
+    assert!(err.contains("no saved view"), "{err}");
+    assert!(a.call("model_render", &json!({ "doc": doc, "page": 1, "view": "front" })).is_err());
+}
+
+#[test]
+fn a_saved_view_whose_camera_cant_be_built_falls_back_to_fit_unless_asked_for() {
+    let (dir, mut a) = setup("view-tiny-co");
+    // A centre of orbit so small that the eye and the target coincide.
+    let view = "/3DV << /Type /3DView /XN (Top) /C2W [1 0 0 0 1 0 0 0 -1 0 0 10] /CO 1e-20 \
+                /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0 0 1] >> >>";
+    std::fs::write(dir.join("in/tiny.pdf"), pdf_with("PRC", TRIANGLE_PRC_HEX, view)).unwrap();
+    let doc = open(&mut a, "tiny.pdf");
+    // Not asked for, the saved view gives way to the fitted one: white, not the view's blue.
+    let out = a.call("model_render", &json!({ "doc": doc, "page": 1, "width": 64, "height": 64 })).unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
+    assert_eq!(rgb(data, 1, 1), [255, 255, 255], "the fitted view's background");
+    // Asked for by name, the same view is still an error.
+    let err = a.call("model_render", &json!({ "doc": doc, "page": 1, "view": "saved" })).unwrap_err().to_string();
+    assert!(err.contains("coincide"), "{err}");
+}
+
+#[test]
+fn a_hidden_model_is_drawn_as_its_saved_view_shows_it() {
+    let (dir, mut a) = setup("view-hidden");
+    // Flagged Hidden, so the viewer's list of models leaves it out, yet its view is saved.
+    let view = "/F 2 /3DV << /Type /3DView /XN (Top) /C2W [1 0 0 0 1 0 0 0 -1 0 0 10] /CO 10 \
+                /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0 0 1] >> >>";
+    std::fs::write(dir.join("in/hidden.pdf"), pdf_with("PRC", TRIANGLE_PRC_HEX, view)).unwrap();
+    let doc = open(&mut a, "hidden.pdf");
+    for args in
+        [json!({ "doc": doc, "page": 1, "width": 64, "height": 64 }), json!({ "doc": doc, "page": 1, "width": 64, "height": 64, "view": "saved" })]
+    {
+        let out = a.call("model_render", &args).unwrap();
+        let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
+        assert_eq!(rgb(data, 1, 1), [0, 0, 255], "the view's background");
+    }
 }
 
 #[test]
@@ -247,6 +317,7 @@ fn a_pick_finds_the_model_exactly_where_the_picture_shows_it() {
     assert_eq!((hit["mesh"].as_u64(), hit["triangle"].as_u64()), (Some(1), Some(1)), "{hit}");
     assert!(hit["point"][2].as_f64().unwrap().abs() < 1e-9, "the triangle lies at z = 0: {hit}");
     assert_eq!(hit["normal"], json!([0.0, 0.0, 1.0]), "it faces +z");
+    assert!(hit["part"].is_null(), "a model with no product tree has no part: {hit}");
     // The default perspective view meets the model too.
     let hit = json_of(a.call("model_pick", &json!({ "doc": doc, "page": 1, "at": [256, 256] })).unwrap());
     assert!(!hit["hit"].is_null(), "{hit}");
@@ -372,6 +443,54 @@ fn a_wrong_orbit_is_a_clear_error() {
         let err = a.call("model_render", &args).unwrap_err().to_string();
         assert!(err.contains("orbit must be") && err.contains(reason), "{bad}: {err}");
     }
+}
+
+/// A PRC model whose root "Assembly" holds parts "Left" and "Right", one triangle each at z = 0
+/// facing +z, centred at x = -2 and x = 2, in hexadecimal.
+fn assembly_prc_hex() -> String {
+    use craft_prc::{MeshScene, SceneMesh, SceneNode, ScenePrimitive, write_prc};
+    let mesh = |x: f64| SceneMesh {
+        name: None,
+        primitives: vec![ScenePrimitive {
+            positions: vec![[x - 1.0, -1.0, 0.0], [x + 1.0, -1.0, 0.0], [x, 1.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            ..ScenePrimitive::default()
+        }],
+    };
+    let node = |name: &str, mesh: Option<usize>, children: Vec<usize>| SceneNode { name: Some(name.into()), matrix: None, mesh, children };
+    let scene = MeshScene {
+        nodes: vec![node("Assembly", None, vec![1, 2]), node("Left", Some(0), vec![]), node("Right", Some(1), vec![])],
+        roots: vec![0],
+        meshes: vec![mesh(-2.0), mesh(2.0)],
+        units_in_mm: 1.0,
+        ..MeshScene::default()
+    };
+    write_prc(&scene).unwrap().prc.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn a_pick_names_the_part_of_the_assembly_under_it() {
+    let (dir, mut a) = setup("pick-part");
+    std::fs::write(dir.join("in/assembly.pdf"), pdf("PRC", &assembly_prc_hex())).unwrap();
+    let doc = open(&mut a, "assembly.pdf");
+    let view = json!({ "doc": doc, "page": 1, "width": 100, "height": 50, "direction": [0, 0, -1], "perspective": false });
+    let mut parts: Vec<(String, u64)> = Vec::new();
+    for x in 0..100 {
+        let mut args = view.clone();
+        args["at"] = json!([f64::from(x) + 0.5, 25.5]);
+        let hit = json_of(a.call("model_pick", &args).unwrap())["hit"].clone();
+        if hit.is_null() {
+            continue;
+        }
+        let part = (hit["part"]["label"].as_str().unwrap().to_owned(), hit["part"]["node"].as_u64().unwrap());
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts.sort();
+    let labels: Vec<&str> = parts.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, ["Left", "Right"], "each part is named, never the assembly above them: {parts:?}");
+    assert!(parts.iter().all(|&(_, n)| n > 1), "the assembly is node 1: {parts:?}");
 }
 
 /// The distance `model_pick` finds straight below a walker after `walk`, looking straight down.
