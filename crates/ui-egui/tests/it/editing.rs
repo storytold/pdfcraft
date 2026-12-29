@@ -2504,6 +2504,27 @@ fn save_pages_writes_what_the_grid_shows() {
     assert_eq!(texts_of(&app, 0), ["Page 1", "Page 3"]);
 }
 
+/// Split keeps the accepting action at the trailing edge even on Windows, where
+/// the platform order would put it before Cancel (#9258).
+#[test]
+fn split_keeps_cancel_before_the_action_on_windows() {
+    let mut h = organize(3);
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
+    assert!(h.execute("page.split"));
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Split document");
+    let cancel = dialog.get_by_role_and_label(Role::Button, "Cancel").rect();
+    let split = dialog.get_by_role_and_label(Role::Button, "Split").rect();
+    assert!(cancel.right() <= split.left() && split.center().x > dialog.rect().center().x, "{cancel:?} {split:?}");
+    dialog.get_by_label("File size").click();
+    h.run_steps(2);
+    type_spin(&mut h, "At most", "0.05");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let size = h.get_by_role_and_label(Role::SpinButton, "At most").value().expect("the size limit is a number field");
+    assert!(size.contains("0.05") && size.contains("MB"), "the limit keeps its hundredths and its unit: {size}");
+}
+
 #[test]
 fn split_dialog_writes_one_file_per_part() {
     let dir = temp_path("split-count");
@@ -3117,10 +3138,11 @@ fn the_security_notice_can_be_turned_off_for_good() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
     h.run_steps(2);
-    assert!(h.state().show_secured_notice);
-    h.key_press(Key::Escape);
+    assert!(!h.state().show_secured_notice, "the row waits for OK");
+    h.get_by_label("OK").click();
     h.run_steps(2);
-    assert!(h.state().dialogs.is_empty(), "Escape closes Preferences");
+    assert!(h.state().show_secured_notice);
+    assert!(h.state().dialogs.is_empty(), "OK closes Preferences");
     h.get_by_label_contains("This document is secured");
     // Scriptable, with a clear refusal for anything else.
     let app = h.state_mut();
