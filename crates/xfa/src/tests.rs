@@ -2034,6 +2034,8 @@ fn explicit_english_date_names_are_available_to_form_scripts() {
     assert_eq!(shown("date(en_US){MMMMM D}"), None);
     assert_eq!(shown("date(en_US){DDD MMM YYYY}"), None);
     assert_eq!(crate::formatted_value("date(en_US){EEEE}", "2026-02-29"), None);
+    assert_eq!(crate::formatted_value("date(en_US){EEEE}", "0000-01-01").as_deref(), Some("Saturday"));
+    assert_eq!(pattern_to_iso("Saturday 0000-01-01", "dddd yyyy-mm-dd").as_deref(), Some("0000-01-01"));
 }
 
 /// Only a supported date display picture changes the ISO date scripts see.
