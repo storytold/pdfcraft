@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 
 
@@ -65,19 +66,31 @@ async def discover(process):
 
 @asynccontextmanager
 async def launch(command):
+    # Match the CLI's own startup environment without making it launch a
+    # second process that inherits both pipes (including on Windows).
+    env = os.environ.copy()
+    env.pop("OPENSSL_IA32CAP" if os.name == "nt" else "OPENSSL_ia32cap", None)
     process = await asyncio.create_subprocess_exec(
-        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        *command, env=env, start_new_session=os.name == "posix",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL, limit=8 << 20)
     try:
         yield process
     finally:
         if process.returncode is None:
             with suppress(ProcessLookupError):
-                process.kill()
-            # Drain a full pipe so that wait() can finish even after a timeout.
-            while await process.stdout.read(65536):
-                pass
-            await process.wait()
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            # A descendant may still hold stdout. Bound both the drain and
+            # wait, preserving the original timeout or discovery error.
+            process.stdin.close()
+            with suppress(TimeoutError):
+                async with asyncio.timeout(1):
+                    while await process.stdout.read(65536):
+                        pass
+                    await process.wait()
 
 
 async def check(command, args, timeout=10):

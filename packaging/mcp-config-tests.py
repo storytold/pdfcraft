@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 import mcp_config
 
@@ -67,6 +68,21 @@ class Configuration(unittest.TestCase):
         for case in ("disabled", "old", "no-tools", "empty", "wrong-id", "failed-exit"):
             with self.subTest(case=case), self.assertRaises(mcp_config.CheckError):
                 self.check_cli(case)
+
+    def test_inherited_pipe_cannot_hide_a_discovery_error(self):
+        async def run():
+            process = Mock(returncode=None)
+
+            async def no_eof(_size):
+                await asyncio.Event().wait()
+
+            process.stdout.read = no_eof
+            with patch.object(asyncio, "create_subprocess_exec", return_value=process), patch.object(mcp_config.os, "killpg", create=True):
+                async with mcp_config.launch(["synthetic"]):
+                    raise mcp_config.CheckError("failed discovery")
+
+        with self.assertRaisesRegex(mcp_config.CheckError, "failed discovery"):
+            asyncio.run(asyncio.wait_for(run(), timeout=5))
 
     def test_stalled_server(self):
         with self.assertRaises(TimeoutError):
