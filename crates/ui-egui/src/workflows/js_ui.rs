@@ -172,16 +172,20 @@ impl PdfCraftApp {
             self.js_console.log.push(format!("Error: {e}"));
         }
         for r in out.requests {
+            // Committing a draft can run scripts that reorder or close tabs.
+            let view = self.views.iter().position(|v| v.id == id);
             match r {
                 Request::Print | Request::PrintPages { .. } => {
                     if let Some(i) = view {
                         // The print dialog reads the active document throughout its lifetime.
                         // Keep the source selected; restoring the comparison tab would retarget it.
                         self.active = Some(i);
-                        if let Request::PrintPages { first, last } = r {
-                            self.open_print_range(Some((first, last)));
-                        } else {
-                            self.open_print();
+                        if self.commit_typing_in(ctx, id) && self.active_ids().is_some_and(|(_, active)| active == id) {
+                            if let Request::PrintPages { first, last } = r {
+                                self.open_print_range(Some((first, last)));
+                            } else {
+                                self.open_print();
+                            }
                         }
                     }
                 }
