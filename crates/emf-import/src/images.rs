@@ -30,7 +30,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// A path filled with a repeating tile.
+    /// A path filled with a tile: repeated, or placed once when the tile is sampled.
     pub(crate) fn pattern_item(&mut self, item: &PlacedItem) -> Result<(), EmfImportError> {
         let PlacedItem::Pattern { index, path, even_odd, tile, region, clips } = item else { return Ok(()) };
         let Some(Item::Pattern { tile: t, .. }) = self.pic.items.get(*index) else { return Ok(()) };
