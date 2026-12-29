@@ -19367,6 +19367,9 @@ fn a_3d_models_labelled_frame_reads_upright_on_rotated_pages() {
         let turned: Vec<(u32, u32)> = upright.iter().map(|&(x, y)| (199 - x, 199 - y)).collect();
         let (same, flipped) = (shared(&upright), shared(&turned));
         assert!(same > flipped + ink.len() / 4, "rotation {degrees}: {same} of {} pixels upright, {flipped} upside down", ink.len());
+    }
+}
+
 #[test]
 fn an_area_is_saved_with_the_layers_as_shown() {
     let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (ONATFIRST) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (OFFATFIRST) Tj ET EMC";
