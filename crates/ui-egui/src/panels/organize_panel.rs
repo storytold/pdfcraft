@@ -10,16 +10,18 @@
 
 use craft::behavior::{IconId, Selection};
 use craft::pages::ui::PageRangeField;
+use craft::theme::TypeRole;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow, RowInk};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use pdfcraft_engine::Edit;
 
-use super::tools::{Rows, caption_row};
+use super::tools::Rows;
 use crate::canvas::ViewAction;
 use crate::{LeftPanel, PdfCraftApp};
 
@@ -51,7 +53,10 @@ enum Act {
 enum Line {
     Row {
         icon: &'static str,
+        /// The row's text, already translated.
         label: &'static str,
+        /// The Insert row: it opens the menu of ways to insert instead of acting.
+        menu: bool,
         act: Option<Act>,
         /// Whether the row works now: needs page assembly allowed.
         enabled: bool,
@@ -67,14 +72,14 @@ fn page_menu(info: &pdfcraft_render::DocInfo, n: usize) -> Vec<Entry<Vec<usize>>
     use pdfcraft_engine::{PageOrientation as O, PageParity as P, filter_pages};
     let all: Vec<usize> = (0..n).collect();
     let mut entries: Vec<Entry<Vec<usize>>> = [
-        ("All pages", P::Both, O::Both),
-        ("Even pages", P::Even, O::Both),
-        ("Odd pages", P::Odd, O::Both),
-        ("Landscape pages", P::Both, O::Landscape),
-        ("Portrait pages", P::Both, O::Portrait),
+        (tl!("All pages"), P::Both, O::Both),
+        (tl!("Even pages"), P::Even, O::Both),
+        (tl!("Odd pages"), P::Odd, O::Both),
+        (tl!("Landscape pages"), P::Both, O::Landscape),
+        (tl!("Portrait pages"), P::Both, O::Portrait),
     ]
     .into_iter()
-    .map(|(label, parity, orient)| Entry::new(filter_pages(info, &all, parity, orient), tl!(label).to_owned()))
+    .map(|(label, parity, orient)| Entry::new(filter_pages(info, &all, parity, orient), label.to_owned()))
     .collect();
     entries.push(Entry::new(Vec::new(), tl!("None").to_owned()));
     entries
@@ -92,7 +97,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut act: Option<Act> = None;
     let Some(view) = app.views.get_mut(index) else { return };
 
-    caption_row(ui, tl!("Pages selected"), true);
+    let _ = Text::new(tl!("Pages selected").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
     let current = view.current();
     let selected: Vec<usize> = view.selected.items.clone();
     let entries = page_menu(info, n);
@@ -103,18 +108,18 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let targets = view.target_pages();
     let last = targets.last().copied().unwrap_or(0);
-    caption_row(ui, tl!("Page options"), true);
+    let _ = Text::new(tl!("Page options").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
     // A document keeps at least one page.
     let can_delete = editable && targets.len() < n;
     Row::new().show(ui, |ui, _| {
         let buttons = [
-            ("rotate-ccw", "Rotate counterclockwise", editable),
-            ("rotate-cw", "Rotate clockwise", editable),
-            ("trash-2", "Delete pages (Delete)", can_delete),
-            ("file-output", "Extract pages to a new document", editable),
+            (IconId::new("rotate_ccw"), tl!("Rotate counterclockwise"), editable),
+            (IconId::new("rotate_cw"), tl!("Rotate clockwise"), editable),
+            (IconId::new("trash-2"), tl!("Delete pages (Delete)"), can_delete),
+            (IconId::new("file-output"), tl!("Extract pages to a new document"), editable),
         ];
         for (at, (icon, label, enabled)) in buttons.into_iter().enumerate() {
-            if !IconButton::new(IconId::new(icon)).label(tl!(label).to_owned()).enabled(enabled).show(ui).clicked() {
+            if !IconButton::new(icon).label(label.to_owned()).enabled(enabled).show(ui).clicked() {
                 continue;
             }
             act = Some(match at {
@@ -129,29 +134,31 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // Insert: a blank page, pages from a file, or copies of the selected pages.
     let crop = info.pages.get(last).map_or([0.0, 0.0, 612.0, 792.0], |p| p.crop);
     let (w, h) = ((crop[2] - crop[0]).abs().max(1.0) as f64, (crop[3] - crop[1]).abs().max(1.0) as f64);
-    let row = |icon, label, act, enabled, later, space| Line::Row { icon, label, act, enabled, later, space };
+    // Each label is a literal `tl!` call, so the translation report finds it (#10956).
+    let row = |icon, label, act, enabled, later, space| Line::Row { icon, label, menu: false, act, enabled, later, space };
     let mut lines = vec![
         // Production's Insert is one row that opens a menu of the three ways to insert.
-        row("file-plus-2", "Insert", None, editable, false, false),
-        row("replace", "Replace", Some(Act::View(ViewAction::ReplacePages)), editable, false, true),
-        row("scissors", "Split", Some(Act::View(ViewAction::Split)), editable, false, false),
-        row("hash", "Bates numbering", Some(Act::Command("edit.bates")), true, false, false),
-        row("square-dashed-mouse-pointer", "Set page boxes", Some(Act::Command("page.boxes")), true, false, true),
-        row("crop", "Crop pages", Some(Act::Command("page.crop")), true, false, false),
-        row("presentation", "Page transitions", Some(Act::Command("page.transitions")), true, true, false),
-        row("file-text", "Page templates", None, true, true, false),
-        row("printer", "Print pages", Some(Act::Command("print.dialog")), true, false, false),
-        row("tag", "Page labels", Some(Act::Command("page.number")), true, false, true),
-        row("info", "Page properties", Some(Act::Command("page.properties")), true, false, false),
+        Line::Row { icon: "file-plus-2", label: tl!("Insert"), menu: true, act: None, enabled: editable, later: false, space: false },
+        row("replace", tl!("Replace"), Some(Act::View(ViewAction::ReplacePages)), editable, false, true),
+        row("scissors", tl!("Split"), Some(Act::View(ViewAction::Split)), editable, false, false),
+        row("hash", tl!("Bates numbering"), Some(Act::Command("edit.bates")), true, false, false),
+        row("square-dashed-mouse-pointer", tl!("Set page boxes"), Some(Act::Command("page.boxes")), true, false, true),
+        row("crop", tl!("Crop pages"), Some(Act::Command("page.crop")), true, false, false),
+        row("maximize", tl!("Scale pages"), Some(Act::Command("page.scale")), true, false, false),
+        row("presentation", tl!("Page transitions"), Some(Act::Command("page.transitions")), true, true, false),
+        row("file-text", tl!("Page templates"), None, true, true, false),
+        row("printer", tl!("Print pages"), Some(Act::Command("print.dialog")), true, false, false),
+        row("tag", tl!("Page labels"), Some(Act::Command("page.number")), true, false, true),
+        row("info", tl!("Page properties"), Some(Act::Command("page.properties")), true, false, false),
     ];
     let out = List::<usize>::new(tl!("Page actions").to_owned())
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .selection(Bind::given(Selection::default()))
         .show_items(ui, &Rows(lines.len()), &mut |at, _| match lines.get(*at) {
-            Some(Line::Row { icon, label, enabled, later, space, .. }) => {
-                let mut row = ListRow::new(tl!(label).to_owned()).icon(IconSpec::svg(IconId::new(icon))).enabled(*enabled).space_above(*space);
-                if *label == "Insert" {
+            Some(Line::Row { icon, label, menu, enabled, later, space, .. }) => {
+                let mut row = ListRow::new((*label).to_owned()).icon(IconSpec::svg(IconId::new(icon))).enabled(*enabled).space_above(*space);
+                if *menu {
                     row = row.row_menu();
                 }
                 if *later { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) } else { row }
@@ -165,7 +172,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     for event in &out.events {
         match event {
             CollectionEvent::ContextMenu(request) => menu_at = Some(request.at),
-            CollectionEvent::Activate(at) if matches!(lines.get(*at), Some(Line::Row { label: "Insert", enabled: true, .. })) => {
+            CollectionEvent::Activate(at) if matches!(lines.get(*at), Some(Line::Row { menu: true, enabled: true, .. })) => {
                 menu_at = Some(ui.ctx().pointer_latest_pos().unwrap_or_else(|| out.response.rect.left_top()));
             }
             _ => {}

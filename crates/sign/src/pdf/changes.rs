@@ -110,7 +110,9 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // it and draw another object than the one compared below, so the page could show new content
     // while every comparison here finds the signed object untouched. No writer has a reason to
     // add such an entry after signing: it is never a permitted change.
-    for (_, num) in doc.xref_oddities().iter().filter(|o| !old.xref_oddities().contains(o)) {
+    // Looked up in a set: a list search for each entry made this quadratic in their number.
+    let signed_oddities: HashSet<&(u64, u32)> = old.xref_oddities().iter().collect();
+    for (_, num) in doc.xref_oddities().iter().filter(|o| !signed_oddities.contains(o)) {
         let what = if old_content.contains(num) || signed_pages.contains(num) { kind::PAGE_CONTENT } else { kind::OTHER };
         if !disallowed.contains(&what) {
             disallowed.push(what);
@@ -982,7 +984,7 @@ fn extensions_kept(doc: &Document, old: &Document, d: &Dict, b: &Dict) -> bool {
 
 /// A change to the signed catalog `b`, now `d`.
 fn catalog_kind(doc: &Document, old: &Document, d: &Dict, b: &Dict) -> &'static str {
-    let keys: &[&[u8]] = &[b"AcroForm", b"DSS", b"Perms", b"Metadata", b"NeedsRendering", b"Extensions"];
+    let keys: &[&[u8]] = &[b"AcroForm", b"DSS", b"Perms", b"Metadata", b"Extensions"];
     if !same_entries(d, b, keys) {
         kind::STRUCTURE
     } else if !extensions_kept(doc, old, d, b) {

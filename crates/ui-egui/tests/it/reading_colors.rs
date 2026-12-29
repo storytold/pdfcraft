@@ -3,7 +3,7 @@
 
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_render::ReadingColors;
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -72,6 +72,7 @@ fn pending_pages_use_document_reading_background() {
 
 /// Picks `option` in the Appearance page's Reading colours row, a select whose options show once it is opened.
 fn pick_reading_colours(h: &mut Harness<'static, PdfCraftApp>, option: &str) {
+    crate::support::preferences_page(h, "Appearance");
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").scroll_to_me();
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").click();
@@ -84,6 +85,12 @@ fn pick_reading_colours(h: &mut Harness<'static, PdfCraftApp>, option: &str) {
 fn png() -> Vec<u8> {
     let img = craft_image_codecs::Image::from_u8(8, 4, craft_image_codecs::ChannelLayout::Rgb, vec![120u8; 8 * 4 * 3]).unwrap();
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+}
+
+/// Whether the box called `label` shows as ticked. Preferences holds a pick until OK, so the app's own colours do not
+/// tell.
+fn ticked(h: &Harness<'_, PdfCraftApp>, label: &str) -> bool {
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]
@@ -100,8 +107,19 @@ fn reading_colours_preference_round_trips() {
     });
     h.run_steps(4);
     assert_eq!(h.state().reading_colors, ReadingColors::default());
+    for preset in ["Off", "White on black"] {
+        pick_reading_colours(&mut h, preset);
+        pick_reading_colours(&mut h, "Custom");
+        let label = "Only change the colour of black text or line art";
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
+        h.run_steps(2);
+        let before = ticked(&h, label);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+        h.run_steps(3);
+        assert_ne!(ticked(&h, label), before, "custom controls are editable starting from {preset}");
+    }
     pick_reading_colours(&mut h, "White on black");
-    assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK, "the row applies immediately");
+    assert_eq!(h.state().reading_colors, ReadingColors::default(), "the row waits for OK");
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK);
@@ -128,6 +146,117 @@ fn reading_colours_preference_round_trips() {
     assert_eq!(fresh.reading_colors, ReadingColors::default());
 }
 
+/// Preferences open over a fresh app.
+fn preferences(app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
+    let mut app = Some(app);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app.take().expect("built once");
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_option(&egui::Context::default(), "dialog", "preferences").unwrap();
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+/// Presses Apply, which leaves Preferences open.
+fn apply(h: &mut Harness<'static, PdfCraftApp>) {
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+}
+
+/// #10208: custom reading colours come back when Custom is chosen again after a preset or Off,
+/// and after a restart.
+#[test]
+fn custom_reading_colours_come_back_after_a_preset() {
+    let mut h = preferences(crate::control::new_app());
+    pick_reading_colours(&mut h, "Custom");
+    let label = "Only change the colour of black text or line art";
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    h.run_steps(3);
+    apply(&mut h);
+    let custom = h.state().reading_colors;
+    assert!(custom.params.is_some_and(|p| p.only_black), "the custom colours differ from every preset");
+
+    for preset in ["White on black", "Off"] {
+        pick_reading_colours(&mut h, preset);
+        apply(&mut h);
+        assert_ne!(h.state().reading_colors, custom, "{preset} applies");
+        pick_reading_colours(&mut h, "Custom");
+        assert!(ticked(&h, label), "Custom after {preset} shows the custom colours before they are applied");
+        apply(&mut h);
+        assert_eq!(h.state().reading_colors, custom, "Custom after {preset} brings the custom colours back");
+    }
+
+    // Leave a preset chosen, then restart through the path the settings file uses.
+    pick_reading_colours(&mut h, "Yellow on black");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!(restored.reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    let mut h = preferences(restored);
+    pick_reading_colours(&mut h, "Custom");
+    apply(&mut h);
+    assert_eq!(h.state().reading_colors, custom, "Custom after a restart brings the custom colours back");
+}
+
+/// An open Preferences with a changed Custom palette has nothing left to apply, so a document's own reading colours
+/// (the `view_reading_colors` tool sets them) are not overwritten on every frame.
+#[test]
+fn open_custom_reading_colours_do_not_apply_again() {
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf()).expect("opens");
+    let mut h = preferences(app);
+    pick_reading_colours(&mut h, "Custom");
+    let label = "Only change the colour of black text or line art";
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    h.run_steps(3);
+    apply(&mut h);
+    let id = h.state().views[0].id;
+    let custom = h.state().reading_colors;
+    assert_eq!(h.state().session.reading_colors(id), Some(custom), "the edited palette applies");
+
+    h.state_mut().session.set_reading_colors(id, ReadingColors::GREEN_ON_BLACK);
+    h.run_steps(3);
+    assert_eq!(h.state().session.reading_colors(id), Some(ReadingColors::GREEN_ON_BLACK), "nothing changed in Preferences");
+    assert_eq!(h.state().reading_colors, custom);
+}
+
+/// The settings file keeps the remembered custom palette beside an active preset, and settings without one keep the
+/// palette the app has.
+#[test]
+fn the_settings_file_keeps_the_custom_palette_beside_a_preset() {
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+    use pdfcraft_ui_egui::settings::PdfCraftSettings;
+    let custom = ReadingColors::parse("custom", Some("#eeeeee"), Some("#182430"), Some(true), None).unwrap();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-reading-colours-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = || SettingsStore::open_with(OpenOptions::<PdfCraftSettings>::new(Location::Dir(dir.clone()))).0;
+
+    let mut app = crate::control::new_app();
+    app.reading_colors = ReadingColors::YELLOW_ON_BLACK;
+    app.custom_reading_colors = custom.params;
+    let mut store = open();
+    store.set(app.settings_snapshot());
+    store.flush().unwrap();
+
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(open().get());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(restored.reading_colors, ReadingColors::YELLOW_ON_BLACK, "the preset stays active");
+    assert_eq!(restored.custom_reading_colors, custom.params, "the remembered palette is a separate value");
+
+    restored.apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"theme": "dark"}"#).0);
+    assert_eq!(restored.custom_reading_colors, custom.params, "settings without a palette keep it");
+}
+
 #[test]
 fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(|cc| {
@@ -140,6 +269,7 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         }
     });
     h.run_steps(6);
+    crate::support::preferences_page(&mut h, "Appearance");
     // The document's own colours: the row starts on Off.
     let row = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours");
     assert_eq!(row.value().as_deref(), Some("Off"));

@@ -180,14 +180,27 @@ fn a_reference_to_nothing_or_another_document_is_left_as_it_is() {
     assert!(close(other.common.w, 72.0), "a prototype is of the referencing element's class");
 }
 
+/// The most nodes expanding looks at within its budgets: the merge walks each child it charged
+/// for at most twice (to write it, and to match it to the layer above), and a SOM search looks
+/// at each element it charged for once. A merge or search that looks before charging, or keeps
+/// going past a budget, passes this however fast the machine.
+const LOOK_BOUND: usize = 2 * super::MAX_WORK + super::MAX_SEARCH;
+
+/// `f` run with expanding's look counters from zero: its result, the nodes looked at and the
+/// prototype references looked up.
+fn counted<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+    super::looked::reset();
+    let out = f();
+    (out, super::looked::NODES.get(), super::looked::REFERENCES.get())
+}
+
 #[test]
 fn an_expansion_past_its_budget_leaves_the_template_unresolved_with_a_warning() {
     // 200 references to a 20 kB prototype would write 4 MB from a template of a few kB.
     let styles = format!(r#"<draw id="Big" w="10mm"><value><text>{}</text></value></draw>"#, "x".repeat(20_000));
     let body: String = (0..200).map(|i| format!(r##"<draw name="d{i}" use="#Big"/>"##)).collect();
-    let started = std::time::Instant::now();
-    let (t, warnings) = parse(&form(&styles, &body)).unwrap();
-    assert!(started.elapsed().as_secs() < 10);
+    let ((t, warnings), looked, _) = counted(|| parse(&form(&styles, &body)).unwrap());
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(warnings.iter().any(|w| w.contains("larger than 1 MB")), "{warnings:?}");
     let Some(Node::Draw(d)) = nodes(&t).first() else { panic!() };
     assert_eq!((d.common.w, &d.value), (None, &Value::Empty), "read as written");
@@ -222,9 +235,8 @@ fn hostile_references_neither_panic_nor_run_away() {
         let refs: String = (0..10).map(|_| format!(r##"<subform use="#P{next}"/>"##)).collect();
         styles.push_str(&format!(r#"<subform id="P{level}">{refs}</subform>"#));
     }
-    let started = std::time::Instant::now();
-    let (_, warnings) = parse(&form(&styles, r##"<subform name="big" use="#P1"/>"##)).unwrap();
-    assert!(started.elapsed().as_secs() < 10);
+    let ((_, warnings), looked, _) = counted(|| parse(&form(&styles, r##"<subform name="big" use="#P1"/>"##)).unwrap());
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(warnings.iter().any(|w| w.contains("larger than")), "{warnings:?}");
 }
 
@@ -249,9 +261,8 @@ fn prototype_children_that_write_nothing_still_count_against_a_budget() {
     let protos = "<proto/>".repeat(20_000);
     let styles = format!(r#"<field id="P" w="1mm">{protos}</field>"#);
     let body = r##"<field use="#P"/>"##.repeat(20_000).replacen("<field ", r#"<field name="first" "#, 1);
-    let started = std::time::Instant::now();
-    let (t, warnings) = parse(&form(&styles, &body)).unwrap();
-    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let ((t, warnings), looked, _) = counted(|| parse(&form(&styles, &body)).unwrap());
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(warnings.iter().any(|w| w.contains("children, attributes and namespaces") && w.contains("read without resolving")), "{warnings:?}");
     assert_eq!(field(&t, "first").common.w, None, "read as written");
 }
@@ -316,13 +327,13 @@ fn inherited_attributes_keep_their_namespace_where_the_prefix_is_bound_again() {
     assert_eq!(f.attribute("w"), Some("1in"), "{out}");
 }
 
-/// `expand` on the template of `xml`, timed.
-fn expand_timed(xml: &str) -> (Option<String>, Vec<String>, std::time::Duration) {
+/// `expand` on the template of `xml`: what it writes, its warnings, the nodes it looked at and
+/// the prototype references it looked up.
+fn expand_counted(xml: &str) -> (Option<String>, Vec<String>, usize, usize) {
     let doc = crate::xml::Document::parse(xml).unwrap();
     let template = doc.descendants().find(|n| n.tag_name().name() == "template").unwrap();
-    let started = std::time::Instant::now();
-    let (out, warnings) = crate::proto::expand(template);
-    (out, warnings, started.elapsed())
+    let ((out, warnings), looked, references) = counted(|| crate::proto::expand(template));
+    (out, warnings, looked, references)
 }
 
 #[test]
@@ -337,8 +348,8 @@ fn billion_laughs_prototypes_fail_whole_within_the_output_cap() {
     }
     let xml = form(&styles, r##"<subform name="bomb" use="#L1"/><field name="plain" w="1in"/>"##);
     assert!(xml.len() < 3_000, "{}", xml.len());
-    let (out, warnings, took) = expand_timed(&xml);
-    assert!(took.as_secs() < 5, "{took:?}");
+    let (out, warnings, looked, _) = expand_counted(&xml);
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(out.is_none(), "a failed expansion writes nothing for the parser to read");
     assert!(warnings.iter().any(|w| w.contains("larger than 1 MB") && w.contains("read without resolving")), "{warnings:?}");
     let (t, _) = parse(&xml).unwrap();
@@ -356,9 +367,9 @@ fn a_designer_style_sheet_on_a_long_form_resolves_in_full() {
         .map(|i| format!(r##"<field name="f{i}" w="20mm" usehref=".#som($template.#subform.designer__stylesheet.S{})"/>"##, i % 40))
         .collect();
     let xml = form(&styles, &body);
-    let (out, warnings, took) = expand_timed(&xml);
+    let (out, warnings, looked, _) = expand_counted(&xml);
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert!(out.is_some() && took.as_secs() < 5, "{took:?}");
+    assert!(out.is_some() && looked <= LOOK_BOUND, "{looked}");
     let (t, warnings) = parse(&xml).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     for i in [0usize, 39, 1_234, 2_999] {
@@ -377,8 +388,9 @@ fn a_long_reference_shared_by_many_elements_is_resolved_once() {
     let styles = format!(r#"<field id="P" w="1mm" use="{long}"/><field id="{long}" h="2mm"/>"#);
     let body = r##"<field use="#P"/>"##.repeat(60_000).replacen("<field ", r#"<field name="first" "#, 1);
     let xml = form(&styles, &body);
-    let (out, warnings, took) = expand_timed(&xml);
-    assert!(took.as_secs() < 3, "{took:?}");
+    let (out, warnings, _, references) = expand_counted(&xml);
+    let elements = crate::xml::Document::parse(&xml).unwrap().descendants().filter(|n| n.is_element()).count();
+    assert!(references <= elements, "{references} look-ups for {elements} elements: one was looked up again");
     assert!(out.is_some(), "{warnings:?}");
     let (t, _) = parse(&xml).unwrap();
     let first = field(&t, "first");

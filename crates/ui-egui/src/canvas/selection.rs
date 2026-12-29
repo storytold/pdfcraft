@@ -1,9 +1,9 @@
 use super::{Arc, DocInfo, DocView, Edit, PageGeometry, PageSession, PageText, Pos2, Range, Rect, comments};
 use crate::QuickTool;
-use craft::behavior::Selection;
 use craft::behavior::kurbo::{self, Point};
+use craft::behavior::{IconId, Selection};
 use craft::pages::ui::{PageBody, PageTextSource, PageTexts, TextSelection, TextSpan as FwSpan};
-use craft::ui::buttons::Button;
+use craft::ui::buttons::IconButton;
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Props as _, Show as _};
 use std::collections::{HashMap, HashSet};
@@ -21,12 +21,30 @@ pub(crate) struct AppText<'a> {
     rotation: i32,
     /// The page's size in view space.
     size: (f64, f64),
+    bottom: f32,
+}
+
+/// The cutoff in native page view space. Turning the view keeps the same document footer.
+pub(crate) fn selection_bottom(height: f32, percent: u8) -> f32 {
+    if percent == 0 || height <= 0.0 { f32::INFINITY } else { height * f32::from(100u8.saturating_sub(percent)) / 100.0 }
 }
 
 impl<'a> AppText<'a> {
     /// The layer `text` of a page `size` points large in view space, shown turned by `rotation` degrees.
-    pub(crate) fn new(text: &'a PageText, rotation: i32, size: (f32, f32)) -> Self {
-        Self { text, rotation: rotation.rem_euclid(360), size: (f64::from(size.0), f64::from(size.1)) }
+    pub(crate) fn new(text: &'a PageText, rotation: i32, size: (f32, f32), footer_percent: u8) -> Self {
+        Self {
+            text,
+            bottom: selection_bottom(size.1, footer_percent),
+            rotation: rotation.rem_euclid(360),
+            size: (f64::from(size.0), f64::from(size.1)),
+        }
+    }
+
+    fn keep(&self, mut glyphs: Vec<usize>) -> Vec<usize> {
+        if self.bottom.is_finite() {
+            glyphs.retain(|&i| self.text.glyphs.get(i).is_some_and(|g| g.above(self.bottom)));
+        }
+        glyphs
     }
 
     /// A point of the page as shown, in view space.
@@ -71,20 +89,20 @@ impl PageTextSource for AppText<'_> {
 
     fn glyph_at(&self, p: Point) -> Option<usize> {
         let (x, y) = self.to_view(p);
-        self.text.nearest(x, y)
+        self.text.nearest_above(x, y, self.bottom)
     }
 
     fn glyph_box_at(&self, p: Point) -> Option<usize> {
         let (x, y) = self.to_view(p);
-        self.text.glyphs.iter().position(|g| g.rect[0] <= x && x <= g.rect[2] && g.rect[1] <= y && y <= g.rect[3])
+        self.text.glyphs.iter().position(|g| g.above(self.bottom) && g.rect[0] <= x && x <= g.rect[2] && g.rect[1] <= y && y <= g.rect[3])
     }
 
     fn line_rects(&self, glyphs: Range<usize>) -> Vec<kurbo::Rect> {
-        self.text.line_rects(glyphs).into_iter().map(|r| self.shown_rect(r)).collect()
+        self.text.line_rects_above(glyphs, self.bottom).into_iter().map(|r| self.shown_rect(r)).collect()
     }
 
     fn glyphs_in(&self, rect: kurbo::Rect) -> Vec<usize> {
-        self.text.glyphs_in(self.view_rect(rect))
+        self.keep(self.text.glyphs_in(self.view_rect(rect)))
     }
 
     fn word_at(&self, glyph: usize) -> Option<Range<usize>> {
@@ -96,11 +114,11 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn text_of(&self, glyphs: Range<usize>) -> String {
-        self.text.text_of(glyphs)
+        self.text.text_above(glyphs, self.bottom)
     }
 
     fn column_text(&self, glyphs: &[usize]) -> String {
-        self.text.column_text(glyphs)
+        if self.bottom.is_infinite() { self.text.column_text(glyphs) } else { self.text.column_text(&self.keep(glyphs.to_vec())) }
     }
 
     /// What a drag over table rows selects by rows, not reading order's detour down each column. Rows run along the
@@ -112,7 +130,7 @@ impl PageTextSource for AppText<'_> {
             180 => self.size.0 - end_x,
             _ => return None,
         };
-        self.text.visual_between(anchor, head, Some(x as f32))
+        self.text.visual_between(anchor, head, Some(x as f32)).map(|glyphs| self.keep(glyphs))
     }
 }
 
@@ -125,12 +143,18 @@ impl<'a> DocTexts<'a> {
     /// The layers in `texts`, shown turned by `rotation`, with `sizes` the pages' sizes in view space. A page in
     /// `failed` has an empty layer: nothing is selected on it, and it does not hold a copy back.
     // PLAN: the decisions give `new(texts, rotation, sizes)`; `failed` is added so failed pages stay out of a copy.
-    pub(crate) fn new(texts: &'a HashMap<usize, Arc<PageText>>, failed: &HashSet<usize>, rotation: impl Into<i32>, sizes: &[(f32, f32)]) -> Self {
+    pub(crate) fn new(
+        texts: &'a HashMap<usize, Arc<PageText>>,
+        failed: &HashSet<usize>,
+        rotation: impl Into<i32>,
+        sizes: &[(f32, f32)],
+        footer_percent: u8,
+    ) -> Self {
         let rotation = rotation.into();
         let size = |page: usize| sizes.get(page).copied().unwrap_or_default();
-        let mut pages: HashMap<usize, AppText<'a>> = texts.iter().map(|(&p, t)| (p, AppText::new(t, rotation, size(p)))).collect();
+        let mut pages: HashMap<usize, AppText<'a>> = texts.iter().map(|(&p, t)| (p, AppText::new(t, rotation, size(p), footer_percent))).collect();
         for &p in failed {
-            pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p)));
+            pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p), footer_percent));
         }
         Self { pages }
     }
@@ -211,8 +235,8 @@ fn page_sizes(info: &DocInfo) -> Vec<(f32, f32)> {
 // state; the view's methods below delegate to it.
 impl PageSession {
     /// The text layers read so far, shown turned by `rotation`, with `sizes` the pages' sizes in view space.
-    fn doc_texts(&self, rotation: u16, sizes: &[(f32, f32)]) -> DocTexts<'_> {
-        DocTexts::new(&self.texts, &self.text_failed, rotation, sizes)
+    pub(crate) fn doc_texts(&self, rotation: u16, sizes: &[(f32, f32)]) -> DocTexts<'_> {
+        DocTexts::new(&self.texts, &self.text_failed, rotation, sizes, self.selection_footer_percent)
     }
 
     /// The text selection as markup quadrilaterals in user space, one entry per page with
@@ -306,7 +330,7 @@ impl PageSession {
 impl DocView {
     /// The text layers the view has read, for the selection tool and what reads its selection.
     pub(crate) fn doc_texts(&self) -> DocTexts<'_> {
-        DocTexts::new(&self.session.texts, &self.session.text_failed, self.view.rotation, &self.page_sizes)
+        self.session.doc_texts(self.view.rotation, &self.page_sizes)
     }
 
     /// Whether a page the selection covers is still to be read, so a selection is never copied or marked short.
@@ -345,6 +369,14 @@ impl DocView {
 
     pub(crate) fn clear_selection(&mut self) {
         self.session.clear_selection();
+    }
+
+    /// The text selection as markup quadrilaterals in user space when all of it is on `page` and
+    /// read, else `None`.
+    pub(crate) fn selection_quads_on(&self, info: &DocInfo, page: usize) -> Option<Vec<[f64; 8]>> {
+        let marks = self.session.selection_quads(info, self.view.rotation);
+        let Ok([(p, quads)]) = <[_; 1]>::try_from(marks) else { return None };
+        (p == page).then_some(quads)
     }
 
     /// Select text on `page` from glyph `from` to glyph `to` (tests and automation).
@@ -388,7 +420,7 @@ impl DocView {
         let s = self.session.text.selection.filter(|s| s.pages().start() == s.pages().end())?;
         let t = self.session.texts.get(&s.page)?;
         let texts = self.doc_texts();
-        let source = texts.page(s.page)?;
+        let source = texts.app(s.page)?;
         let FwSpan::Run { anchor, head, end_x, .. } = s.span else { return None };
         // A table's rows, like a column, are tab-separated cells.
         if end_x.and_then(|x| source.rows_between(anchor, head, x)).is_some() {
@@ -396,7 +428,7 @@ impl DocView {
         }
         let from = anchor.min(head);
         let to = anchor.max(head).saturating_add(1).min(t.glyphs.len());
-        Some((s.page, t.clone(), (from..to).collect()))
+        Some((s.page, t.clone(), source.keep((from..to).collect())))
     }
 
     /// Select every page without navigating; shared by Organize and the Pages sidebar.
@@ -423,10 +455,15 @@ impl DocView {
         self.session.all_text = false;
         let page = self.view.current;
         let Some(t) = self.session.texts.get(&page) else { return false };
-        if t.glyphs.is_empty() {
+        let height = self.page_sizes.get(page).map_or(0.0, |s| s.1);
+        let bottom = selection_bottom(height, self.session.selection_footer_percent);
+        let mut eligible = t.glyphs.iter().enumerate().filter(|(_, g)| g.above(bottom));
+        let Some((first, _)) = eligible.next() else {
+            self.session.text.selection = None;
             return false;
-        }
-        self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(0, page, t.glyphs.len() - 1)));
+        };
+        let last = eligible.next_back().map_or(first, |(i, _)| i);
+        self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(first, page, last)));
         true
     }
 
@@ -441,7 +478,8 @@ impl DocView {
         let mut out = String::new();
         for p in 0..self.page_count {
             let Some(t) = self.session.texts.get(&p).or_else(|| more.get(&p)) else { continue };
-            let text = t.text_of(0..t.glyphs.len());
+            let height = self.page_sizes.get(p).map_or(0.0, |s| s.1);
+            let text = t.text_above(0..t.glyphs.len(), selection_bottom(height, self.session.selection_footer_percent));
             if text.is_empty() {
                 continue;
             }
@@ -474,21 +512,25 @@ pub(crate) fn one_undo_step(mut edits: Vec<Edit>) -> Option<Edit> {
 }
 
 /// Where the selection bar goes: next to the selected text where the drag ended, which is on
-/// screen, as a rectangle of the page as shown. Forward, the last rectangle on the head's page; backward across pages,
-/// the first one there. Otherwise (a column, or nothing selected on the head's page) the last rectangle on the
-/// last page with text selected.
+/// screen, as a zero-width edge at the endpoint of the page rect as shown. Forward, the right
+/// edge of the last rectangle on the head's page; backward (the head is earlier in reading order
+/// than the anchor, on the same page or across pages), the left edge of the first one on the
+/// head's page. Otherwise (a column, or nothing selected on the head's page) the right edge of
+/// the last rectangle on the last page with text selected.
 pub(super) fn bar_anchor(selection: &TextSelection, texts: &dyn PageTexts) -> Option<(usize, kurbo::Rect)> {
     let at_head = || {
-        let FwSpan::Run { head_page, .. } = selection.span else { return None };
-        let backward = head_page < selection.page;
+        let FwSpan::Run { anchor, head, head_page, .. } = selection.span else { return None };
+        let backward = (head_page, head) < (selection.page, anchor);
         let rects = selection.rects_on(head_page, texts.page(head_page)?);
-        let rect = if backward { rects.first() } else { rects.last() };
-        rect.map(|r| (head_page, *r))
+        let rect = if backward { rects.first() } else { rects.last() }?;
+        let x = if backward { rect.x0 } else { rect.x1 };
+        Some((head_page, kurbo::Rect::new(x, rect.y0, x, rect.y1)))
     };
     at_head().or_else(|| {
         selection.pages().rev().find_map(|p| {
             let rects = selection.rects_on(p, texts.page(p)?);
-            rects.last().map(|r| (p, *r))
+            let rect = rects.last()?;
+            Some((p, kurbo::Rect::new(rect.x1, rect.y0, rect.x1, rect.y1)))
         })
     })
 }
@@ -509,7 +551,8 @@ pub(super) fn selection_bar(
     can_comment: bool,
     can_copy: bool,
 ) -> bool {
-    if body.pass.is_some_and(|p| p.press.phase.button_down()) {
+    // An inline note draft may stay open after focus returns to the page.
+    if body.pass.is_some_and(|p| p.press.phase.button_down()) || ui.ctx().text_edit_focused() || session.comments.composer.is_some() {
         return false;
     }
     let Some(selection) = session.text.selection else {
@@ -537,20 +580,21 @@ pub(super) fn selection_bar(
     // A comment or a replacement sits on one page: across pages, only markup and Copy.
     let across_pages = selection.pages().start() != selection.pages().end();
     let mut chosen = None;
-    TaskBar::fixed(tl!("Selection"), &anchor).show(ui, body.rect, |ui, _| {
-        for (label, action) in [
-            (tl!("Add comment"), SelectionAction::Note),
-            (tl!("Highlight"), SelectionAction::Markup(comments::CommentTool::Highlight)),
-            (tl!("Underline"), SelectionAction::Markup(comments::CommentTool::Underline)),
-            (tl!("Strikethrough"), SelectionAction::Markup(comments::CommentTool::StrikeOut)),
-            (tl!("Replace text"), SelectionAction::Replace),
+    TaskBar::fixed(tl!("Selection"), &anchor).compact(true).show(ui, body.rect, |ui, _| {
+        for (icon, label, action) in [
+            (comments::CommentTool::Note.icon(), tl!("Add comment"), SelectionAction::Note),
+            (comments::CommentTool::Highlight.icon(), tl!("Highlight"), SelectionAction::Markup(comments::CommentTool::Highlight)),
+            (comments::CommentTool::Underline.icon(), tl!("Underline"), SelectionAction::Markup(comments::CommentTool::Underline)),
+            (comments::CommentTool::StrikeOut.icon(), tl!("Strikethrough"), SelectionAction::Markup(comments::CommentTool::StrikeOut)),
+            (comments::CommentTool::ReplaceText.icon(), tl!("Replace text"), SelectionAction::Replace),
         ] {
             let one_page_only = matches!(action, SelectionAction::Note | SelectionAction::Replace);
-            if Button::new(label).enabled(can_comment && !(across_pages && one_page_only)).show(ui).clicked() {
+            let enabled = can_comment && !(across_pages && one_page_only);
+            if IconButton::new(IconId::new(icon)).label(label).enabled(enabled).show(ui).clicked() {
                 chosen = Some(action);
             }
         }
-        if Button::new(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
+        if IconButton::new(IconId::new("copy")).label(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
             chosen = Some(SelectionAction::Copy);
         }
     });
@@ -604,6 +648,31 @@ pub(super) fn selection_bar(
 mod tests {
     use super::*;
 
+    #[test]
+    fn footer_margin_keeps_rotated_hits_and_selection_rectangles_with_the_body() {
+        let glyph = |word: &str, y: f32| pdfcraft_render::TextGlyph {
+            text: word.to_owned(),
+            rect: [10., y, 20., y + 8.],
+            quad: [[10., y], [20., y], [20., y + 8.], [10., y + 8.]],
+            direction: [1., 0.],
+        };
+        let text = PageText {
+            glyphs: vec![glyph("First", 50.), glyph("Footer", 93.), glyph("Last", 67.)],
+            line_of: vec![0, 1, 2],
+            space_before: vec![false; 3],
+            truncated: false,
+        };
+        let layer = AppText::new(&text, 90, (200., 100.), 10);
+        let footer = layer.to_shown(15., 97.);
+        assert_eq!(layer.glyph_box_at(footer), None);
+        assert_eq!(layer.glyph_at(footer), Some(2));
+        let page = layer.shown_rect([0., 0., 200., 100.]);
+        assert_eq!(layer.glyphs_in(page), [0, 2]);
+        assert_eq!(layer.line_rects(0..3), [layer.shown_rect(text.glyphs[0].rect), layer.shown_rect(text.glyphs[2].rect)]);
+        assert_eq!(layer.text_of(0..3), "First\nLast");
+        assert_eq!(AppText::new(&text, 90, (200., 200.), 10).text_of(0..3), text.text_of(0..3));
+    }
+
     /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.
     #[test]
     fn selected_text_is_none_while_a_covered_page_is_unread() {
@@ -611,11 +680,11 @@ mod tests {
         texts.insert(0, Arc::new(PageText { glyphs: Vec::new(), line_of: Vec::new(), space_before: Vec::new(), truncated: false }));
         let sizes = [(300.0, 200.0); 2];
         let selection = TextSelection::new(0, FwSpan::run(0, 1, 0));
-        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes);
+        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes, 0);
         assert_eq!(selection.unread_pages(&doc), vec![1]);
         assert_eq!(selection.text(&doc), None);
         let failed = HashSet::from([1]);
-        let doc = DocTexts::new(&texts, &failed, 0, &sizes);
+        let doc = DocTexts::new(&texts, &failed, 0, &sizes, 0);
         assert!(selection.unread_pages(&doc).is_empty(), "a page that failed is not waited for");
     }
 }
