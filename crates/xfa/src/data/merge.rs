@@ -107,54 +107,60 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
 
 const DD: &str = "http://ns.adobe.com/data-description/";
 
-/// Insert missing mandatory attributes in document order without shifting the rest
-/// of the packet once per instance. Only plain names declared on the skeleton are
-/// eligible (XFA 3.3 pp. 999–1000). Never copy markup from the list itself.
+/// Index a description once. A repeated row must not rescan all its sibling
+/// rules or split the same reqAttrs list for each data instance.
+struct Rule<'a> {
+    attributes: Vec<&'a str>,
+    children: HashMap<&'a str, Rule<'a>>,
+}
+
+impl<'a> Rule<'a> {
+    fn read(node: crate::xml::Node<'a>, depth: usize) -> Option<Self> {
+        if depth > super::MAX_DEPTH {
+            return None;
+        }
+        let required: std::collections::HashSet<_> = node.attribute((DD, "reqAttrs")).unwrap_or_default().split_ascii_whitespace().collect();
+        // Only plain names declared on the skeleton are eligible (XFA 3.3 pp. 999–1000).
+        let attributes = node.attributes().filter(|a| a.namespace().is_none() && required.contains(a.name())).map(|a| a.name()).collect();
+        let mut children = HashMap::new();
+        for c in node.children().filter(|n| n.is_element() && n.tag_name().namespace().is_none()) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = children.entry(c.tag_name().name()) {
+                slot.insert(Self::read(c, depth + 1)?);
+            }
+        }
+        Some(Self { attributes, children })
+    }
+}
+
+/// Insert missing attributes in document order. Charge each insertion before
+/// copying it so expansion cannot invalidate a successful field-value write.
 struct Required<'a> {
     src: &'a str,
     cursor: usize,
     out: String,
-    work: usize,
+    remaining: usize,
 }
 
 impl Required<'_> {
-    fn visit(&mut self, data: crate::xml::Node, model: crate::xml::Node, depth: usize) -> Option<()> {
-        if depth > super::MAX_DEPTH {
-            return None;
-        }
-        // A wide description or long attribute list can apply to many repeated rows.
-        let mut children = HashMap::new();
-        for c in model.children() {
-            self.work = self.work.checked_sub(1)?;
-            if !c.is_element() || c.tag_name().namespace().is_some() {
-                continue;
-            }
-            let name = c.tag_name().name();
-            self.work = self.work.checked_sub(name.len())?;
-            children.entry(name).or_insert(c);
-        }
+    fn visit(&mut self, data: crate::xml::Node, model: &Rule<'_>) -> Option<()> {
         for child in data.children().filter(|n| n.is_element() && n.tag_name().namespace().is_none()) {
-            let Some(&rule) = children.get(child.tag_name().name()) else { continue };
-            self.work = self.work.checked_sub(rule.attributes().len())?;
-            if let Some(list) = rule.attribute((DD, "reqAttrs")) {
-                self.work = self.work.checked_sub(list.len())?;
-                let mut names: std::collections::HashSet<_> = list.split_ascii_whitespace().collect();
-                for a in child.attributes().filter(|a| a.namespace().is_none()) {
-                    names.remove(a.name());
-                }
+            let Some(rule) = model.children.get(child.tag_name().name()) else { continue };
+            if !rule.attributes.is_empty() {
+                let present: std::collections::HashSet<_> = child.attributes().filter(|a| a.namespace().is_none()).map(|a| a.name()).collect();
                 let at = child.range().start.checked_add(1 + child.tag_name().name().len())?;
-                for a in rule.attributes().filter(|a| a.namespace().is_none()) {
-                    self.work = self.work.checked_sub(a.name().len())?;
-                    if names.contains(a.name()) {
-                        self.out.push_str(self.src.get(self.cursor..at)?);
-                        self.cursor = at;
-                        self.out.push(' ');
-                        self.out.push_str(a.name());
-                        self.out.push_str("=\"\"");
+                for &name in &rule.attributes {
+                    if present.contains(name) {
+                        continue;
                     }
+                    self.remaining = self.remaining.checked_sub(name.len() + 4)?;
+                    self.out.push_str(self.src.get(self.cursor..at)?);
+                    self.cursor = at;
+                    self.out.push(' ');
+                    self.out.push_str(name);
+                    self.out.push_str("=\"\"");
                 }
             }
-            self.visit(child, rule, depth + 1)?;
+            self.visit(child, rule)?;
         }
         Some(())
     }
@@ -162,22 +168,26 @@ impl Required<'_> {
 
 fn required_attributes(src: &str, shift: usize, ds: crate::xml::Node, root: &str, warnings: &mut Vec<String>) -> Merged {
     let Some(model) = ds.children().find(|n| {
-        n.is_element() && n.tag_name().namespace() == Some(DD) && n.tag_name().name() == "dataDescription" && n.attribute("name") == Some(root)
+        n.is_element()
+            && n.tag_name().namespace() == Some(DD)
+            && n.tag_name().name() == "dataDescription"
+            && n.attribute((DD, "name")).or_else(|| n.attribute("name")) == Some(root)
     }) else {
         return Merged::Unchanged;
     };
-    let Some(data) = ds.children().find(|n| n.is_element() && n.tag_name().name() == "data" && n.tag_name().namespace() == Some(XFA_DATA_NS)) else {
+    let Some(data) = ds.children().find(|n| n.is_element() && n.tag_name().name() == "data") else {
         return Merged::Unchanged;
     };
-    let mut writer = Required { src, cursor: shift, out: String::new(), work: super::build::MAX_NEW_NAME_BYTES };
-    if writer.visit(data, model, 0).is_none() {
+    let end = if shift == 0 { src.len() } else { src.len().saturating_sub(WRAP_CLOSE.len()) };
+    let remaining = MAX_PACKET_WRITE.saturating_sub(end.saturating_sub(shift));
+    let mut writer = Required { src, cursor: shift, out: String::new(), remaining };
+    if Rule::read(model, 0).and_then(|rule| writer.visit(data, &rule)).is_none() {
         warnings.push("The XFA data description exceeded the limit for writing required attributes".into());
         return Merged::Failed;
     }
     if writer.out.is_empty() {
         return Merged::Unchanged;
     }
-    let end = if shift == 0 { src.len() } else { src.len().saturating_sub(WRAP_CLOSE.len()) };
     let Some(rest) = src.get(writer.cursor..end) else { return Merged::Failed };
     writer.out.push_str(rest);
     Merged::Changed(writer.out)
