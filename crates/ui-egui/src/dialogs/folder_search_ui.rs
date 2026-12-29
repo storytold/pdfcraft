@@ -447,7 +447,7 @@ impl PdfCraftApp {
         if let Some(answer) = self.dialogs.take::<FolderSearchDialog>() {
             match answer {
                 DialogResult::Ok(hit) => self.open_folder_search_hit(hit),
-                DialogResult::Cancel => self.stop_folder_search(),
+                _ => self.stop_folder_search(),
             }
         }
         self.finish_folder_search_hit();
@@ -489,7 +489,8 @@ mod tests {
     fn closing_progress_cancels_the_search() {
         let (_sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Progress { job: Some(Job { receiver, cancel: cancel.clone() }), ..Progress::default() };
+        let mut progress = Progress::default();
+        progress.job = Some(Job { receiver, cancel: cancel.clone() });
         drop(progress);
         assert!(cancel.load(Ordering::Relaxed));
     }
@@ -498,7 +499,8 @@ mod tests {
     fn results_and_failure_are_visible_as_the_worker_reports_them() {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut progress = Progress { job: Some(Job { receiver, cancel }), ..Progress::default() };
+        let mut progress = Progress::default();
+        progress.job = Some(Job { receiver, cancel });
         sender.send(Message::Event(Event::Found(2))).unwrap();
         sender.send(Message::Event(Event::Matches(FileMatches { path: "a.pdf".into(), matches: Vec::new() }))).unwrap();
         progress.poll();
