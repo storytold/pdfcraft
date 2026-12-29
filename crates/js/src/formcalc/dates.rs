@@ -105,6 +105,18 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 /// Characters of the longest month name: all a month token needs to read of the text.
 const LONGEST_MONTH: usize = 9;
 
+/// A standalone date clause selects the category even without a year or day.
+/// The calendar reader uses English month names. Leave other locales, compound
+/// pictures and alternatives to their existing handling.
+pub(super) fn date_clause(picture: &str) -> Option<&str> {
+    let (category, body) = picture.trim().split_once('{')?;
+    if !category.eq_ignore_ascii_case("date") && !category.eq_ignore_ascii_case("date(en_US)") {
+        return None;
+    }
+    let pattern = body.strip_suffix('}')?;
+    (!pattern.is_empty() && !pattern.contains(['{', '}', '|'])).then_some(pattern)
+}
+
 /// Parse `text` as a date by `picture` (`YYYY-MM-DD`, `MM/DD/YYYY`, `MMM D, YYYY`, …).
 pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
     parse_picture(text, picture, false)
@@ -117,7 +129,8 @@ pub(super) fn parse_date_to_last_digit(text: &str, picture: &str) -> Option<(i64
 }
 
 fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i64, u32, u32)> {
-    let pic: Vec<char> = picture.chars().collect();
+    let clause = date_clause(picture);
+    let pic: Vec<char> = clause.unwrap_or(picture).chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
     let (mut y, mut m, mut d) = (None, None, None);
     let (mut i, mut j) = (0, 0);
@@ -171,6 +184,9 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
             i += 1;
             j += 1;
         }
+    }
+    if clause.is_some() && j != txt.len() {
+        return None;
     }
     let (y, m, d) = (y?, m.unwrap_or(1), d.unwrap_or(1));
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
@@ -261,7 +277,7 @@ pub(crate) fn days_in(y: i64, m: u32) -> u32 {
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
-    let pic: Vec<char> = picture.chars().collect();
+    let pic: Vec<char> = date_clause(picture).unwrap_or(picture).chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while i < pic.len() {

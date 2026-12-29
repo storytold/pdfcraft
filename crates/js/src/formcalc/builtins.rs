@@ -1,6 +1,6 @@
 use super::ast::Expr;
 use super::dates::{
-    MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_date_to_last_digit, parse_iso_date,
+    MAX_DAYS, civil_from_days, current_local_day, date_clause, days_from_civil, format_date, parse_date, parse_date_to_last_digit, parse_iso_date,
 };
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
@@ -318,7 +318,7 @@ impl Interp<'_> {
                 // Number pictures: `9` digit, `z` optional digit, `,` separator, `.` point, `$`.
                 let pic = self.arg_str(args, 0)?;
                 let v = self.arg(args, 1)?;
-                if pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
+                if date_clause(&pic).is_some() || pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
                     let text = self.to_str(&v);
                     let days = parse_num(&text).filter(|d| is_numeric_text(&text) && d.abs() < MAX_DAYS).map(|d| d as i64);
                     return Ok(match days {
@@ -359,7 +359,7 @@ impl Interp<'_> {
             "parse" => {
                 let pic = self.arg_str(args, 0)?;
                 let s = self.arg_str(args, 1)?;
-                if pic.to_ascii_uppercase().contains("YY") {
+                if date_clause(&pic).is_some() || pic.to_ascii_uppercase().contains("YY") {
                     // The canonical form of a date is ISO.
                     return Ok(parse_date(&s, &pic).map_or(Val::Null, |(y, m, d)| Val::Str(format_date(y, m, d, "YYYY-MM-DD"))));
                 }
@@ -434,11 +434,17 @@ impl Interp<'_> {
                     // Picture parsing accepts a matching prefix and would skip the ISO time check.
                     parse_iso_date(&s)
                 } else {
-                    let pictured = match string(1) {
-                        Some(pic) => parse_date(&s, &pic),
+                    let pic = string(1);
+                    let pictured = match pic.as_deref() {
+                        Some(pic) => parse_date(&s, pic),
                         None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
                     };
-                    pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    // A permissive ISO retry would accept a prefix rejected by the explicit clause.
+                    if pic.as_deref().and_then(date_clause).is_some() {
+                        pictured
+                    } else {
+                        pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    }
                 };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
