@@ -434,11 +434,20 @@ impl Interp<'_> {
                     // Picture parsing accepts a matching prefix and would skip the ISO time check.
                     parse_iso_date(&s)
                 } else {
-                    let pictured = match string(1) {
-                        Some(pic) => parse_date(&s, &pic),
+                    let picture = string(1);
+                    let pictured = match picture.as_deref() {
+                        Some(pic) => parse_date(&s, pic),
                         None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
                     };
-                    pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    pictured.or_else(|| {
+                        // Only a complete ISO date can stand on its own. Reading a prefix
+                        // here would discard a conflicting weekday after YYYY-MM-DD.
+                        if !picture.as_deref().is_some_and(|p| p.contains("EEE")) {
+                            return parse_date(&s, "YYYYMMDD").or_else(|| parse_date(&s, "YYYY-MM-DD"));
+                        }
+                        let date = s.trim().split('T').next()?;
+                        matches!(date.len(), 8 | 10).then(|| parse_iso_date(&s)).flatten()
+                    })
                 };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }

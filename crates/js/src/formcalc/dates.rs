@@ -120,15 +120,33 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
     let pic: Vec<char> = picture.chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
     let (mut y, mut m, mut d) = (None, None, None);
+    let mut weekday = None;
     let (mut i, mut j) = (0, 0);
     while i < pic.len() {
         let c = pic[i].to_ascii_uppercase();
-        if c == 'Y' || c == 'M' || c == 'D' {
+        if c == 'Y' || c == 'M' || c == 'D' || pic.get(i..)?.starts_with(&['E', 'E', 'E']) {
             let mut run = 1;
             while i + run < pic.len() && pic[i + run].to_ascii_uppercase() == c {
                 run += 1;
             }
             i += run;
+            if c == 'E' {
+                // Match only a bounded prefix against the names Num2Date writes.
+                let rest = txt.get(j..)?;
+                let (day, width) = WEEKDAYS.iter().enumerate().find_map(|(day, name)| {
+                    let width = match run {
+                        3 => 3,
+                        4 => name.len(),
+                        _ => return None,
+                    };
+                    rest.get(..width)?.iter().zip(name.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b)).then_some((day, width))
+                })?;
+                if weekday.replace(day).is_some_and(|previous| previous != day) {
+                    return None;
+                }
+                j += width;
+                continue;
+            }
             if c == 'M' && run >= 3 {
                 // Month name: only as much of the text as a name can be, so a picture of many
                 // month tokens does not copy the rest of a long text for each of them.
@@ -173,6 +191,11 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
         }
     }
     let (y, m, d) = (y?, m.unwrap_or(1), d.unwrap_or(1));
+    if let Some(day) = weekday
+        && (j != txt.len() || day != weekday_index(y, m, d))
+    {
+        return None;
+    }
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
 }
 
@@ -260,6 +283,11 @@ pub(crate) fn days_in(y: i64, m: u32) -> u32 {
 
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+// Day 1 (1900-01-01) was a Monday, so the serial modulo 7 indexes from Sunday.
+fn weekday_index(y: i64, m: u32, d: u32) -> usize {
+    days_from_civil(y, m, d).rem_euclid(7) as usize
+}
+
 pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
     let pic: Vec<char> = picture.chars().collect();
     let mut out = String::new();
@@ -288,8 +316,7 @@ pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
                 run += 1;
             }
             i += run;
-            // Day 1 (1900-01-01) was a Monday, so the serial modulo 7 indexes from Sunday.
-            let weekday = days_from_civil(y, m, d).rem_euclid(7) as usize;
+            let weekday = weekday_index(y, m, d);
             match run {
                 1 | 2 => out.push_str(&(weekday + 1).to_string()),
                 3 => out.push_str(WEEKDAYS.get(weekday).map_or("", |n| &n[..3])),
