@@ -229,18 +229,16 @@ fn recalculate_values(
             all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
         };
         let current = f.value.first().cloned().unwrap_or_default();
+        let mut aligned = false;
         let v = if let Some(js) = &f.actions.scripts.calculate {
             let r = scripts.run(FieldEvent::Calculate, js, &f, &current, &all, doc);
             // A script may set its own field through the field object (`getField("Total").value
             // = …`) rather than through `event.value`. `apply_changes` leaves the event's own
             // field to the event, so that value is the result unless the script also assigned
             // `event.value`, even the value it already had.
-            let own = r
-                .changes
-                .iter()
-                .find(|c| c.name == f.name && c.object.is_none_or(|obj| obj == f.obj))
-                .and_then(|c| c.value.as_ref())
-                .map(|v| v.first().cloned().unwrap_or_default());
+            let own = r.changes.iter().find(|c| c.name == f.name && c.object.is_none_or(|obj| obj == f.obj));
+            aligned = own.is_some_and(|c| c.quadding.is_some());
+            let own = own.and_then(|c| c.value.as_ref()).map(|v| v.first().cloned().unwrap_or_default());
             scripting::apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
             if !r.changes.is_empty() {
                 all = fields(doc);
@@ -289,6 +287,13 @@ fn recalculate_values(
                 target.value = vec![v];
             }
             changed += 1;
+        } else if aligned && let Some(field) = all.iter().find(|field| field.obj == obj && field.actions.scripts.format.is_some()) {
+            // Setting alignment rebuilt the appearance even though the value stayed the same.
+            if let Some(pending) = deferred.as_deref_mut() {
+                pending.insert(obj);
+            } else {
+                redraw(doc, field, &[v], scripts)?;
+            }
         }
     }
     Ok(changed)

@@ -288,6 +288,7 @@ pub(crate) fn apply_changes(
         }
     }
 
+    let mut aligned = Vec::new();
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
         if c.quadding.is_some() && f.kind != FieldKind::Text {
@@ -440,30 +441,22 @@ pub(crate) fn apply_changes(
             }
             crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { caption_all: Some(caption.clone()), ..Default::default() })?;
         }
-        redraw_aligned_format(doc, f, c, event_target, scripts)?;
+        aligned.extend((!event_target && c.quadding.is_some()).then_some(f.obj));
     }
-    Ok(())
+    redraw_aligned_formats(doc, aligned, scripts)
 }
 
-/// A custom Format script must see the final alignment and value. The event's own field is
-/// drawn by its caller, and the authoring path already draws built-in formats.
-fn redraw_aligned_format(
-    doc: &mut Document,
-    field: &Field,
-    change: &FieldChange,
-    event_target: bool,
-    scripts: &mut dyn Scripts,
-) -> Result<(), FormError> {
-    if change.quadding.is_none() || event_target {
-        return Ok(());
-    }
-    if field.actions.scripts.format.is_none() && !change.actions.iter().any(|(trigger, _)| trigger == "Format") {
-        return Ok(());
-    }
-    if let Some(updated) = fields(doc).into_iter().find(|f| f.obj == field.obj)
-        && updated.actions.scripts.format.is_some()
-    {
-        crate::redraw_calculated_value(doc, &updated, &updated.value, scripts)?;
+/// A custom Format script can read other fields changed by this batch.
+/// The event target is drawn by its caller with the final event value.
+fn redraw_aligned_formats(doc: &mut Document, aligned: Vec<ObjRef>, scripts: &mut dyn Scripts) -> Result<(), FormError> {
+    if !aligned.is_empty() {
+        let updated = fields(doc);
+        for obj in aligned {
+            if let Some(field) = updated.iter().find(|f| f.obj == obj && f.actions.scripts.format.is_some()) {
+                let value = field.value.first().cloned().unwrap_or_default();
+                crate::redraw_calculated_value(doc, field, &[value], scripts)?;
+            }
+        }
     }
     Ok(())
 }

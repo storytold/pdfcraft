@@ -7728,6 +7728,28 @@ fn javascript_field_alignment_updates_every_widget_and_preserves_format_and_undo
 }
 
 #[test]
+fn javascript_alignment_format_sees_empty_text_and_the_rest_of_the_batch() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = Some("event.value = '[' + event.value + '] qty ' + getField('qty').value;".into());
+    s.apply(id, Edit::SetFieldScript { name: "price".into(), event: "format".into(), script }).unwrap();
+    s.run_javascript(id, "var p=getField('price'); p.value=''; p.alignment='right'; getField('qty').value='4';", None).unwrap();
+    assert!(page_texts(&s, id)[0].contains("[] qty 4"), "{:?}", page_texts(&s, id));
+}
+
+#[test]
+fn javascript_alignment_keeps_the_format_of_an_unchanged_calculation() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("2".into()) }).unwrap();
+    let script = Some("getField('total').alignment = 'right'; event.value = '5';".into());
+    s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("3".into()) }).unwrap();
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().quadding, 2);
+    assert!(page_texts(&s, id)[0].contains("USD 5.00"), "{:?}", page_texts(&s, id));
+}
+
+#[test]
 fn javascript_invalid_field_colour_array_is_refused_without_partial_changes() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -16380,6 +16402,11 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').alignment = 'right';", None).map(|_| ()), refused);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pending = s.start_javascript(id, "getField('total').alignment = 'right';", None).unwrap();
+        assert_eq!(answer_click(&mut s, pending, &[], &[]).map(|_| ()), refused);
+    }
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().quadding, 0);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

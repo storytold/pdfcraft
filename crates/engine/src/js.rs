@@ -336,7 +336,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             doc.get(w.obj).as_dict().and_then(|d| d.get(b"Q")).and_then(|q| doc.resolve(q).as_int()).unwrap_or(f.quadding)
         };
         s.quadding = f.widgets.first().map_or(f.quadding, widget_quadding);
-        s.quadding_mixed = s.quadding != f.quadding || f.widgets.iter().skip(1).any(|w| widget_quadding(w) != s.quadding);
+        s.quadding_mixed = f.widgets.iter().skip(1).any(|w| widget_quadding(w) != s.quadding);
     }
     s.border_style = match look.style {
         pdfcraft_forms::BorderStyle::Solid => "solid",
@@ -1257,6 +1257,19 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
+        let console = target.is_none() && event_name.is_none() && !opening;
+        let result = if console && self.console_changes_protected_fields(id, &states, &o) {
+            Err(EditError::NotPermitted("changes to the document"))
+        } else {
+            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
+        };
+        if discard || result.is_err() {
+            self.invalidate_javascript(id);
+        }
+        result
+    }
+
+    fn console_changes_protected_fields(&self, id: DocId, states: &[pdfcraft_js::FieldState], o: &Outcome) -> bool {
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
         // items or actions) is a change to the form (Table 22, bit 4).
@@ -1301,21 +1314,12 @@ impl Session {
                 || options.is_some()
                 || !actions.is_empty()
         };
-        let console = target.is_none() && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
         let fill_only = {
-            let doc = self.get(id).ok_or(EditError::NoDocument)?;
+            let Some(doc) = self.get(id) else { return false };
             doc.allows_form_filling() && !doc.allows_modification()
         };
-        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
-            Err(EditError::NotPermitted("changes to the document"))
-        } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
-        };
-        if discard || result.is_err() {
-            self.invalidate_javascript(id);
-        }
-        result
+        !o.execution_refused && fill_only && changes(states, &o.changed, &o.formatted).iter().any(properties)
     }
 
     /// Convert the worker snapshot delta and reset requests into permission-checked atomic document edits.
@@ -1916,6 +1920,8 @@ pub struct PendingScript {
     pub id: DocId,
     /// A link action's: a failed one commits nothing.
     link: bool,
+    /// Console input has different editing permissions from a form action.
+    console: bool,
     generation: u64,
     runtime: Runtime,
     states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
@@ -1984,6 +1990,7 @@ impl Session {
         Ok(PendingScript {
             id,
             link: false,
+            console: target.is_none(),
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2010,6 +2017,7 @@ impl Session {
         let pending = PendingScript {
             id,
             link: false,
+            console: false,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states: Default::default(),
@@ -2053,6 +2061,7 @@ impl Session {
         Ok(PendingScript {
             id,
             link: true,
+            console: false,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2117,7 +2126,11 @@ impl Session {
             self.keep_read_only_link_requests(p.id, &p.states, &mut out);
         }
         let discard = out.execution_refused && !out.realm_untouched;
-        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages);
+        let result = if p.console && self.console_changes_protected_fields(p.id, &p.states, &out) {
+            Err(EditError::NotPermitted("changes to the document"))
+        } else {
+            self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages)
+        };
         if discard || result.is_err() {
             self.invalidate_javascript(p.id);
         }
