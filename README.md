@@ -487,9 +487,10 @@ and "Combine files in PdfCraft" (select several PDFs: they land in the Combine f
 running PdfCraft) to the right-click menu of PDF files and "Create PDF with PdfCraft…" to the right-click menu of
 images (.png .jpg .jpeg .tif .tiff .gif .bmp .jp2 .j2k .jpx) in File Explorer (on Windows 11, under
 "Show more options"), without changing which app opens them by default. Right-click a folder and choose
-**Convert folder files to PDFs with PdfCraft…** to create a separate PDF for each image or plain-text
-file directly inside it. Select the destination when prompted. If a name is taken, PdfCraft adds a
-number to the new PDF’s filename.
+**Convert folder files to PDFs with PdfCraft…** to create one PDF per supported file directly
+inside the folder. This works with images (.png, .jpg, .jpeg, .tif, .tiff, .gif, .bmp, .jp2,
+.j2k, .jpx, .pcx) and plain text (.txt, .text). Select the destination when prompted. If a
+name is taken, PdfCraft adds a number to the new PDF’s filename.
 For unattended deployment
 without a desktop shortcut (add `ALLUSERS=1`, from an elevated terminal, for an all-users install):
 
