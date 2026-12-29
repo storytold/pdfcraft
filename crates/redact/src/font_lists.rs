@@ -30,10 +30,11 @@ pub(crate) fn prune(doc: &mut Document, before: Option<HashMap<ObjRef, HashSet<u
     let Some(before) = before.filter(|b| !b.is_empty()) else { return Ok(()) };
     let Some(after) = crate::type3::shown_codes(doc) else { return Ok(()) };
     let Some(fields) = form_fonts(doc) else { return Ok(()) };
-    let cid_fonts = composite::shown(doc, &before, &after, &fields);
+    let mut cid_fonts = composite::shown(doc, &before, &after, &fields);
+    // The programs first: they are read with the `/CIDToGIDMap`s as they were, and say which CIDs in the
+    // lists are of parts of glyphs.
+    outlines::prune(doc, before.keys().chain(&fields), &mut cid_fonts)?;
     maps(doc, &before, &after, &fields, &cid_fonts);
-    // The programs first: they are read with the `/CIDToGIDMap`s as they were.
-    outlines::prune(doc, before.keys().chain(&fields), &cid_fonts)?;
     composite::prune(doc, cid_fonts)?;
     for (font, mut shown) in before {
         let gone: HashSet<u32> = shown.iter().copied().filter(|c| !after.get(&font).is_some_and(|a| a.contains(c))).collect();

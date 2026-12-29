@@ -152,8 +152,9 @@ fn a_glyph_that_is_only_an_advance_leaves_the_program() {
     assert_eq!(after, before);
 }
 
-/// The `/CIDSet` loses the CIDs whose glyph left the program, here with one missing in it (2, E). It stays
-/// when the program does, and when it lists all CIDs up to its last.
+/// The `/CIDSet` loses the CIDs whose glyph left the program, here with one missing in it (2, E), and the
+/// CID of a part that left with the glyph drawn with it (5, or 6 in a map). It stays when the program does,
+/// and when it lists all CIDs up to its last.
 #[test]
 fn the_cid_set_lists_what_the_program_has() {
     let set = |bits: u8, more: &str, second: &str| {
@@ -166,16 +167,49 @@ fn the_cid_set_lists_what_the_program_has() {
             font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(own)]));
             doc.set(ObjRef::new(9, 0), Object::Dict(font));
         }
+        if second == "a map" {
+            let gids = [0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 0, 0, 5].to_vec();
+            let gids = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), gids)));
+            doc.update_dict(ObjRef::new(6, 0), |d| d.set(b"CIDToGIDMap".to_vec(), Object::Ref(gids))).unwrap();
+        }
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
         let descriptor = doc.get(ObjRef::new(7, 0)).as_dict().cloned().unwrap();
         let Object::Stream(set) = &*doc.resolve(descriptor.get(b"CIDSet").unwrap()) else { panic!("no /CIDSet") };
         (outlined(&doc), set.decoded().unwrap())
     };
     assert_eq!(set(0b1101_1000, "", ""), (vec![1, 2], vec![0b1100_0000]));
+    assert_eq!(set(0b1101_1100, "", ""), (vec![1, 2], vec![0b1100_0000]), "the part only Q is drawn with");
+    assert_eq!(set(0b1101_1010, "", "a map"), (vec![1, 2], vec![0b1100_0000]), "the CID of that part");
     assert_eq!(set(0b1111_1000, "", ""), (vec![1, 2], vec![0b1111_1000]), "every CID to the last");
     let q = "BT /F2 10 Tf 20 50 Td <00010003> Tj ET";
     assert_eq!(set(0b1101_1000, q, "a CIDFont of its own"), (vec![1, 2, 3, 5], vec![0b1101_0000]), "Q is still shown");
+    assert_eq!(set(0b1101_1100, q, "a CIDFont of its own"), (vec![1, 2, 3, 5], vec![0b1101_0100]), "with its part");
     assert_eq!(set(0b1101_1000, q, "a simple font"), (vec![1, 2, 3, 4, 5], vec![0b1101_1000]), "the program stays");
+}
+
+/// The other lists of a subset name the part only Q is drawn with too: it leaves them with Q and stays with
+/// it. K leaves them when only the removed text showed it, also as a part of Q, which stays.
+#[test]
+fn a_part_is_in_the_lists_as_long_as_its_glyph() {
+    let left = |gids: &[u8], more: &str| {
+        let cids = 1..gids.len();
+        let widths = cids.clone().map(|_| "500 ").collect::<String>();
+        let mut doc = marked(&program(&ADVANCES), more, UNICODE, &format!("/W [1 [{widths}]] /CIDToGIDMap 11 0 R"));
+        let texts = cids.clone().map(|cid| format!("<{cid:04X}> <{:04X}> ", 0x60 + cid)).collect::<String>();
+        let map = format!("1 begincodespacerange <0000> <FFFF> endcodespacerange {} beginbfchar {texts}endbfchar", cids.len());
+        for (at, data) in [(10, map.into_bytes()), (11, gids.iter().flat_map(|gid| [0, *gid]).collect())] {
+            doc.set(ObjRef::new(at, 0), Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), data)));
+        }
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let (widths, mapped, map) = super::composite_characters::lists(&doc);
+        let texts: Vec<usize> = cids.filter(|cid| map.contains(&format!("<{cid:04X}>"))).collect();
+        assert_eq!(widths.iter().map(|(cid, _)| *cid as usize).collect::<Vec<_>>(), texts, "/W and /ToUnicode");
+        assert_eq!(mapped.iter().map(|(cid, _)| *cid).collect::<Vec<_>>(), texts, "/CIDToGIDMap and /ToUnicode");
+        texts
+    };
+    assert_eq!(left(&[0, 1, 2, 3, 4, 5], ""), [1, 2]);
+    assert_eq!(left(&[0, 1, 2, 3, 4, 5], "BT /F1 10 Tf 20 50 Td <0003> Tj ET"), [1, 2, 3, 5], "Q is still shown");
+    assert_eq!(left(&[0, 2, 2, 1, 4, 3, 5], "BT /F1 10 Tf 20 50 Td <0005> Tj ET"), [1, 2, 5, 6], "K was shown by CID 3");
 }
 
 /// A program stays as it was when an empty glyph would point the removed ones out, when a font that can't

@@ -3,7 +3,9 @@
 //! leaves it as it was. So does one whose `/ToUnicode` map gives no text for what it still shows, as a
 //! reader may then take it from the program's `cmap`, which goes, and one with an encoding other than
 //! Identity-H, for which PdfCraft's editor can't make a new `cmap`. Other programs (CFF, Type 1) stay as
-//! they are. The `/CIDSet`s that list the glyphs of a program lose those that left it.
+//! they are. The `/CIDSet`s that list the glyphs of a program lose those that left it. The other lists of a
+//! subset name the parts its glyphs are drawn with too, so once a program is written again these count as
+//! shown.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,11 +26,11 @@ struct Program {
 
 /// Take the glyphs only the removed text showed out of the programs of `fonts`, all the fonts that show
 /// text or that a form field writes with. `cid_fonts` has the CIDs shown of each CIDFont, `None` for
-/// one that can't be judged.
+/// one that can't be judged, and gets those of parts ([`parts`]).
 pub(super) fn prune<'a>(
     doc: &mut Document,
     fonts: impl Iterator<Item = &'a ObjRef>,
-    cid_fonts: &HashMap<ObjRef, Option<Shown>>,
+    cid_fonts: &mut HashMap<ObjRef, Option<Shown>>,
 ) -> Result<(), CosError> {
     // `None` for a program that is left alone.
     let mut programs: HashMap<ObjRef, Option<Program>> = HashMap::new();
@@ -41,12 +43,12 @@ pub(super) fn prune<'a>(
         let judged = cid_font(doc, *font)
             .and_then(|cid| Some((cid, cid_fonts.get(&cid)?.as_ref()?)))
             .filter(|(_, (_, is))| doc.get(*font).as_dict().is_some_and(|d| horizontal(doc, d) && has_text(doc, d, is)));
-        let glyphs = judged.and_then(|(cid, shown)| Some((cid, shown, glyph_of(doc, cid)?)));
+        let glyphs = judged.and_then(|(cid, shown)| Some((cid, shown, Gids::of(doc, cid)?)));
         let known = programs.entry(program).or_insert_with(|| Some(Program::default()));
         match (known.as_mut(), glyphs) {
-            (Some(known), Some((cid, (was, is), glyph))) => {
-                known.was.extend(was.iter().map(&glyph));
-                known.is.extend(is.iter().map(&glyph));
+            (Some(known), Some((cid, (was, is), gids))) => {
+                known.was.extend(was.iter().map(|cid| gids.glyph(*cid)));
+                known.is.extend(is.iter().map(|cid| gids.glyph(*cid)));
                 known.fonts.insert(cid);
             }
             _ => *known = None,
@@ -55,12 +57,27 @@ pub(super) fn prune<'a>(
     for (program, shown) in programs {
         let Some(shown) = shown.filter(|shown| shown.was != shown.is) else { continue };
         let Object::Stream(s) = &*doc.get(program) else { continue };
-        let Some(data) = super::undamaged(doc, s).and_then(|data| without_glyphs(&data, &shown.was, &shown.is)) else { continue };
+        let written = super::undamaged(doc, s).and_then(|data| without_glyphs(&data, &shown.was, &shown.is));
+        let Some((data, was, is)) = written else { continue };
         let length: Dict = [(b"Length1".to_vec(), Object::Int(i64::try_from(data.len()).unwrap_or(i64::MAX)))].into_iter().collect();
         doc.set(program, Object::Stream(Stream::flate(length, &data)));
+        parts(doc, &shown.fonts, (&was, &is), cid_fonts);
         sets(doc, &shown, cid_fonts)?;
     }
     Ok(())
+}
+
+/// Count the CIDs of the glyphs `was`, which the text of `fonts` was drawn with, as shown, and those of `is`
+/// as still shown. One that text itself showed stays as it is: it can be gone while its glyph is still a part.
+fn parts(doc: &Document, fonts: &HashSet<ObjRef>, (was, is): (&HashSet<u32>, &HashSet<u32>), cid_fonts: &mut HashMap<ObjRef, Option<Shown>>) {
+    for font in fonts {
+        let Some((Some((shown, still)), gids)) = cid_fonts.get_mut(font).zip(Gids::of(doc, *font)) else { continue };
+        for cid in gids.cids(was) {
+            if shown.insert(cid) && is.contains(&gids.glyph(cid)) {
+                still.insert(cid);
+            }
+        }
+    }
 }
 
 /// Take the CIDs whose glyph left `program` out of the `/CIDSet`s over it.
@@ -68,9 +85,9 @@ fn sets(doc: &mut Document, program: &Program, cid_fonts: &HashMap<ObjRef, Optio
     // By the descriptor, which CIDFonts can share.
     let mut sets: HashMap<ObjRef, HashSet<u32>> = HashMap::new();
     for font in &program.fonts {
-        let Some((Some((was, _)), glyph)) = cid_fonts.get(font).zip(glyph_of(doc, *font)) else { continue };
+        let Some((Some((was, is)), gids)) = cid_fonts.get(font).zip(Gids::of(doc, *font)) else { continue };
         let Some(descriptor) = doc.get(*font).as_dict().and_then(|d| d.reference(b"FontDescriptor")) else { continue };
-        let gone = was.iter().filter(|cid| !program.is.contains(&glyph(cid)));
+        let gone = was.difference(is).filter(|cid| !program.is.contains(&gids.glyph(**cid)));
         sets.entry(super::object_of(doc, descriptor)).or_default().extend(gone);
     }
     for (descriptor, gone) in sets {
@@ -128,17 +145,37 @@ fn programs_of(doc: &Document, font: ObjRef) -> (Option<ObjRef>, Vec<ObjRef>) {
     (program(b"FontFile2"), [&b"FontFile"[..], b"FontFile3"].into_iter().filter_map(program).collect())
 }
 
-/// What gives the glyph of a CID of the CIDFont `font`: its `/CIDToGIDMap`. `None` when that can't be read.
-fn glyph_of(doc: &Document, font: ObjRef) -> Option<impl Fn(&u32) -> u32> {
-    let map = doc.get(font).as_dict()?.get(b"CIDToGIDMap").map(|m| doc.resolve(m));
-    let map = match map.as_deref() {
-        None => None,
-        Some(Object::Name(name)) if name == b"Identity" => None,
-        Some(Object::Stream(s)) => Some(super::undamaged(doc, s)?),
-        Some(_) => return None,
-    };
-    Some(move |cid: &u32| match &map {
-        Some(map) => map.as_chunks::<2>().0.get(*cid as usize).map_or(0, |pair| u32::from(u16::from_be_bytes(*pair))),
-        None => *cid,
-    })
+/// The glyphs of the CIDs of a CIDFont: its `/CIDToGIDMap`, `None` for Identity.
+struct Gids(Option<Vec<u8>>);
+
+impl Gids {
+    /// `None` when the map of the CIDFont `font` can't be read.
+    fn of(doc: &Document, font: ObjRef) -> Option<Self> {
+        let map = doc.get(font).as_dict()?.get(b"CIDToGIDMap").map(|m| doc.resolve(m));
+        match map.as_deref() {
+            None => Some(Self(None)),
+            Some(Object::Name(name)) if name == b"Identity" => Some(Self(None)),
+            Some(Object::Stream(s)) => Some(Self(Some(super::undamaged(doc, s)?))),
+            Some(_) => None,
+        }
+    }
+
+    fn glyph(&self, cid: u32) -> u32 {
+        match &self.0 {
+            Some(map) => map.as_chunks::<2>().0.get(cid as usize).map_or(0, |pair| u32::from(u16::from_be_bytes(*pair))),
+            None => cid,
+        }
+    }
+
+    /// The CIDs of `glyphs`, but not of `.notdef`, which a map gives for every CID it doesn't use.
+    fn cids(&self, glyphs: &HashSet<u32>) -> Vec<u32> {
+        let listed = |cid: &u32| {
+            let gid = self.glyph(*cid);
+            gid != 0 && glyphs.contains(&gid)
+        };
+        match &self.0 {
+            Some(map) => (0u32..).take(map.len() / 2).filter(listed).collect(),
+            None => glyphs.iter().copied().filter(listed).collect(),
+        }
+    }
 }

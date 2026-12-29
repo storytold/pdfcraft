@@ -12,12 +12,13 @@ const TABLES: [&[u8; 4]; 13] = [b"OS/2", b"cvt ", b"fpgm", b"gasp", b"glyf", b"h
 
 /// The TrueType program `program` of a CIDFont without the glyphs that text of the glyphs `was` needs
 /// and text of the glyphs `is` doesn't: their outlines go and their advances become 0. Every other glyph
-/// keeps its id, outline and advance. Glyph names and the tables not in [`TABLES`] go as well.
+/// keeps its id, outline and advance. Glyph names and the tables not in [`TABLES`] go as well. With it, the
+/// glyphs that text of `was` and of `is` needs: also those that are only parts of others.
 ///
 /// `None` when nothing goes, when the program can't be read, and when it has an outline or an advance
 /// that text of `was` doesn't need: it is a whole font, where empty glyphs would point the removed ones
 /// out.
-pub fn without_glyphs(program: &[u8], was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
+pub fn without_glyphs(program: &[u8], was: &HashSet<u32>, is: &HashSet<u32>) -> Option<(Vec<u8>, HashSet<u32>, HashSet<u32>)> {
     let face = FontRef::new(program).ok()?;
     let (loca, glyf) = (face.loca(None).ok()?, face.glyf().ok()?.offset_data().as_bytes());
     let count = u32::from(face.maxp().ok()?.num_glyphs());
@@ -64,7 +65,7 @@ pub fn without_glyphs(program: &[u8], was: &HashSet<u32>, is: &HashSet<u32>) -> 
         };
         tables.push((tag, data));
     }
-    Some(sfnt(program.get(..4)?, &tables))
+    Some((sfnt(program.get(..4)?, &tables), was, is))
 }
 
 /// The glyphs of `text` the program has, with the ones they are drawn with.

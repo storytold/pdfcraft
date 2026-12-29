@@ -36,7 +36,7 @@ type Glyphs = Vec<(usize, u16)>;
 
 /// The width of each CID that has one, the glyph of each that has one in the `/CIDToGIDMap`, and F1's
 /// ToUnicode map.
-fn lists(doc: &Document) -> (Widths, Glyphs, String) {
+pub(super) fn lists(doc: &Document) -> (Widths, Glyphs, String) {
     let dict = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
     let data = |font: Dict, key: &[u8]| match &*doc.resolve(font.get(key).unwrap()) {
         Object::Stream(s) => doc.with_direct_parms(s).decoded().unwrap(),
