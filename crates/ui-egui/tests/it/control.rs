@@ -1716,21 +1716,28 @@ fn document_tabs_move_to_the_side_and_switch_documents() {
     let ctx = h.ctx.clone();
     h.state_mut().open_bytes(&ctx, "second.pdf", None, fixture(2)).unwrap();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Tab, "doc.pdf");
+    h.get_by_role_and_label(Role::Tab, "doc.pdf, modified");
     ok(&mut h, &c, "ui.panel", json!({"panel":"tabs","open":true}));
     h.run_steps(4);
     h.get_by_role_and_label(Role::TabPanel, "Document tabs");
-    let first = h.get_by_role_and_label(Role::Button, "doc.pdf (unsaved changes)");
+    let first = h.get_by_role_and_label(Role::Button, "(unsaved changes) doc.pdf");
     let second = h.get_by_role_and_label(Role::Button, "second.pdf");
     assert!(first.rect().bottom() <= second.rect().top());
-    assert!(h.query_by_role_and_label(Role::Tab, "doc.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "doc.pdf, modified").is_none());
     first.click_accesskit();
     h.run_steps(4);
+    assert_eq!(h.state().active, Some(0));
+    h.get_by_role_and_label(Role::Button, "second.pdf").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Pin tab");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Pin tab").is_none());
     assert_eq!(h.state().active, Some(0));
     ok(&mut h, &c, "ui.panel", json!({"panel":"tabs","open":false}));
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::TabPanel, "Document tabs").is_none());
-    assert_eq!(h.get_by_role_and_label(Role::Tab, "doc.pdf").accesskit_node().is_selected(), Some(true));
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "doc.pdf, modified").accesskit_node().is_selected(), Some(true));
 }
 
 #[test]

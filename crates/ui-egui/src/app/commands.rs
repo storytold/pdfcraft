@@ -212,6 +212,11 @@ impl PdfCraftApp {
         } else if panel.is_none() && before == Some(RightPanel::Comments) {
             self.comments_panel_closed = true;
         }
+        // The document switcher is independent of the preference for opening
+        // a document's own navigation panels.
+        if panel == Some(RightPanel::Tabs) || (before == Some(RightPanel::Tabs) && panel.is_none()) {
+            return;
+        }
         if panel.is_some() {
             self.right_panel_closed = false;
         } else if before.is_some() {

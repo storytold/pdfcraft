@@ -184,7 +184,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
 
 /// Keep the strip when it carries controls the document list cannot replace.
 fn vertical_only(app: &PdfCraftApp) -> bool {
-    app.dock.layout().panel_state(&crate::side_panels::PanelId::Tabs) == craft::behavior::dock::PanelState::Front
+    crate::side_panels::tabs_visible(app)
         && app.active.is_some()
         && !app.hidden_interface().window_ui
         && !app.full_screen_document()
@@ -194,27 +194,55 @@ fn vertical_only(app: &PdfCraftApp) -> bool {
         && app.tab_groups.is_empty()
 }
 
-/// The dock supplies the width and scrolling. Each row runs the same command as the Window menu.
-pub(crate) fn vertical(app: &PdfCraftApp, ui: &mut egui::Ui) {
+/// Each row runs the same command as the Window menu. Let the list scroll
+/// independently of the dock's fixed header and view controls.
+pub(crate) fn vertical(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    use craft::ui::contract::Scroll;
+    use craft::ui::layout_components::Stack;
     use craft::ui::primitives::HAlign;
     use craft::ui::runtime::commands::CommandRef;
-    for (index, view) in app.views.iter().enumerate() {
-        let Some(label) = crate::canvas::tab_label(app, index) else { continue };
-        let label = if app.has_unsaved_work(index) {
-            crate::i18n::fmt(tl!("{name} (unsaved changes)"), &[("name", &label)])
-        } else {
-            label
-        };
-        let command = CommandRef::with_params(crate::menus::DOCUMENT, serde_json::json!({ "index": index }));
-        ui.push_id(view.pane.key, |ui| {
-            Button::command(command)
-                .label(label)
-                .variant(craft::theme::Variant::GHOST)
-                .sizing(Sizing::FillWidth)
-                .align(HAlign::Start)
-                .selected(app.active == Some(index))
-                .show(ui);
-        });
+    let mut menu_row = None;
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        for (index, view) in app.views.iter().enumerate() {
+            let Some(mut label) = crate::canvas::tab_label(app, index) else { continue };
+            if view.pinned {
+                label = crate::i18n::fmt(tl!("{name} (pinned)"), &[("name", &label)]);
+            }
+            if app.has_unsaved_work(index) {
+                label = crate::i18n::fmt(tl!("(unsaved changes) {name}"), &[("name", &label)]);
+            }
+            let command = CommandRef::with_params(crate::menus::DOCUMENT, serde_json::json!({ "index": index }));
+            let key = view.pane.key;
+            let response = ui
+                .push_id(key, |ui| {
+                    Button::command(command)
+                        .label(label)
+                        .icon(IconId::new(if view.pinned { "pin" } else { "file-text" }))
+                        .variant(craft::theme::Variant::GHOST)
+                        .sizing(Sizing::FillWidth)
+                        .align(HAlign::Start)
+                        .selected(app.active == Some(index))
+                        .show(ui)
+                        .response
+                })
+                .inner;
+            // The command button consumes its click, so use the secondary
+            // gesture over this row, including on an inactive document.
+            if (response.hovered() && ui.input(|input| input.pointer.secondary_clicked()))
+                || (response.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)))
+            {
+                app.panes.tab_menu = Some((Place::Main, key));
+                app.editing_group = None;
+            }
+            if app.panes.tab_menu == Some((Place::Main, key)) {
+                menu_row = Some(response);
+            }
+        }
+    });
+    if let Some(response) = menu_row
+        && vertical_only(app)
+    {
+        show_tab_context_menu(app, ui, Place::Main, &response);
     }
 }
 
