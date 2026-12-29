@@ -757,17 +757,28 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     read_page_scripts(doc, page_ref, event, true, true)
 }
 
+/// Page identities retained across edits that move or delete pages.
+#[derive(Default)]
+pub struct PageScriptHistory {
+    current: Option<ObjRef>,
+    visible: HashSet<ObjRef>,
+}
+
 /// Visit the scripts for a change of current page or viewport (0-based). Look up the page
 /// tree once and read one page's scripts at a time, even when many pages enter view together.
 pub fn page_script_changes(
     doc: &Document,
-    previous: Option<usize>,
+    history: &mut PageScriptHistory,
     current: usize,
-    old_visible: &BTreeSet<usize>,
     visible: &BTreeSet<usize>,
     mut run: impl FnMut(PageEvent, PageScript),
 ) {
     let pages = crate::page_refs(doc);
+    let previous = history.current.and_then(|obj| pages.iter().position(|p| *p == obj));
+    let old_visible: BTreeSet<_> = pages.iter().enumerate().filter_map(|(i, obj)| history.visible.contains(obj).then_some(i)).collect();
+    let old_visible = &old_visible;
+    history.current = pages.get(current).copied();
+    history.visible = visible.iter().filter_map(|&i| pages.get(i).copied()).collect();
     for (event, focus, from, to) in [(PageEvent::Close, previous, old_visible, visible), (PageEvent::Open, Some(current), visible, old_visible)] {
         // When both triggers apply, visit the page once to keep /Annots order.
         let changed = focus.filter(|_| previous != Some(current));

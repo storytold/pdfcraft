@@ -32,6 +32,8 @@ pub(crate) struct LiveView {
     page: Option<usize>,
     /// Pages at least partly visible at the last update, including any neighbouring pages.
     visible: BTreeSet<usize>,
+    page_generation: u64,
+    page_history: pdfcraft_forms::PageScriptHistory,
     timers: Vec<Due>,
     /// The realm the timers were set in: a fresh realm (an edit's reset, Revert, a full
     /// save) starts without them.
@@ -333,17 +335,20 @@ impl Session {
         let js_off = self.js_off;
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return run };
         doc.live.clock = now_ms;
-        if js_off || doc.xfa_template.is_some() || (doc.live.page == Some(page) && doc.live.visible.iter().eq(visible)) {
+        let unchanged = doc.generation == doc.live.page_generation && doc.live.page == Some(page);
+        if js_off || doc.xfa_template.is_some() || (unchanged && doc.live.visible.iter().eq(visible)) {
             return run;
         }
         let visible = visible.iter().copied().collect::<BTreeSet<_>>();
-        if doc.live.page == Some(page) && doc.live.visible == visible {
+        if unchanged && doc.live.visible == visible {
             return run;
         }
-        let before = doc.live.page.replace(page);
-        let old_visible = std::mem::replace(&mut doc.live.visible, visible.clone());
         let Some(cos) = doc.editor.as_ref().map(|e| e.cos.clone()) else { return run };
-        pdfcraft_forms::page_script_changes(&cos, before, page, &old_visible, &visible, |event, s| {
+        doc.live.page = Some(page);
+        doc.live.page_generation = doc.generation;
+        doc.live.visible.clone_from(&visible);
+        let mut history = std::mem::take(&mut doc.live.page_history);
+        pdfcraft_forms::page_script_changes(&cos, &mut history, page, &visible, |event, s| {
             let name = match event {
                 pdfcraft_forms::PageEvent::Open => "Open",
                 pdfcraft_forms::PageEvent::Close => "Close",
@@ -351,6 +356,9 @@ impl Session {
             let event = pdfcraft_js::Event { kind: "Page".into(), target: s.field, ..pdfcraft_js::Event::doc(name) };
             self.live_step(id, &s.script, event, None, &mut run);
         });
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+            doc.live.page_history = history;
+        }
         run
     }
 
