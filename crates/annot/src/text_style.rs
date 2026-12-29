@@ -214,12 +214,33 @@ pub struct DefaultStyle {
 
 impl DefaultStyle {
     fn set_family(&mut self, value: &str) {
-        if let Some(face) = value.split(',').find_map(family_face) {
-            self.face = Some(face);
+        let mut quote = None;
+        let mut escaped = false;
+        let names = value.split(|c| {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && matches!(c, '"' | '\'') {
+                quote = Some(c);
+            } else if quote.is_none() && c == ',' {
+                return true;
+            }
+            false
+        });
+        let mut families = Vec::new();
+        let mut face = None;
+        for name in names.map(|s| s.trim().trim_matches(['"', '\'']).trim()).filter(|s| !s.is_empty()) {
+            face = face.or_else(|| family_face(name));
+            if families.len() < 2 {
+                families.push(name.to_owned());
+            }
         }
-        let names = value.split(',').map(|s| s.trim().trim_matches(['"', '\'']).trim()).filter(|s| !s.is_empty());
-        if !value.trim().is_empty() {
-            self.families = names.take(2).map(str::to_owned).collect();
+        if !families.is_empty() {
+            self.families = families;
+            self.face = face;
         }
     }
 }
@@ -272,16 +293,24 @@ pub fn parse_ds(ds: &str) -> DefaultStyle {
 /// writers put the family first).
 fn font_shorthand(value: &str, out: &mut DefaultStyle) {
     let mut family = Vec::new();
+    let mut font_weight = None;
+    let mut italic_style = None;
     for tok in value.split_whitespace() {
         if let Some(size) = font_size(tok, false) {
             out.size = Some(size);
         } else if let Some(w) = weight(tok).filter(|_| !tok.eq_ignore_ascii_case("normal")) {
-            out.weight = Some(w);
+            font_weight = Some(w);
         } else if let Some(italic) = slant(tok).filter(|_| !tok.eq_ignore_ascii_case("normal")) {
-            out.italic = Some(italic);
+            italic_style = Some(italic);
         } else if !matches!(tok.to_ascii_lowercase().as_str(), "normal" | "small-caps") {
             family.push(tok);
         }
+    }
+    // A font shorthand resets omitted weight and slant, including
+    // when an earlier longhand declaration set bold or italic.
+    if !family.is_empty() {
+        out.weight = font_weight.or(Some(400));
+        out.italic = italic_style.or(Some(false));
     }
     out.set_family(&family.join(" "));
 }
@@ -373,6 +402,18 @@ mod tests {
         }
         // A `/DR` lookup outranks the name.
         assert_eq!(text_style(&dict("/Cour 12 Tf", None), Some(Std14::TimesRoman)).face, Std14::TimesRoman);
+    }
+
+    #[test]
+    fn quoted_families_and_normal_shorthand_preserve_the_declared_style() {
+        let style = parse_ds(r#"font-family: "Example, Inc", Courier"#);
+        assert_eq!(style.families, ["Example, Inc", "Courier"]);
+        assert_eq!(style.face, Some(Std14::Courier));
+        for font in ["normal normal 12pt Courier", "12pt Courier"] {
+            let style = parse_ds(&format!("font-weight:bold; font-style:italic; font:{font}"));
+            assert_eq!(style.weight, Some(400));
+            assert_eq!(style.italic, Some(false));
+        }
     }
 
     #[test]
