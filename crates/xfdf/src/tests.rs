@@ -1067,6 +1067,48 @@ fn data_files_merge_into_a_spreadsheet() {
 }
 
 #[test]
+fn xfdf_with_pdf_header_in_a_value_is_still_xfdf() {
+    let xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="note"><value>%PDF-1.7</value></field></fields></xfdf>"#;
+    assert_eq!(data_values(xml.as_bytes()), Ok(vec![("note".to_string(), vec!["%PDF-1.7".to_string()])]));
+}
+
+#[test]
+fn xfdf_with_pdf_header_after_bom_and_space_is_still_xfdf() {
+    let mut xml = b"\xef\xbb\xbf  ".to_vec();
+    xml.extend_from_slice(
+        br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="note"><value>%PDF-1.7</value></field></fields></xfdf>"#,
+    );
+    assert_eq!(data_values(&xml), Ok(vec![("note".to_string(), vec!["%PDF-1.7".to_string()])]));
+}
+
+#[test]
+fn xfdf_with_pdf_header_in_a_field_name_is_still_xfdf() {
+    let xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="%PDF-1.7"><value>v</value></field></fields></xfdf>"#;
+    assert_eq!(data_values(xml.as_bytes()), Ok(vec![("%PDF-1.7".to_string(), vec!["v".to_string()])]));
+}
+
+#[test]
+fn pdf_with_header_after_a_junk_prefix_is_still_pdf() {
+    let pdf = pdfcraft_cos::write_full(&filled(), &Default::default()).unwrap();
+    let mut prefixed = vec![b'#'; 128];
+    prefixed.extend_from_slice(&pdf);
+    assert_eq!(data_values(&prefixed), data_values(&pdf));
+}
+
+#[test]
+fn deep_xfdf_with_pdf_header_in_a_value_is_still_malformed_xml() {
+    let deep = format!(
+        r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="note"><value>%PDF-1.7</value></field>{}{}</fields></xfdf>"#,
+        "<a>".repeat(2_000),
+        "</a>".repeat(2_000)
+    );
+    assert!(matches!(
+        data_values(deep.as_bytes()),
+        Err(DataError::Malformed(message)) if message.contains("nests XML elements")
+    ));
+}
+
+#[test]
 fn unicode_annotation_colours_are_ignored_without_panicking() {
     for attr in ["color", "interior-color"] {
         let mut doc = blank();

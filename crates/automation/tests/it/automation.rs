@@ -11639,6 +11639,20 @@ fn merging_form_data_into_a_spreadsheet() {
 }
 
 #[test]
+fn merging_form_data_reads_xfdf_value_that_looks_like_a_pdf_header() {
+    let dir = workdir("merge-data-pdf-header-value");
+    let mut a = auto(&dir);
+    std::fs::write(
+        dir.join("value.xfdf"),
+        r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="note"><value>%PDF-1.7</value></field></fields></xfdf>"#,
+    )
+    .unwrap();
+    let r = ok(&mut a, "form_merge_data", json!({ "paths": ["value.xfdf"], "path": "value.csv" }));
+    assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(1)), "{r}");
+    assert_eq!(std::fs::read_to_string(dir.join("value.csv")).unwrap(), "note\n%PDF-1.7\n");
+}
+
+#[test]
 fn merging_form_data_counts_a_quoted_header_as_one_column() {
     let dir = workdir("merge-data-quoted-header");
     let mut a = auto(&dir);
