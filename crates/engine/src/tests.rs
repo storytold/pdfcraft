@@ -9643,6 +9643,33 @@ fn each_xfa_date_field_is_written_in_its_own_data_picture_and_a_partial_one_keep
     }
 }
 
+/// Original form with a parent and a descendant bound through different template branches.
+#[test]
+fn xfa_descendant_write_updates_the_enclosing_scalar_and_later_scripts() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <field name="summary" w="150pt" h="24pt"><ui><textEdit/></ui></field>
+ <area name="nested"><subform name="summary" layout="tb">
+  <field name="detail" w="150pt" h="24pt"><ui><textEdit/></ui>
+   <calculate><script contentType="application/x-javascript">"new"</script></calculate>
+  </field>
+ </subform></area>
+ <field name="echo" w="150pt" h="24pt"><ui><textEdit/></ui>
+  <calculate><script contentType="application/x-javascript">summary.rawValue</script></calculate>
+ </field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form><summary xfa:dataNode="dataValue">A<detail>old</detail>B</summary></form>
+</xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("nested.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let form = &s.get(id).unwrap().form;
+    for name in ["summary", "echo"] {
+        assert_eq!(form.iter().find(|f| f.name == name).unwrap().value, ["AnewB"], "{name}");
+    }
+}
+
 /// Data no field binds to (other namespaces, history) survives an edit and a save.
 #[test]
 fn xfa_data_no_field_binds_to_survives_an_edit_and_save() {

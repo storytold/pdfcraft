@@ -104,6 +104,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
     let mut steps: Vec<Vec<Want>> = Vec::new();
     let mut removes: Vec<Option<DataPath>> = Vec::new();
     let mut run: Vec<Want> = Vec::new();
+    let mut values = std::collections::BTreeSet::<&[(String, usize)]>::new();
     // Instances queued in this run, by parent and name: asking for more only queues the rest.
     let mut queued: HashMap<(&DataPath, &str), usize> = HashMap::new();
     let (mut ensured, mut ensured_bytes, mut capped, mut capped_bytes) = (0usize, 0usize, false, false);
@@ -119,6 +120,16 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
     for op in ops {
         match op {
             DataOp::Value { path, text } if !path.is_empty() => {
+                // Replacing a dataValue can remove its children. Merge related writes in
+                // order, so each sees the tree left by the preceding write. Siblings and
+                // repeated writes of the same path can still share a pass.
+                let ancestor = (1..path.len()).any(|end| values.contains(&path[..end]));
+                let descendant = values.range(path.as_slice()..).next().is_some_and(|p| p.len() > path.len() && p.starts_with(path));
+                if ancestor || descendant {
+                    flush(&mut run, &mut steps, &mut removes);
+                    values.clear();
+                }
+                values.insert(path.as_slice());
                 // An empty value clears an existing node and needs no new one.
                 run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false });
             }
@@ -154,6 +165,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
             DataOp::Remove(path) if !path.is_empty() => {
                 flush(&mut run, &mut steps, &mut removes);
                 queued.clear();
+                values.clear();
                 steps.push(Vec::new());
                 removes.push(Some(path.clone()));
             }
@@ -220,7 +232,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed)? else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -236,7 +248,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
+                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed)?.unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -251,7 +263,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed)? else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }

@@ -804,7 +804,6 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// that data node (each valued by its own kind: a check box by its on state, a list box by
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
-        use pdfcraft_forms::FieldKind as K;
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
@@ -815,9 +814,50 @@ impl<'a, 'b> Runner<'a, 'b> {
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
         let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
+        let (mut changed, text) = self.update_widgets(&names, primary.as_deref(), value);
+        let same = self.data.as_ref().and_then(|d| d.get(&path)).map_or_else(
+            || text.is_empty(),
+            |node| {
+                let current = node.scalar_at(&[]).unwrap_or_default();
+                current == text || (node.forced_value && !node.children.is_empty() && current.trim() == text)
+            },
+        );
+        if !same {
+            self.value_op(som, path.clone(), text);
+            self.refresh_enclosing_values(&path);
+            changed = true;
+        }
+        if changed {
+            self.changes.values += 1;
+            self.embedded_changed |= embedded;
+        }
+        changed
+    }
+
+    /// A descendant contributes its text to each enclosing dataValue. Update those
+    /// widgets without writing the composite back over the markup that produced it.
+    fn refresh_enclosing_values(&mut self, path: &pdfcraft_xfa::DataPath) {
+        for end in (1..path.len()).rev() {
+            let parent = &path[..end];
+            if !self.data.as_ref().and_then(|data| data.get(parent)).is_some_and(|node| node.forced_value) {
+                break;
+            }
+            self.invalidate();
+            let parent = parent.to_vec();
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &parent) || pdfcraft_xfa::path_is_drawn(self.tpl, &parent);
+            let names = self.widgets_at(&parent);
+            if !names.is_empty() {
+                let text = self.data.as_ref().and_then(|data| data.scalar_at(&parent)).unwrap_or_default().trim().to_owned();
+                self.update_widgets(&names, None, &text);
+            }
+        }
+    }
+
+    fn update_widgets(&mut self, names: &[String], primary: Option<&str>, value: &str) -> (bool, String) {
+        use pdfcraft_forms::FieldKind as K;
         let mut text = value.to_string();
         let mut changed = false;
-        for name in &names {
+        for name in names {
             let Some(info) = self.fields().get(name).cloned() else { continue };
             let new_value: Vec<String> = match info.kind {
                 K::CheckBox => {
@@ -844,7 +884,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 _ => info.value.first().map_or(value.is_empty(), |v| v == value),
             };
             let updated = FieldInfo { value: new_value.clone(), ..info };
-            if primary.as_deref() == Some(name.as_str()) {
+            if primary == Some(name.as_str()) {
                 text = data_text(&updated);
             }
             if same {
@@ -854,15 +894,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.scalar_at(&path)).as_deref().unwrap_or("") != text {
-            self.value_op(som, path, text);
-            changed = true;
-        }
-        if changed {
-            self.changes.values += 1;
-            self.embedded_changed |= embedded;
-        }
-        changed
+        (changed, text)
     }
 
     /// Write what the scripts changed so far: the data as one rewrite, the field values, the

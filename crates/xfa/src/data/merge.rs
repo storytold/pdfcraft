@@ -460,10 +460,23 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, removed: &mut Vec<DataPath>) -> Option<String> {
+pub(super) fn merge_all(
+    text: &str,
+    within: Within,
+    ops: &[Op],
+    warnings: &mut Vec<String>,
+    removed: &mut Vec<DataPath>,
+) -> Result<Option<String>, super::XfaError> {
     let mut current: Option<String> = None;
+    // Dependent writes can each need a fresh parse. Bound the total input to those parses.
+    let mut remaining = MAX_PACKET_WRITE * 8;
     for op in ops {
-        match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
+        let input = current.as_deref().unwrap_or(text);
+        let Some(left) = remaining.checked_sub(input.len()) else {
+            return Err(super::XfaError::TooLarge("the XFA changes require too many packet rewrites".into()));
+        };
+        remaining = left;
+        match merge(input, within, *op, warnings) {
             Merged::Changed(t) => {
                 if let Op::Remove(path) = *op {
                     removed.push(path.clone());
@@ -475,7 +488,7 @@ pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut V
             Merged::Failed => {}
         }
     }
-    current
+    Ok(current)
 }
 
 /// Is `text` a packet the reader will take back (well-formed, within size)? A rewrite that

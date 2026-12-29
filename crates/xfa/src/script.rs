@@ -185,6 +185,8 @@ struct Walker<'a> {
     /// An unnamed inactive template container cannot be reactivated through a SOM override:
     /// it shares its parent's path. Its scripts must not be recorded against that parent.
     suppress_events: bool,
+    /// Sections in different areas can all bind to one mixed-content value.
+    radio_values: HashMap<crate::DataPath, Option<Arc<str>>>,
     /// Remaining allowance for owned node values and event text.
     bytes_left: usize,
     /// Objects built so far.
@@ -211,6 +213,28 @@ impl Walker<'_> {
             self.truncated = true;
             false
         }
+    }
+
+    fn radio_value(&mut self, som: &str) -> String {
+        let Some(data) = self.data else { return String::new() };
+        let path = data_path(self.tpl, som);
+        let Some(node) = data.get(&path) else { return String::new() };
+        if !node.forced_value || node.children.is_empty() {
+            let item = node.text.trim();
+            return if self.charge_bytes(item.len()) { item.to_owned() } else { String::new() };
+        }
+        // Cache a rejected value as well, without retaining its bytes. The allowance
+        // only decreases, so a later copy cannot fit if this one did not.
+        let item = self.radio_values.entry(path).or_insert_with(|| {
+            let value = node.scalar_at(&[])?;
+            let item = value.trim();
+            (item.len() <= self.bytes_left).then(|| Arc::from(item))
+        });
+        let Some(item) = item.clone() else {
+            self.truncated = true;
+            return String::new();
+        };
+        if self.charge_bytes(item.len()) { item.to_string() } else { String::new() }
     }
 
     fn keep_value(&mut self, value: String) -> String {
@@ -269,7 +293,12 @@ impl Walker<'_> {
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
     fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value = self
+            .data
+            .filter(|_| radio.is_none())
+            .and_then(|d| d.value_at(&data_path(self.tpl, &som)))
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -406,8 +435,7 @@ impl Walker<'_> {
                 }
                 Node::ExclGroup(g) => {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
-                    let selected =
-                        self.data.and_then(|d| d.scalar_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                    let selected = self.radio_value(&som);
                     self.push_events(&som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
@@ -416,13 +444,13 @@ impl Walker<'_> {
                         if !self.take() {
                             break;
                         }
-                        children.push(self.field(f, &som, fsibs.at(fi), Some(selected.as_deref().unwrap_or(""))));
+                        children.push(self.field(f, &som, fsibs.at(fi), Some(&selected)));
                     }
                     out.push(FormNode {
                         name: g.common.name.clone().unwrap_or_else(|| "group".into()),
                         som: som.clone(),
                         kind: Some(NodeKind::ExclGroup),
-                        value: self.keep_value(selected.unwrap_or_default()),
+                        value: selected,
                         presence: self.presence(Some("group"), &som, g.common.presence),
                         access: "open".into(),
                         occur_min: 1,
@@ -461,7 +489,8 @@ pub(crate) fn form_tree_with_byte_limit(
     uses: &HashMap<String, usize>,
     bytes_left: usize,
 ) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, nodes: 0, truncated: false };
+    let mut w =
+        Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, radio_values: HashMap::new(), bytes_left, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();

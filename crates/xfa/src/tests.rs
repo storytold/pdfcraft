@@ -5070,6 +5070,20 @@ fn forced_data_values_keep_ordered_content_and_are_editable_as_scalars() {
     assert!(crate::data::write_data_ops(&mut doc, &[add], None).unwrap().written);
     assert_eq!(data.value_at(&path).as_deref(), Some("Part  done!"));
     assert_eq!(crate::data_of(&doc).unwrap().value_at(&path), data.value_at(&path));
+    // A single event may update both the scalar and one of its descendants, in either order.
+    let parent = DataOp::Value { path: path.clone(), text: "C".into() };
+    let nested = DataOp::Value { path: detail.clone(), text: "B".into() };
+    for (ops, expected) in [([parent.clone(), nested.clone()], "CB"), ([nested, parent], "C")] {
+        let mut copy = Document::open(Arc::new(shell(xdp))).unwrap();
+        let mut in_memory = crate::data_of(&copy).unwrap();
+        for op in &ops {
+            in_memory.apply(op);
+        }
+        let report = crate::data::write_data_ops(&mut copy, &ops, None).unwrap();
+        assert!(report.written && report.warnings.is_empty(), "{report:?}");
+        assert_eq!(in_memory.value_at(&path).as_deref(), Some(expected));
+        assert_eq!(crate::data_of(&copy).unwrap().value_at(&path), in_memory.value_at(&path));
+    }
     // A new scalar value replaces only the forced value's content, retaining the directives
     // and attributes on the element itself. Ordinary choice groups still retain their picks.
     let replace = DataOp::Value { path: path.clone(), text: "Replacement & text".into() };
