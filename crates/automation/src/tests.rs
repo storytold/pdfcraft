@@ -52,6 +52,11 @@ fn document_action_scripts_can_be_authored_independently_and_undone() {
     let set = json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":"will_save","script":source}));
     assert_eq!(set["will_save"]["script"], source);
     assert_eq!(set["will_save"]["runs_in_pdfcraft"], true);
+    assert_eq!(set["dirty"], true);
+    assert!(set["undo"].is_string());
+    let unchanged =
+        pdfcraft_engine::Edit::SetCatalogActionScript { event: pdfcraft_engine::CatalogActionEvent::WillSave, script: Some(source.into()) };
+    a.session.apply(doc, pdfcraft_engine::Edit::Batch { label: "unchanged".into(), edits: vec![unchanged] }).unwrap();
     let out = a.session.run_document_actions(doc, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
     assert!(out.console.contains(&"before save".to_string()), "{out:?}");
     json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":"will_save","script":source}));

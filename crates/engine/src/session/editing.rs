@@ -38,6 +38,23 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     })
 }
 
+// Only skip an entire batch when every child leaves the original state unchanged.
+// A changing child can affect the meaning of any later assignment.
+fn catalog_no_op(doc: &pdfcraft_cos::Document, edit: &Edit) -> Result<bool, EditError> {
+    match edit {
+        Edit::SetCatalogActionScript { event, script } => Ok(!pdfcraft_forms::catalog_action_script(doc, *event)?.needs_edit(script.as_deref())),
+        Edit::Batch { edits, .. } if !edits.is_empty() => {
+            for child in edits {
+                if !catalog_no_op(doc, child)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Whether `edit` changes which pages the document has, or their order, size or rotation, by
 /// the pages' places as shown ([`crate::document::Document::check_page_tree`]).
 fn edits_pages(edit: &Edit) -> bool {
@@ -283,9 +300,7 @@ impl Session {
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };
-        if let Edit::SetCatalogActionScript { event, script } = &edit
-            && !pdfcraft_forms::catalog_action_script(&editor.cos, *event)?.needs_edit(script.as_deref())
-        {
+        if catalog_no_op(&editor.cos, &edit)? {
             return Ok(None);
         }
         // Nothing to bake: leave undo history and the dirty flag alone.

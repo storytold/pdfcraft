@@ -72,10 +72,10 @@ fn catalog_actions(doc: &Document) -> Result<(ObjRef, Dict), FormError> {
     let object = doc.get(root);
     let catalog = object.as_dict().ok_or_else(|| FormError::Invalid("the catalog is not a dictionary".into()))?;
     let actions = match catalog.get(b"AA") {
-        Some(value) => {
+        Some(value) if !matches!(&*doc.resolve(value), Object::Null) => {
             doc.resolve(value).as_dict().cloned().ok_or_else(|| FormError::Invalid("the catalog's additional actions are not a dictionary".into()))?
         }
-        None => Dict::new(),
+        _ => Dict::new(),
     };
     Ok((root, actions))
 }
@@ -109,6 +109,12 @@ enum ChainFrame {
 /// against the action budget, and oversized arrays are refused before queueing their entries.
 fn continuation_count(doc: &Document, next: Option<&Object>, primary: &[u32], unique: bool) -> Result<usize, FormError> {
     let mut pending: Vec<_> = next.cloned().map(|object| ChainFrame::Enter { object, array_allowed: true }).into_iter().collect();
+    // Only the first sibling is copied during promotion. Sharing any other
+    // descendant leaves that action's identity and execution order intact.
+    let copied = match next.filter(|_| unique).map(|n| doc.resolve(n)).as_deref().and_then(Object::as_array).and_then(|a| a.first()) {
+        Some(first) => resolve_action(doc, first.clone())?.1,
+        None => Vec::new(),
+    };
     let mut active = HashSet::new();
     let mut completed = HashSet::new();
     let mut processed = 0;
@@ -137,13 +143,14 @@ fn continuation_count(doc: &Document, next: Option<&Object>, primary: &[u32], un
                 }
             }
             Object::Array(_) if array_allowed => {}
+            Object::Null if array_allowed => continue,
             _ => return Err(FormError::Invalid("the action chain contains an invalid entry".into())),
         }
         if references.iter().any(|r| primary.contains(r) || active.contains(r)) {
             return Err(FormError::Invalid("the action chain contains a cycle".into()));
         }
         if references.iter().any(|r| completed.contains(r)) {
-            if unique {
+            if references.iter().any(|r| copied.contains(r)) {
                 return Err(FormError::Invalid("the action chain repeats an action; its first action cannot be copied safely".into()));
             }
             completed.extend(references);
@@ -175,7 +182,7 @@ fn action_type(doc: &Document, action: &Dict) -> Option<String> {
 
 pub fn catalog_action_script(doc: &Document, event: CatalogActionEvent) -> Result<CatalogActionScript, FormError> {
     let (_, aa) = catalog_actions(doc)?;
-    let Some(action) = aa.get(event.key()) else {
+    let Some(action) = aa.get(event.key()).filter(|a| !matches!(&*doc.resolve(a), Object::Null)) else {
         return Ok(CatalogActionScript { chained_actions: Some(0), ..Default::default() });
     };
     let (resolved, references) = resolve_action(doc, action.clone())?;
@@ -190,6 +197,9 @@ pub fn catalog_action_script(doc: &Document, event: CatalogActionEvent) -> Resul
 fn promote_continuation(doc: &Document, next: Option<&Object>) -> Result<Option<Object>, FormError> {
     let Some(next) = next else { return Ok(None) };
     let resolved = doc.resolve(next);
+    if matches!(&*resolved, Object::Null) {
+        return Ok(None);
+    }
     let Some(items) = resolved.as_array() else { return Ok(Some(next.clone())) };
     let Some((first, rest)) = items.split_first() else { return Ok(None) };
     if rest.is_empty() {
@@ -198,8 +208,8 @@ fn promote_continuation(doc: &Document, next: Option<&Object>) -> Result<Option<
     let first = doc.resolve(first);
     let mut first = first.as_dict().cloned().ok_or_else(|| FormError::Invalid("the first chained action is not a dictionary".into()))?;
     let mut continuation = match first.get(b"Next") {
-        Some(next) => doc.resolve(next).as_array().cloned().unwrap_or_else(|| vec![next.clone()]),
-        None => Vec::new(),
+        Some(next) if !matches!(&*doc.resolve(next), Object::Null) => doc.resolve(next).as_array().cloned().unwrap_or_else(|| vec![next.clone()]),
+        _ => Vec::new(),
     };
     continuation.extend(rest.iter().cloned());
     first.set(b"Next".to_vec(), Object::Array(continuation));
@@ -214,7 +224,7 @@ pub fn set_catalog_action_script(doc: &mut Document, event: CatalogActionEvent, 
         return Err(FormError::Invalid("an edited JavaScript can be at most 256 KiB long".into()));
     }
     let (root, mut aa) = catalog_actions(doc)?;
-    let previous = aa.get(event.key()).cloned();
+    let previous = aa.get(event.key()).filter(|a| !matches!(&*doc.resolve(a), Object::Null)).cloned();
     let (mut action, references) = match &previous {
         Some(old) => {
             let (resolved, references) = resolve_action(doc, old.clone())?;
@@ -347,6 +357,25 @@ mod tests {
     }
 
     #[test]
+    fn null_catalog_entries_are_absent_and_array_containers_do_not_truncate_scripts() {
+        let mut doc = Document::new_empty();
+        let event = CatalogActionEvent::WillSave;
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |d| d.set(b"AA".to_vec(), Object::Null)).unwrap();
+        assert!(catalog_action_script(&doc, event).unwrap().action_type.is_none());
+        let mut aa = Dict::new();
+        aa.set(b"WS".to_vec(), Object::Null);
+        aa.set(b"WC".to_vec(), Object::Dict(javascript("old", Some(Object::Null))));
+        attach(&mut doc, aa);
+        set_catalog_action_script(&mut doc, event, Some("ok")).unwrap();
+        set_catalog_action_script(&mut doc, CatalogActionEvent::WillClose, None).unwrap();
+        assert!(catalog_actions(&doc).unwrap().1.get(b"WC").is_none());
+        let tail = Object::Array((0..MAX_CONTINUATION).map(|_| Object::Dict(javascript("tail", None))).collect());
+        let first = Object::Dict(javascript("first", Some(tail)));
+        assert_eq!(crate::scripting::chained_scripts(&doc, Some(first)).len(), MAX_CONTINUATION + 1);
+    }
+
+    #[test]
     fn malformed_or_primary_alias_cycles_are_refused_before_any_document_change() {
         let mut doc = Document::new_empty();
         let primary = doc.add(Object::Null);
@@ -413,5 +442,9 @@ mod chain_budget_tests {
         let shared = Object::Ref(doc.add(action(None)));
         let chain = Object::Array(vec![action(Some(shared.clone())), action(Some(shared))]);
         assert_eq!(continuation_count(&doc, Some(&chain), &[], false).unwrap(), 3);
+        assert_eq!(continuation_count(&doc, Some(&chain), &[], true).unwrap(), 3);
+        let copied = Object::Ref(doc.add(action(None)));
+        let unsafe_chain = Object::Array(vec![copied.clone(), action(Some(copied))]);
+        assert!(continuation_count(&doc, Some(&unsafe_chain), &[], true).is_err());
     }
 }

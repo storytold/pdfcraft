@@ -200,11 +200,18 @@ impl Automation {
 
     /// `js_set_document_action`: add, replace or remove the primary JavaScript on one catalog AA trigger.
     pub(crate) fn js_set_document_action(&mut self, a: &Args) -> Result<Value> {
-        let event = pdfcraft_engine::CatalogActionEvent::from_id(a.str("event")?).ok_or_else(|| failed("unknown document action event"))?;
+        let event = pdfcraft_engine::CatalogActionEvent::from_id(a.str("event")?)
+            .ok_or_else(|| ToolError::InvalidArgs("event must be will_close, will_save, did_save, will_print or did_print".into()))?;
         let edit = pdfcraft_engine::Edit::SetCatalogActionScript { event, script: a.opt_str("script")?.map(str::to_string) };
         let id = self.doc(a)?.id;
         let warnings = self.apply_with_warnings(id, edit)?;
-        Ok(with_warnings(self.js_document_actions(a)?, warnings))
+        let mut out = self.js_document_actions(a)?;
+        if let Value::Object(summary) = crate::json::summary(self.doc(a)?) {
+            for (key, value) in summary {
+                out[key] = value;
+            }
+        }
+        Ok(with_warnings(out, warnings))
     }
 
     /// `form_set_script`: set field `field`'s JavaScript for `event` to `script`, or remove it when

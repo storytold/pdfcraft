@@ -588,10 +588,13 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
     let mut seen: HashSet<u32> = HashSet::new();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
+    let mut steps = 0usize;
     let mut out = Vec::new();
     while let Some(raw) = pending.pop() {
-        visited += 1;
-        if visited > MAX_CHAINED_ACTIONS {
+        // Each action may have one /Next array. Bound malformed input separately
+        // so array containers never use up a valid action's place.
+        steps += 1;
+        if steps > 2 * MAX_CHAINED_ACTIONS + 1 || visited == MAX_CHAINED_ACTIONS {
             break;
         }
         if let Some(r) = raw.as_ref()
@@ -602,10 +605,12 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
         let action = doc.resolve(&raw);
         if let Some(list) = action.as_array() {
             // Pushed in reverse so they run in the order listed.
-            pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());
+            let room = MAX_CHAINED_ACTIONS.saturating_sub(visited + pending.len());
+            pending.extend(list.iter().take(room).rev().cloned());
             continue;
         }
         let Some(d) = action.as_dict() else { continue };
+        visited += 1;
         if d.name(b"S") == Some(b"JavaScript".as_slice())
             && let Some(js) = crate::script(doc, &raw, &mut budget)
         {
