@@ -340,7 +340,8 @@ impl PdfCraftApp {
             hotbar: Default::default(),
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: craft::theme::ModeChoice::System,
-            suite: craft::theme_store::SuiteClient::memory(),
+            suite: Self::theme_follow(craft::theme_store::SuiteClient::memory()),
+            preset_imports: Vec::new(),
             reading_colors: Default::default(),
             custom_reading_colors: None,
             show_page_edge_shadows: true,
@@ -652,8 +653,8 @@ impl PdfCraftApp {
             .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
             // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
             .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
-        if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
-            root.set_theme(theme);
+        if let Some(suite) = &self.suite {
+            suite.apply(ctx, &mut root);
         }
         root.sizes = Arc::clone(sizes);
         // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.

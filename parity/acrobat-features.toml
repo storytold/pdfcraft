@@ -1692,6 +1692,18 @@ evidence = []
 notes = ""
 
 [[feature]]
+id = "view.theme-library"
+title = "Shared theme library and PdfCraft presets"
+area = "B"
+tier = "P1"
+milestone = "M3"
+status = "shipped"
+commands = []
+tools = ["theme_list", "theme_inspect", "theme_create", "theme_clone", "theme_update", "theme_rename", "theme_activate", "theme_delete", "theme_export", "theme_import"]
+evidence = ["crates/automation/src/themes.rs::confined_theme_lifecycle_and_invalid_edits_are_atomic", "crates/ui-egui/src/app/prefs.rs::theme_changes_from_another_store_reach_the_active_mode"]
+notes = "Appearance and the local CLI share Craft library themes. Each mode has its own selection. MCP and confined callers have a session library."
+
+[[feature]]
 id = "view.theme-light-dark"
 title = "Light and dark themes"
 area = "B"

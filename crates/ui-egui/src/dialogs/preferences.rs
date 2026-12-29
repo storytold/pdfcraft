@@ -853,7 +853,8 @@ impl PreferencesModel for Prefs<'_> {
             return false;
         }
         let before = self.selection.clone();
-        // PdfCraft keeps its own appearance and no favourite themes (L-224).
+        use craft::ui::buttons::Button;
+        use craft::ui::contract::clicked;
         let Some(suite) = self.app.suite_view() else { return false };
         let system_dark = craft::ui::runtime::env::system_appearance(self.ctx).appearance.mode == Some(craft::theme::Mode::Dark);
         AppearancePage::new(&suite, Bind::bound(&mut *self.selection))
@@ -863,6 +864,12 @@ impl PreferencesModel for Prefs<'_> {
             .contrast(false)
             .system_dark(system_dark)
             .show(ui);
+        if self.app.preset_imports.is_empty()
+            && pdfcraft_platform::theme_presets::PRESETS.iter().any(|p| !suite.snapshot.index.iter().any(|e| e.theme.id.as_str() == p.id))
+            && clicked(&Button::new(tl!("Install PdfCraft presets").to_string()).show(ui))
+        {
+            self.app.install_presets();
+        }
         let changed = *self.selection != before;
         if let Some(motion) = self.selection.motion.filter(|_| self.selection.motion != before.motion) {
             self.pick_motion(motion);

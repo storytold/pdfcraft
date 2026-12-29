@@ -21,6 +21,7 @@ impl PdfCraftApp {
             self.applied_title_bar = Some(self.title_bar_choice);
             self.set_title_bar_choice(ctx, self.title_bar_choice);
         }
+        self.sync_themes();
         self.control_before_input(ctx);
         let typing_refused = std::mem::take(&mut self.typing_refused);
         let command_guard = self.take_agent_command_guard();
