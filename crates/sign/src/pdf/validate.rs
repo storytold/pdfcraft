@@ -36,6 +36,10 @@ pub(super) struct ValidationCache {
     revisions: HashMap<usize, Option<Rc<RevisionFields>>>,
 }
 
+/// Most opened revisions one listing keeps, each a copy of the file up to its end. The first ones are kept, since each
+/// field's search starts there; the others are opened again when needed.
+const MAX_KEPT_REVISIONS: usize = 8;
+
 impl ValidationCache {
     fn revision_fields(&mut self, doc: &Document, bytes: &[u8], cache: &DigestCache, end: usize) -> Option<Rc<RevisionFields>> {
         if let Some(entry) = self.revisions.get(&end) {
@@ -45,7 +49,9 @@ impl ValidationCache {
             let fields = sig_fields(&rev);
             Rc::new(RevisionFields { doc: rev, fields })
         });
-        self.revisions.insert(end, loaded.clone());
+        if self.revisions.len() < MAX_KEPT_REVISIONS {
+            self.revisions.insert(end, loaded.clone());
+        }
         loaded
     }
 }
@@ -1183,4 +1189,33 @@ fn validate_x509_rsa_sha1(
             refused: false,
         },
     )
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A listing keeps a bounded number of opened revisions, each a copy of the file up to its end, however many the
+    /// file has; the ones past it still open.
+    #[test]
+    fn a_listing_keeps_a_bounded_number_of_revisions() {
+        let mut doc = Document::new_empty();
+        for i in 0..12 {
+            let root = doc.root().unwrap();
+            doc.update_dict(root, |d| d.set(b"Unknown".to_vec(), Object::Int(i))).unwrap();
+            let bytes = if i == 0 {
+                pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default())
+            } else {
+                pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default())
+            };
+            doc = Document::open(std::sync::Arc::new(bytes.unwrap())).unwrap();
+        }
+        let ends = doc.revision_ends();
+        assert!(ends.len() > MAX_KEPT_REVISIONS);
+        let (digests, mut kept) = (DigestCache::default(), ValidationCache::default());
+        for &end in &ends {
+            assert!(kept.revision_fields(&doc, doc.bytes(), &digests, end).is_some(), "the revision ending at {end} opens");
+        }
+        assert!(kept.revisions.len() <= MAX_KEPT_REVISIONS, "{} kept", kept.revisions.len());
+    }
 }
