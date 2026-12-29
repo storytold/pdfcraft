@@ -864,6 +864,28 @@ impl PreferencesModel for Prefs<'_> {
             .contrast(false)
             .system_dark(system_dark)
             .show(ui);
+        if let Some(follow) = self.app.suite.as_mut() {
+            let client = follow.client_mut();
+            let failed = client.failure().is_some();
+            if failed || client.conflict().is_some() {
+                let (message, action) = if failed {
+                    (tl!("Could not save the theme. Check the theme folder and try again."), tl!("Retry"))
+                } else {
+                    (tl!("The theme changed elsewhere. Keep that change or apply your choice."), tl!("Apply my choice"))
+                };
+                Notice::new(Tone::Warn, Label::from(message.to_string())).layout(NoticeLayout::Inline).show(ui);
+                if clicked(&Button::new(action.to_string()).show(ui)) {
+                    if failed {
+                        client.retry();
+                    } else {
+                        client.apply_mine();
+                    }
+                }
+                if clicked(&Button::new(tl!("Dismiss").to_string()).show(ui)) {
+                    client.dismiss();
+                }
+            }
+        }
         if self.app.preset_imports.is_empty()
             && pdfcraft_platform::theme_presets::PRESETS.iter().any(|p| !suite.snapshot.index.iter().any(|e| e.theme.id.as_str() == p.id))
             && clicked(&Button::new(tl!("Install PdfCraft presets").to_string()).show(ui))

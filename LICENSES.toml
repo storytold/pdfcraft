@@ -16,7 +16,7 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "fcfe9fb8b589f5e65f9adc7c78bbabaa5f6111f721191496c4b749e9ce39a3c8"
+sha256 = "43d6a694752ef3aa28221a4ed43dae13980d8567e9bd591d091a5fdab463d98a"
 
 [[document]]
 source = "docs/licenses/LICENSE-catppuccin.txt"

@@ -115,21 +115,24 @@ impl PdfCraftApp {
 
     pub(super) fn sync_themes(&mut self) {
         let Some(suite) = self.suite.as_mut() else { return };
+        let was_failed = suite.client().failure().is_some();
+        let was_conflicted = suite.client().conflict().is_some();
         if !suite.sync() {
             return;
         }
-        let client = suite.client_mut();
-        let mut failed = client.failure().is_some() || client.conflict().is_some();
-        if failed {
-            client.dismiss();
-        }
+        let client = suite.client();
+        // Keep the failed operation in the client so Appearance can offer Retry.
+        let mut failed = !was_failed && client.failure().is_some();
+        let conflict = !was_conflicted && client.conflict().is_some();
         self.preset_imports.retain(|id| {
             let result = client.snapshot().result(*id);
             failed |= result.is_some_and(Result::is_err);
             result.is_none()
         });
         if failed {
-            self.notify_tr("Could not save the theme. Check the theme folder and try again.");
+            self.notify_tr("Could not save the theme. Check the theme folder and try again in Appearance.");
+        } else if conflict {
+            self.notify_tr("The theme changed elsewhere. Review the change in Appearance.");
         }
     }
 
@@ -790,4 +793,38 @@ fn theme_changes_from_another_store_reach_the_active_mode() {
     assert_eq!(app.root_env(&ctx).theme_id(), &forest.id);
     app.set_theme_preference(ModeChoice::Light);
     assert_eq!(app.root_env(&ctx).theme_id(), &initial);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn failed_theme_selection_can_be_retried_after_the_folder_is_repaired() {
+    use craft::theme::ThemeId;
+    use craft::theme_store::{SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("suite");
+    let dir = SuiteDir::at(&path);
+    let store = Store::open(&dir, StoreOptions::new("test"));
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::new(&ctx);
+    app.suite = PdfCraftApp::theme_follow(SuiteClient::new(SuiteWatch::inline(store, || {})));
+    app.set_theme_preference(ModeChoice::Light);
+    app.sync_themes();
+    let saved = temp.path().join("saved");
+    if path.is_dir() {
+        std::fs::rename(&path, &saved).unwrap();
+    }
+    std::fs::write(&path, "blocks the suite directory").unwrap();
+    let theme = ThemeId::parse("craft.studio").unwrap();
+    app.apply_selection(SelectionChange::theme_light(theme.clone()));
+    app.sync_themes();
+    let client = app.suite.as_mut().unwrap().client_mut();
+    assert!(client.failure().is_some());
+    std::fs::remove_file(&path).unwrap();
+    if saved.exists() {
+        std::fs::rename(saved, &path).unwrap();
+    }
+    client.retry();
+    app.sync_themes();
+    assert!(app.suite.as_ref().unwrap().client().failure().is_none());
+    assert_eq!(app.root_env(&ctx).theme_id(), &theme);
 }
