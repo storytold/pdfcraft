@@ -128,6 +128,8 @@ fn job(title: &str, actual_size: bool) -> spool::Job {
         options: Vec::new(),
         // No driver dialog: the driver's own defaults, as the job says above.
         driver_settings: None,
+        // The route the Print dialog and doc_print take.
+        windows_route: Default::default(),
     }
 }
 
