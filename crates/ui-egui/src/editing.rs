@@ -620,12 +620,17 @@ impl PdfCraftApp {
 
     /// Whether the box open on the page has a Redo of its own, the step
     /// [`Self::redo_in_page_box`] takes for Redo from the menu or toolbar: focus has moved to the
-    /// menu by then, so unlike [`Self::page_box_can_redo`] this doesn't ask for it.
+    /// menu by then, so unlike [`Self::page_box_can_redo`] this doesn't ask for it. An open paragraph
+    /// or added text box keeps Redo from the boxes after it, so their steps don't count then.
     pub(crate) fn open_box_can_redo(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-            v.session.line_editor.as_ref().is_some_and(|ed| ed.history.can_redo())
-                || v.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
-                || v.session.forms.focus.as_ref().is_some_and(|f| f.history.can_redo())
+            if let Some(ed) = &v.session.line_editor {
+                return ed.history.can_redo();
+            }
+            if let Some(d) = &v.session.content.draft {
+                return d.history.can_redo();
+            }
+            v.session.forms.focus.as_ref().is_some_and(|f| f.history.can_redo())
                 || v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_redo()
         })
     }
@@ -2423,6 +2428,33 @@ mod fill_text_placement_tests {
         assert!(!app.page_box_absorbs_redo());
         assert!(app.open_box_can_redo());
         assert!(app.command_enabled(redo_spec));
+    }
+
+    #[test]
+    fn an_added_text_box_keeps_menu_redo_from_a_fill_and_sign_box() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../tests/data/form.pdf").to_vec()).unwrap();
+        let session = &mut app.views[0].session;
+        session.fill_text = Some(crate::fill_sign::TypeBox {
+            page: 0,
+            at: [30.0, 100.0],
+            text: String::new(),
+            size: 10.0,
+            color: [0.0; 3],
+            border: crate::fill_sign::TextBorder::NONE,
+            focus: false,
+            fresh_history: false,
+        });
+        let mut typed = crate::edit_text_ui::Typed::of("Hello".into(), None, Vec::new());
+        session.fill_history.restart(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new()));
+        session.fill_history.record(craft::text::ui::editor::EditKind::Typed, typed.clone());
+        assert!(session.fill_history.step(&mut typed, Step::Undo));
+        let redo_spec = pdfcraft_engine::commands::command("edit.redo").expect("edit.redo");
+        assert!(app.command_enabled(redo_spec), "the type box has a step to redo");
+        let draft = crate::content_ui::TextDraft::new(0, None, [40.0, 40.0, 200.0, 60.0], String::new(), Default::default());
+        app.views[0].session.content.draft = Some(draft);
+        assert!(!app.command_enabled(redo_spec), "Redo doesn't reach the type box past the added text box");
     }
 }
 
