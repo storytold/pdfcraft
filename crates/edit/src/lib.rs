@@ -20,7 +20,8 @@
 //! marked-content sequences before the new mark.
 //!
 //! Text uses standard Helvetica (WinAnsi) added to the page resources as `/PCHelv`; headers and
-//! footers may use standard Times (`/PCTimes`) or Courier (`/PCCour`) instead (#3754).
+//! footers may use standard Times (`/PCTimes`) or Courier (`/PCCour`) instead (#3754). Printer
+//! marks take another name when the page already uses `/PCHelv` for a font of its own.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -41,7 +42,7 @@ pub enum EditError {
 pub type Rgb = [f64; 3];
 
 pub mod backdrop;
-pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops};
+pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops, replace_backdrops};
 pub use text::strip_subset_tag;
 mod background;
 pub use background::page_background;
@@ -53,7 +54,7 @@ pub use objects::{
 };
 
 mod flatten;
-pub use flatten::{flatten, flatten_fill_sign};
+pub use flatten::{flatten, flatten_fill_sign, is_reply};
 mod image_opacity;
 pub mod images;
 pub use image_opacity::image_opacities;
@@ -117,3 +118,5 @@ mod paragraph_spacing_tests;
 mod raised_row_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_rise_tests;
