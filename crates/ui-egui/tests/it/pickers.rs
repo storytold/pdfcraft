@@ -214,6 +214,52 @@ fn folder_search_opens_a_result_and_keeps_other_results_available() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A matching excerpt in two files with the same name must still identify the right file.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_distinguishes_same_named_files_in_subfolders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    for subfolder in ["first", "second"] {
+        let relative = std::path::Path::new(subfolder).join("a.pdf");
+        let path = dir.path().join(&relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, fixture(1)).unwrap();
+        files.push((relative, path));
+    }
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.advanced_search"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    type_into(&mut h, "Search", "Page");
+    press(&mut h, "Search");
+    h.steps(6);
+    h.get_by_label_contains("Matches: 2.");
+    for (relative, _) in &files {
+        let prefix = format!("{}, Page 1:", relative.display());
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&prefix)));
+    }
+    let (relative, path) = &files[1];
+    let prefix = format!("{}, Page 1:", relative.display());
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&prefix))).click();
+    settle(&mut h, "the second file's result", |app| {
+        app.views.len() == 1 && app.views[0].find.as_ref().and_then(|f| f.matches.current_match()).is_some()
+    });
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert_eq!(doc.path.as_deref(), path.to_str());
+    // Focus the result in the persistent panel after the dialog closed. Moving across the file
+    // heading must land on the previous match, without opening it until Enter is pressed.
+    h.steps(3);
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with(&prefix))).click();
+    h.steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.steps(4);
+    assert_eq!(h.state().views.len(), 1, "an arrow key opens nothing");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h, "the first file after moving across the heading", |app| app.views.len() == 2 && app.active == Some(1));
+    let doc = h.state().session.get(h.state().views[1].id).unwrap();
+    assert_eq!(doc.path.as_deref(), files[0].1.to_str());
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn cancelling_the_folder_search_picker_does_not_open_any_document() {

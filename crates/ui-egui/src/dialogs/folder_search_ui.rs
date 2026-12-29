@@ -81,6 +81,11 @@ impl DisplayOrder<ResultRow> for Rows {
     fn index_of(&self, key: &ResultRow) -> Option<usize> {
         self.at.get(key).copied()
     }
+
+    fn is_section(&self, at: usize) -> bool {
+        // Headings and skipped-file notices describe the results; only a match can be opened.
+        !matches!(self.rows.get(at), Some(ResultRow::Match(..)))
+    }
 }
 
 impl ItemSource<ResultRow> for Rows {}
@@ -90,6 +95,11 @@ fn name_and_subfolder(folder: &Path, path: &Path) -> (String, String) {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let parent = path.parent().unwrap_or(Path::new(""));
     (name, parent.strip_prefix(folder).unwrap_or(parent).display().to_string())
+}
+
+/// Keep same-named files in separate subfolders distinguishable, including in spoken labels.
+fn relative_file_label(folder: &Path, path: &Path) -> String {
+    path.strip_prefix(folder).ok().filter(|relative| !relative.as_os_str().is_empty()).unwrap_or(path).display().to_string()
 }
 
 fn page_label(page: usize) -> String {
@@ -405,7 +415,7 @@ fn results(
         ResultRow::Match(f, m) => {
             let Some((file, hit)) = files.get(f).and_then(|file| Some((file, file.matches.get(m)?))) else { return ListRow::new(Label::Empty) };
             let page = page_label(hit.page);
-            let (name, _) = name_and_subfolder(folder, &file.path);
+            let name = relative_file_label(folder, &file.path);
             ListRow::new(page.clone())
                 .lines(vec![
                     Span::new(format!("…{} ", hit.before)).muted(),
@@ -418,7 +428,7 @@ fn results(
         ResultRow::SkippedHeading => ListRow::new(fmt(tl!("Not searched: {n}"), &[("n", &skipped.len().to_string())])).section_heading(),
         ResultRow::Skipped(i) => {
             let Some(file) = skipped.get(i) else { return ListRow::new(Label::Empty) };
-            let (name, _) = name_and_subfolder(folder, &file.path);
+            let name = relative_file_label(folder, &file.path);
             ListRow::new(name).detail(reason(&file.reason)).tooltip(file.path.display().to_string()).heading()
         }
         ResultRow::SkippedRest => ListRow::new(tl!("The rest are left out of this list.").to_string()).heading(),
@@ -612,6 +622,10 @@ mod tests {
         assert_eq!(cut.rows[3], ResultRow::SkippedHeading);
         assert_eq!(cut.rows.last(), Some(&ResultRow::SkippedRest));
         assert_eq!(cut.rows.len(), 3 + 1 + MAX_SKIPPED_SHOWN + 1);
+        assert!(cut.is_section(0), "file heading is not a match to open");
+        assert!(!cut.is_section(1));
+        assert!(!cut.is_section(2));
+        assert!((3..cut.len()).all(|at| cut.is_section(at)), "skipped files and headings are informational");
     }
 
     #[test]
