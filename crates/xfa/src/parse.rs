@@ -970,7 +970,80 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
     Occur { min, max, initial: max.map_or(initial, |m| initial.min(m)) }
 }
 
-fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
+/// Draws take a snapshot from the original XDP, including when prototype expansion
+/// puts the template in a separate XML document. Bound both repeated scans and copies.
+struct DrawData<'a> {
+    root: Option<XmlNode<'a>>,
+    visits: u32,
+    bytes: usize,
+}
+
+impl DrawData<'_> {
+    fn lookup(&mut self, reference: &str) -> Option<String> {
+        let mut node = self.root?;
+        for step in reference.strip_prefix("$data.")?.split('.') {
+            let (name, mut index) = match step.split_once('[') {
+                Some((name, suffix)) => {
+                    let digits = suffix.strip_suffix(']')?;
+                    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    (name, digits.parse::<usize>().ok()?)
+                }
+                None => (step, 0),
+            };
+            let mut found = None;
+            for c in node.children() {
+                self.visits = self.visits.checked_sub(1)?;
+                if c.is_element() && c.tag_name().name() == name {
+                    if index == 0 {
+                        found = Some(c);
+                        break;
+                    }
+                    index -= 1;
+                }
+            }
+            node = found?;
+        }
+        if node.attribute((crate::data::XFA_DATA_NS, "dataNode")) == Some("dataGroup") {
+            return None;
+        }
+        let mut text = String::new();
+        for c in node.children() {
+            self.visits = self.visits.checked_sub(1)?;
+            if c.is_element() {
+                return None;
+            }
+            if c.is_text()
+                && let Some(s) = c.text()
+            {
+                self.bytes = self.bytes.checked_sub(s.len())?;
+                if text.len() + s.len() > MAX_TEXT {
+                    return None;
+                }
+                text.push_str(s);
+            }
+        }
+        Some(text)
+    }
+
+    fn value(&mut self, draw: XmlNode, warnings: &mut Vec<String>) -> Value {
+        let mut value = parse_value(child(draw, "value"), warnings);
+        if matches!(value, Value::Text(_) | Value::Empty) {
+            for prop in children(draw, "setProperty") {
+                if matches!(prop.attribute("target"), Some("value" | "value.#text"))
+                    && prop.attribute("connection").is_none()
+                    && let Some(text) = prop.attribute("ref").and_then(|r| self.lookup(r.trim()))
+                {
+                    value = Value::Text(text);
+                }
+            }
+        }
+        value
+    }
+}
+
+fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize, data: &mut DrawData<'_>) -> PageSet {
     let mut areas = Vec::new();
     for pa in children(n, "pageArea") {
         let medium = child(pa, "medium");
@@ -1006,7 +1079,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         if content.is_empty() {
             content.push(Rect::new(0.0, 0.0, width, height));
         }
-        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned, data)).collect();
         // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
@@ -1026,7 +1099,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
     // Nested page sets: take their areas too.
     for ps in children(n, "pageSet") {
         if depth < MAX_DEPTH {
-            areas.extend(parse_page_set(ps, warnings, depth + 1).areas);
+            areas.extend(parse_page_set(ps, warnings, depth + 1, data).areas);
         }
     }
     PageSet { areas }
@@ -1072,16 +1145,16 @@ fn break_applies(b: XmlNode, warnings: &mut Vec<String>) -> bool {
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
 /// `depth` levels down (for the nesting limit). `set_layout` is the layout a `subformSet` takes
 /// on from its container, in place of its own.
-fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>) -> Subform {
+fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>, data: &mut DrawData<'_>) -> Subform {
     let common = parse_common(n, warnings);
     let layout = set_layout.unwrap_or_else(|| Layout::parse(n.attribute("layout")));
     let mut children_out = Vec::new();
     let mut page_set = None;
     for c in n.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
-            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
+            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1, data)),
             _ => {
-                if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
+                if let Some(node) = parse_node(c, warnings, depth + 1, layout, data) {
                     children_out.push(node);
                 }
             }
@@ -1154,27 +1227,27 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
 /// with what it holds), or `None` for anything else and past [`MAX_DEPTH`] levels. What can't be
 /// read faithfully is noted in `warnings`. `parent`: the layout of the container `c` is in, which
 /// a `subformSet` takes on.
-fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layout) -> Option<Node> {
+fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layout, data: &mut DrawData<'_>) -> Option<Node> {
     if depth > MAX_DEPTH {
         return None;
     }
     Some(match c.tag_name().name() {
-        "subform" => Node::Subform(Box::new(parse_subform(c, warnings, depth, None))),
+        "subform" => Node::Subform(Box::new(parse_subform(c, warnings, depth, None, data))),
         // A set of related subforms is transparent to layout (XFA 3.3 p. 357): its members are laid out
         // as its container lays out its own children, at their own positions in a positioned one. In a
         // table or a row they go one under another.
         "subformSet" => {
             let layout = if matches!(parent, Layout::Table | Layout::Row) { Layout::Tb } else { parent };
-            let mut set = parse_subform(c, warnings, depth, Some(layout));
+            let mut set = parse_subform(c, warnings, depth, Some(layout), data);
             set.set = true;
             Node::Subform(Box::new(set))
         }
         "area" => Node::Area(Box::new(Area {
             common: parse_common(c, warnings),
-            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect(),
+            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned, data)).collect(),
         })),
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
-        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
+        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: data.value(c, warnings) })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {
             common: parse_common(c, warnings),
             layout: Layout::parse(c.attribute("layout")),
@@ -1457,10 +1530,15 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         None => template,
     };
     let sf = children(template, "subform").next().ok_or_else(|| XfaError::Malformed("the template has no root subform".into()))?;
-    let mut root_sf = parse_subform(sf, &mut warnings, 0, None);
+    let mut data = DrawData {
+        root: (root.tag_name().name() == "xdp").then(|| child(child(root, "datasets")?, "data")).flatten(),
+        visits: MAX_NODES,
+        bytes: crate::packets::MAX_TEMPLATE_TEXT,
+    };
+    let mut root_sf = parse_subform(sf, &mut warnings, 0, None, &mut data);
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
-        root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+        root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0, &mut data));
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root

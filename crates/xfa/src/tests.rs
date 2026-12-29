@@ -2470,6 +2470,34 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn draw_set_property_copies_data_once_per_merge() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <draw name="headline"><value><text>fallback</text></value>
+          <setProperty ref="$data.labels.title[1]" target="value.#text"/>
+        </draw>
+        <draw><setProperty ref="$data.labels.title" target="value"/></draw>
+        <draw><value><text>group</text></value><setProperty ref="$data.labels" target="value"/></draw>
+        <draw><value><text>missing</text></value><setProperty ref="$data.labels.title[2]" target="value"/></draw>
+        <draw><value><text>remote</text></value><setProperty ref="$data.labels.title" target="value" connection="db"/></draw>
+        <draw><value><text>invalid</text></value><setProperty ref="$data.labels.title[*]" target="value"/></draw>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+          <xfa:data><labels><title>First</title><title>Second</title></labels></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let changed = xml.replace("Second", "Updated");
+    let later = parse_datasets(&changed).unwrap();
+    let page = layout(&tpl, Some(&later)).unwrap();
+    assert_eq!(texts(&page.pages[0]).concat(), "SecondFirstgroupmissingremoteinvalid");
+    assert_eq!(form_tree(&tpl, Some(&later), &Overrides::default()).root.children[0].value, "Second");
+    assert!(texts(&layout_xml(&changed).unwrap().pages[0]).concat().starts_with("Updated"));
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
