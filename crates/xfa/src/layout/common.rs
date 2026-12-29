@@ -8,6 +8,10 @@ use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
 pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
+        // An embed is ordinary visible text, even when the source widget is hidden.
+        if f.ui == Ui::PasswordEdit {
+            continue;
+        }
         let path = data_path(tpl, &som);
         // A date shows in its picture clause, as the field does (p. 221): the display picture,
         // else the one it is edited in.

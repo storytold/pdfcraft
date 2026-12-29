@@ -4297,6 +4297,10 @@ fn radio_group_caption_embeds_the_value_of_its_own_instance() {
     let page = &form.pages[0];
     let shown = texts(page);
     assert_eq!(shown.iter().filter(|t| *t == "Pick").count(), 1, "the question is drawn once: {shown:?}");
+
+    let (private, _) = parse(&xml.replace("<textEdit/>", "<passwordEdit/>")).unwrap();
+    let protected = crate::layout::layout(&private, Some(&data)).unwrap();
+    assert!(protected.pages.iter().flat_map(texts).all(|t| !t.contains("Pick")), "a password is never caption text");
     let buttons: Vec<_> = widgets(page).into_iter().filter(|w| matches!(w.kind, WidgetKind::Radio { .. })).map(|w| w.rect).collect();
     assert_eq!(buttons.len(), 2, "one choice per instance");
     let label = page
