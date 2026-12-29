@@ -485,6 +485,30 @@ fn ctrl_tab_steps_and_wraps(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
     }
 }
 
+#[test]
+fn alt_home_returns_from_documents_and_combine_without_closing_tabs() {
+    let (mut h, _c) = harness_controlled();
+    let doc = h.state().active_ids().unwrap();
+    h.key_press_modifiers(Modifiers::ALT, Key::Home);
+    h.run_steps(3);
+    assert_eq!(h.state().active, None);
+    assert!(!h.state().combine_showing());
+    assert!(h.execute("view.next_tab"));
+    h.run_steps(2);
+    assert_eq!(h.state().active_ids(), Some(doc));
+
+    assert!(h.execute("page.combine"));
+    h.run_steps(2);
+    assert!(h.state().combine_showing());
+    h.key_press_modifiers(Modifiers::ALT, Key::Home);
+    h.run_steps(3);
+    assert!(!h.state().combine_showing());
+    assert_eq!(h.state().active, None);
+    assert!(h.execute("view.previous_tab"));
+    h.run_steps(2);
+    assert!(h.state().combine_showing(), "Combine stays open");
+}
+
 fn escape_leaves_full_screen(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
     assert!(!h.state().full_screen());
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
