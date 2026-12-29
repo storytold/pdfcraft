@@ -1166,6 +1166,27 @@ fn only_the_primary_button_draws_in_the_signature_pad() {
 }
 
 #[test]
+fn the_add_signature_label_gets_its_own_line_in_a_narrow_panel() {
+    use craft::behavior::dock::{Action, Permissions};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+
+    let mut h = harness();
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    let inline = h.get_by_label("Add signature").rect();
+    // With the panel insets, this leaves less room than the icon and text need side by side.
+    Arc::make_mut(&mut h.state_mut().dock).apply(Action::resize_column(PanelId::Tools, inline.width()), false, |_| Permissions::ALL).unwrap();
+    h.run_steps(4);
+    let stacked = h.get_by_label("Add signature").rect();
+    assert!(stacked.width() < inline.width() && stacked.height() > inline.height(), "{inline:?} {stacked:?}");
+    assert!(stacked.bottom() <= h.get_by_label("Add initials").rect().top());
+    h.get_by_label("Add signature").click();
+    h.run_steps(3);
+    assert!(pad_open(&h));
+}
+
+#[test]
 fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     let mut h = harness();
     h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
