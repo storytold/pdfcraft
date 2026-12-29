@@ -30,7 +30,16 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
 /// input when either reading is ambiguous or the first picture would lose precision.
 fn typed_time(picture: &str, text: &str) -> Option<String> {
     use crate::data::{canonical_to_pattern, pattern_to_canonical, time_letters, time_pattern_is_ambiguous};
-    let text = text.trim();
+    // One picture space accepts an arbitrary whitespace run. Collapse each run
+    // once so the length check below still bounds work across many alternatives.
+    let mut compact = String::new();
+    for word in text.split_whitespace() {
+        if !compact.is_empty() {
+            compact.push(' ');
+        }
+        compact.push_str(word);
+    }
+    let text = compact.as_str();
     let mut clauses = alternatives(picture).into_iter();
     let first = time_letters(clauses.next()?)?;
     if pattern_to_canonical(text, &first).is_some() {
@@ -45,7 +54,9 @@ fn typed_time(picture: &str, text: &str) -> Option<String> {
         let time = pattern_to_canonical(text, &pattern)?;
         Some((pattern, time))
     })?;
-    if time_pattern_is_ambiguous(text, &pattern) {
+    // Without a meridiem the parser assumes AM. A later clause must not
+    // silently change a twelve-hour entry into a particular time of day.
+    if (pattern.contains('h') && !pattern.contains('t')) || time_pattern_is_ambiguous(text, &pattern) {
         return None;
     }
     let shown = canonical_to_pattern(&time, &first);
@@ -128,9 +139,12 @@ mod tests {
             ("finish", "time{h:MM A}|time{HH:MM:SS}"),
             ("mixed", "time{HH:MM}|text{HHMM}|date{YYYYMMDD}"),
             ("ambiguous", "time{HH:MM}|time{HM}"),
+            ("no_period", "time{HHMM}|time{h:MM}"),
         ]);
         let typed = |name: &str, value: &str| typed_date(&tpl, &format!("form[0].{name}[0]"), value);
         assert_eq!(typed("start", "9:05 pm").as_deref(), Some("21:05:00"));
+        assert_eq!(typed("start", "9:05       pm").as_deref(), Some("21:05:00"));
+        assert_eq!(typed("no_period", "12:30"), None, "noon or midnight");
         assert_eq!(typed("start", "000107").as_deref(), Some("00:01:07"));
         assert_eq!(typed("finish", "00:15:00").as_deref(), Some("12:15 AM"));
         assert_eq!(typed("finish", "00:15:42"), None, "the first picture would drop seconds");
