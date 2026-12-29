@@ -508,6 +508,8 @@ fn alternate_time_hours_keep_noon_distinct_from_midnight() {
     assert_eq!(formatted_value("time{k:MM A}", "14:30:00").as_deref(), Some("2:30 PM"));
     assert_eq!(formatted_value("time{K:MM}", "later"), None);
     assert_eq!(formatted_value("time{H:k:MM}", "00:05:00"), None);
+    assert_eq!(formatted_value("time{K:MM h A}", "14:05:00"), None);
+    assert_eq!(formatted_value("time{H:MM h A}", "14:05:00").as_deref(), Some("14:05 2 PM"));
 }
 
 #[test]

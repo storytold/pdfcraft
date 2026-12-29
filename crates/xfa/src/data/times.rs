@@ -78,10 +78,14 @@ pub(crate) fn display_time(picture: &str) -> Option<DisplayTime> {
         }
         let run = j - i;
         match (c, run) {
-            ('H' | 'h' | 'k' | 'K', 1 | 2) if hour.is_none() => {
+            ('H' | 'h', 1 | 2) if !matches!(hour, Some('k' | 'K')) => {
                 hour = Some(c);
-                // Use the ordinary numeric token for padding beside minutes or seconds.
-                out.extend(std::iter::repeat_n(if c == 'h' { 'h' } else { 'H' }, run));
+                out.extend(std::iter::repeat_n(c, run));
+            }
+            ('k' | 'K', 1 | 2) if hour.is_none() => {
+                hour = Some(c);
+                // An alternate hour applies to the whole pattern, so it must stand alone.
+                out.extend(std::iter::repeat_n('H', run));
             }
             ('M', 1 | 2) => out.extend(std::iter::repeat_n(c, run)),
             // XFA's seconds are `S`; Acrobat's are `s`.
