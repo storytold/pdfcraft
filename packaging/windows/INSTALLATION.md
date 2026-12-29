@@ -20,6 +20,8 @@ the exit code.
 
 To capture a fresh log, save your work and quit PdfCraft. Get the signed MSI for your
 architecture from [PdfCraft releases](https://github.com/storytold/pdfcraft/releases).
+Choose the exact version the failed update was trying to install, including the release
+candidate number if it had one. An older installer may report a downgrade instead.
 Open Command Prompt in its folder and replace `setup.msi` with the downloaded filename.
 This retries the installation with the dialogs visible. Use the same account and installation
 scope as the existing copy. For a managed installation, ask your administrator to retry it.
