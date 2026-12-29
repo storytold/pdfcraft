@@ -903,6 +903,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // now included, is a user of a dictionary too. Storing images again changes no page's content
     // or pattern cells, so the checks above hold for what follows.
     report.images_restored = globals::unshare(doc, &kept_before, &mut images)?;
+    // A removed image or form must not stay reachable through a reference the redaction does not
+    // follow -- a private key, a shared dictionary: a full save writes it and reports success
+    // (#9795). The scrub and unshare above are done, so this sees the file as it will be saved.
+    interp::doomed_leak_guard(doc, &doomed_xobjects)?;
     // What it doesn't scrub is counted, never changed.
     report.still_holding = elsewhere::find(doc, &removed_text, !removed_cut);
     // The previous revision still holds the removed content: the next save must rewrite, and the

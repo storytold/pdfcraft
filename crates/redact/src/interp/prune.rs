@@ -359,7 +359,101 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     // unused descriptions and doomed XObjects remain reachable too, even after every page
     // holder is cleaned.
     unlink_from_forms(doc, &holder_nodes, &doomed, retired_properties)?;
+    // A private reference -- a /VPriv, a /PieceInfo, a stray key, a shared dictionary -- can
+    // keep a doomed XObject reachable even after every page-tree holder and form is cleaned: a
+    // full save writes whatever the trailer reaches by any reference at all (#9795). The proof
+    // runs once the metadata scrub and image unshare are done, in `lib` (see `doomed_leak_guard`),
+    // so it sees the file as it will be saved -- here the scrubbed metadata still names it.
     Ok(())
+}
+
+/// Fail closed if a removed XObject is still reachable by a full save. Run once the metadata
+/// scrub and image unshare are done (`lib`), so it sees the file as it will be saved: a doomed
+/// XObject still reachable then is held by a reference the redaction does not follow -- a private
+/// key, a shared dictionary (#9795) -- a leak a full save would write. A doomed XObject still named
+/// by a page-tree holder or a form it reaches is kept for a page or form that draws it, not
+/// removed, and not a leak.
+pub(crate) fn doomed_leak_guard(doc: &Document, doomed: &[ObjRef]) -> Result<(), RedactError> {
+    if doomed.is_empty() {
+        return Ok(());
+    }
+    let doomed = with_aliases(doc, doomed);
+    let (holders, _) = resource_holders(doc);
+    let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
+    let kept = doomed_kept_by_holders(doc, &holder_nodes, &doomed);
+    let reachable = pdfcraft_cos::reachable_objects(doc)?;
+    for ref_ in &doomed {
+        if reachable.contains(&ref_.num) && !kept.contains(ref_) {
+            let held = referrer_of(doc, ref_.num, &reachable);
+            return Err(RedactError::Refused(match held {
+                Some(holds) => format!(
+                    "removed XObject {ref_} is still reachable by a full save, held by object {holds} 0 R: a reference the redaction does not follow (a private key, a shared dictionary) keeps the redacted content in the file"
+                ),
+                None => format!(
+                    "removed XObject {ref_} is still reachable by a full save: a reference the redaction does not follow (a private key, a shared dictionary) keeps the redacted content in the file"
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// The object that still names `target` (a direct `/Key N G R`, or one inside an array) among the
+/// reachable objects, so the refusal can name the leak to whoever reads it (#9795). None when no
+/// reachable object names it directly: it is held by something the walk above cannot see.
+fn referrer_of(doc: &Document, target: u32, reachable: &HashSet<u32>) -> Option<u32> {
+    for &num in reachable {
+        let object = doc.get(ObjRef { num, generation: 0 });
+        let dict = match &*object {
+            Object::Dict(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        for (_, value) in dict.iter() {
+            if value.as_ref().is_some_and(|r| r.num == target) {
+                return Some(num);
+            }
+            if let Object::Array(items) = value {
+                if items.iter().any(|item| item.as_ref().is_some_and(|r| r.num == target)) {
+                    return Some(num);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The `doomed` XObjects still named in the resource dictionary of a page-tree holder or of a
+/// form reachable from one: kept for a page or form that still draws them, not removed. Mirrors
+/// the form walk of `unlink_from_forms`. A doomed XObject reachable yet absent here is held only
+/// by a reference the redaction does not follow -- a private key, a shared dictionary (#9795).
+fn doomed_kept_by_holders(doc: &Document, holders: &[ObjRef], doomed: &HashSet<ObjRef>) -> HashSet<ObjRef> {
+    let mut kept = HashSet::new();
+    let mut pending: Vec<Dict> = holders
+        .iter()
+        .filter_map(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(resources) = pending.pop() {
+        for (_, value) in res_dict(doc, &resources, b"XObject").iter() {
+            let Some(reference) = value.as_ref() else { continue };
+            if doomed.contains(&reference) {
+                kept.insert(reference);
+            }
+            if !seen.insert(reference) {
+                continue;
+            }
+            let object = doc.get(reference);
+            let Object::Stream(form) = &*object else { continue };
+            if form.dict.name(b"Subtype") != Some(b"Form") {
+                continue;
+            }
+            if let Some(res) = form.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()) {
+                pending.push(res);
+            }
+        }
+    }
+    kept
 }
 
 /// `refs`, and every other reference that reads the same object: in a repaired file whose
