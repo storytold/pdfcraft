@@ -3626,12 +3626,32 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     let city = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().unwrap().get(b"AP").cloned();
     let original = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
     assert_eq!(city(&doc), city(&original), "city keeps its own appearance");
+    let mark = |d: &pdfcraft_cos::Document, n: u32| d.get(pdfcraft_cos::ObjRef::new(n, 0)).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
+    assert_eq!(mark(&doc, 6), None, "the look city shows is its own, with the character");
+    assert_eq!(mark(&doc, 12), Some('\u{5317}'), "river shows the drawing with its ?");
     let lake = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(15, 0)).as_dict().unwrap().get(b"AP").cloned();
     assert_eq!(lake(&doc), lake(&original), "lake keeps the appearance its form XObject draws");
     s.mark_signed(id, signed, None).unwrap();
     s.set_trusted_certificates(vec![digital_id.certificate.clone()]);
     let sig = &s.get(id).unwrap().signatures[0];
     assert_eq!((sig.signed, sig.status, sig.modification.clone()), (true, SignatureStatus::Valid, sign::Modification::None));
+}
+
+/// A field whose own appearance PdfCraft already drew with `?` keeps the mark along with it.
+#[test]
+fn the_first_signature_keeps_the_mark_of_an_appearance_it_keeps() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let city = pdfcraft_cos::ObjRef::new(6, 0);
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
+    cos.update_dict(city, |w| pdfcraft_fonts::set_undrawn_mark(w, Some('\u{7b7e}'))).unwrap();
+    let marked = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("form.pdf", None, marked, None).unwrap();
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    let doc = pdfcraft_cos::Document::open(signed).unwrap();
+    assert!(normal_appearance(&doc, 6).contains("(Brno r) Tj"), "city keeps its own appearance");
+    assert_eq!(doc.get(city).as_dict().and_then(pdfcraft_fonts::undrawn_mark), Some('\u{7b7e}'));
 }
 
 /// A later signature draws nothing and leaves the flag: either would be a change to what the
@@ -19277,6 +19297,71 @@ fn the_untagged_artifact_edit_label_is_in_the_translated_wordings() {
     s.apply(id, edit).expect("the edit applies");
     assert_eq!(s.get(id).unwrap().can_undo(), Some(label.as_str()));
     assert!(crate::EDIT_LABELS.contains(&label.wording), "{}", label.wording);
+}
+
+#[test]
+fn an_area_is_saved_with_the_layers_as_shown() {
+    let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (ONATFIRST) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (OFFATFIRST) Tj ET EMC";
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> /Properties << /A 5 0 R /B 6 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Type /OCG /Name (A) >>".to_vec(),
+        b"<< /Type /OCG /Name (B) >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(bytes), None).unwrap();
+    let texts = |s: &mut Session| {
+        let saved = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap().0;
+        let copy = s.open("area.pdf", None, saved, None).unwrap();
+        page_texts(s, copy).concat()
+    };
+    let before = texts(&mut s);
+    assert!(before.contains("ONATFIRST") && !before.contains("OFFATFIRST"), "{before}");
+    assert!(s.set_layer_visible(id, 0, false) && s.set_layer_visible(id, 1, true));
+    let after = texts(&mut s);
+    assert!(after.contains("OFFATFIRST") && !after.contains("ONATFIRST"), "{after}");
+}
+
+#[test]
+fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touched() {
+    let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (SHOWNLAYER) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (RULEHIDDEN) Tj ET EMC";
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /AS [<< /Event /View /Category [/View] /OCGs [5 0 R 6 0 R] >>] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> /Properties << /A 5 0 R /B 6 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Type /OCG /Name (A) /Usage << /View << /ViewState /ON >> >> >>".to_vec(),
+        b"<< /Type /OCG /Name (B) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("rule.pdf", None, Arc::new(bytes), None).unwrap();
+    let saved = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap().0;
+    let copy = s.open("area.pdf", None, saved, None).unwrap();
+    let text = page_texts(&s, copy).concat();
+    assert!(text.contains("SHOWNLAYER") && !text.contains("RULEHIDDEN"), "{text}");
+}
+
+#[test]
+fn an_area_reports_a_field_value_or_button_caption_its_font_cannot_draw() {
+    for field in ["/FT /Tx /T (name) /V <FEFF6B22>", "/FT /Btn /Ff 65536 /T (go) /MK << /CA <FEFF6B22> >>"] {
+        let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
+        let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) /DR << /Font << /Helv 6 0 R >> >> /NeedAppearances true >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [5 0 R] >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!("<< /Type /Annot /Subtype /Widget {field} /Rect [10 10 150 40] /F 4 /DA (0 g /Helv 12 Tf) >>").into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+        let mut s = Session::new();
+        let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
+        let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
+        assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{field}: {report:?}");
+    }
 }
 
 /// A dry run of Unembed fonts on a read-only document is refused as the edit is, not answered

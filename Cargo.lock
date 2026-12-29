@@ -6730,6 +6730,7 @@ dependencies = [
  "pdfcraft-platform",
  "pdfcraft-prc-render",
  "pdfcraft-render",
+ "pdfcraft-testkit",
  "pdfcraft-xfa",
  "rustix 1.1.6",
  "serde_json",
@@ -6866,6 +6867,7 @@ dependencies = [
  "pdfcraft-preflight",
  "pdfcraft-print",
  "pdfcraft-redact",
+ "pdfcraft-region",
  "pdfcraft-render",
  "pdfcraft-sign",
  "pdfcraft-testkit",
@@ -7093,6 +7095,21 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "unicode-normalization",
+]
+
+[[package]]
+name = "pdfcraft-region"
+version = "0.24.0"
+dependencies = [
+ "pdfcraft-annot",
+ "pdfcraft-content",
+ "pdfcraft-cos",
+ "pdfcraft-edit",
+ "pdfcraft-model",
+ "pdfcraft-organize",
+ "pdfcraft-redact",
+ "pdfcraft-testkit",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

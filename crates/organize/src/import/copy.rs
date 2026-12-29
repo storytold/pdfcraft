@@ -43,6 +43,8 @@ pub(super) const WIDGET_KEYS: &[&[u8]] = &[
     b"BM",
     b"Lang",
     b"AF",
+    // `pdfcraft_fonts::UNDRAWN_MARK`: describes the appearance drawn, so it goes with the widget.
+    b"PCUndrawn",
 ];
 
 pub(crate) struct Copier<'a> {
