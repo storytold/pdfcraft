@@ -27,6 +27,8 @@ use crate::held::Held;
 use crate::{RedactError, Report, image, page_streams, tags};
 use pdfcraft_fonts::pdf::Metrics;
 
+mod cutpath;
+pub(crate) mod keep;
 mod layers;
 mod prune;
 
@@ -173,6 +175,12 @@ pub(crate) struct Output {
 
 pub(crate) struct Scope<'a> {
     pub rects: &'a [[f64; 4]],
+    /// Keep only this area: anything not wholly inside it is under the cut, whose strips `rects`
+    /// are. `None` for ordinary redaction.
+    keep: Option<[f64; 4]>,
+    /// Flattened points the cuts of this page have spent, across its paths and forms.
+    keep_points: usize,
+    masks: keep::CheckedMasks,
     pub mode: Mode,
     pub report: &'a mut Report,
     /// What the images it clears may spend, shared by all the pages of a run.
@@ -240,6 +248,9 @@ impl<'a> Scope<'a> {
     pub fn new(rects: &'a [[f64; 4]], mode: Mode, report: &'a mut Report, budget: DecodeBudget, images: &'a mut ImageBudget) -> Self {
         Scope {
             rects,
+            keep: None,
+            keep_points: 0,
+            masks: keep::CheckedMasks::new(),
             mode,
             report,
             images,
@@ -265,6 +276,12 @@ impl<'a> Scope<'a> {
             depth: 0,
             budget,
         }
+    }
+
+    /// Keep only `area` (see [`keep`]); `None` leaves the scope as it is.
+    pub fn keeping(mut self, area: Option<[f64; 4]>) -> Self {
+        self.keep = area;
+        self
     }
 
     /// What is left of the page's allowance once the content is walked, for the cleanups after it
@@ -322,11 +339,17 @@ impl<'a> Scope<'a> {
     }
 
     fn hits(&self, b: [f64; 4]) -> bool {
-        self.rects.iter().any(|r| overlaps(*r, b, 0.0))
+        match self.keep {
+            Some(keep) => keep::leaves(keep, b),
+            None => self.rects.iter().any(|r| overlaps(*r, b, 0.0)),
+        }
     }
 
     fn covered(&self, b: [f64; 4]) -> bool {
-        self.rects.iter().any(|r| contains(*r, b, 0.01))
+        match self.keep {
+            Some(keep) => keep::apart(keep, b),
+            None => self.rects.iter().any(|r| contains(*r, b, 0.01)),
+        }
     }
 
     /// Which regions a glyph box counts as under? Any real overlap does (more than a fifth of
@@ -335,6 +358,9 @@ impl<'a> Scope<'a> {
     /// count when their origin is inside. Empty = under no region (a glyph kept). A glyph may
     /// lie under several regions at once (overlapping marks); each is reported.
     fn glyph_rects(&self, b: [f64; 4], origin: (f64, f64)) -> Vec<usize> {
+        if let Some(keep) = self.keep {
+            return keep::strips_under(keep, self.rects, b);
+        }
         let (gw, gh) = (b[2] - b[0], b[3] - b[1]);
         if gw < 0.01 || gh < 0.01 {
             return self
@@ -449,6 +475,12 @@ struct Glyph {
     rects: Vec<usize>,
 }
 
+/// Whether `op` fills and whether it strokes.
+fn paint_kinds(op: &Op) -> (bool, bool) {
+    let o = op.op.as_slice();
+    (matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"), matches!(o, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*"))
+}
+
 /// Record the patterns an operator paints with, so [`prune_patterns`] keeps them. Only path
 /// painting knows exactly what it draws and whether the paint survived; text, images and forms
 /// are recorded as they are met, which can keep a pattern whose paint was in fact all redacted,
@@ -539,6 +571,11 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
                 done.changed = true;
                 carried = true;
             } else {
+                if scope.keep.is_some() && scope.mode == Mode::Apply {
+                    // Never painted, so it draws nothing; its points outside the area go.
+                    walk.path.clear();
+                    done.changed = true;
+                }
                 done.ops.append(&mut walk.path);
                 done.ops.append(&mut walk.pending);
             }
@@ -546,7 +583,7 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
         processed.push((done.ops, done.changed));
     }
     if scope.mode == Mode::Apply {
-        clean_replacements(doc, resources, &original, &walk.clipped, &mut processed, scope.report);
+        clean_replacements(doc, resources, &original, &walk.clipped, scope.keep.is_some(), &mut processed, scope.report);
     }
     walk.out.streams = processed.into_iter().zip(comment_edges).map(|((ops, changed), edges)| changed.then(|| piece_bytes(&ops, edges))).collect();
     walk.out
@@ -704,8 +741,11 @@ impl Walk {
     /// Interprets one operator, writing what replaces it to `piece`.
     fn step(&mut self, doc: &mut Document, scope: &mut Scope<'_>, resources: &Dict, op: Op, piece: &mut Piece) {
         let o = op.op.as_slice();
+        if o == b"gs" && scope.keep.is_some() && scope.mode == Mode::Apply {
+            keep::check_soft_mask(self, doc, scope, resources, &op);
+        }
         if matches!(o, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*") {
-            self.construct_path(op);
+            self.construct_path(op, scope.keep.is_some());
             return;
         }
         if matches!(o, b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n") {
@@ -773,6 +813,11 @@ impl Walk {
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
             b"BI" => Self::inline_image(&self.gs, scope, &mut self.out, op, piece),
+            b"sh" if scope.mode == Mode::Apply && scope.keep.is_some() => {
+                self.clipped.insert(op.span.start);
+                keep::cut_shading(doc, resources, &self.gs.ctm, scope.keep.unwrap_or_default(), op, scope.report, piece);
+                None
+            }
             b"sh" if scope.mode == Mode::Apply => Self::shading(&self.gs, scope, &mut self.clipped, op, piece),
             b"Do" => self.draw_xobject(doc, scope, resources, op, piece),
             // `/Name scn` selects a pattern as the fill colour; numbers select a plain colour
@@ -824,7 +869,7 @@ impl Walk {
     }
 
     /// Path construction: collects the operator and grows the path's bounding box.
-    fn construct_path(&mut self, op: Op) {
+    fn construct_path(&mut self, op: Op, keeps: bool) {
         let o = op.op.as_slice();
         let pts: Vec<(f64, f64)> = match o {
             b"re" => op.nums::<4>().map(|[x, y, w, h]| vec![(x, y), (x + w, y), (x, y + h), (x + w, y + h)]).unwrap_or_default(),
@@ -837,6 +882,11 @@ impl Walk {
         };
         for (x, y) in pts {
             let (u, v) = self.gs.ctm.apply(x, y);
+            if keeps && (u.is_nan() || v.is_nan()) {
+                // The minimum and maximum below pass over what is not a number.
+                self.path_box = Some([f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY]);
+                continue;
+            }
             self.path_box = Some(match self.path_box {
                 None => [u, v, u, v],
                 Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
@@ -875,13 +925,26 @@ impl Walk {
         let body = std::mem::take(&mut self.path);
         let clips = std::mem::replace(&mut self.clip, false);
         let pending = std::mem::take(&mut self.pending);
-        let hit = scope.mode == Mode::Apply && op.op.as_slice() != b"n" && bbox.is_some_and(|b| scope.hits(b));
+        let (body, op, pending) = match scope.keep.filter(|_| scope.mode == Mode::Apply) {
+            Some(keep) => {
+                let path = keep::Painted { op, body, pending, reach: bbox, clips };
+                match keep::cut_path(keep, &self.gs.ctm, path, scope.report, piece, &mut scope.keep_points) {
+                    keep::Cut::Intact(kept) => (kept.body, kept.op, kept.pending),
+                    keep::Cut::Rewritten { fills, strokes } => {
+                        // Only paint that survives uses its pattern.
+                        uses_patterns(&mut self.out, &self.gs, fills, strokes);
+                        return;
+                    }
+                    keep::Cut::Removed => return,
+                }
+            }
+            None => (body, op, pending),
+        };
+        let hit = scope.keep.is_none() && scope.mode == Mode::Apply && op.op.as_slice() != b"n" && bbox.is_some_and(|b| scope.hits(b));
         if !hit {
             // The paint survives, so the pattern it draws with is still in use. `n` paints
             // nothing, so it uses none. A hit path is removed whole (F-008), pattern and all.
-            let o = op.op.as_slice();
-            let strokes = matches!(o, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-            let fills = matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+            let (fills, strokes) = paint_kinds(&op);
             uses_patterns(&mut self.out, &self.gs, fills, strokes);
             piece.ops.extend(body);
             piece.ops.extend(pending);
@@ -1119,6 +1182,9 @@ impl Walk {
             return Some(op);
         }
         scope.report.images_removed += 1;
+        if !scope.covered(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
+            scope.report.images_removed_whole += 1;
+        }
         piece.changed = true;
         None
     }
@@ -1149,12 +1215,14 @@ impl Walk {
 }
 
 /// Strip `/ActualText` (and `/Alt`, `/E`, `/T`) from the marked content around anything redaction
-/// removed, changed or `clipped`: the words they name may be among what is gone.
+/// removed, changed or `clipped`: the words they name may be among what is gone. When keeping an
+/// area (`keeps`), also from content that shows nothing, whose place can't be told.
 fn clean_replacements(
     doc: &Document,
     resources: &Dict,
     original: &[Op],
     clipped: &HashSet<usize>,
+    keeps: bool,
     processed: &mut [(Vec<Op>, bool)],
     report: &mut Report,
 ) {
@@ -1179,10 +1247,13 @@ fn clean_replacements(
             _ => {}
         }
     }
+    if keeps {
+        affected.extend(keep::undrawn_blocks(original));
+    }
     let properties = Held::of(doc, resources, b"Properties");
     for (ops, changed) in processed {
         for op in ops {
-            if !op.is("BDC") || !affected.contains(&op.span.start) {
+            if !(op.is("BDC") || op.is("DP")) || !affected.contains(&op.span.start) {
                 continue;
             }
             // The property list is the last operand, as the renderer reads it.
@@ -1458,6 +1529,7 @@ fn xobject(doc: &mut Document, scope: &mut Scope<'_>, op: &Op, from: &Caller<'_>
                 }
                 Err(()) => {
                     scope.report.images_removed += 1;
+                    scope.report.images_removed_whole += 1;
                     out.replaced.push(name);
                     out.doomed.push(r);
                     Some(None)
@@ -1496,6 +1568,8 @@ fn xobject(doc: &mut Document, scope: &mut Scope<'_>, op: &Op, from: &Caller<'_>
             });
             if let Some(bb) = bbox
                 && !scope.everywhere()
+                // Its box may lie inside while what it draws does not.
+                && scope.keep.is_none()
                 && !scope.hits(fctm.bbox(bb))
             {
                 return None;
@@ -1637,7 +1711,8 @@ fn xobject(doc: &mut Document, scope: &mut Scope<'_>, op: &Op, from: &Caller<'_>
                 (Ok(m), Ok(bbox)) => bbox.is_some_and(|b| scope.hits(m.then(&gs.ctm).bbox(b))),
                 _ => true,
             };
-            if !scope.hits(unit) && !framed {
+            // Keeping an area takes only what is known to be inside, and this isn't.
+            if scope.keep.is_none() && !scope.hits(unit) && !framed {
                 return None;
             }
             if scope.mode == Mode::Verify {
