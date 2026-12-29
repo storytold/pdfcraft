@@ -124,7 +124,17 @@ fn every_registered_command_is_implemented() {
         // A picker the list above misses (file.pin_folder, create.multiple_separate did) must not
         // open a real file dialog on the desktop running the tests: the scripted files answer it
         // as a cancel, which is what a service with nothing queued does.
-        let mut app = app_with_files(Arc::new(ScriptedFiles::new()));
+        let files = Arc::new(ScriptedFiles::new());
+        let mut app = if spec.id == "edit.paste_image" {
+            use craft::platform::clipboard::{Clipboard, ClipboardImage, MemoryClipboard, Written};
+            let mut clipboard = Clipboard::new(MemoryClipboard::default());
+            let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 0, 255, 255] };
+            assert_eq!(clipboard.write_image(&image).unwrap(), Written::Written);
+            let host = craft::host::Host::builder(crate::control::info()).files(files).build();
+            PdfCraftApp::with_host(Arc::new(host), crate::control::services_with_clipboard(clipboard, None))
+        } else {
+            app_with_files(files)
+        };
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         if spec.id.starts_with("form.") || spec.id == "comment.flatten" {
             app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
