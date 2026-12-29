@@ -100,7 +100,7 @@ impl Automation {
             }
             (None, Some(moves), None) => orbit_camera(moves, &meshes, perspective, aspect)?,
             (None, None, Some(walk)) => walk_camera(walk, &meshes, aspect)?,
-            (None, None) => {
+            (None, None, None) => {
                 let direction = direction(a)?;
                 Camera::fit_meshes(&meshes, direction, up_for(direction), perspective, aspect).map_err(failed)?
             }
