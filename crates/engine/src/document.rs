@@ -66,6 +66,11 @@ pub struct Document {
     pub xfa: Option<XfaLayout>,
     /// The parsed template of a laid-out XFA form, for its scripts.
     pub(crate) xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
+    /// The parsed template of an XFA form one of whose fields shares its data node with others,
+    /// read once for sharing an edit among them when [`Document::xfa_template`] is `None` (no
+    /// scripts, or scripts off). `Some(None)`: no field shares one, or the template could not be
+    /// read (it is not read again); `None`: not read yet.
+    pub(crate) xfa_shared_template: Option<Option<Arc<pdfcraft_xfa::model::Template>>>,
     /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
     pub(crate) xfa_scripts_off: bool,
     /// SOM paths of the XFA fields whose exit scripts ran with a value change ([`xfa::on_changes`])
@@ -317,6 +322,22 @@ impl Document {
     /// PDF Optimizer ▸ Audit space usage.
     pub fn audit_space(&self) -> Vec<optimize::SpaceUse> {
         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
+    }
+
+    /// What Unembed fonts would do to each font, without changing the document; refused the same
+    /// way the edit is: `ReadOnly` when the document can't be edited, `NotPermitted` when its
+    /// permissions forbid the edit and `SignedRewrite` when it is signed (the edit rewrites the
+    /// whole file, which would invalidate the signatures).
+    pub fn unembed_fonts_plan(&self, request: &optimize::unembed::Request) -> Result<optimize::unembed::Plan, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        let edit = Edit::UnembedFonts { fonts: request.fonts.clone(), keep_subset_tag: request.keep_subset_tag };
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&edit, &p)?;
+        }
+        if self.is_signed() {
+            return Err(EditError::SignedRewrite(edit.label().to_string()));
+        }
+        Ok(optimize::unembed::plan(&editor.cos, request))
     }
 
     /// [`Self::audit_space`] as a job over a copy of the document's state, to run in the background.
