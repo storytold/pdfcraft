@@ -3723,6 +3723,19 @@ fn rounded_boxes_are_written_as_curved_paths() {
         open_bottom: open.1,
     };
     let content = |r: Rounded| crate::pdf::rounded(&r, 792.0);
+    // Two strokes wider than the box must collapse to the same centre line.
+    let thin = |width| {
+        content(Rounded {
+            rect: Rect::new(36.0, 36.0, 144.0, 1.0),
+            fill: None,
+            edge: Some((width, [1.0, 0.0, 0.0], false)),
+            ..shape([false; 4], true, (false, false))
+        })
+    };
+    let midline = |ops: &str| ops.split_once(" m ").unwrap().0.split_whitespace().last().unwrap().parse::<f64>().unwrap();
+    let y = midline(&thin(4.0));
+    assert!(y > 792.0 - 37.0 && y < 792.0 - 36.0);
+    assert_eq!(y, midline(&thin(8.0)));
     let ops = content(shape([false; 4], true, (false, false)));
     // The fill: from the top-left corner's start, a quarter circle to (54, 36), closed.
     assert!(ops.contains("0.9 0.9 0.9 rg 36 738 m 36 747.941 44.059 756 54 756 c "), "{ops}");

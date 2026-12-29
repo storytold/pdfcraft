@@ -143,10 +143,14 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
                 match (r.open_top, r.open_bottom) {
                     (_, true) => top = r.rect.bottom(),
                     (true, false) => bottom = r.rect.y,
-                    (false, false) => {}
+                    (false, false) => {
+                        top = r.rect.y + r.rect.h / 2.0;
+                        bottom = top;
+                    }
                 }
             }
-            let inset = Rect::new(r.rect.x + d, top, (r.rect.w - 2.0 * d).max(0.0), (bottom - top).max(0.0));
+            let horizontal = d.min(r.rect.w / 2.0);
+            let inset = Rect::new(r.rect.x + horizontal, top, (r.rect.w - 2.0 * horizontal).max(0.0), (bottom - top).max(0.0));
             // A curve may use the whole height between a cut and the closed side it rounds; only
             // a box with both sides closed shares that height between its two rows of corners.
             let high = match (r.open_top, r.open_bottom) {
