@@ -632,11 +632,16 @@ impl PdfCraftApp {
 
     /// Whether an open form field or unfocused Fill & Sign box absorbs Redo (because it has
     /// typing undo history and no redo of its own), so menu Redo must be disabled rather than
-    /// appearing enabled when it would do nothing.
+    /// appearing enabled when it would do nothing. The boxes are asked in the order
+    /// [`Self::redo_in_page_box`] tries them, so one it never reaches has no say.
     pub(crate) fn page_box_absorbs_redo(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-            v.session.forms.focus.as_ref().is_some_and(|f| f.history.can_undo() && !f.history.can_redo())
-                || v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_undo() && !v.session.fill_history.can_redo()
+            if v.session.line_editor.is_some() || v.session.content.draft.is_some() {
+                return false;
+            }
+            let focus = v.session.forms.focus.as_ref().map(|f| &f.history);
+            let fill = v.session.fill_text.as_ref().filter(|tb| !tb.focus).map(|_| &v.session.fill_history);
+            focus.into_iter().chain(fill).find(|h| h.can_undo() || h.can_redo()).is_some_and(|h| !h.can_redo())
         })
     }
 
