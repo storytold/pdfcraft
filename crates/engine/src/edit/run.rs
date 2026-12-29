@@ -958,11 +958,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 Some(js) => pdfcraft_forms::set_value_with(doc, name, value, js),
                 None => pdfcraft_forms::set_value(doc, name, value),
             };
+            // Convert localized numbers before calculations read them.
             // A date typed by another of an XFA date field's patterns is kept in the first, before
             // the field's format reads it more loosely (`18OCT16` in a `YYYYMMDD|DDMMMYY` field is
             // the 18th of October 2016, not a day of 2018).
             let laid_out = pdfcraft_xfa::xfa_shape(doc).is_some_and(|s| s.laid_out);
-            let typed = if laid_out { xfa::typed_date(doc, cx.xfa.as_deref(), name, value) } else { None };
+            let typed = if laid_out { xfa::typed_value(doc, cx.xfa.as_deref(), name, value) } else { None };
             set(doc, typed.as_ref().unwrap_or(value))?;
         }
         Edit::ApplyScriptChanges { changes } => match cx.js.as_mut() {

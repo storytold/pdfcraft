@@ -14614,6 +14614,31 @@ fn a_later_field_script_reads_the_highlight_an_earlier_one_set() {
     assert_eq!(value(&s, id, "seen"), ["false"], "the button's own change reaches the calculations");
 }
 
+#[test]
+fn xfa_french_decimal_edits_reach_calculations_and_saved_data_as_numbers() {
+    // Original two-field order form. The visible decimal comma is part of the edit picture.
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+        <subform name="form" layout="tb">
+          <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+          <field name="amount" w="2in" h="0.3in"><ui><numericEdit/><picture>num(fr_FR){zz9.99}</picture></ui><value><decimal/></value></field>
+          <field name="total" w="2in" h="0.3in" access="readOnly"><ui><numericEdit/></ui><calculate><script>amount * 2</script></calculate></field>
+        </subform></template></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let value = |s: &Session, id, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    s.apply(id, Edit::SetFieldValue { name: "amount".into(), value: FieldValue::Text("12,50".into()) }).unwrap();
+    assert_eq!(value(&s, id, "amount"), ["12.5"]);
+    assert_eq!(value(&s, id, "total"), ["25"]);
+    let saved = s.save_bytes(id).unwrap();
+    let doc = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].amount[0]")), Some("12.5"));
+    let reopened = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(value(&s, reopened, "total"), ["25"]);
+    s.undo(id).unwrap();
+    assert_ne!(value(&s, id, "amount"), ["12.5"]);
+}
+
 /// A date typed in another of an XFA date field's edit patterns is kept in its first: yymmdd and
 /// yyyymd are rewritten as yyyymmdd, and the data holds the date. Text none of them reads is kept
 /// as typed, in the field and the data, as another viewer keeps it.

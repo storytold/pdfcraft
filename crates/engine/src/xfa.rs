@@ -1662,10 +1662,9 @@ pub(crate) fn on_data_replaced(doc: &mut pdfcraft_cos::Document, tpl: &Template,
     r.finish().map(|_| ())
 }
 
-/// A text value typed into the laid-out XFA date field `name` by another of its edit picture's
-/// patterns, written in the first ([`pdfcraft_xfa::typed_date`]); `None` for anything else.
+/// Apply any edit-picture conversion before scripts read a laid-out XFA field.
 /// `tpl` is the template the scripts use, when they run; otherwise it is read from `doc`.
-pub(crate) fn typed_date(
+pub(crate) fn typed_value(
     doc: &pdfcraft_cos::Document,
     tpl: Option<&Template>,
     name: &str,
@@ -1681,7 +1680,7 @@ pub(crate) fn typed_date(
             &read
         }
     };
-    pdfcraft_xfa::typed_date(tpl, &som, text).map(pdfcraft_forms::FieldValue::Text)
+    pdfcraft_xfa::typed_value(tpl, &som, text).map(pdfcraft_forms::FieldValue::Text)
 }
 
 /// A button's click script (or any event, by SOM path and activity), then calculations.
