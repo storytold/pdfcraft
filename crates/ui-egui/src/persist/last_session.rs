@@ -81,6 +81,15 @@ impl PdfCraftApp {
         self.session_keeper.to_save(self.quitting(), self.open_session())
     }
 
+    /// Consume the saved group only for the named launch that replaced its session open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_launch_group(&mut self, path: &str) -> Option<OpenGroup> {
+        let file = pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()).map(|(file, _)| file);
+        let file = std::path::Path::new(file.as_deref().unwrap_or(path));
+        let index = self.launch_groups.iter().position(|(saved, _)| craft::platform::open::same_file(std::path::Path::new(saved), file, None))?;
+        Some(self.launch_groups.remove(index).1)
+    }
+
     /// At startup, with the preference on: reopen the last session's files at the pages they
     /// showed and bring its active tab forward. Files that are gone are skipped, and so are
     /// `skip` (files the app is about to open anyway, e.g. from the command line) and documents
@@ -91,26 +100,36 @@ impl PdfCraftApp {
     pub fn reopen_last_files(&mut self, skip: &[String]) {
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
+        self.launch_groups.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         if self.reopen_last_session {
-            let skip: Vec<String> = skip
-                .iter()
-                .cloned()
-                .chain(self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())))
-                .collect();
+            // A launch file may carry open parameters (`a.pdf#page=2`): the file they are for is the one to skip.
+            let file = |path: &String| pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()).map(|(file, _)| file);
+            let skip: Vec<String> = skip.iter().map(|path| file(path).unwrap_or_else(|| path.clone())).map(|path| session::absolute(&path)).collect();
+            let recovered: Vec<String> =
+                self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())).collect();
             let is_open = |path: &str| {
                 self.views.iter().any(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute).as_deref() == Some(path))
             };
             // The opens are queued: each takes the page it showed with it, and only the session's active file comes
             // to the front.
             let mut groups = std::collections::HashMap::new();
-            for document in last.to_reopen(&skip, is_open) {
-                let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
-                let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
-                let front = last.active.as_deref().is_none_or(|active| active == document.path);
+            for document in last.to_reopen(&recovered, is_open) {
                 let group = document.view.get("group").and_then(|v| serde_json::from_value::<SavedGroup>(v.clone()).ok()).map(|saved| {
                     let shared = groups.entry(saved.id).or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
                     OpenGroup::Restored(std::sync::Arc::clone(shared))
                 });
+                if skip.contains(&session::absolute(&document.path)) {
+                    // The launch opens this file once, in front, with the same shared group
+                    // as its restored siblings. Creating the group still waits for success.
+                    if let Some(group) = group {
+                        self.launch_groups.push((document.path.clone(), group));
+                    }
+                    continue;
+                }
+                let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
+                let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
+                let front = last.active.as_deref().is_none_or(|active| active == document.path);
                 self.reopen_path(&document.path, place, front, group);
             }
         }

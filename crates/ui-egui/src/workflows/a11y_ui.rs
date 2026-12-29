@@ -796,7 +796,7 @@ impl StackDialog for AltTextDialog {
                     };
                     let shot = shots.get(i).and_then(Option::as_ref);
                     let render = || figure_image(bytes, password.as_deref(), shot, ppp);
-                    Picture::new(tl!("Figure"), key, &render).aspect(ThumbAspect::new(19, 11)).extent(PictureSize::Sample(ThumbSize::Large)).show(ui);
+                    Picture::new(tl!("Figure"), key, render).aspect(ThumbAspect::new(19, 11)).extent(PictureSize::Sample(ThumbSize::Large)).show(ui);
                     let mut alt = AltText::new(text.clone()).decorative(*decorative);
                     AltTextField::new(tl!("Alternate text"), Bind::bound(&mut alt)).show(ui);
                     if let Some(typed) = alt.text.same() {
