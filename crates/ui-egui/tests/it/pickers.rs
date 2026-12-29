@@ -1621,9 +1621,6 @@ fn cancelling_the_emf_picker_changes_nothing() {
 
 #[test]
 fn a_document_that_forbids_changes_refuses_an_emf_drawing() {
-    let dir = scratch("emf-locked");
-    let file = dir.join("mark.emf");
-    std::fs::write(&file, synthetic_emf(&[])).unwrap();
     let mut h = harness(&[]);
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(3))).unwrap();
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
@@ -1639,14 +1636,11 @@ fn a_document_that_forbids_changes_refuses_an_emf_drawing() {
     h.state_mut().open_bytes(&ctx, "locked.pdf", None, pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
     h.steps(2);
     for command in ["edit.emf", "page.insert_emf"] {
-        if h.execute(command) {
-            h.steps(2);
-            h.answer(Picked::Paths(vec![file.clone()]));
-            let said = support::shown_notice(&h).unwrap_or_default();
-            assert!(!said.is_empty() && !said.starts_with("Added"), "{command}: a refused drawing says so and is not reported as added: {said:?}");
-        }
+        // Disabled up front, like the other additions the permissions forbid: no picker opens.
+        assert!(!h.execute(command), "{command}: refused before any file is asked for");
+        h.steps(2);
+        assert!(!support::shown_notice(&h).unwrap_or_default().is_empty(), "{command}: the refusal is explained");
         assert_eq!(pages(h.state(), 0), 3, "{command}: no page was added");
         assert_eq!(emf_undo_label(h.state()), None, "{command}: nothing was drawn");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
