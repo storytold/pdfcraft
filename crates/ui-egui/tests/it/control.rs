@@ -2098,19 +2098,22 @@ fn ctrl_wheel_anchors_visible_page_and_plain_wheel_only_scrolls() {
     }
 }
 
+/// The limits are document zooms, not device zooms. Letting the wheel settle at each limit and density takes several frames.
 #[test]
 fn wheel_zoom_is_scoped_to_the_viewport_and_respects_existing_limits() {
-    let (mut h, c) = harness();
-    let outside = egui::pos2(5.0, 5.0);
-    let zoom = h.state().views[0].zoom();
-    navigation_wheel(&mut h, outside, 40.0, true);
-    assert_eq!(h.state().views[0].zoom(), zoom);
-    for (percent, delta, expected) in [(6400, 80.0, 64.0), (8, -80.0, 0.08)] {
-        ok(&mut h, &c, "ui.set", json!({"key":"zoom", "value":percent.to_string()}));
-        h.run_steps(4);
-        let p = h.state().views[0].viewport_rect().center();
-        navigation_wheel(&mut h, p, delta, true);
-        assert_eq!(h.state().views[0].zoom(), expected);
+    for ppp in [1.0, 2.0] {
+        let (mut h, c) = harness_pages_at(5, 1400.0, ppp);
+        let outside = egui::pos2(5.0, 5.0);
+        let zoom = h.state().views[0].zoom();
+        navigation_wheel(&mut h, outside, 40.0, true);
+        assert_eq!(h.state().views[0].zoom(), zoom);
+        for (percent, delta, expected) in [(6400, 80.0, 64.0), (8, -80.0, 0.08)] {
+            ok(&mut h, &c, "ui.set", json!({"key":"zoom", "value":percent.to_string()}));
+            h.run_steps(4);
+            let p = h.state().views[0].viewport_rect().center();
+            navigation_wheel(&mut h, p, delta, true);
+            assert_eq!(h.state().views[0].zoom(), expected, "{ppp} pixels/point at {percent}%");
+        }
     }
 }
 

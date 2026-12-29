@@ -6,14 +6,45 @@
 //! one a key fired while it is disabled to [`PdfCraftApp::run_declined`].
 
 pub(crate) mod catalog;
-use craft::behavior::canvas::ZoomScheme;
-use craft::pages::PageDisplay;
+use craft::behavior::canvas::{ZoomFloor, ZoomScheme};
+use craft::pages::{PageDisplay, ZOOM_RANGE};
 use craft::theme::ModeChoice;
 use craft::ui::runtime::commands::Fired;
 use pdfcraft_engine::Edit;
 use pdfcraft_engine::commands::{self, CommandSpec, Shortcut};
 
 use crate::{Mode, PdfCraftApp, PropsTab, RightPanel, SaveTarget};
+
+/// Document zoom in points: the canvas steps with 125% and 150% restored between actual and double size (#6556).
+/// Keep one step below 8% so that Zoom out can reach the lower limit even from within the step tolerance.
+pub(crate) const DOCUMENT_ZOOM: ZoomScheme = ZoomScheme::new(
+    &[
+        0.0625,
+        1.0 / 12.0,
+        0.125,
+        1.0 / 6.0,
+        0.25,
+        1.0 / 3.0,
+        0.5,
+        2.0 / 3.0,
+        1.0,
+        1.25,
+        1.5,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        12.0,
+        16.0,
+        32.0,
+        64.0,
+    ],
+    ZoomFloor::Fixed(*ZOOM_RANGE.start()),
+    *ZOOM_RANGE.end(),
+);
 
 /// Chords of the catalog's view commands, for the View menu, tooltips and Help ▸ Keyboard
 /// shortcuts. Keep them in step with the catalog's bindings.
@@ -642,8 +673,8 @@ impl PdfCraftApp {
                         }
                         "view.zoom.page_level" => v.view.fit = Fit::Page,
                         "view.zoom.fit_width" => v.view.fit = Fit::Width,
-                        "view.zoom.in" => v.view.zoom_step(true, &ZoomScheme::PHOTOSHOP),
-                        "view.zoom.out" => v.view.zoom_step(false, &ZoomScheme::PHOTOSHOP),
+                        "view.zoom.in" => v.view.zoom_step(true, &DOCUMENT_ZOOM),
+                        "view.zoom.out" => v.view.zoom_step(false, &DOCUMENT_ZOOM),
                         "view.rotate.cw" => v.view.rotation = (v.view.rotation + 90) % 360,
                         _ => v.view.rotation = (v.view.rotation + 270) % 360,
                     }
