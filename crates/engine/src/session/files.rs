@@ -656,7 +656,11 @@ impl Session {
 
     /// Read one bookmark's primary script and the number of immediate /Next actions.
     pub fn bookmark_script(&self, id: DocId, path: &[usize]) -> Result<(Option<String>, usize), EditError> {
-        Ok(pdfcraft_organize::bookmark_script(self.cos(id)?, path)?)
+        // An outline path does not use page indices. Use the same model as
+        // the edit, even if the displayed and structural page counts differ.
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        Ok(pdfcraft_organize::bookmark_script(&editor.cos, path)?)
     }
 
     /// The document's object model, for copying its pages out: refused when its page tree is not

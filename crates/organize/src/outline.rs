@@ -754,13 +754,16 @@ pub fn bookmark_script(doc: &Document, path: &[usize]) -> Result<(Option<String>
     let (r, _) = resolve_path(doc, path)?;
     let item = doc.get(r);
     let Some(action) = item.as_dict().and_then(|d| d.get(b"A")).map(|a| doc.resolve(a)) else { return Ok((None, 0)) };
+    if matches!(&*action, Object::Null) {
+        return Ok((None, 0));
+    }
     let a = action.as_dict().ok_or_else(|| OrganizeError::Invalid("invalid bookmark action".into()))?;
     let count = match a.get(b"Next").map(|n| doc.resolve(n)).as_deref() {
         Some(Object::Array(items)) => items.len(),
         None | Some(Object::Null) => 0,
         _ => 1,
     };
-    if !a.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"JavaScript")) {
+    if a.get(b"S").is_none_or(|s| doc.resolve(s).as_name() != Some(b"JavaScript")) {
         return Ok((None, count));
     }
     let source = match a.get(b"JS").map(|js| doc.resolve(js)).as_deref() {

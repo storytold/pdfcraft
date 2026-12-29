@@ -18061,6 +18061,28 @@ fn bookmark_javascript_is_undoable_and_survives_saving_without_execution() {
     assert_eq!(ok(&mut b, "bookmark_javascript", json!({"doc":reopened,"path":[1]}))["script"], script);
 }
 
+/// Original outline with two ways of spelling an absent action.
+#[test]
+fn bookmark_javascript_reads_null_and_dangling_actions_as_absent() {
+    let dir = workdir("bookmark-js-empty");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>",
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Outlines /First 5 0 R /Last 6 0 R /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Title (A) /Parent 3 0 R /Next 6 0 R /A null >>",
+        "<< /Title (B) /Parent 3 0 R /Prev 5 0 R /A 99 0 R >>",
+    ]);
+    std::fs::write(dir.join("empty.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"empty.pdf"}))["doc"].as_u64().unwrap();
+    for index in [1, 2] {
+        let reply = ok(&mut a, "bookmark_javascript", json!({"doc":doc,"path":[index]}));
+        assert!(reply["script"].is_null());
+        assert_eq!(reply["next_actions"], 0);
+    }
+}
+
 #[test]
 fn bookmark_javascript_keeps_the_chain_and_leaves_a_shared_action_alone() {
     let dir = workdir("bookmark-js-chain");
