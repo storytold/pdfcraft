@@ -504,7 +504,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "bookmark_set_style",
             "Set bookmark style and colour",
-            "Give path for one bookmark or paths for a selection. Set any of color ([r, g, b], each 0-1), bold and italic in one undo step. Black [0, 0, 0] restores the default colour. Omitted properties stay unchanged.",
+            "Set colour, bold or italic on one or more bookmarks in one undo step. Give path for one bookmark or paths for a selection. For color, use [r, g, b] with each value from 0 to 1. Black [0, 0, 0] restores the default colour. Omitted properties stay unchanged.",
         )
         .with(schema(
             json!({

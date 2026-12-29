@@ -150,10 +150,11 @@ impl Args<'_> {
     /// Keep the existing single path form, including its depth allowance.
     /// The batch form uses one-based positions at every level as well.
     pub(crate) fn bookmark_style_paths(&self) -> Result<Vec<Vec<usize>>> {
-        let Some(paths) = self.get("paths") else { return Ok(vec![self.path("path")?]) };
-        if self.get("path").is_some() {
-            return Err(ToolError::InvalidArgs("give either path or paths".into()));
-        }
+        let paths = match (self.get("path"), self.get("paths")) {
+            (Some(_), None) => return Ok(vec![self.path("path")?]),
+            (None, Some(paths)) => paths,
+            _ => return Err(ToolError::InvalidArgs("give either path or paths".into())),
+        };
         let paths = paths
             .as_array()
             .filter(|a| (1..=MAX_STYLE_PATHS).contains(&a.len()))

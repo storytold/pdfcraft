@@ -15719,6 +15719,7 @@ fn bookmark_style_selection_is_atomic_and_undoes_together() {
     assert!(after[1]["bold"].is_null() && after[1]["color"].is_null());
     ok(&mut a, "edit_undo", json!({"doc":doc}));
     assert_eq!(list(&mut a), before);
+    assert!(matches!(err(&mut a, "bookmark_set_style", json!({"doc":doc,"bold":true})), ToolError::InvalidArgs(m) if m.contains("path or paths")));
     for bad in [
         json!({"doc":doc,"paths":[[1],[9]],"bold":true}),
         json!({"doc":doc,"paths":[[1],[0]],"bold":true}),
