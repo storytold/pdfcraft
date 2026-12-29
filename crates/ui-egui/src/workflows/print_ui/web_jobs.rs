@@ -14,7 +14,7 @@ pub(super) struct WebFailure {
     pub fallback: Option<Fallback>,
 }
 
-/// Job ids, and the fallback PDF of the print whose iframe is the one still in the page.
+/// Job ids, and the fallback PDF of the most recently handed-over print.
 #[derive(Default)]
 pub(super) struct WebJobs {
     next: u64,
