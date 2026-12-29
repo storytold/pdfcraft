@@ -12,8 +12,10 @@
 use craft::behavior::{CursorIcon, HitShape, IconId, Input, PointerButton, PressPhase, Sense};
 use craft::pages::ui::PlacedPage;
 use craft::theme::variant::Tone;
+use craft::theme::{Rgba, contrast_ratio};
 use craft::ui::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role, Show as _};
-use craft::ui::primitives::{Draw, IconSpec, PaintShape, StrokeWidth, TextRun};
+use craft::ui::fonts::FontRef;
+use craft::ui::primitives::{DocRun, DocText, Draw, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Rect, Response, Vec2, pos2};
 use pdfcraft_engine::{Document, FormFieldKind, LinkItem};
@@ -49,6 +51,8 @@ pub(crate) enum LinkEvent {
     Follow {
         /// Where the link goes.
         target: LinkTarget,
+        /// The actions its `/Next` entries chain after it (ISO 32000-2 §12.6.2), in order.
+        next: Vec<LinkTarget>,
         /// The page and index of a link whose action is JavaScript.
         javascript: Option<(usize, usize)>,
     },
@@ -282,12 +286,13 @@ impl LinksOnPage<'_> {
             Owner::Link { index } => {
                 let link = self.info.links.iter().find(|l| l.page == self.page && l.index == index)?;
                 let javascript = matches!(link.target, LinkTarget::JavaScript(_)).then_some((link.page, link.index));
-                Some(LinkEvent::Follow { target: link.target.clone(), javascript })
+                Some(LinkEvent::Follow { target: link.target.clone(), next: link.next.clone(), javascript })
             }
             Owner::TextLink { index } => {
                 let (_, found) = self.session.text_links.get(&self.page)?;
                 let uri = found.get(index)?.uri.clone();
-                Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), javascript: None })
+                // No annotation and no `/Next` chain: only its address is followed.
+                Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), next: Vec::new(), javascript: None })
             }
             _ => None,
         }
@@ -512,6 +517,17 @@ pub(crate) struct PageOverlays<'a> {
     /// The selected picture on this page (user space): tinted like production's selection.
     #[prop]
     picked: Option<[f64; 4]>,
+    /// The page's own paper (white, or the reading colours' background): the 3D model marks follow it rather than
+    /// the theme, since they are drawn on the page.
+    #[prop]
+    paper: Color32,
+    /// Where the reader points at the pages, if anywhere (see `model_pointer`): a 3D model's title and notice show only
+    /// while it is over the model's visible part, so they never hide a poster's artwork otherwise.
+    #[prop]
+    pointer: Option<egui::Pos2>,
+    /// The part of the screen that shows pages: a 3D model's mark stays inside it.
+    #[prop]
+    view: Rect,
 }
 
 impl<'a> PageOverlays<'a> {
@@ -538,6 +554,9 @@ impl<'a> PageOverlays<'a> {
             signature_badges: true,
             kept_area: None,
             picked: None,
+            paper: Color32::WHITE,
+            pointer: None,
+            view: Rect::EVERYTHING,
         }
     }
 }
@@ -563,9 +582,9 @@ impl Component for PageOverlays<'_> {
             field_fill: cx.color(colors.status.info.solid),
             field_edge: cx.color(colors.status.info.solid),
             required_edge: cx.color(colors.status.bad.solid),
-            flash: cx.color(colors.accent.solid),
-            tab_fill: cx.color(colors.accent.solid),
-            tab_ink: cx.color(colors.text.on_accent),
+            flash: cx.color(colors.accent.indicator),
+            tab_fill: cx.color(colors.accent.fill),
+            tab_ink: cx.color(colors.text.on_accent_fill),
             tones,
             outline: tokens.stroke.thick,
             field_line: tokens.stroke.thin,
@@ -588,6 +607,7 @@ impl Component for PageOverlays<'_> {
         if self.highlight_fields {
             self.paint_field_highlights(&draw, style);
         }
+        self.paint_models_3d(&draw);
         self.paint_compare_marks(&draw, style);
         self.paint_flash(&draw, cx);
         if let Some(rect) = self.picked {
@@ -648,6 +668,53 @@ impl PageOverlays<'_> {
                 draw.faded(48.0 / 255.0, |draw| draw.fill(&shape, style.field_fill));
                 draw.stroke(&outline, width, edge);
             }
+        }
+    }
+
+    /// Marks each 3D model on the page, so a page whose only content is a model (as SOLIDWORKS writes them, with a
+    /// blank poster) doesn't look empty: an outline always, and, while the pointer is over the model, what it holds
+    /// and that it can't be shown. The text waits for the pointer because the poster may be artwork it would cover, and
+    /// it is laid out in the part of the model that shows, so a page or view edge never cuts it.
+    /// Its colours follow the page's paper, not the theme: they are data drawn on the page.
+    fn paint_models_3d(&self, draw: &Draw<'_>) {
+        let (accent, note) = model_mark_colours(self.paper);
+        let info = &self.doc.info;
+        for model in info.annots_3d.iter().filter(|m| m.page == self.page) {
+            let rect = self.xf.user_rect(info, self.page, model.rect);
+            if !rect.is_finite() {
+                continue;
+            }
+            // A model's box can reach past the crop box or the view: nothing is drawn off the page or outside the view.
+            let visible = rect.intersect(self.xf.rect).intersect(self.view);
+            if !visible.is_positive() {
+                continue;
+            }
+            draw.clipped(visible, |draw| {
+                let outline = PaintShape::Rect(rect, CornerRadius::same(2));
+                draw.faded(0.6, |draw| draw.stroke(&outline, StrokeWidth::Thin, DataColor::new(accent)));
+                // Too small for text, or the pointer is elsewhere (the poster stays uncovered): the outline alone
+                // says where the model is.
+                if visible.width() < 120.0 || visible.height() < 48.0 || !self.pointer.is_some_and(|p| visible.contains(p)) {
+                    return;
+                }
+                let title = match model.format {
+                    pdfcraft_render::Format3d::Prc => tl!("3D model (PRC)"),
+                    pdfcraft_render::Format3d::U3d => tl!("3D model (U3D)"),
+                    pdfcraft_render::Format3d::Unknown => tl!("3D model"),
+                };
+                let notice = tl!("PdfCraft can't show 3D models yet");
+                // Two centred lines, each elided to the visible part's width rather than cut.
+                let line = visible.shrink2(Vec2::new(4.0, 0.0));
+                let mid = line.center().y;
+                let upper = Rect::from_min_max(pos2(line.left(), mid - 24.0), pos2(line.right(), mid));
+                let lower = Rect::from_min_max(pos2(line.left(), mid), pos2(line.right(), mid + 24.0));
+                // Document text: its colours are data, following the paper.
+                let title = [DocRun::new(title.to_string(), FontRef::proportional(), 14.0, DataColor::new(accent)).bold()];
+                let notice = [DocRun::new(notice.to_string(), FontRef::proportional(), 11.0, DataColor::new(note))];
+                let centred = |runs| DocText { align: HAlign::Center, ..DocText::new(runs).elide() };
+                draw.doc(Rect::from_min_max(pos2(upper.left(), upper.bottom() - 20.0), upper.max), &centred(&title));
+                draw.doc(Rect::from_min_max(pos2(lower.left(), lower.top() + 4.0), lower.max), &centred(&notice));
+            });
         }
     }
 
@@ -848,6 +915,25 @@ impl Component for PageDraft<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// The WCAG contrast ratio of two opaque colours, 1 to 21.
+fn contrast(a: Color32, b: Color32) -> f64 {
+    contrast_ratio(Rgba::from(a), Rgba::from(b))
+}
+
+/// The colours of a 3D model's mark on `paper`, its title's and outline's then its notice's: blue and grey, each
+/// replaced by black or white where it would not reach the 4.5:1 contrast of small text (custom reading colours allow
+/// any paper, and black or white always reaches it).
+pub(super) fn model_mark_colours(paper: Color32) -> (Color32, Color32) {
+    let black_reads_better = contrast(Color32::BLACK, paper) >= contrast(Color32::WHITE, paper);
+    let (plain, blue, grey) = if black_reads_better {
+        (Color32::BLACK, Color32::from_rgb(0x1B, 0x63, 0xE0), Color32::from_gray(0x55))
+    } else {
+        (Color32::WHITE, Color32::from_rgb(0x7F, 0xB0, 0xFF), Color32::from_gray(0xC0))
+    };
+    let readable = |colour| if contrast(colour, paper) >= 4.5 { colour } else { plain };
+    (readable(blue), readable(grey))
 }
 
 /// Paints a sign tab laid out by [`overlay_parts`]: an accent chip with the signature icon and "Sign" on it,
