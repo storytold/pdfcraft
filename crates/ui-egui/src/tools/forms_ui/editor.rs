@@ -106,9 +106,12 @@ impl FieldLayout {
         }
         let row_height = galley.pos_from_cursor(CCursor::new(0)).height().max(1.0);
 
-        let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| inner_w / n as f32);
+        // The page's combs divide the whole width from the field's edge, with no margin.
+        let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| upright.width() / n as f32);
         let mut origin = upright.min + vec2(3.0, 1.0);
-        if cell.is_none() {
+        if cell.is_some() {
+            origin.x = upright.min.x;
+        } else {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
             if multiline {
@@ -449,4 +452,68 @@ pub(crate) fn show(
         commit(session, form);
     }
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 200 x 25 pt comb field of 10 cells holding `ABCDEFGHIJ`, with one widget on page 0.
+    fn comb() -> FormField {
+        let obj = pdfcraft_cos::ObjRef::new(4, 0);
+        FormField {
+            name: "comb".into(),
+            obj,
+            kind: FormFieldKind::Text,
+            value: vec!["ABCDEFGHIJ".into()],
+            default: Vec::new(),
+            flags: field_flags::COMB,
+            max_len: Some(10),
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: "/Helv 10 Tf 0 g".into(),
+            quadding: 0,
+            tooltip: None,
+            widgets: vec![FormWidget {
+                mouse_up_script: None,
+                mouse_down: false,
+                obj,
+                page: Some(0),
+                rect: [20.0, 20.0, 220.0, 45.0],
+                on_state: None,
+                state: None,
+                tab: 0,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                list: None,
+                round: false,
+            }],
+            actions: Default::default(),
+            button: None,
+        }
+    }
+
+    /// The editor's combs are the appearance's: `W / n` wide from the field's left edge, at every zoom (#10242).
+    #[test]
+    fn the_editor_lays_combs_out_as_the_appearance_does() {
+        let f = comb();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        for zoom in [1.0_f32, 4.0] {
+            let upright = Rect::from_min_size(pos2(50.0, 30.0), vec2(200.0 * zoom, 25.0 * zoom));
+            let frame = TextFrame { upright, turn: 0 };
+            let laid = FieldLayout::build(&ctx, &f, &f.widgets[0], Geometry { frame, zoom }, "ABCDEFGHIJ", 10);
+            let cell = laid.cell.unwrap_or(0.0);
+            for i in 0..10 {
+                let centre = laid.x_of(i, 0) + cell / 2.0 - upright.min.x;
+                let page = (i as f32 + 0.5) * (200.0 * zoom / 10.0);
+                assert!((centre - page).abs() < 0.01, "zoom {zoom}, comb {i}: editor {centre}, appearance {page}");
+            }
+        }
+        ctx.end_pass().textures_delta.clear();
+    }
 }

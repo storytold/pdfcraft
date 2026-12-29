@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 
 use pdfcraft_content::{Matrix, contains, overlaps, parse};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
 use super::extract::{appearance_matrix, bbox_of, matrix_of, page_content, res_dict};
-use super::util::{Ctx, image_codec};
-use crate::verify::limits::{MAX_CLIP_SUBPATHS, MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS};
+use super::util::{Ctx, filter_names, image_codec, image_codec_name};
+use crate::verify::limits::{MAX_CLIP_SUBPATHS, MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS, MAX_STREAM, MAX_TOTAL_DECODED};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Finding {
@@ -26,12 +26,18 @@ pub(super) struct Gs {
     pub(super) ctm: Matrix,
     /// Device-space boxes cut out of the clip (even-odd clips with a hole).
     pub(super) holes: Vec<[f64; 4]>,
+    /// A box around everything the clip lets through, once a clip was set.
+    pub(super) clip: Option<[f64; 4]>,
 }
 
 pub(super) struct Geo<'a> {
     pub(super) doc: &'a Document,
     pub(super) ctx: &'a Ctx,
     pub(super) regions: &'a [[f64; 4]],
+    /// The kept area, when the regions are what surrounds it. A shading there was given a clip to
+    /// the area, so its clip box is believed; under a mark every unclipped shading counts. Every
+    /// point of every path, painted or not, must lie inside it.
+    keep: Option<[f64; 4]>,
     pub(super) found: Vec<(usize, Finding)>,
     /// What `found` already holds: each finding is recorded once per region, so a page that
     /// paints thousands of times cannot grow the report (or the memory) with repeats.
@@ -42,13 +48,13 @@ pub(super) struct Geo<'a> {
 
 /// What still paints inside `regions` on a page of the output (the overlay boxes excepted):
 /// images with pixels there, paths and shadings not clipped away from there.
-pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx) -> Vec<(usize, Finding)> {
+pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx, keep: Option<[f64; 4]>) -> Vec<(usize, Finding)> {
     let unverifiable = |why: &'static str| (0..regions.len()).map(|i| (i, Finding::Unverifiable(why))).collect();
     // The redaction boxes are painted on purpose.
     let Ok(data) = page_content(doc, page, ctx, true) else { return unverifiable("the page content can't be read in full") };
-    let mut geo = Geo { doc, ctx, regions, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
+    let mut geo = Geo { doc, ctx, regions, keep, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
     let res = page.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
-    geo.run(&data, &res, Matrix::IDENTITY, Vec::new(), 0);
+    geo.run(&data, &res, Gs { ctm: Matrix::IDENTITY, holes: Vec::new(), clip: None }, 0);
     geo.appearances(page, &res);
     geo.found
 }
@@ -110,7 +116,7 @@ impl Geo<'_> {
                         continue;
                     };
                     let own = st.dict.get(b"Resources").and_then(|x| doc.resolve(x).as_dict().cloned());
-                    self.run(&data, own.as_ref().unwrap_or(res), ctm, Vec::new(), 1);
+                    self.run(&data, own.as_ref().unwrap_or(res), Gs { ctm, holes: Vec::new(), clip: None }, 1);
                 }
             }
         }
@@ -128,7 +134,7 @@ impl Geo<'_> {
         !gs.holes.iter().any(|h| contains(*h, reach, 0.01))
     }
 
-    fn run(&mut self, data: &[u8], res: &Dict, ctm: Matrix, holes: Vec<[f64; 4]>, depth: usize) {
+    fn run(&mut self, data: &[u8], res: &Dict, mut gs: Gs, depth: usize) {
         if depth > MAX_DEPTH {
             for i in 0..self.regions.len() {
                 self.report(i, Finding::Unverifiable("forms are nested too deep to check"));
@@ -137,7 +143,6 @@ impl Geo<'_> {
         }
         let xobjects = res_dict(self.doc, res, b"XObject");
         self.hidden_images(res, depth);
-        let mut gs = Gs { ctm, holes };
         let mut stack: Vec<Gs> = Vec::new();
         // The current path in device space: its subpaths, and the clip operator it carries.
         let mut sub: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -154,6 +159,7 @@ impl Geo<'_> {
                 clip = None;
                 continue;
             }
+            self.pending_outside(&sub);
             sub.clear();
             clip = None;
             match o {
@@ -176,8 +182,9 @@ impl Geo<'_> {
                     }
                 }
                 b"sh" => {
+                    let shown = gs.clip.filter(|_| self.keep.is_some()).unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
                     for i in 0..self.regions.len() {
-                        if self.unclipped(i, [f64::MIN, f64::MIN, f64::MAX, f64::MAX], &gs) {
+                        if (self.keep.is_none() || self.regions.get(i).is_some_and(|r| overlaps(*r, shown, 0.01))) && self.unclipped(i, shown, &gs) {
                             self.report(i, Finding::Shading);
                         }
                     }
@@ -209,6 +216,18 @@ impl Geo<'_> {
                 _ => {}
             }
         }
+        self.pending_outside(&sub);
+    }
+
+    /// A path's points outside the kept area are in the file whether or not anything paints
+    /// them: a point alone paints nothing and a line has no area, so the strips never see them,
+    /// and a clip, an unpainted path or one the content ends with still has the point in the file.
+    fn pending_outside(&mut self, sub: &[Vec<(f64, f64)>]) {
+        if let Some(keep) = self.keep
+            && sub.iter().flatten().any(|&(u, v)| !contains(keep, [u, v, u, v], 0.0))
+        {
+            self.report(0, Finding::Path);
+        }
     }
 
     /// A path-painting operator `o` ends the current path: report what it paints over a region,
@@ -221,6 +240,7 @@ impl Geo<'_> {
                 Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
             })
         });
+        self.pending_outside(sub);
         if o != b"n"
             && let Some(b) = bbox
         {
@@ -229,6 +249,12 @@ impl Geo<'_> {
                     self.report(i, Finding::Path);
                 }
             }
+        }
+        if clip.is_some()
+            && let Some(b) = bbox
+            && pts.iter().all(|(u, v)| u.is_finite() && v.is_finite())
+        {
+            gs.clip = Some(gs.clip.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
         }
         // An even-odd clip whose subpaths are all axis-aligned rectangles lets through what an
         // odd number of the inner rectangles covers. Where a region lies under the outer box
@@ -283,7 +309,7 @@ impl Geo<'_> {
             return;
         };
         let own = s.dict.get(b"Resources").and_then(|r| self.doc.resolve(r).as_dict().cloned());
-        self.run(&data, own.as_ref().unwrap_or(parent), fctm, gs.holes.clone(), depth + 1);
+        self.run(&data, own.as_ref().unwrap_or(parent), Gs { ctm: fctm, ..gs.clone() }, depth + 1);
     }
 
     /// Images drawn from tiling patterns, soft-mask groups and Type3 glyph procedures can't be
@@ -431,12 +457,29 @@ fn axis_aligned_rect(pts: &[(f64, f64)]) -> Option<[f64; 4]> {
     (x0 < x1 && y0 < y1).then_some([x0, y0, x1, y1])
 }
 
+/// Is the last filter of `d` CCITT fax or JBIG2, with no other image codec before it?
+fn bilevel_codec(d: &Dict) -> bool {
+    let names = filter_names(d);
+    let is_fax = |n: &Vec<u8>| matches!(n.as_slice(), b"CCITTFaxDecode" | b"CCF");
+    match names.split_last() {
+        Some((last, before)) => (is_fax(last) || last.as_slice() == b"JBIG2Decode") && !before.iter().any(|n| image_codec_name(n)),
+        None => false,
+    }
+}
+
+/// Does `d` end in a CCITT fax filter?
+fn names_fax(d: &Dict) -> bool {
+    filter_names(d).last().is_some_and(|n| matches!(n.as_slice(), b"CCITTFaxDecode" | b"CCF"))
+}
+
 /// Are the samples of image `s` whose centres fall in `region` all clear (zero; for image masks,
 /// the sample that does not paint)? `Err` when the image can't be inspected.
 #[allow(clippy::result_unit_err)]
 pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix, region: [f64; 4]) -> Result<bool, ()> {
-    if image_codec(&s.dict) {
-        // Still encoded pixels: nothing was cleared.
+    // A fax or JBIG2 copy is decoded below, as the writer stores a cleared one-bit image that way;
+    // any other image codec still holds encoded pixels: nothing was cleared.
+    let bilevel_codec = bilevel_codec(&s.dict);
+    if image_codec(&s.dict) && !bilevel_codec {
         return Ok(false);
     }
     let (w, h) = (s.dict.int(b"Width").ok_or(())?, s.dict.int(b"Height").ok_or(())?);
@@ -471,9 +514,24 @@ pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix,
     if !matches!(bpc, 1 | 2 | 4 | 8 | 16) || ncomp == 0 || ncomp > 32 {
         return Err(());
     }
-    let data = ctx.decode(doc, s)?;
     let bits = ncomp.checked_mul(bpc).ok_or(())?;
     let row = w.checked_mul(bits).ok_or(())?.div_ceil(8);
+    let data = if bilevel_codec {
+        // Group 3 on bytes is not read the way the renderer draws it (as when clearing).
+        if names_fax(&s.dict) && doc.fax_params(s).is_none_or(|p| p.k >= 0 && p.encoded_byte_align) {
+            return Err(());
+        }
+        // The decoded raster plus a byte or so a pixel for the code before it, as when clearing.
+        let allowance = w.checked_mul(h).and_then(|n| n.checked_add(row.checked_mul(h)?)).and_then(|n| n.checked_add(h.checked_mul(4)?)).ok_or(())?;
+        // Charged to the proof's one decode allowance like `Ctx::decode`, a failure paying the cap.
+        let left = usize::try_from(MAX_TOTAL_DECODED.saturating_sub(ctx.decoded.get())).unwrap_or(usize::MAX);
+        let cap = allowance.saturating_add(4096).min(left).min(MAX_STREAM);
+        let result = ImageBudget::new(doc).decode(doc, s, cap);
+        ctx.decoded.set(ctx.decoded.get().saturating_add(result.as_ref().map_or(cap, Vec::len) as u64));
+        result.map_err(|_| ())?
+    } else {
+        ctx.decode(doc, s)?
+    };
     if data.len() < row.checked_mul(h).ok_or(())? {
         return Err(());
     }

@@ -412,6 +412,8 @@ pub(super) struct Ts {
     /// The operators that set the current fill colour (`g`, `rg`, `k`, or `cs` + `sc`/`scn`).
     pub(super) fill: Vec<Op>,
     pub(super) font: Option<(Vec<u8>, Rc<Metrics>)>,
+    /// Which font object `font` is (see [`FontId`]).
+    pub(super) font_id: Option<FontId>,
     /// The Japanese or Hebrew fallback face the font subsets, when the font is one (see [`is_type3_fallback`]).
     pub(super) face: Option<String>,
     pub(super) size: f64,
@@ -524,6 +526,9 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
+    /// Where in `text` each box of `ink` starts. Empty for `/ActualText`, whose words can't be matched
+    /// to boxes.
+    pub(super) ink_at: Vec<usize>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -531,6 +536,7 @@ pub(super) struct Shown {
     pub(super) bt: usize,
     pub(super) font: Vec<u8>,
     pub(super) base_font: String,
+    pub(super) font_id: Option<FontId>,
     pub(super) face: Option<String>,
     pub(super) size: f64,
     pub(super) bold: bool,
@@ -555,6 +561,11 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    /// Whether `other` is shown in the same font, under whatever resource name.
+    fn same_font(&self, other: &Self) -> bool {
+        self.font_id == other.font_id && (self.font_id.is_some() || (self.font == other.font && self.base_font == other.base_font))
+    }
+
     /// The unit direction of its baseline, where it starts and ends along it, and the baseline's
     /// offset across it (for upright text: the user-space x, x and y). A vertical run goes along
     /// its column instead, the way the pen moves: for upright text down, with the column's x
@@ -614,7 +625,10 @@ fn typical_tracking(gaps: &mut [f64], limit: f64) -> f64 {
     gaps.get(at).copied().filter(|n| n.is_finite() && *n <= limit).unwrap_or(0.0).max(0.0)
 }
 
-fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f64 {
+/// The tracking of one string or TJ array: its letter gaps are `spacing` (the positive `Tc`, see
+/// [`show_text`]) plus the TJ adjustments. `Tc` alone is tracking however wide it is or however
+/// few letters it spaces; only adjustments that take it back show a gap of `Tc` as a word space.
+fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64, spacing: f64) -> f64 {
     let mut gaps = Vec::new();
     let mut previous = false;
     let mut gap = 0.0;
@@ -626,13 +640,26 @@ fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f
                     gaps.push(gap);
                 }
                 previous = !blank;
-                gap = 0.0;
+                gap = spacing;
             }
         } else if let Some(n) = piece.as_f64() {
             gap += -n / 1000.0 * size * scale;
         }
     }
-    typical_tracking(&mut gaps, size * scale.abs() * 0.5)
+    if spacing > 0.0 && gaps.len() < 3 {
+        return gaps.iter().copied().fold(spacing, f64::min).max(0.0);
+    }
+    typical_tracking(&mut gaps, size * scale.abs() * 0.5 + spacing)
+}
+
+/// Reads a gap wide enough to show as a space: adds the space unless the text ends in one, and
+/// says whether it did.
+fn push_gap_space(text: &mut String, wide: bool) -> bool {
+    let add = wide && !text.ends_with(char::is_whitespace);
+    if add {
+        text.push(' ');
+    }
+    add
 }
 
 fn positioned_tracking(shown: &mut [Shown]) {
@@ -706,6 +733,7 @@ impl Carry {
             shape: Rc::default(),
             fill: Vec::new(),
             font: None,
+            font_id: None,
             face: None,
             size: 0.0,
             char_spacing: 0.0,
@@ -738,7 +766,33 @@ impl Carry {
 
 /// A font resource's metrics, fallback face and vertical advance (see [`Ts`]), read once per page.
 /// The advance is an error message when the font's writing mode can't be read.
-type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>);
+type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>, FontId);
+
+/// Which font a run is drawn in: its indirect object, or, for a font dictionary written inline, a
+/// hash of that dictionary as written, so every read of the page, and every scope that uses the
+/// same dictionary (a form that inherits the page's resources), gives it the same identity. Two scopes can each have an `/F1` with
+/// the same `/BaseFont` and different programs, so the resource name and `/BaseFont` don't tell
+/// fonts apart (#2509).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FontId {
+    Object(pdfcraft_cos::ObjRef),
+    Inline(u64),
+}
+
+impl FontId {
+    /// The identity of an inline font dictionary (or of a missing one, `None`).
+    fn inline(dict: Option<&Object>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut written = Vec::new();
+        if let Some(dict) = dict {
+            pdfcraft_cos::serialize(dict, &mut written);
+        }
+        // A fixed-key hasher: the same bytes give the same identity on every read.
+        let mut hasher = std::hash::DefaultHasher::new();
+        written.hash(&mut hasher);
+        FontId::Inline(hasher.finish())
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -756,7 +810,9 @@ struct MarkedContent {
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
-    actual_text: Vec<Option<(usize, usize, String)>>,
+    // Where each `/ActualText` span starts in the shown runs and the operators, its text, and
+    // whether an edit marked its font as drawn in visual order.
+    actual_text: Vec<Option<(usize, usize, String, bool)>>,
 }
 
 impl MarkedContent {
@@ -779,19 +835,34 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
-        self.actual_text.push(logical.map(|text| (shown_count, index, text)));
+        let marked = list.as_ref().is_some_and(|dict| matches!(dict.get(super::fallback::VISUAL_ORDER_MARK), Some(Object::Bool(true))));
+        self.actual_text.push(logical.map(|text| (shown_count, index, text, marked)));
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
-        if let Some(Some((start, open, logical))) = self.actual_text.pop() {
+        if let Some(Some((start, open, logical, marked))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
+            // Glyphs drawn exactly as the visual order of their Indic `/ActualText` show their
+            // font is drawn in visual order, so an edit writes it that way again (#2509), and so
+            // does an earlier edit's mark. Only a span drawn in one font says which font that is.
+            let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
+            let one_font = tail.windows(2).all(|pair| pair[0].same_font(&pair[1]));
+            let shows_order = || {
+                let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
+                drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && logical != drawn && crate::indic::to_visual(&logical) == drawn
+            };
+            let indic_visual = one_font && (marked || shows_order());
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
+                        // A nested span's visual order belongs to its own font only.
+                        if item.same_font(&first) {
+                            first.visual_order |= item.visual_order;
+                        }
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);
                         first.extra_ops.push(item.op);
                         first.extra_ops.extend(item.extra_ops);
@@ -804,11 +875,13 @@ impl MarkedContent {
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
                     }
+                    first.ink_at.clear();
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
                     first.logical_order = logical.chars().any(crate::bidi::is_rtl);
                     first.actual_text = true;
+                    first.visual_order |= indic_visual;
                     first.text = logical;
                     first.start_x = first.rect[0];
                     first.end_x = first.rect[2];
@@ -862,8 +935,15 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         b"TJ" => op.operands.last().and_then(Object::as_array).cloned().unwrap_or_default(),
         _ => op.operands.last().cloned().into_iter().collect(),
     };
-    // Tc is already included in the pen advance; TJ may encode tracking instead.
-    let tracking = if op.is("TJ") { tj_tracking(&pieces, &m, ts.size, ts.scale) } else { 0.0 };
+    // The gap `Tc` opens after each glyph (§9.3.2), in text space. A negative `Tc` tightens the
+    // letters but never closes a word gap the adjustments open, so it counts as none, whichever
+    // way `Tz` runs the glyphs.
+    let char_gap = if ts.vertical.is_some() || ts.char_spacing <= 0.0 { 0.0 } else { (ts.char_spacing * ts.scale).max(0.0) };
+    let tracking = tj_tracking(&pieces, &m, ts.size, ts.scale, char_gap);
+    // A gap before the first glyph or after the last has no `Tc` in it, so only the
+    // adjustments' part of the tracking comes off it.
+    let edge_tracking = (tracking - char_gap).max(0.0);
+    let word_gap = (ts.size * ts.scale).abs() * 0.2;
     let trm0 = tm.then(&ts.ctm);
     let start = trm0.apply(0.0, ts.rise);
     let mut text = String::new();
@@ -876,11 +956,16 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // Where each word's glyphs start and end along the run (text space), and whether
     // the next glyph continues the last word.
     let mut words: Vec<(f64, f64)> = Vec::new();
+    let mut ink_at: Vec<usize> = Vec::new();
     let mut in_word = false;
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
     let mut glyph_count = 0_usize;
+    // Since the last glyph: whether there was one (its `Tc` starts the gap to the next), and the
+    // TJ adjustments, summed as `tj_tracking` sums them.
+    let mut after_glyph = false;
+    let mut adjust = 0.0;
     let mut may_draw_outline = false;
     for p in &pieces {
         match p {
@@ -892,9 +977,25 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     }
                     let shown = m.text_of(code);
                     let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+                    // A large gap inside TJ reads as a space, and so does `Tc` alone between two
+                    // words of one string: letter-spaced small caps (TeX's `\textsc`, `[(As) 378
+                    // (e) 378 (c)…] TJ` under a wide `Tc`) leave nothing else there.
+                    let (gap, tracked) = if after_glyph { (adjust + char_gap, tracking) } else { (adjust, edge_tracking) };
+                    if !blank {
+                        let wide = gap - tracked > word_gap;
+                        push_gap_space(&mut text, wide);
+                        // Tracking and kerning keep a word together; a larger jump
+                        // ends it (whatever the sign of the size or `Tz`).
+                        if wide || gap < -word_gap {
+                            in_word = false;
+                        }
+                    }
+                    after_glyph = true;
+                    adjust = 0.0;
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
+                    let at = text.len();
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -914,7 +1015,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                             let (lo, hi) = (y_text.min(ink_end), y_text.max(ink_end));
                             match words.last_mut() {
                                 Some(word) if in_word => *word = (word.0.min(lo), word.1.max(hi)),
-                                _ => words.push((lo, hi)),
+                                _ => {
+                                    words.push((lo, hi));
+                                    ink_at.push(at);
+                                }
                             }
                         }
                         in_word = !blank;
@@ -928,7 +1032,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         let (lo, hi) = (x_text.min(ink_end), x_text.max(ink_end));
                         match words.last_mut() {
                             Some(word) if in_word => *word = (word.0.min(lo), word.1.max(hi)),
-                            _ => words.push((lo, hi)),
+                            _ => {
+                                words.push((lo, hi));
+                                ink_at.push(at);
+                            }
                         }
                     }
                     in_word = !blank;
@@ -952,21 +1059,14 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     let dx = -n / 1000.0 * ts.size * ts.scale;
-                    // A large gap inside TJ reads as a space.
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 && !text.ends_with(' ') {
-                        text.push(' ');
-                        gap_space = true;
-                    }
-                    // Tracking and kerning keep a word together; a larger jump
-                    // ends it (whatever the sign of the size or `Tz`).
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx < -(ts.size * ts.scale).abs() * 0.2 {
-                        in_word = false;
-                    }
+                    adjust += dx;
                     x_text += dx;
                 }
             }
         }
     }
+    // A large adjustment after the last glyph still reads as a space; its `Tc` alone doesn't.
+    gap_space |= push_gap_space(&mut text, adjust - edge_tracking > word_gap);
     *tm = Matrix([1.0, 0.0, 0.0, 1.0, x_text, y_text]).then(tm);
     let end = tm.then(&ts.ctm).apply(0.0, ts.rise);
     // The box from `a` to `b` along the run: from descent to ascent across it, or for
@@ -1029,6 +1129,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         rect,
         frame,
         ink,
+        ink_at,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,
@@ -1036,6 +1137,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         bt,
         font: name,
         base_font: m.base_font.clone(),
+        font_id: ts.font_id.clone(),
         face: ts.face.clone(),
         size: if size_user > 0.0 { size_user } else { ts.size },
         bold: m.bold,
@@ -1229,7 +1331,7 @@ pub(super) fn interpret(
             b"Tf" => {
                 ts.size = op.num(1).unwrap_or(ts.size);
                 if let Some(name) = op.name(0) {
-                    let (m, face, vertical) = cache.entry(name.to_vec()).or_insert_with(|| {
+                    let (m, face, vertical, id) = cache.entry(name.to_vec()).or_insert_with(|| {
                         // Names that refer to one font object share what was built for it: a
                         // thousand aliases of one font are one set of metrics, not a thousand.
                         let font = fonts_res.get(name).and_then(Object::as_ref);
@@ -1242,13 +1344,15 @@ pub(super) fn interpret(
                         let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
                         let vertical = dict.as_ref().map_or(Ok(None), |d| vertical_advance(doc, d).map_err(|e| e.to_string()));
                         let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
-                        let built: CachedFont = (Rc::new(metrics), face, vertical);
+                        let id = font.map_or_else(|| FontId::inline(fonts_res.get(name)), FontId::Object);
+                        let built: CachedFont = (Rc::new(metrics), face, vertical, id);
                         if let Some(r) = font {
                             by_font.insert(r, built.clone());
                         }
                         built
                     });
                     ts.font = Some((name.to_vec(), m.clone()));
+                    ts.font_id = Some(id.clone());
                     ts.face = face.clone();
                     // Which way the glyphs advance is unknown (§9.7.4.3): list the font's text as
                     // horizontal and record why, so editing its lines is refused (not the page).

@@ -30,6 +30,16 @@ fn nothing_to_do_step_still_succeeds() {
     assert!(r.is_ok(), "a step with nothing to do is not a failure: {r:?}");
 }
 
+/// A script that throws fails its file, as any other failed step does; one that runs doesn't.
+#[test]
+fn a_script_step_that_throws_fails_the_file() {
+    let run = |js: &str| run_on(&one_step(Step::RunJavaScript(js.into())), "one.pdf", Arc::new(pdf()), true, |_, _| {});
+    let r = run("noSuchFunction();");
+    assert!(r.as_ref().is_err_and(|e| e.contains("noSuchFunction")), "the script's error must fail its file and be named: {r:?}");
+    let r = run("var pages = this.numPages;");
+    assert!(r.is_ok(), "a script that runs is not a failure: {r:?}");
+}
+
 /// Through the tool: the failing file gets an error entry and no output, and the folder stays empty.
 #[test]
 fn action_run_marks_the_failing_file_as_error_without_output() {

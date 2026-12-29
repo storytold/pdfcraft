@@ -14,7 +14,11 @@ pub(crate) fn run(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     #[cfg(not(target_arch = "wasm32"))]
     let update_was_open = app.dialogs.is_open::<craft::update::stack_dialogs::UpdatePromptDialog>();
-    app.dialogs.run(ui);
+    if crate::agent_scope::confined() && app.file_dialog_pending() {
+        ui.add_enabled_ui(false, |ui| app.dialogs.run(ui));
+    } else {
+        app.dialogs.run(ui);
+    }
     // Record a visible offer, even when the user closes the app without answering it. A check that
     // failed, found nothing or is queued behind another startup dialog has shown no prompt.
     #[cfg(not(target_arch = "wasm32"))]
@@ -75,6 +79,8 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.convert_colours_pass(ctx);
     app.fix_hairlines_pass(ctx);
     app.page_boxes_pass(ctx);
+    app.page_scale_pass(ctx);
+    app.page_scale_shared_pass(ctx);
     app.protect_pass(ctx);
     app.pdfa_pass(ctx);
     app.word_count_pass(ctx);
@@ -109,7 +115,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.enhance_scan_pass(ctx);
     // Workflows.
     crate::optimize_ui::pass(app, ctx);
-    crate::create_ui::pass(app);
+    crate::create_ui::pass(app, ctx);
     crate::a11y_ui::pass(ctx, app);
     crate::actions_ui::pass(app);
     crate::export_ui::pass(ctx, app);

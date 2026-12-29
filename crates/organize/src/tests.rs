@@ -4,6 +4,8 @@ use pdfcraft_cos::{Document, Object, SaveOptions, write_full, write_incremental}
 
 use super::*;
 
+mod combine_tags;
+
 #[test]
 fn page_rotation_resolves_inheritance_overrides_and_missing_pages() {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
@@ -1972,6 +1974,38 @@ fn layers_are_registered_with_their_default_state() {
     assert!(!catalog(&out).contains(b"OCProperties"));
 }
 
+/// A layer a View usage rule would hide on screen, but that is not off by default: it is shown
+/// when printing, and a copy made by combining or inserting pages must leave it as it was.
+fn doc_view_rule() -> Document {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /AS [<< /Event /View /Category [/View] /OCGs [5 0 R] >>] >> >> >>"
+            .into(), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /Properties << /L1 5 0 R >> >> >>".into(), // 3
+        body("V1"),                                                                 // 4
+        "<< /Type /OCG /Name (Print only) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >>".into(), // 5
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),            // 6
+    ];
+    open(build(&b, "/Root 1 0 R"))
+}
+
+/// The layers the document's default configuration lists as off.
+fn layers_off(doc: &Document) -> usize {
+    let props = doc.resolve(catalog(doc).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
+    let config = props.get(b"D").and_then(|d| doc.resolve(d).as_dict().cloned());
+    config.and_then(|d| d.get(b"OFF").and_then(|o| doc.resolve(o).as_array().map(Vec::len))).unwrap_or(0)
+}
+
+#[test]
+fn combining_pages_leaves_a_print_only_layers_state_alone() {
+    let src = doc_view_rule();
+    let mut dst = doc_b();
+    import_pages(&mut dst, &src, &[0], 0).unwrap();
+    assert_eq!(layers_off(&dst), 0, "a layer the file does not turn off is not turned off in the copy");
+    let out = full_roundtrip(&extract_pages(&src, &[0]).unwrap());
+    assert_eq!(layers_off(&out), 0);
+}
+
 /// The top-level bookmarks' titles, in order.
 fn top_titles(doc: &Document) -> Vec<String> {
     let Some(outlines) = catalog(doc).reference(b"Outlines") else { return Vec::new() };
@@ -2304,6 +2338,42 @@ fn move_bookmark_to_missing_parent_keeps_outline() {
     crate::add_bookmark(&mut d, &[], 9, "Results", 2).unwrap();
     assert!(crate::move_bookmark(&mut d, &[0], &[7], 0).is_err());
     assert_eq!(titles(&crate::bookmarks(&d)), ["Intro", "Results"]);
+}
+
+/// A one-page file whose catalog's `/Outlines` points at object 3, which is `stray`; with `free`,
+/// object 3's cross-reference entry says it is free.
+fn stray_outlines(stray: &str, free: bool) -> Document {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into(),
+        stray.into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+    ];
+    let mut bytes = build(&b, "/Root 1 0 R");
+    if free {
+        // Each cross-reference entry is 20 bytes; object 3's is the fourth after the subsection header.
+        let start = bytes.windows(9).position(|w| w == b"xref\n0 5\n").unwrap() + 9 + 3 * 20;
+        bytes.splice(start..start + 20, b"0000000000 00001 f \n".iter().copied());
+    }
+    open(bytes)
+}
+
+#[test]
+fn a_bookmark_is_added_when_outlines_points_at_no_dictionary() {
+    let stray = ObjRef::new(3, 0);
+    for (body, free) in [("null", false), ("[1 2 3]", false), ("null", true)] {
+        let mut d = stray_outlines(body, free);
+        let before = d.get(stray);
+        assert!(crate::bookmarks(&d).is_empty(), "{body} free={free}");
+        crate::add_bookmark(&mut d, &[], 0, "Intro", 0).unwrap_or_else(|e| panic!("{body} free={free}: {e}"));
+        let out = save_and_reopen(&d);
+        assert_eq!(titles(&crate::bookmarks(&out)), ["Intro"], "{body} free={free}");
+        let root = catalog(&out).reference(b"Outlines").unwrap();
+        assert_ne!(root, stray, "{body} free={free}: the catalog points at a new outline root");
+        let first = out.get(root).as_dict().and_then(|o| o.reference(b"First"));
+        assert!(first.is_some_and(|f| f != root), "{body} free={free}: the root is not the bookmark itself");
+        assert_eq!(d.get(stray), before, "{body} free={free}: the stray object is left alone");
+    }
 }
 
 #[test]
@@ -3202,6 +3272,108 @@ fn page_boxes_default_inherit_and_set() {
     assert_eq!(set_page_box(&mut doc, &[7], PageBox::Crop, BoxSpec::Remove), Err(OrganizeError::NoSuchPage(7)));
 }
 
+/// ISO 32000-2 §14.11.2.1 and §7.7.3.4: after a media box change, the crop box (own or inherited)
+/// and the page's own bleed, trim and art boxes it no longer contains are reported and left as
+/// stored. A `/TrimBox` on the `/Pages` node is not inherited, so it is not the page's.
+#[test]
+fn a_smaller_media_box_reports_each_box_it_no_longer_contains() {
+    let mut doc = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 1100 1100] /CropBox [0 0 1050 1050] /TrimBox [0 0 900 900] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /BleedBox [10 10 1000 1000] /ArtBox [20 20 500 500] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /BleedBox [10 10 1000 1000] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    assert_eq!(boxes_outside_media(&doc, &[0, 1]).unwrap(), [], "the old media box contains every box");
+    let bleed = page_dict(&doc, 0).get(b"BleedBox").cloned();
+    set_page_box(&mut doc, &[0], PageBox::Media, BoxSpec::Rect([0.0, 0.0, 595.0, 842.0])).unwrap();
+    let doc = open(write_incremental(&doc, &SaveOptions::default()).unwrap());
+    let media = page_boxes(&doc).unwrap()[0][0];
+    let found = boxes_outside_media(&doc, &[0, 1]).unwrap();
+    let which: Vec<(usize, PageBox)> = found.iter().map(|b| (b.page, b.which)).collect();
+    assert_eq!(which, [(0, PageBox::Crop), (0, PageBox::Bleed)], "not the inherited-looking trim box, the art box inside, or page 2");
+    for b in &found {
+        assert!(b.rect[2] > media[2] || b.rect[3] > media[3], "{b:?} reaches past {media:?}");
+    }
+    assert_eq!(page_dict(&doc, 0).get(b"BleedBox").cloned(), bleed, "reported, not repaired");
+    assert_eq!(boxes_outside_media(&doc, &[2]), Err(OrganizeError::NoSuchPage(2)));
+}
+
+/// The report is in page order whatever order the pages were asked in; a page asked twice is listed
+/// twice, next to itself.
+#[test]
+fn boxes_outside_are_listed_in_page_order_whatever_the_request_order() {
+    let doc = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /BleedBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /TrimBox [0 0 300 300] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let found: Vec<(usize, PageBox)> = boxes_outside_media(&doc, &[1, 0, 1]).unwrap().iter().map(|b| (b.page, b.which)).collect();
+    assert_eq!(found, [(0, PageBox::Bleed), (1, PageBox::Trim), (1, PageBox::Trim)]);
+}
+
+/// A media box cut to the trim box by margins is written from `f64` arithmetic (`383.0` comes back
+/// as `382.99999999999994`); the boxes equal to it are inside, not listed.
+#[test]
+fn a_media_box_cut_to_the_trim_box_lists_no_box_equal_to_it() {
+    let mut doc = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.89] /CropBox [131.5 439.89 383.0 600.89] /BleedBox [131.5 439.89 383.0 600.89] /TrimBox [131.5 439.89 383.0 600.89] /ArtBox [131.5 439.89 383.0 600.89] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    set_page_box(&mut doc, &[0], PageBox::Media, BoxSpec::Margins([131.5, 439.89, 212.276, 241.0])).unwrap();
+    let doc = open(write_incremental(&doc, &SaveOptions::default()).unwrap());
+    let media = page_boxes(&doc).unwrap()[0][0];
+    assert_ne!(media[2], 383.0, "the arithmetic does not land on the trim box exactly: {media:?}");
+    assert_eq!(boxes_outside_media(&doc, &[0]).unwrap(), []);
+}
+
+/// The tolerance is for arithmetic error only: a box a thousandth of a unit past an edge is listed.
+#[test]
+fn a_box_a_thousandth_past_the_media_box_is_still_listed() {
+    let doc = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /TrimBox [0 0 100.001 100] /BleedBox [-0.001 0 100 100] /ArtBox [0 0 100.0000001 100] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let found: Vec<PageBox> = boxes_outside_media(&doc, &[0]).unwrap().iter().map(|b| b.which).collect();
+    assert_eq!(found, [PageBox::Bleed, PageBox::Trim], "the art box is within the tolerance");
+}
+
+/// ISO 32000-2 §7.9.5: a rectangle is an array of four numbers. One whose first four entries aren't
+/// all numbers is not a box, so it is never reported; entries after the fourth are ignored, as the
+/// reader ignores them, so such a box is reported like any other.
+#[test]
+fn a_box_with_an_entry_that_is_not_a_number_is_never_reported() {
+    let doc = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /CropBox [0 0 /Bad 200 200] /BleedBox [0 0 200 200 7] /TrimBox [0 0 4 0 R 200] >>".into(),
+            "300".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let found: Vec<(PageBox, [f64; 4])> = boxes_outside_media(&doc, &[0]).unwrap().iter().map(|b| (b.which, b.rect)).collect();
+    assert_eq!(
+        found,
+        [(PageBox::Bleed, [0.0, 0.0, 200.0, 200.0]), (PageBox::Trim, [0.0, 0.0, 300.0, 200.0])],
+        "an extra entry is ignored and an indirect number still counts"
+    );
+}
+
 #[test]
 fn page_boxes_remove_uninherited_crop_clip_disjoint_boxes_and_reject_overflow() {
     let mut doc = open(fixture());
@@ -3279,6 +3451,95 @@ fn duplicate_pages_at_inserts_the_copies_there() {
     assert_eq!(labels(&doc), ["Page 1", "Page 2", "Page 3", "Page 1"]);
 }
 
+/// A duplicated page's links to pages left uncopied still lead there: those pages stay in the
+/// same document (#7276). A link to a page copied with it leads to that copy, as before.
+#[test]
+fn duplicate_pages_keeps_links_to_pages_not_copied() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 10 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 300 150 330] /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 250 150 280] /A << /S /GoTo /D (target) >> >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 200 150 230] /Dest [3 0 R /Fit] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 150 150 180] /A << /S /URI /URI (https://example.com/) >> >>".into(),
+        "<< /Names [(target) [4 0 R /Fit]] >>".into(),
+    ];
+    let link_targets = |doc: &Document, page: usize| -> Vec<Option<usize>> {
+        let pages: Vec<ObjRef> = walk(doc).unwrap().into_iter().map(|(r, _)| r).collect();
+        let annots = doc.get(pages[page]).as_dict().and_then(|d| d.get(b"Annots").cloned()).unwrap();
+        let annots = doc.resolve(&annots).as_array().cloned().unwrap();
+        annots
+            .iter()
+            .map(|a| {
+                let a = doc.resolve(a).as_dict().cloned().unwrap();
+                let action = a.get(b"A").map(|x| doc.resolve(x).as_dict().cloned().unwrap());
+                let mut dest = a.get(b"Dest").cloned().or_else(|| action.and_then(|ad| ad.get(b"D").cloned()))?;
+                if let Some(name) = dest.as_string().map(|s| s.bytes.clone()) {
+                    // The fixture's flat `/Names /Dests` tree.
+                    let catalog = doc.get(doc.root()?).as_dict().cloned()?;
+                    let names = doc.resolve(catalog.get(b"Names")?).as_dict().cloned()?;
+                    let tree = doc.resolve(names.get(b"Dests")?).as_dict().cloned()?;
+                    let pairs = doc.resolve(tree.get(b"Names")?).as_array().cloned()?;
+                    let at = pairs.iter().position(|k| k.as_string().is_some_and(|s| s.bytes == name))?;
+                    dest = pairs.get(at + 1)?.clone();
+                }
+                let target = doc.resolve(&dest).as_array()?.first()?.as_ref()?;
+                pages.iter().position(|p| *p == target)
+            })
+            .collect()
+    };
+    // Page 1 alone, at the end and at the default place after it.
+    for (at, copy, target) in [(Some(3), 3, 1), (None, 1, 2)] {
+        let mut doc = open(build(&b, "/Root 1 0 R"));
+        duplicate_pages(&mut doc, &[0], at).unwrap();
+        let doc = open(write_full(&doc, &SaveOptions::default()).unwrap());
+        assert_eq!(link_targets(&doc, copy), [Some(target), Some(target), Some(copy), None], "copy at {at:?}");
+        assert_eq!(link_targets(&doc, 0), [Some(target), Some(target), Some(0), None], "the original's links");
+        let uri =
+            doc.resolve(&doc.get(walk(&doc).unwrap()[copy].0).as_dict().unwrap().get(b"Annots").cloned().unwrap()).as_array().unwrap()[3].clone();
+        assert!(doc.resolve(&uri).as_dict().unwrap().contains(b"A"), "the URI link keeps its action");
+    }
+    // Every page: the copy's links lead to the copies.
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    duplicate_pages(&mut doc, &[0, 1, 2], Some(3)).unwrap();
+    assert_eq!(link_targets(&doc, 3), [Some(4), Some(4), Some(3), None]);
+}
+
+/// A page left uncopied may be named by another accepted generation than the page tree lists it
+/// under (its header says 1, the xref 0): the duplicated page's links to it, direct and named,
+/// still lead there.
+#[test]
+fn duplicate_pages_keeps_links_naming_a_page_by_another_accepted_generation() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 6 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 7 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 300 150 330] /Dest [4 1 R /Fit] >>".into(),
+        "<< /Names [(target) [4 1 R /Fit]] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 250 150 280] /A << /S /GoTo /D (target) >> >>".into(),
+    ];
+    let mut bytes = build(&b, "/Root 1 0 R");
+    let at = bytes.windows(7).position(|w| w == b"\n4 0 ob").unwrap();
+    bytes[at + 3] = b'1';
+    let mut doc = open(bytes);
+    duplicate_pages(&mut doc, &[0], Some(2)).unwrap();
+    let doc = open(write_full(&doc, &SaveOptions::default()).unwrap());
+    let pages: Vec<ObjRef> = walk(&doc).unwrap().into_iter().map(|(r, _)| r).collect();
+    let annots = doc.get(pages[2]).as_dict().and_then(|d| d.get(b"Annots").cloned()).unwrap();
+    let annots = doc.resolve(&annots).as_array().cloned().unwrap();
+    assert_eq!(annots.len(), 2);
+    for (i, a) in annots.iter().enumerate() {
+        let a = doc.resolve(a).as_dict().cloned().unwrap();
+        let dest = a.get(b"Dest").cloned().or_else(|| a.get(b"A").and_then(|x| doc.resolve(x).as_dict().and_then(|ad| ad.get(b"D").cloned())));
+        let target = dest.and_then(|d| doc.resolve(&d).as_array().and_then(|arr| arr.first()?.as_ref()));
+        assert_eq!(target.map(|t| t.num), Some(pages[1].num), "link {i} of the copy keeps its destination");
+    }
+}
+
 #[test]
 fn replace_pages_swaps_content_but_keeps_annotations() {
     // Page 2 of the target gets an annotation; replacing its content keeps it.
@@ -3300,6 +3561,50 @@ fn replace_pages_swaps_content_but_keeps_annotations() {
     assert!(p2.as_dict().unwrap().contains(b"Annots"), "the original page's annotations stay");
     let mut doc = doc;
     assert!(replace_pages(&mut doc, &[0, 1], &src, &[0]).is_err(), "counts must match");
+}
+
+/// Replace Pages takes only what the replacement page shows: none of the replacement file's
+/// fields joins the form, not one with a widget on no page, nor one reached only through a page
+/// key other than /Annots, even when they reuse the form's field names (#7920).
+#[test]
+fn replace_pages_adds_no_field_from_the_replacement_file() {
+    let form: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),                   // 3
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".into(),                         // 4
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (42) /Rect [10 10 90 30] /P 3 0 R >>".into(), // 5
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Payee) /V (user-value) /Rect [10 40 90 60] /P 3 0 R >>".into(), // 6
+        body("old"),                                                                      // 7
+    ];
+    let replacement: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Annots [5 0 R] /Zzz 7 0 R >>".into(), // 3
+        "<< /FT /Tx /T (Payee) /V (replacement-value) /Kids [5 0 R 6 0 R] >>".into(), // 4
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 40 90 60] /P 3 0 R >>".into(), // 5: on the page
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 0 0] >>".into(), // 6: on no page
+        "<< /FT /Tx /T (Total) /V (999) >>".into(),                                 // 7: no widget, reached only through /Zzz
+        body("new"),                                                                // 8
+    ];
+    let mut doc = open(build(&form, "/Root 1 0 R"));
+    let before = crate::import::listed_fields(&doc);
+    let src = open(build(&replacement, "/Root 1 0 R"));
+    replace_pages(&mut doc, &[1], &src, &[0]).unwrap();
+    assert_eq!(crate::import::listed_fields(&doc), before, "the form lists the same fields");
+    for saved in [save_and_reopen(&doc), full_roundtrip(&doc)] {
+        assert_eq!(labels(&saved), ["blank", "new"], "the page shows the replacement");
+        assert_eq!(form_field_names(&saved), ["Total", "Payee"]);
+        let form = catalog(&saved).get(b"AcroForm").map(|f| saved.resolve(f).as_dict().cloned().unwrap()).unwrap();
+        let values: Vec<String> = saved
+            .resolve(form.get(b"Fields").unwrap())
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| String::from_utf8_lossy(&saved.resolve(f).as_dict().unwrap().get(b"V").unwrap().as_string().unwrap().bytes).into_owned())
+            .collect();
+        assert_eq!(values, ["42", "user-value"], "the form keeps its values");
+    }
 }
 
 #[test]

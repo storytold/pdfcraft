@@ -40,11 +40,13 @@ mod print_colour;
 mod printing;
 mod reading;
 mod redact;
+mod region;
 mod rename_ink;
 mod signing;
 mod spots_to_process;
 mod text_cache;
 mod tools;
+mod unembed_fonts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
