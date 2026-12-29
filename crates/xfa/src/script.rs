@@ -935,7 +935,9 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
     // The root subform is the path's first segment.
     let (first, rest) = path.split_first()?;
     if live.name != first.0 || live.index != first.1 {
-        return Some(false);
+        // Master and anonymous-root paths can resolve in the template
+        // without being reachable through the named-root refresh walk.
+        return None;
     }
     if rest.is_empty() {
         return None;
