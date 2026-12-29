@@ -435,7 +435,11 @@ fn enclosed_link(doc: &Document, entry: &Object, [left, bottom, right, top]: [f6
     let Some(dict) = annotation.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Link")) else { return false };
     let Some(rect) = dict.get(b"Rect").map(|r| doc.resolve(r)) else { return false };
     let Some([x0, y0, x1, y1]) = rect.as_array().map(Vec::as_slice) else { return false };
-    let inside = |v: &Object, lo: f64, hi: f64| doc.resolve(v).as_f64().is_some_and(|x| (lo..=hi).contains(&x));
+    // Subtracting a rotated coordinate from a fractional crop boundary
+    // can shift the edge by a few ulps. Use the same tolerance for the
+    // undo preflight and removal, well below a visible user-space unit.
+    const SLOP: f64 = 1e-9;
+    let inside = |v: &Object, lo: f64, hi: f64| doc.resolve(v).as_f64().is_some_and(|x| (lo - SLOP..=hi + SLOP).contains(&x));
     inside(x0, left, right) && inside(x1, left, right) && inside(y0, bottom, top) && inside(y1, bottom, top)
 }
 

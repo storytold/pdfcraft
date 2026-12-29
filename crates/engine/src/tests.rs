@@ -6024,6 +6024,26 @@ fn a_zoomed_link_follows_its_page_and_loses_it_when_the_page_is_deleted() {
 }
 
 #[test]
+fn remove_links_matches_the_rotated_crop_edge_but_keeps_crossing_links() {
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /CropBox [20.3 30 200 310] /Rotate 90 /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Subtype /Link /Rect [20.3 40 40 60] /Dest [3 0 R /Fit] >>".into(),
+        "<< /Subtype /Link /Rect [20.29 40 40 60] /Dest [3 0 R /Fit] >>".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("rotated.pdf", None, Arc::new(bytes), None).unwrap();
+    let out = s.run_javascript(id, "removeLinks(0,getPageBox('Crop',0))", None).unwrap();
+    assert_eq!(out.error, None);
+    let links = s.get(id).unwrap().links();
+    assert_eq!(links.len(), 1);
+    assert!(links[0].rect[0] < 20.3);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().links().len(), 2);
+}
+
+#[test]
 fn remove_links_only_deletes_enclosed_links_and_undo_restores_the_set() {
     let (mut s, id) = session_with(2);
     let inside = [10.0, 10.0, 60.0, 30.0];
