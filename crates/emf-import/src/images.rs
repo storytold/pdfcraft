@@ -62,18 +62,29 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// A sampled tile (a gradient or texture covering the one shape it fills): its image drawn
-    /// once, smoothed, inside the path. `m` maps tile pixels to the form's space.
+    /// A sampled tile (a gradient or texture): its image, written once per tile however many
+    /// shapes it fills, drawn smoothed inside each path. `m` maps tile pixels to the form's space.
     fn sampled_item(
         &mut self,
-        t: &Tile,
+        t: &Arc<Tile>,
         path: &BezPath,
         even_odd: bool,
         m: [f64; 6],
         region: Option<&Arc<BezPath>>,
         clips: &[Arc<PlacedClip>],
     ) -> Result<(), EmfImportError> {
-        let Some(image) = self.image_xobject(t.width, t.height, &t.rgba, true)? else {
+        let key = Arc::as_ptr(t) as usize;
+        let image = match self.sampled.get(&key) {
+            Some(id) => Some(*id),
+            None => {
+                let id = self.image_xobject(t.width, t.height, &t.rgba, true)?;
+                if let Some(id) = id {
+                    self.sampled.insert(key, id);
+                }
+                id
+            }
+        };
+        let Some(image) = image else {
             self.notes.dropped_items = self.notes.dropped_items.saturating_add(1);
             return Ok(());
         };

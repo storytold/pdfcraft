@@ -24,6 +24,8 @@ pub(crate) struct Emitter<'a> {
     alphas: HashMap<u8, ObjRef>,
     pub(crate) fonts: HashMap<usize, ObjRef>,
     pub(crate) patterns: HashMap<usize, ObjRef>,
+    /// The image of each sampled tile (by `Arc` address), written once however many shapes it fills.
+    pub(crate) sampled: HashMap<usize, ObjRef>,
     /// The region and clip paths of the `q` left open for the items that share them.
     open_clip: Option<OpenClip>,
 }
@@ -60,6 +62,7 @@ pub(crate) fn emit_document(pic: &Picture) -> Result<ImportedEmf, EmfImportError
         alphas: HashMap::new(),
         fonts: HashMap::new(),
         patterns: HashMap::new(),
+        sampled: HashMap::new(),
         open_clip: None,
     };
     e.notes.skipped_records = pic.skipped_records;
