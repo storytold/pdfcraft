@@ -512,7 +512,7 @@ impl DateBinding {
 }
 
 pub(super) fn default_date_text(value: &str, pattern: &str) -> String {
-    year_month(value, pattern).unwrap_or_else(|| super::field::canonical_date_in(value, pattern))
+    year_month(value.trim(), pattern).unwrap_or_else(|| super::field::canonical_date_in(value, pattern))
 }
 
 /// A field's `formattedValue` for scripts: show a canonical date or time through its first

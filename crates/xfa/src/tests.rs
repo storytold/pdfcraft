@@ -2055,6 +2055,21 @@ fn bound_partial_dates_agree_on_the_page_in_embeds_and_in_scripts() {
     let data = parse_datasets(
         r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><period>1997-07</period></form></xfa:data></xfa:datasets>"#,
     );
+    let source = xml.replace("BIND", "YYYY-MM");
+    let edit = source
+        .replace("<dateTimeEdit/>", "<dateTimeEdit/><picture>date{MM/YYYY}</picture>")
+        .replace("<format><picture>date{MM/YYYY}</picture></format>", "");
+    let plain = source.replace("<dateTimeEdit/>", "<textEdit/>");
+    let padded = source.replace(">2025-03<", "> 2025-03 <");
+    for (xml, dataset, expected) in [(edit, data.as_ref(), "07/1997"), (plain, data.as_ref(), "1997-07"), (padded, None, "03/2025")] {
+        let (tpl, _) = parse(&xml).unwrap();
+        let form = layout(&tpl, dataset).unwrap();
+        assert_eq!(texts(&form.pages[0])[0], expected);
+        let root = form_tree(&tpl, dataset, &Overrides::default()).root;
+        let field = &root.children[0];
+        let formatted = field.display_picture.as_deref().and_then(|p| formatted_value(p, &field.value));
+        assert_eq!(formatted.as_deref().unwrap_or(&field.value), expected);
+    }
     for (bind, expected) in [("YYYY-MM", "07/1997"), ("YYYY-DD", "1997-07"), ("YYYY-MM-DD", "1997-07")] {
         let (tpl, _) = parse(&xml.replace("BIND", bind)).unwrap();
         for (dataset, shown) in [(data.as_ref(), expected), (None, "03/2025")] {

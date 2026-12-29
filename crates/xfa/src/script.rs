@@ -316,8 +316,7 @@ impl<'a> Walker<'a> {
     fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
         if node.kind == Some(NodeKind::Field)
             && let Some((f, bound)) = self.pending_fields.pop_front()
-            && !(bound && keep_partial_raw(f, &node.value))
-            && let Some(p) = script_display_picture(f)
+            && let Some(p) = script_display_picture(f, &node.value, bound)
         {
             if !self.charge_bytes(p.len()) {
                 return false;
@@ -940,14 +939,20 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
 
 /// A value that looks like a canonical year-month may mean something else in bound
 /// data. Defaults are always canonical, independent of the binding.
-fn keep_partial_raw(f: &Field, value: &str) -> bool {
-    value.len() == 7 && crate::layout::common::year_month_parts(value).is_some() && !crate::layout::common::allows_year_month(f)
+fn partial_month(value: &str) -> bool {
+    value.len() == 7 && crate::layout::common::year_month_parts(value).is_some()
 }
 
 /// The display picture a script's snapshot formats the field's value through, if it has one.
 /// Only a date-time field shows a time through its picture; the same fallback as its page
 /// applies when the display picture is missing or unsupported.
-fn script_display_picture(f: &Field) -> Option<String> {
+fn script_display_picture(f: &Field, value: &str, bound: bool) -> Option<String> {
+    if partial_month(value) {
+        if f.ui != crate::model::Ui::DateTimeEdit || crate::data::is_time_field(f) || (bound && !crate::layout::common::allows_year_month(f)) {
+            return None;
+        }
+        return f.display_picture.clone().or_else(|| f.picture.clone());
+    }
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
     } else {
@@ -1012,7 +1017,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
             // The same raw month can switch between a bound value and a default.
             // Rebuild so the picture and its budget follow the new source.
-            if keep_partial_raw(f, &c.value) || keep_partial_raw(f, &value) {
+            if partial_month(&c.value) || partial_month(&value) {
                 return None;
             }
             if c.value != value {
@@ -1025,7 +1030,7 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
                 // have (its own, if it was left out) shrinks, frees room a left-out picture
                 // may now use.
                 if cx.left_out {
-                    let own = script_display_picture(f);
+                    let own = script_display_picture(f, &value, true);
                     let own = kept.or(own.as_deref());
                     if value.len() < c.value.len() || shown_len(own, &value) < shown_len(own, &c.value) {
                         return None;
