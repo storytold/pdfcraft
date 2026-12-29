@@ -91,13 +91,7 @@ impl Layouter<'_> {
         self.pages.len()
     }
 
-    /// The text an embedded field `id` shows, at most `max` bytes of a field value (the page
-    /// number and count are a few bytes; the text layout cuts them): its first instance's.
-    pub(super) fn embed(&self, id: &str, max: usize) -> String {
-        self.embed_in(id, max, "")
-    }
-
-    /// [`Self::embed`] in text laid out at `scope` (the SOM of what holds it): a field in a
+    /// The text of an embedded field at the enclosing object's SOM path. A field in a
     /// repeating subform shows the value of the instance the text is in, the one whose data path
     /// takes the instance numbers `scope` gives the same names.
     pub(super) fn embed_in(&self, id: &str, max: usize, scope: &str) -> String {

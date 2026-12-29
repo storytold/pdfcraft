@@ -846,7 +846,10 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
 /// clearing it has to be remembered ([`Overrides::cleared`]): a field with a default of its own,
 /// a check box only when that default checks it.
 pub fn empty_shows_default(tpl: &Template, som: &str) -> bool {
-    let Some(f) = crate::data::template_field(tpl, som) else { return false };
+    crate::data::template_field(tpl, som).is_some_and(shows_default)
+}
+
+pub(crate) fn shows_default(f: &Field) -> bool {
     if matches!(f.ui, crate::model::Ui::Button | crate::model::Ui::Signature | crate::model::Ui::ImageEdit) {
         return false;
     }

@@ -934,6 +934,8 @@ pub struct Template {
     /// The data paths of fields the page can draw as text ([`Field::draws_data_as_text`]),
     /// by name alone. A write there can change the page layout.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
+    /// Data paths whose bound fields can show a default even without a widget.
+    pub defaulted_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

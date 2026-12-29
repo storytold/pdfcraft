@@ -10259,6 +10259,32 @@ fn a_calculated_multiline_field_redraws_across_pages() {
     assert!(after.contains("Updated entry") && !after.contains("Earlier entry"), "{after}");
 }
 
+#[test]
+fn clearing_an_alias_also_clears_a_default_drawn_without_a_widget() {
+    let long = "Earlier entry\n".repeat(60);
+    let xdp = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="sheet"><occur max="-1"/>
+  <contentArea x="36pt" y="36pt" w="540pt" h="3in"/><medium short="612pt" long="792pt"/>
+ </pageArea></pageSet>
+ <area name="alias" w="4in" h="0.5in">
+  <field name="Note" w="4in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="initialize"><script contentType="application/x-javascript">this.rawValue = "";</script></event>
+  </field>
+ </area>
+ <field name="Note" w="4in"><ui><textEdit multiLine="1"/></ui><value><text>Default note</text></value></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Note>{long}</Note></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+    );
+    let mut s = Session::new();
+    let id = s.open("alias.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let notes: Vec<_> = doc.form.iter().filter(|f| f.name.contains("Note")).collect();
+    assert!(notes.len() >= 2 && notes.iter().all(|f| f.value.concat().is_empty()), "{notes:?}");
+}
+
 /// A value a script cleared stays cleared through the layouts its write and later ones ask for,
 /// in a widget and in text drawn across pages, though the template has a default for it.
 #[test]

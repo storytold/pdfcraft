@@ -9632,3 +9632,50 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
 }
+
+#[test]
+fn cleared_repeating_fields_use_their_own_height_even_without_datasets() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <subform name="row" w="180pt"><occur initial="2" max="2"/>
+          <field name="note" w="90pt" minH="10pt"><ui><textEdit multiLine="1"/></ui>
+            <value><text>Several words that fill multiple lines in a narrow field in this repeating row</text></value>
+          </field>
+        </subform>
+        <field name="after" w="100pt" h="15pt"><ui><textEdit/></ui></field>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let mut ov = Overrides::default();
+    ov.set_cleared(&data_path(&tpl, "form[0].row[0].note[0]"), true);
+    let form = crate::layout::layout_with_overrides(&tpl, None, &ov).unwrap();
+    let fields = widgets(&form.pages[0]);
+    assert!(fields[0].rect.h < fields[1].rect.h);
+    assert!(fields[1].rect.bottom() <= fields[2].rect.y);
+}
+
+#[test]
+fn embedded_text_reserves_space_only_in_rows_that_show_it() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <subform name="row" layout="tb" w="180pt"><occur initial="2" max="2"/>
+          <field name="note" id="note" presence="hidden" w="90pt"><ui><textEdit/></ui>
+            <value><text>Several words that fill multiple lines in a narrow field in this repeating row</text></value>
+          </field>
+          <draw w="90pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+            <p>Note <span xfa:embed="#note" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p>
+          </body></exData></value></draw>
+          <field name="end" w="100pt" h="15pt"><ui><textEdit/></ui></field>
+        </subform>"##,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let second_y = |ov: &Overrides| {
+        let form = crate::layout::layout_with_overrides(&tpl, None, ov).unwrap();
+        widgets(&form.pages[0])[1].rect.y
+    };
+    let mut ov = Overrides::default();
+    let before = second_y(&ov);
+    ov.set_cleared(&data_path(&tpl, "form[0].row[1].note[0]"), true);
+    assert!(second_y(&ov) < before);
+}
