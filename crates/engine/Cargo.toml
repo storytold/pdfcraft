@@ -24,6 +24,7 @@ pdfcraft-edit = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-audit = { workspace = true }
 pdfcraft-redact = { workspace = true }
+pdfcraft-region = { workspace = true }
 pdfcraft-print = { workspace = true }
 pdfcraft-xfdf = { workspace = true }
 pdfcraft-sign = { workspace = true }
