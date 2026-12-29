@@ -32,7 +32,7 @@ struct Reference {
 }
 
 fn image_type(node: Node<'_>) -> bool {
-    node.attribute((XFA_DATA_NS, "contentType")).is_some_and(|t| t.starts_with("image/"))
+    node.attribute((XFA_DATA_NS, "contentType")).and_then(|t| t.get(..6)).is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
 }
 
 pub(super) fn picture(node: Node<'_>) -> Option<Box<DataPicture>> {
@@ -86,7 +86,9 @@ impl DataNode {
     }
 
     pub(crate) fn resolve_picture_links(&mut self, lookup: &mut impl FnMut(&str) -> Option<Arc<[u8]>>) {
-        if let Some(Reference { href, bytes }) = self.picture.as_mut().and_then(|p| p.reference.as_mut())
+        // Inline data takes precedence. Unused links must not spend the image budget.
+        if self.text.is_empty()
+            && let Some(Reference { href, bytes }) = self.picture.as_mut().and_then(|p| p.reference.as_mut())
             && bytes.is_none()
         {
             *bytes = lookup(href);
@@ -103,6 +105,7 @@ pub(super) fn resolve_fragments(root: &mut DataNode, data: Node<'_>) {
     let mut wanted: HashMap<_, Option<Arc<[u8]>>> = data
         .descendants()
         .filter(|n| n.is_element() && image_type(*n))
+        .filter(|n| !n.children().any(|c| c.is_text() && c.text().is_some_and(|s| !s.is_empty())))
         .filter_map(|n| n.attribute("href")?.strip_prefix('#'))
         .filter(|id| !id.is_empty())
         .map(|id| (id, None))

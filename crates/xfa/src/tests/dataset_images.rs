@@ -29,6 +29,19 @@ fn a_linked_picture_keeps_the_encoding_for_later_inline_values() {
 }
 
 #[test]
+fn inline_picture_data_does_not_spend_the_link_budget() {
+    let xml = with_photo(r#"xfa:contentType="Image/PNG" href="Badge" xfa:transferEncoding="cdata""#, "&#xC0;A");
+    let mut data = parse_datasets(&xml).unwrap();
+    let mut requested = Vec::new();
+    data.resolve_picture_links(&mut |href| {
+        requested.push(href.to_owned());
+        None
+    });
+    assert!(requested.is_empty());
+    assert_eq!(data.get(&som_to_path(PATH)).unwrap().picture_bytes().unwrap().unwrap().as_ref(), &[0xc0, b'A']);
+}
+
+#[test]
 fn an_xdp_fragment_supplies_the_bound_image_in_layout() {
     let xml = with_photo(r##"xfa:contentType="image/gif" href="#Badge""##, "");
     let content = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
