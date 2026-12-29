@@ -266,17 +266,17 @@ fn glyph_names(doc: &Document) -> (Vec<(i64, String)>, String) {
     (names, String::from_utf8(set).unwrap())
 }
 
-/// The name of Q leaves the encoding, written in the font or not. The other names keep their codes, and
-/// the `/CharSet` stays whole, as the font program does.
+/// The name of Q leaves the encoding, written in the font or not, also when that has a `.notdef` nothing
+/// shows. The other names keep their codes, and the `/CharSet` stays whole, as the font program does.
 #[test]
 fn the_names_of_characters_only_the_redacted_text_used_leave_the_font() {
-    for inside in [false, true] {
-        let mut doc = two_pages("", b"BT /F1 10 Tf 20 250 Td (Z) Tj ET", "/Font << /F1 5 0 R >>", named("").to_vec());
+    for (inside, more) in [(false, ""), (true, ""), (false, ".notdef")] {
+        let mut doc = two_pages("", b"BT /F1 10 Tf 20 250 Td (Z) Tj ET", "/Font << /F1 5 0 R >>", named(more).to_vec());
         name_glyphs(&mut doc, inside);
         let (mut names, set) = glyph_names(&doc);
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
         names.retain(|(_, name)| name != "Q");
-        assert_eq!(glyph_names(&doc), (names, set), "in the font: {inside}");
+        assert_eq!(glyph_names(&doc), (names, set), "in the font: {inside} {more}");
     }
 }
 
