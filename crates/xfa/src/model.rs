@@ -460,6 +460,16 @@ impl Common {
 }
 
 impl Node {
+    /// Whether this is a field or exclusion group whose bind is `match="global"` (without a
+    /// reference): with no data node of its own it shows the global value of its name.
+    pub(crate) fn binds_global(&self) -> bool {
+        match self {
+            Node::Field(f) => f.data_shared && f.data_ref.is_none(),
+            Node::ExclGroup(g) => g.global,
+            _ => false,
+        }
+    }
+
     /// The box a positioned object of `w` by `h` stands in, in its parent: from `x`, `y` and the
     /// anchor, and for a draw, the only object that turns, turned about the anchor.
     pub fn standing_box(&self, w: f64, h: f64) -> Rect {
@@ -590,6 +600,8 @@ pub struct ExclGroup {
     pub scripts: Vec<Script>,
     /// One of the buttons must be chosen (`<validate nullTest="error">` on the group).
     pub required: bool,
+    /// Its bind is `match="global"` ([`Node::binds_global`]).
+    pub global: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -923,6 +935,15 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
+/// What the template's fields and exclusion groups of one name bind, when any is `match="global"`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GlobalName {
+    /// Whether every one of them is.
+    pub always: bool,
+    /// The on items of its global check boxes.
+    pub items: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
@@ -938,6 +959,11 @@ pub struct Template {
     /// The data paths of fields whose data the page draws as text, not in a widget
     /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The names of the fields and exclusion groups with `match="global"`.
+    pub global_names: std::collections::BTreeMap<String, GlobalName>,
+    /// The names on the data paths of all fields and exclusion groups, and in the references of
+    /// their binds; empty unless a name holds a dot or a letter outside ASCII.
+    pub bound_names: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

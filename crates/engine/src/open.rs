@@ -9,7 +9,7 @@ use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
     editor_signatures, guard, info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, xfa,
-    xfa_layout, xfa_values_from_datasets,
+    xfa_layout, xfa_update_earlier_data, xfa_values_from_datasets,
 };
 
 /// Immutable session state needed while a document is prepared away from its owning thread.
@@ -182,8 +182,8 @@ impl Session {
             (Some(_), Ok(Ok(cos))) => {
                 let report = pdfcraft_xfa::existing_layout(&cos);
                 let mut work = cos.clone();
-                let synced =
-                    guard(|| xfa_values_from_datasets(&mut work)).unwrap_or_else(|m| Err(format!("reading its data failed unexpectedly ({m})")));
+                let synced = guard(|| xfa_values_from_datasets(&mut work, true))
+                    .unwrap_or_else(|m| Err(format!("reading its data failed unexpectedly ({m})")));
                 match synced {
                     Ok(names) if names.is_empty() => (bytes, info, Ok(Ok(cos)), report),
                     Ok(names) => match rebase(&work) {
@@ -227,6 +227,10 @@ impl Session {
                 Some(tpl) => {
                     let mut work = cos.clone();
                     let pages = info.pages.len();
+                    // The scripts read what an earlier version saved elsewhere too; without a change
+                    // of theirs the file stays as it is.
+                    let moved = xfa_update_earlier_data(&mut work, &tpl).is_ok_and(|written| written.is_some());
+                    let mut relaid = false;
                     let ran = guard(|| {
                         let mut run = xfa::XfaRun {
                             page_count: pages,
@@ -243,11 +247,12 @@ impl Session {
                         if run.ran_away {
                             ran_away = true;
                         }
+                        relaid = run.relaid;
                         changes
                     })
                     .unwrap_or_else(|m| Err(format!("its scripts failed unexpectedly ({m})")));
                     match ran {
-                        Ok(changes) if work.is_modified() => match rebase(&work) {
+                        Ok(changes) if work.is_modified() && !(moved && changes.is_empty() && !relaid) => match rebase(&work) {
                             Ok((b, mut i, c)) => {
                                 // The file as saved differs from what opening shows: say so.
                                 if !changes.is_empty() {

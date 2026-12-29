@@ -1182,6 +1182,9 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
             scripts: parse_events(c),
             required: must_be_filled(child(c, "validate")),
+            global: child(c, "bind").is_some_and(|b| {
+                b.attribute("match").is_some_and(|m| m.trim() == "global") && b.attribute("ref").is_none_or(|r| r.trim().is_empty())
+            }),
         })),
         _ => return None,
     })
@@ -1483,8 +1486,12 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded,
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
+        global_names: Default::default(),
+        bound_names: Default::default(),
         cache: Default::default(),
     };
+    tpl.global_names = crate::data::global_names(&tpl);
+    tpl.bound_names = crate::data::bound_names(&tpl);
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
@@ -1493,12 +1500,17 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if !embedded && !f.draws_data_as_text() {
             continue;
         }
-        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
-        if embedded {
-            paths.insert(path.clone());
-        }
-        if f.draws_data_as_text() {
-            drawn.insert(path);
+        // A global field may bind to its own node or to the global value of its name.
+        let own = crate::data::data_path(&tpl, &som);
+        let shared = crate::data::global_nodes_of(&tpl, &som, &own);
+        for path in std::iter::once(own).chain(shared) {
+            let path: Vec<String> = path.into_iter().map(|(name, _)| name).collect();
+            if embedded {
+                paths.insert(path.clone());
+            }
+            if f.draws_data_as_text() {
+                drawn.insert(path);
+            }
         }
     }
     tpl.embedded_paths = paths;

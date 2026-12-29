@@ -5,14 +5,16 @@
 //! Binding is the default "normal" one: a field's data node is named after the field and nested
 //! under nodes named after its named ancestor subforms, repeated instances as repeated sibling
 //! elements. Areas are named in SOM expressions but are not data scopes, so their contents bind
-//! under the area's parent ([`data_path`]). Explicit `bind ref` expressions are not followed.
+//! under the area's parent ([`data_path`]). A field or exclusion group with
+//! `match="global"` that finds no node of its own binds to the global value of its name
+//! ([`bound_path`]). Explicit `bind ref` expressions are not followed.
 
 use std::collections::HashMap;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 use crate::XfaError;
-use crate::model::{Field, Node, SomIndices, Template, Ui};
+use crate::model::{Field, GlobalName, Node, SomIndices, Template, Ui};
 use crate::packets::{Encoding, encode};
 
 mod build;
@@ -33,10 +35,15 @@ pub(crate) use dates::{data_date_letters, data_to_iso, date_letters, date_tokens
 pub use dates::{iso_to_pattern, pattern_to_iso};
 #[cfg(test)]
 pub(crate) use import::MAX_IMPORT_BYTES;
-pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
+pub use import::{DataImport, ImportNode, datasets_of, export_data, import_data, parse_data_file, write_data_image};
 pub use passwords::{clear_password_values, has_password_values};
-pub use path::{binds_shared_data, data_path, has_shared_bindings, parse_datasets, shared_bind, som_to_path};
-pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template_object};
+pub use path::{
+    binds_shared_data, bound_path, data_path, has_shared_bindings, is_choice, is_global_node, parse_datasets, shared_bind, shared_bind_at, som_name,
+    som_parent, som_to_path,
+};
+pub(crate) use path::{
+    bound_names, fields_with_ids, fields_with_som, global_names, global_nodes_of, settle, som_segments, template_field, template_object,
+};
 pub(crate) use times::{
     canonical_to_pattern, is_time_field, pattern_to_canonical, time_display_picture, time_letters, time_pattern, time_pattern_is_ambiguous,
 };
@@ -46,8 +53,8 @@ pub use values::{
 #[cfg(test)]
 pub(crate) use write::ENSURED;
 pub use write::{
-    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_value, write_datasets, write_datasets_reusing,
-    write_datasets_with,
+    DatasetsWrite, add_data_instances, remove_data_instance, update_earlier_data, write_data_ops, write_data_value, write_datasets,
+    write_datasets_reusing, write_datasets_with,
 };
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
@@ -65,6 +72,12 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+}
+
+// Nodes [`DataNode::paths_named`] went through on this thread, for tests that bound its work.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A path into the data: `(name, index among same-named siblings)` per level.
@@ -94,6 +107,8 @@ impl DataNode {
                 if out.len() >= cap {
                     return;
                 }
+                #[cfg(test)]
+                VISITED.with(|n| n.set(n.get() + 1));
                 path.push((first.clone(), i));
                 walk(c, rest, path, out, cap);
                 path.pop();

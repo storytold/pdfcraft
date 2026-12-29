@@ -1,7 +1,16 @@
 use super::values::{FieldDatum, Want, wanted, with_template};
 use super::{Document, HashMap, MAX_DEPTH, XFA_DATA_NS};
 
+/// The element name `s` is written as: itself when XML allows it, as it is read back by.
 pub(super) fn xml_name(s: &str) -> String {
+    if craft_xml::is_name(s) && !s.contains(':') {
+        return s.to_string();
+    }
+    ascii_name(s)
+}
+
+/// `s` as an element name, with `_` for what isn't a letter, digit, `-` or `.` of ASCII.
+pub(super) fn ascii_name(s: &str) -> String {
     let mut out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c } else { '_' }).collect();
     if out.is_empty() || !(out.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')) {
         out.insert(0, '_');

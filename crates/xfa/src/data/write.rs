@@ -63,6 +63,21 @@ pub fn write_datasets_with(
     rewrite(doc, &[Op::Values(&wants)], reuse)
 }
 
+/// Give the data the values of `fields`, those of the file as it was saved, that an earlier
+/// version wrote where they are not read. Returns the stream written, if any.
+pub fn update_earlier_data(
+    doc: &mut Document,
+    tpl: &Template,
+    fields: impl FnOnce(&Document) -> Vec<FieldDatum>,
+) -> Result<Option<ObjRef>, XfaError> {
+    if tpl.bound_names.is_empty() && !tpl.global_names.values().any(|n| n.items.contains("1")) {
+        return Ok(None);
+    }
+    let (saved, ops) = super::values::saved_elsewhere(doc, tpl, &fields(doc));
+    let stream = write_data_ops(doc, &ops, None)?.stream;
+    Ok(write_datasets_with(doc, Some(tpl), &saved, stream)?.stream.or(stream))
+}
+
 /// Make sure the data has at least `count` instances of `name` under `parent` (a script added
 /// rows: the layout repeats the subform once per data instance).
 pub fn add_data_instances(doc: &mut Document, parent: &DataPath, name: &str, count: usize) -> Result<DatasetsWrite, XfaError> {

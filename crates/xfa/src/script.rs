@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
-use crate::data::{DataNode, data_path, parse_datasets};
+use crate::data::{DataNode, bound_path, data_path, is_global_node, parse_datasets};
 use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template};
 use crate::{Report, XfaError};
 
@@ -280,7 +280,8 @@ impl<'a> Walker<'a> {
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value =
+            self.data.and_then(|d| d.value_at(&bound_path(self.tpl, self.data, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -354,7 +355,7 @@ impl<'a> Walker<'a> {
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
     /// as scripts read it) or its template default.
     fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        let data_value = data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value = data.and_then(|d| d.value_at(&bound_path(tpl, data, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         match data_value {
             Some(v) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             None => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
@@ -451,8 +452,11 @@ impl<'a> Walker<'a> {
                 }
                 Node::ExclGroup(g) => {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
-                    let selected =
-                        self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                    let selected = self
+                        .data
+                        .and_then(|d| d.text_at(&bound_path(self.tpl, self.data, &som)))
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty());
                     self.push_events(&som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
@@ -803,7 +807,7 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
         }
     }
     for som in fields_by_som(doc).keys() {
-        let first = som.split('.').next().unwrap_or_default();
+        let first = crate::data::som_segments(som).next().unwrap_or_default();
         let Some((name, rest)) = first.split_once('[') else { continue };
         let Some(index) = rest.strip_suffix(']').and_then(|i| i.parse::<usize>().ok()) else { continue };
         if !is_area(name) {
@@ -958,11 +962,13 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// is not a plain field the tree can refresh alone (a radio button, an exclusion group, an
 /// object the template doesn't have), or the new output of a picture does not fit in what is
 /// left, or some picture was left out for want of room and the value, or its output under the
-/// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
+/// field's own picture (kept or left out), shrinks, so one may now fit, or the node is a global
+/// value ([`is_global_node`]): rebuild the tree.
 pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
-    let path = data_path(tpl, som);
-    if path.is_empty() {
+    let path = bound_path(tpl, data, som);
+    // Fields all over the form may show a global value: the walk below follows one branch.
+    if path.is_empty() || is_global_node(tpl, &path) {
         return None;
     }
     /// What a refresh walk needs besides the node it is at.

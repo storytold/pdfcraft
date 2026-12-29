@@ -1034,7 +1034,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
                 let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map(|(s, _)| s).unwrap_or_else(|| name.clone());
                 let path = match cx.xfa.as_deref() {
-                    Some(tpl) => pdfcraft_xfa::data_path(tpl, &som),
+                    Some(tpl) => pdfcraft_xfa::bound_path(tpl, pdfcraft_xfa::datasets_of(doc).as_ref(), &som),
                     None => pdfcraft_xfa::som_to_path(&som),
                 };
                 let r =

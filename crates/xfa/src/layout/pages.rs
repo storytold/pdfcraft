@@ -3,7 +3,7 @@ use super::EMBED_COPIED;
 use super::items::{Action, Item, Page, UNDERLINE_DROP, Widget, WidgetKind};
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
-    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
+    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, settle, text,
 };
 
 /// The bytes of text a widget owns: its own copy of the field's tooltip, value, default, names,
@@ -112,7 +112,7 @@ impl Layouter<'_> {
                         // A list's labels are made once, not for each span that embeds it.
                         src.first_labelled(max, &self.label_cache).unwrap_or_else(|| text::prefix(&src.value, max).to_string())
                     } else {
-                        let shown = src.shown(src.data_value(self.data, &at));
+                        let shown = src.shown(src.data_value(self.data, &settle(self.data, at, &src.globals)));
                         match &src.labels {
                             Some(labels) => labels.display(&shown, max),
                             None => text::prefix(&shown, max).to_string(),

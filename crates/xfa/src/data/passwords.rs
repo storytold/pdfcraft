@@ -1,6 +1,6 @@
 use super::import::datasets_packet;
 use super::merge::Op;
-use super::path::{data_path, parse_datasets_packet};
+use super::path::{bound_path, data_path, parse_datasets_packet};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
 use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
@@ -166,7 +166,7 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                             }
                             Node::Field(f) if f.ui == Ui::PasswordEdit => {
                                 let som = Self::child_som(parent_som, f.common.name.as_deref().or(Some("field")), sib);
-                                let path = data_path(self.tpl, &som);
+                                let path = bound_path(self.tpl, Some(self.data), &som);
                                 if !path.is_empty() && self.seen.insert(path.clone()) {
                                     let default = f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default();
                                     self.out.push((som, path, default));
@@ -188,7 +188,7 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
             }
         }
         for (som, default) in acro_fields {
-            let path = path_of(tpl, &som);
+            let path = path_of(tpl, Some(&data), &som);
             if !path.is_empty() && seen.insert(path.clone()) {
                 candidates.push((som, path, default));
             }

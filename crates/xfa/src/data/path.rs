@@ -1,4 +1,4 @@
-use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
+use super::{DataNode, DataPath, Field, GlobalName, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, Ui, XFA_DATA_NS};
 
 fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
@@ -54,19 +54,41 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
 /// Unnamed containers (`#subform`) have no data node.
 pub fn som_to_path(som: &str) -> DataPath {
-    som.split('.')
-        .filter_map(|seg| {
-            let seg = seg.trim();
-            if seg.is_empty() || seg.starts_with('#') || seg.starts_with('$') {
-                return None;
-            }
-            let (name, idx) = match seg.split_once('[') {
-                Some((n, rest)) => (n, rest.trim_end_matches(']').parse::<usize>().unwrap_or(0)),
-                None => (seg, 0),
-            };
-            Some((name.to_string(), idx.min(100_000)))
-        })
-        .collect()
+    som_segments(som).filter_map(path_step).map(|(name, index)| (name.replace("\\.", "."), index)).collect()
+}
+
+/// The name and index of a SOM segment; `None` for one without a data node.
+fn path_step(segment: &str) -> Option<(&str, usize)> {
+    let segment = segment.trim();
+    if segment.is_empty() || segment.starts_with('#') || segment.starts_with('$') {
+        return None;
+    }
+    let (name, index) = match segment.split_once('[') {
+        Some((name, rest)) => (name, rest.trim_end_matches(']').parse::<usize>().unwrap_or(0)),
+        None => (segment, 0),
+    };
+    Some((name, index.min(100_000)))
+}
+
+/// The segments of a SOM expression. A name may hold dots, so in one with indexes a segment ends
+/// at `]`; a static form's field names write such a dot `\.`.
+pub(crate) fn som_segments(som: &str) -> impl Iterator<Item = &str> {
+    let (indexed, mut before) = (som.contains('['), ' ');
+    som.split(move |c: char| {
+        let ends = c == '.' && if indexed { before == ']' } else { before != '\\' };
+        before = c;
+        ends
+    })
+}
+
+/// The SOM expression of the container of the object at `som`; `None` for one at the top.
+pub fn som_parent(som: &str) -> Option<&str> {
+    som.strip_suffix(som_segments(som).last()?)?.strip_suffix('.')
+}
+
+/// The name of the object at `som`, as written there. Objects bound to one node have one name.
+pub fn som_name(som: &str) -> &str {
+    som_segments(som).last().and_then(path_step).map_or("", |(name, _)| name)
 }
 
 /// The data path the object at `som` binds to: [`som_to_path`] without the areas on the way.
@@ -75,11 +97,15 @@ pub fn som_to_path(som: &str) -> DataPath {
 /// area's parent, as Adobe's viewers write it. The template tells which segments are areas;
 /// segments it doesn't have (page-set objects, or a SOM from another template) are kept.
 pub fn data_path(tpl: &Template, som: &str) -> DataPath {
+    scoped_path(tpl, som_to_path(som))
+}
+
+/// [`data_path`] of the object a SOM expression names by these `segments`.
+fn scoped_path(tpl: &Template, segments: DataPath) -> DataPath {
     let mut out = DataPath::new();
     // The template children the next segment is looked up in; `None` until the root matched,
     // and again once a segment is not a container the template has.
     let mut level: Option<&[Node]> = None;
-    let segments = som_to_path(som);
     let page_area_index = page_area_index(tpl, &segments);
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
@@ -118,7 +144,7 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
 fn page_area_index(tpl: &Template, segments: &[(String, usize)]) -> Option<usize> {
     let (_, instance) = segments.first()?;
     let target = page_area_object(tpl, segments)?;
-    let shared = matches!(target, Some(Node::Field(f)) if f.data_shared);
+    let shared = target.is_some_and(|n| matches!(n, Node::Field(f) if f.data_shared) || n.binds_global());
     Some(if shared { 0 } else { *instance })
 }
 
@@ -160,7 +186,9 @@ pub fn has_shared_bindings(tpl: &Template) -> bool {
                 Node::ExclGroup(_) | Node::Draw(_) => false,
             })
     }
-    any(&tpl.root.children, 0) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| any(&a.items, 0)))
+    !tpl.global_names.is_empty()
+        || any(&tpl.root.children, 0)
+        || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| any(&a.items, 0)))
 }
 
 /// Whether the field at `som` is bound to a data node that its copies may share (`match="global"`,
@@ -174,20 +202,207 @@ pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
     shared_bind(tpl, som).is_some()
 }
 
-/// What the field at `som` binds shared, as [`binds_shared_data`] finds it: `None` when it does
-/// not; else `Some(reference)`, the text of its explicit data reference (`None` for a bind that
-/// is only `match="global"`, kept as written and not resolved). Fields share a data node only
-/// when their data paths and these references are equal.
+/// What the field or exclusion group at `som` binds shared, as [`binds_shared_data`] finds it:
+/// `None` when it does not; else `Some(reference)`, the text of its explicit data reference
+/// (`None` for a bind that is only `match="global"`, kept as written and not resolved). Fields
+/// share a data node only when their data paths and these references are equal.
 pub fn shared_bind(tpl: &Template, som: &str) -> Option<Option<String>> {
-    let segments = som_to_path(som);
-    let field = match page_area_object(tpl, &segments) {
-        Some(target) => target,
-        None => template_object(tpl, som),
-    };
-    match field {
-        Some(Node::Field(f)) if f.data_shared => Some(f.data_ref.clone()),
-        _ => None,
+    match value_object(tpl, som)? {
+        Node::Field(f) if f.data_shared => Some(f.data_ref.clone()),
+        n => n.binds_global().then_some(None),
     }
+}
+
+/// [`shared_bind`] for an object bound to the node at `path` ([`bound_path`]): one that binds to
+/// a global value by its own path shares it too, whatever its bind.
+pub fn shared_bind_at(tpl: &Template, som: &str, path: &DataPath) -> Option<Option<String>> {
+    let global = is_global_node(tpl, path);
+    // Every object of such a name binds the same way: no need to look this one up.
+    if global && path.last().and_then(|(name, _)| tpl.global_names.get(name)).is_some_and(|n| n.always) {
+        return Some(None);
+    }
+    shared_bind(tpl, som).or_else(|| global.then_some(None))
+}
+
+/// The data path the object at `som` binds to in `data`: its own ([`data_path`]), or, for a field
+/// or exclusion group with `match="global"` that finds no node there, the global value of its
+/// name (XFA 3.3 pp. 176, 246). Every such copy finds the same node, and with no data yet they
+/// all take the one the first value written makes. A node without a value gives way to
+/// [`earlier_value`].
+pub fn bound_path(tpl: &Template, data: Option<&DataNode>, som: &str) -> DataPath {
+    let own = own_node(tpl, data, som);
+    data.and_then(|d| earlier_value(tpl, d, som).filter(|_| !has_value(d, &own))).unwrap_or(own)
+}
+
+fn has_value(data: &DataNode, path: &DataPath) -> bool {
+    data.value_at(path).is_some_and(|value| !value.trim().is_empty())
+}
+
+/// The node PdfCraft used to keep the value at `som` in and read it from ([`earlier_path`]), if
+/// it has a value and is no other object's.
+pub(super) fn earlier_value(tpl: &Template, data: &DataNode, som: &str) -> Option<DataPath> {
+    if tpl.bound_names.is_empty() || !was_written_elsewhere(som) {
+        return None;
+    }
+    let path = earlier_path(tpl, som);
+    let names: Vec<String> = path.iter().map(|(name, _)| name.clone()).collect();
+    (has_value(data, &path) && !is_bound(tpl, &names)).then_some(path)
+}
+
+/// [`bound_path`] by the name of the object at `som` alone: the node its value belongs in.
+pub(super) fn own_node(tpl: &Template, data: Option<&DataNode>, som: &str) -> DataPath {
+    let own = data_path(tpl, som);
+    let globals = global_nodes_of(tpl, som, &own);
+    settle(data, own, &globals)
+}
+
+/// Whether PdfCraft used to write the value at `som` elsewhere ([`earlier_nodes`]): a name on the
+/// way holds a dot or a letter outside ASCII.
+pub(super) fn was_written_elsewhere(som: &str) -> bool {
+    som_segments(som).filter_map(path_step).any(|(name, _)| name.contains('.') || !name.is_ascii())
+}
+
+/// Where PdfCraft used to look for the value at `som`: a name was split at its dots.
+fn earlier_path(tpl: &Template, som: &str) -> DataPath {
+    scoped_path(tpl, som.split('.').filter_map(path_step).map(|(name, index)| (name.to_string(), index)).collect())
+}
+
+/// The nodes that hold `text` where PdfCraft used to write the value at `som`: at its
+/// [`earlier_path`] with the names in ASCII, from the first one that changes in every node so
+/// named, as each save added one. None where another object binds.
+pub(super) fn earlier_nodes(tpl: &Template, data: &DataNode, som: &str, text: &str) -> Vec<DataPath> {
+    let mut found = earlier_path(tpl, som);
+    let mut names: Vec<String> = found.iter().map(|(name, _)| super::build::ascii_name(name)).collect();
+    if is_bound(tpl, &names) {
+        return Vec::new();
+    }
+    let same = found.iter().zip(&names).take_while(|((name, _), written)| name == *written).count();
+    found.truncate(same);
+    let Some(node) = data.get(&found) else { return Vec::new() };
+    let holds = |path: &DataPath| node.value_at(path).as_deref() == Some(text);
+    node.paths_named(&names.split_off(same), usize::MAX).into_iter().filter(holds).map(|path| [found.clone(), path].concat()).collect()
+}
+
+/// Whether an object of the template is bound to the nodes with these `names`, or may be.
+fn is_bound(tpl: &Template, names: &[String]) -> bool {
+    (0..names.len()).any(|i| names.get(i..).is_some_and(|end| tpl.bound_names.contains(end)))
+}
+
+/// [`Template::bound_names`].
+pub(crate) fn bound_names(tpl: &Template) -> std::collections::BTreeSet<Vec<String>> {
+    let objects = objects_with_som(tpl);
+    let mut out = std::collections::BTreeSet::new();
+    if !objects.iter().any(|(som, _)| was_written_elsewhere(som)) {
+        return out;
+    }
+    for (som, object) in &objects {
+        let own = data_path(tpl, som);
+        let globals = global_nodes_of(tpl, som, &own);
+        out.extend(std::iter::once(own).chain(globals).map(|path| path.into_iter().map(|(name, _)| name).collect()));
+        // A reference is not resolved: whatever ends in its names may be meant.
+        if let Node::Field(f) = object
+            && let Some(reference) = &f.data_ref
+        {
+            out.insert(som_to_path(reference).into_iter().map(|(name, _)| name).collect());
+        }
+    }
+    out
+}
+
+/// The node an object binds to: `own` when `data` has it or it has no `globals`
+/// ([`global_nodes_of`]), else the first of them that holds a value, else the first, which a
+/// write makes. A data group of the name is no value: the object keeps to its `own` path then.
+pub(crate) fn settle(data: Option<&DataNode>, own: DataPath, globals: &[DataPath]) -> DataPath {
+    let Some(first) = globals.first() else { return own };
+    let at = |path: &DataPath| data.and_then(|d| d.get(path));
+    if at(&own).is_some() {
+        return own;
+    }
+    match globals.iter().find(|p| at(p).is_some_and(|n| n.children.is_empty() || n.holds_picks())) {
+        Some(found) => found.clone(),
+        None if at(first).is_some() => own,
+        None => first.clone(),
+    }
+}
+
+/// Where the global values the object at `som` may bind to are, if it is a field or exclusion
+/// group with `match="global"`; none for anything else. `own`: its [`data_path`].
+pub(crate) fn global_nodes_of(tpl: &Template, som: &str, own: &DataPath) -> Vec<DataPath> {
+    let Some((name, _)) = own.last() else { return Vec::new() };
+    // Only a name some other field or group binds otherwise is looked up in the template.
+    let global = tpl.global_names.get(name).is_some_and(|n| n.always || value_object(tpl, som).is_some_and(Node::binds_global));
+    if global { global_nodes(tpl, name) } else { Vec::new() }
+}
+
+/// The nodes a global value called `name` may have: under the record (the root subform's node),
+/// and beside it, outside the record.
+fn global_nodes(tpl: &Template, name: &str) -> Vec<DataPath> {
+    let mut in_record = tpl.root.common.name.as_ref().map(|root| data_path(tpl, &format!("{root}[0]"))).unwrap_or_default();
+    in_record.push((name.to_string(), 0));
+    vec![in_record, vec![(name.to_string(), 0)]]
+}
+
+/// Whether `path` is the node of a global value ([`global_nodes_of`]), which fields all over the
+/// form may be bound to.
+pub fn is_global_node(tpl: &Template, path: &DataPath) -> bool {
+    path.last().is_some_and(|(name, _)| tpl.global_names.contains_key(name) && global_nodes(tpl, name).contains(path))
+}
+
+/// The on items of the check boxes bound to the global value at `path`, when they differ: the
+/// boxes are then a choice between their items (Male or Female), and the value says which is on.
+pub(super) fn choice_at<'a>(tpl: &'a Template, path: &DataPath) -> Option<&'a std::collections::BTreeSet<String>> {
+    let (name, _) = path.last()?;
+    let items = &tpl.global_names.get(name)?.items;
+    (items.len() > 1 && is_global_node(tpl, path)).then_some(items)
+}
+
+/// Whether check boxes bound to the global value at `path` are a choice between their items.
+pub fn is_choice(tpl: &Template, path: &DataPath) -> bool {
+    choice_at(tpl, path).is_some()
+}
+
+/// [`Template::global_names`]. A name the record holds a subform's data group under is left
+/// out: a value can't go there.
+pub(crate) fn global_names(tpl: &Template) -> std::collections::BTreeMap<String, GlobalName> {
+    /// Adds each name with whether any object of it binds global.
+    fn walk(nodes: &[Node], out: &mut std::collections::BTreeMap<String, (bool, GlobalName)>, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for n in nodes {
+            match n {
+                Node::Field(_) | Node::ExclGroup(_) => {
+                    if let Some(name) = &n.common().name {
+                        let (any, found) = out.entry(name.clone()).or_insert((false, GlobalName { always: true, ..Default::default() }));
+                        *any |= n.binds_global();
+                        found.always &= n.binds_global();
+                        if let Node::Field(f) = n
+                            && f.ui == Ui::CheckButton
+                            && n.binds_global()
+                        {
+                            found.items.insert(f.items.first().map(|on| on.trim().to_string()).unwrap_or_default());
+                        }
+                    }
+                }
+                Node::Subform(sf) => {
+                    walk(&sf.children, out, depth + 1);
+                    sf.page_set.iter().flat_map(|ps| &ps.areas).for_each(|a| walk(&a.items, out, depth + 1));
+                }
+                Node::Area(a) => walk(&a.children, out, depth + 1),
+                Node::Draw(_) => {}
+            }
+        }
+    }
+    let mut names = std::collections::BTreeMap::new();
+    walk(&tpl.root.children, &mut names, 0);
+    tpl.root.page_set.iter().flat_map(|ps| &ps.areas).for_each(|a| walk(&a.items, &mut names, 0));
+    let is_group = |name: &str| matches!(named(&tpl.root.children, name, 0), Some(Node::Subform(_)));
+    names.into_iter().filter(|(name, (any, _))| *any && !is_group(name)).map(|(name, (_, found))| (name, found)).collect()
+}
+
+/// The template object at `som`, in the form's own content or in a page area.
+fn value_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a Node> {
+    page_area_object(tpl, &som_to_path(som)).unwrap_or_else(|| template_object(tpl, som))
 }
 
 enum Container<'a> {
@@ -283,7 +498,13 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
 /// its name and its number among its siblings (repeating subforms as their first instance).
 /// Bounded by [`MAX_DEPTH`].
 pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
+    let objects = objects_with_som(tpl).into_iter();
+    objects.filter_map(|(som, n)| if let Node::Field(f) = n { Some((som, &**f)) } else { None }).collect()
+}
+
+/// [`fields_with_som`] with the exclusion groups, whose buttons are left out.
+fn objects_with_som(tpl: &Template) -> Vec<(String, &Node)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Node)>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -295,7 +516,7 @@ pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
                 None => som.to_string(),
             };
             match n {
-                Node::Field(f) => out.push((here, f)),
+                Node::Field(_) | Node::ExclGroup(_) => out.push((here, n)),
                 Node::Subform(s) => {
                     walk(&s.children, &here, out, depth + 1);
                     if let Some(ps) = &s.page_set {
@@ -305,7 +526,7 @@ pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
                     }
                 }
                 Node::Area(a) => walk(&a.children, &here, out, depth + 1),
-                Node::ExclGroup(_) | Node::Draw(_) => {}
+                Node::Draw(_) => {}
             }
         }
     }

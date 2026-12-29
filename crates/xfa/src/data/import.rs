@@ -2,7 +2,7 @@ use super::build::{escape, fresh_datasets, xml_name};
 use super::merge::{Op, WRAP_CLOSE, WRAP_OPEN, qname, start_tag_end};
 use super::values::Want;
 use super::write::{DatasetsWrite, rewrite};
-use super::{DataPath, Document, MAX_DEPTH, MAX_NODES, ObjRef, Object, XFA_DATA_NS, XfaError};
+use super::{DataNode, DataPath, Document, MAX_DEPTH, MAX_NODES, ObjRef, Object, XFA_DATA_NS, XfaError};
 
 /// Data read from a file, held as a tree so it can be written into any packet with the
 /// prefix that packet uses, never as the file's own markup.
@@ -249,6 +249,12 @@ pub fn import_data(doc: &mut Document, text: &str, expect_root: Option<&str>, re
         return Err(XfaError::Malformed(r.warnings.first().cloned().unwrap_or_else(|| "the data could not be written".into())));
     }
     Ok(DataImport { nodes: count(&nodes), warnings: r.warnings, stream: r.stream })
+}
+
+/// The document's data as [`crate::data_of`] reads it, from the datasets packet alone: the
+/// template, often most of the form, is not read again.
+pub fn datasets_of(doc: &Document) -> Option<DataNode> {
+    datasets_packet(doc).ok().flatten().and_then(|text| super::path::parse_datasets_packet(&text))
 }
 
 /// The datasets packet's text: from the XFA array's `datasets` item, or the whole XDP.

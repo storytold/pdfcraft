@@ -427,7 +427,7 @@ fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
 fn split_instance(tpl: &Template, som: &str) -> Option<(pdfcraft_xfa::DataPath, String, String, usize)> {
     let mut path = pdfcraft_xfa::data_path(tpl, som);
     let (name, index) = path.pop()?;
-    let parent_som = som.rsplit_once('.').map(|(p, _)| p).unwrap_or("").to_string();
+    let parent_som = pdfcraft_xfa::som_parent(som).unwrap_or_default().to_string();
     Some((path, parent_som, name, index))
 }
 
@@ -740,7 +740,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
             for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                by_path.entry(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som)).or_default().push(name.clone());
             }
             for names in by_path.values_mut() {
                 names.sort();
@@ -805,7 +805,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
         use pdfcraft_forms::FieldKind as K;
-        let path = pdfcraft_xfa::data_path(self.tpl, som);
+        let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
@@ -969,7 +969,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
-            let path = pdfcraft_xfa::data_path(self.tpl, &som);
+            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som);
             self.reset_data(path, text);
         }
         // Names no widget answers to may still name a floating field (below).
@@ -988,7 +988,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             if matches!(info.kind, pdfcraft_forms::FieldKind::PushButton | pdfcraft_forms::FieldKind::Signature) {
                 continue;
             }
-            let path = pdfcraft_xfa::data_path(self.tpl, som);
+            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
             self.reset_data(path, data_text(info));
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
@@ -999,7 +999,15 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let mut paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            // The global value it shows where a row has none of its own.
+            let bound = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som);
+            if pdfcraft_xfa::is_global_node(self.tpl, &bound)
+                && !paths.contains(&bound)
+                && self.data.as_ref().is_some_and(|d| d.get(&bound).is_some())
+            {
+                paths.push(bound);
+            }
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;
@@ -1415,10 +1423,12 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
+    let data = crate::xfa_form::global_data(current, &template);
     let reflow = changed.any(|som| {
+        let path = pdfcraft_xfa::bound_path(&template, data.as_ref(), &som);
         pdfcraft_xfa::field_grows_with_text(&template, &som)
-            || pdfcraft_xfa::field_is_embedded(&template, &som)
-            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+            || pdfcraft_xfa::path_is_embedded(&template, &path)
+            || pdfcraft_xfa::path_is_drawn(&template, &path)
     });
     drop(changed);
     if !reflow {

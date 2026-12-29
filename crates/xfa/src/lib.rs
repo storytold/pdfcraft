@@ -95,12 +95,13 @@ pub(crate) fn xml_nesting_depth(text: &str) -> usize {
     max
 }
 
-pub use data::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
+pub use data::{DataImport, ImportNode, datasets_of, export_data, import_data, parse_data_file, write_data_image};
 pub use data::{
-    DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, add_data_instances, binds_shared_data, build_data, clear_password_values,
-    data_path, has_password_values, has_shared_bindings, iso_to_pattern, parse_datasets, pattern_to_iso, radio_dataset_value, radio_state_for_item,
-    read_field_values_with, read_values, read_values_with, remove_data_instance, shared_bind, som_to_path, write_data_ops, write_data_value,
-    write_datasets, write_datasets_reusing, write_datasets_with,
+    DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, add_data_instances, binds_shared_data, bound_path, build_data,
+    clear_password_values, data_path, has_password_values, has_shared_bindings, is_choice, is_global_node, iso_to_pattern, parse_datasets,
+    pattern_to_iso, radio_dataset_value, radio_state_for_item, read_field_values_with, read_values, read_values_with, remove_data_instance,
+    shared_bind, shared_bind_at, som_name, som_parent, som_to_path, update_earlier_data, write_data_ops, write_data_value, write_datasets,
+    write_datasets_reusing, write_datasets_with,
 };
 pub use layout::{Action, BorderShape, Form, Item, MAX_PAGES, Page, Widget, WidgetKind, formatted_value, layout};
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
