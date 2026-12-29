@@ -6,6 +6,11 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
 
+/// The complete script set must fit both when it is stored and when a realm loads it.
+pub fn document_scripts_fit(scripts: &[String]) -> bool {
+    scripts.len() <= 1024 && scripts.iter().try_fold(0usize, |n, s| n.checked_add(s.len())).is_some_and(|n| n <= 1 << 20)
+}
+
 /// One event snapshot; the worker owns its context and refreshes this data between invocations.
 #[derive(Clone)]
 pub struct Job {
@@ -150,7 +155,7 @@ impl Realm {
                 ..Default::default()
             };
         }
-        if job.doc_scripts.len() > 1024 || job.doc_scripts.iter().try_fold(0usize, |n, s| n.checked_add(s.len())).is_none_or(|n| n > 1 << 20) {
+        if !document_scripts_fit(&job.doc_scripts) {
             return failed("document scripts exceed their budget".into());
         }
         let initialize = self.context.is_none() || self.scripts != job.doc_scripts;

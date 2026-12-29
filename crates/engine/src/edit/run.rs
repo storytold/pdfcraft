@@ -1109,7 +1109,14 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
-        Edit::SetDocumentScripts { scripts } => pdfcraft_forms::set_document_scripts(doc, scripts)?,
+        Edit::SetDocumentScripts { scripts } => {
+            pdfcraft_forms::set_document_scripts(doc, scripts)?;
+            // Validate the edited snapshot after duplicate names and replacements
+            // have been resolved, before the batch is committed.
+            if !pdfcraft_js::session::document_scripts_fit(&pdfcraft_forms::document_scripts(doc)) {
+                return Err(EditError::Invalid("addScript: document scripts exceed their budget".into()));
+            }
+        }
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;
         }

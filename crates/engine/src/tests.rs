@@ -8147,6 +8147,36 @@ fn doc_add_script_persists_replaces_and_undoes_document_helpers() {
 }
 
 #[test]
+fn doc_add_script_checks_the_final_script_set_before_committing_the_batch() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let before = s.get(id).unwrap().document_scripts();
+    let depth = s.get(id).unwrap().undo_depth();
+    let script = "getField('price').value=4; var part=' '; for(var n=0;n<17;n++) part+=part; for(var i=0;i<9;i++) this.addScript('part'+i, part);";
+    let err = s.run_javascript(id, script, None).unwrap_err();
+    assert!(err.to_string().contains("budget"), "{err}");
+    assert_eq!(s.get(id).unwrap().undo_depth(), depth);
+    assert_eq!(s.get(id).unwrap().document_scripts(), before);
+    let next = s.run_javascript(id, "getField('price').value;", None).unwrap();
+    assert_eq!(next.result.as_deref(), Some("2.5"), "{next:?}");
+}
+
+#[test]
+fn doc_add_script_rejects_missing_sources_and_nested_calculations() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let before = s.get(id).unwrap().document_scripts();
+    let script = Some("this.addScript('nested','var stored=1;');".into());
+    s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script }).unwrap();
+    s.run_javascript(id, "calculateNow();", None).unwrap();
+    for source in ["null", "undefined"] {
+        let out = s.run_javascript(id, &format!("this.addScript('empty', {source});"), None).unwrap();
+        assert!(out.error.is_some(), "{out:?}");
+    }
+    assert_eq!(s.get(id).unwrap().document_scripts(), before);
+}
+
+#[test]
 fn doc_add_script_persists_only_from_supported_events_within_the_write_limit() {
     use pdfcraft_forms::{FieldEvent, Scripts};
     let bytes = Arc::new(scripted_form());

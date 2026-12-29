@@ -431,7 +431,7 @@ pub(crate) fn add_document_script(_: &JsValue, args: &[JsValue], ctx: &mut Conte
     let limit_error = || error("addScript: the document script write limit was reached");
     {
         let h = host(ctx)?.borrow();
-        if !matches!(h.event_name.as_str(), "Console" | "Exec" | "Mouse Up") {
+        if h.calculate_depth != 0 || !matches!(h.event_name.as_str(), "Console" | "Exec" | "Mouse Up") {
             return Err(error("addScript is available from the JavaScript console or a click action"));
         }
         if h.document_script_writes >= crate::MAX_DOCUMENT_SCRIPT_WRITES {
@@ -439,6 +439,9 @@ pub(crate) fn add_document_script(_: &JsValue, args: &[JsValue], ctx: &mut Conte
         }
     }
     let [name, source, ..] = args else { return Err(error("addScript needs a name and a script")) };
+    if source.is_undefined() || source.is_null() {
+        return Err(error("addScript needs a script"));
+    }
     let name = super::host::text_with_budget(name, ctx, 4096, "addScript: the script name is too long")?;
     if name.trim().is_empty() {
         return Err(error("addScript needs a non-empty script name"));
@@ -448,8 +451,11 @@ pub(crate) fn add_document_script(_: &JsValue, args: &[JsValue], ctx: &mut Conte
         return Err(error(format!("addScript: {why}")));
     }
     let mut h = host(ctx)?.borrow_mut();
-    if h.document_script_writes >= crate::MAX_DOCUMENT_SCRIPT_WRITES || !h.request(Request::AddDocumentScript { name, script }) {
+    if h.document_script_writes >= crate::MAX_DOCUMENT_SCRIPT_WRITES {
         return Err(limit_error());
+    }
+    if !h.request(Request::AddDocumentScript { name, script }) {
+        return Err(error("addScript: the shared request or text limit was reached"));
     }
     h.document_script_writes += 1;
     Ok(JsValue::undefined())
