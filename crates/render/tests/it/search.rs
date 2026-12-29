@@ -557,6 +557,13 @@ fn a_word_divided_between_vertical_columns_is_found_in_both() {
 
 #[test]
 fn whole_words_use_dictionary_boundaries_inside_southeast_asian_text() {
+    for (word, punctuation) in [("ភាសា", "។"), ("မြန်မာ", "။"), ("ภาษา", "๚")] {
+        assert_eq!(page(&[word, punctuation]).find_opts(word, false, true), vec![0..1]);
+    }
+    // A word boundary close to the byte limit must survive splitting a long run.
+    let long = "ภาษาไทย".repeat(300);
+    let matches = pdfcraft_render::text::find_in_text(&long, "ภาษา", false, true, 400);
+    assert_eq!(matches.len(), long.matches("ภาษา").count());
     let thai = page(&["พ", "นัก", "งาน", " ", "นัก"]);
     assert_eq!(thai.find_opts("นัก", false, false), vec![1..2, 4..5]);
     assert_eq!(thai.find_opts("นัก", false, true), vec![4..5]);

@@ -239,7 +239,8 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
 
 /// Thai, Lao, Burmese and Khmer letters and marks. Digits keep the ordinary number rule.
 fn dictionary_char(c: char) -> bool {
-    !c.is_numeric() && matches!(c as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F)
+    (c.is_alphabetic() || unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
+        && matches!(c as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F)
 }
 
 /// Mark positions inside dictionary runs that aren't word boundaries. Work in the normalized
@@ -257,12 +258,13 @@ fn inside_words(chars: &[(char, usize)], spaces: &[bool]) -> Vec<bool> {
         }
         run.clear();
         let mut end = start;
+        let mut truncated = false;
         while let Some(&(c, _)) = chars.get(end) {
             if !dictionary_char(c) || (end > start && spaces.get(end) == Some(&true)) {
                 break;
             }
             if run.len() + c.len_utf8() > 4096 {
-                inside[end] = true;
+                truncated = true;
                 break;
             }
             run.push(c);
@@ -270,11 +272,32 @@ fn inside_words(chars: &[(char, usize)], spaces: &[bool]) -> Vec<bool> {
         }
         if end - start > 1 {
             let mut breaks = DICTIONARY.segment_str(&run).peekable();
-            for (index, (byte, _)) in run.char_indices().enumerate() {
-                if breaks.peek() == Some(&byte) {
+            let mut last_break = None;
+            for (index, (byte, c)) in run.char_indices().enumerate() {
+                let is_break = breaks.peek() == Some(&byte);
+                if is_break {
                     breaks.next();
+                }
+                if index == 0 {
+                    continue;
+                }
+                // As in the text editor, keep Thai following marks with their base
+                // and leading vowels with the consonant that follows them.
+                let allowed = is_break
+                    && !matches!(c, '\u{0e2f}' | '\u{0e30}'..='\u{0e3a}' | '\u{0e45}'..='\u{0e4e}')
+                    && !matches!(chars[start + index - 1].0, '\u{0e40}'..='\u{0e44}');
+                inside[start + index] = !allowed;
+                if allowed && byte >= run.len() / 2 {
+                    last_break = Some(start + index);
+                }
+            }
+            if truncated {
+                // Restart the trailing word with its full context. Only backtrack
+                // half a chunk so even a run with few breaks costs linear work.
+                if let Some(boundary) = last_break {
+                    end = boundary;
                 } else {
-                    inside[start + index] = true;
+                    inside[end] = true;
                 }
             }
         }
