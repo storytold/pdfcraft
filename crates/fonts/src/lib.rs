@@ -125,7 +125,7 @@ pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) 
                 lines.push(std::mem::take(&mut line));
             }
             line_width = 0.0;
-            // Broken between characters, but never before a Thai mark: it stays on its letter.
+            // Broken between characters, but never before a mark: it stays on its letter.
             let mut start = 0;
             let mut units = Vec::new();
             for (i, ch) in word.char_indices().skip(1) {
@@ -233,6 +233,8 @@ mod tests {
         assert_eq!(lines.concat(), "น้ำปั้นบุญฤทธิ์");
         assert_eq!(lines, ["น้ำ", "ปั้", "น", "บุ", "ญฤ", "ท", "ธิ์"]);
         assert!(lines.iter().all(|l| l.chars().next().is_some_and(|c| !shaped_text::joins_previous(c))), "{lines:?}");
+        // A Latin letter keeps its combining mark too, where the letter alone is wider than the line.
+        assert_eq!(wrap_with("r\u{30C}e\u{301}", 1.0, 0.5, |s, _| s.chars().count() as f64), ["r\u{30C}", "e\u{301}"]);
     }
 
     #[test]

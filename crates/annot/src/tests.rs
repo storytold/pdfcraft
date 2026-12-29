@@ -6202,6 +6202,23 @@ fn a_tall_letter_of_the_bundled_face_is_not_clipped() {
     assert_eq!(boxed("A").0, given);
 }
 
+/// A letter of the bundled face that reaches left of its place (`ϊ`) stays inside the box at a size where it reaches
+/// further than the padding.
+#[test]
+fn a_letter_that_reaches_left_is_not_clipped() {
+    let pieces = pdfcraft_fonts::shaped_text::fallback_pieces("ϊ", false, true).unwrap();
+    let overhang = pdfcraft_fonts::shaped_text::left_overhang(&pieces) * 100.0;
+    let mut doc = fixture();
+    let shape = Shape::Typewriter { rect: [100.0, 500.0, 300.0, 640.0], font_size: 100.0 };
+    let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: "ϊ".into(), author: "Ada".into() };
+    let t = add_annotation(&mut doc, &new, &meta("t")).unwrap();
+    let d = list(&doc, 0)[t].clone();
+    let content = ap_content(&doc, &d);
+    let x: f64 = content.split(" Tm").next().and_then(|c| c.split_whitespace().rev().nth(1)).unwrap().parse().unwrap();
+    assert!(overhang > 2.0, "the letter reaches past the padding: {overhang}");
+    assert!(x - overhang >= rect(&d)[0] - 1e-2, "{x} less {overhang} in {:?}", rect(&d));
+}
+
 /// A stamp's line is written in Helvetica alone, `?` for what that lacks, so it is measured that way too: the letters
 /// a text box draws from the bundled face don't widen the stamp.
 #[test]

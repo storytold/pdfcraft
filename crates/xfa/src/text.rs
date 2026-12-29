@@ -393,8 +393,8 @@ fn widest_glyph(w: &Word) -> f64 {
     char_clusters(&w.text).filter(|c| *c != " ").map(|c| w.face.width(c)).fold(0.0, f64::max)
 }
 
-/// `s` split where a line may break inside a word: before each character but a Thai vowel or
-/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]), and not after a
+/// `s` split where a line may break inside a word: before each character but a mark or a
+/// Thai vowel drawn on the letter before it ([`shaped_text::joins_previous`]), and not after a
 /// Thai leading vowel (U+0E40..U+0E44), which is written before its consonant.
 fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
     let mut rest = s;

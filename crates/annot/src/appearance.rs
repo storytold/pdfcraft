@@ -36,7 +36,7 @@ pub fn win_ansi_width(text: &str, size: f64) -> f64 {
     pdfcraft_fonts::Std14::Helvetica.text_width(text, size)
 }
 
-/// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
+/// `text` wrapped `width` wide as [`text_width`] measures it; a mark stays on its letter.
 pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
     wrap_with(text, size, width, text_width)
 }
@@ -1679,7 +1679,8 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         let x = match q {
             1 => rect[0] + pad + (width - lw) / 2.0,
             2 => rect[2] - pad - lw,
-            _ => rect[0] + pad,
+            // A letter that reaches left of its place by more than the padding keeps inside the border.
+            _ => rect[0] + pad.max(bw + shaped_text::left_overhang(pieces) * size),
         };
         shaped.show_line(&mut out, pieces, x, y, size, crate::text_style::resource_name(face), win_ansi, |s| face.text_width(s, size), &mut current);
         y -= size * 1.2;

@@ -20,10 +20,11 @@ pub fn is_thai(c: char) -> bool {
     matches!(u32::from(c), 0x0E00..=0x0E7F)
 }
 
-/// Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
-/// face splits over it: a line never breaks before one, so a mark stays on its letter.
+/// Combining diacritical marks, Thai vowel signs and tone marks, drawn on the letter before them,
+/// and Sara Am, which the face splits over it: a line never breaks before one, so a mark stays on
+/// its letter.
 pub fn joins_previous(c: char) -> bool {
-    matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
+    is_mark(c) || matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
 }
 
 /// Why Thai text can't be drawn, for a message an agent or user can act on.
@@ -438,6 +439,15 @@ pub fn fallback_reach(line: &str, thai: bool, latin: bool) -> Option<[f64; 2]> {
         }
     }
     reach
+}
+
+/// How far the first glyphs of a line's `pieces` reach left of where the line starts, in em units
+/// (`ϊ`); 0 when they don't, or the line starts in the standard font.
+pub fn left_overhang(pieces: &[Piece]) -> f64 {
+    let Some(Piece::Shaped(clusters)) = pieces.first() else { return 0.0 };
+    let Some(first) = clusters.first() else { return 0.0 };
+    let glyphs = first.glyphs.iter().filter_map(|(id, [dx, _])| shaped_glyph(first.script, *id).ok().map(|g| (g, dx)));
+    glyphs.filter(|(g, _)| !g.contours.is_empty()).map(|(g, dx)| -(g.bbox[0] + dx)).fold(0.0, f64::max)
 }
 
 /// The first character of `s` a generated appearance would draw as `?`: one the standard fonts
