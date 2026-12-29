@@ -2470,6 +2470,37 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn static_decimal_pictures_keep_the_dataset_numeric() {
+    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>1234.5</name></page1></form1>"))).unwrap();
+    // Extend the local static form with a numeric template field.
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap().replace(
+        r#"<subform name="form1"/>"#,
+        r#"<subform name="form1"><subform name="page1"><field name="name"><ui><numericEdit/></ui>
+        <format><picture>num(en_US){$z,zz9.99}</picture></format></field></subform></subform>"#,
+    );
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), xdp.as_bytes())));
+    let mut fields = static_fields("", false);
+    let shown = read_values(&doc, &fields);
+    assert_eq!(shown[0].1, FieldData::Text("$1,234.50".into()));
+    fields[0].data = shown[0].1.clone();
+    assert!(!write_datasets(&mut doc, &fields[..1]).unwrap().written);
+    for (typed, stored) in [("$2,345.67", "2345.67"), ("$12,34.00", "$12,34.00"), ("1234.56789", "1234.56789")] {
+        fields[0].data = FieldData::Text(typed.into());
+        assert!(write_datasets(&mut doc, &fields[..1]).unwrap().written);
+        assert!(String::from_utf8(xfa_bytes(&doc)).unwrap().contains(&format!("<name>{stored}</name>")));
+        assert_eq!(read_values(&doc, &fields)[0].1, fields[0].data);
+    }
+
+    fields[0].data = FieldData::Text("-30.5".into());
+    write_datasets(&mut doc, &fields[..1]).unwrap();
+    assert_eq!(read_values(&doc, &fields)[0].1, FieldData::Text("-$30.50".into()));
+    let mut aa = Dict::new();
+    aa.set(b"F".to_vec(), Object::Dict(Dict::new()));
+    doc.update_dict(fields[0].obj, |d| d.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+    assert_eq!(read_values(&doc, &fields)[0].1, fields[0].data);
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));

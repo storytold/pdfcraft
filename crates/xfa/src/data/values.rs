@@ -134,6 +134,74 @@ fn items_of(doc: &Document, f: &FieldDatum) -> (String, String) {
     (on, off)
 }
 
+/// Grouped fixed decimals on static forms. Keep the digits as text so even
+/// large values round-trip without a floating-point conversion.
+struct DecimalPicture {
+    currency: bool,
+    digits: usize,
+    places: usize,
+}
+
+impl DecimalPicture {
+    fn of(doc: &Document, tpl: Option<&Template>, f: &FieldDatum, som: &str) -> Option<Self> {
+        let obj = doc.get(f.obj);
+        let d = obj.as_dict()?;
+        if d.get(crate::pdf::SOM_KEY).is_some()
+            || d.get(b"AA").is_some_and(|a| doc.resolve(a).as_dict().is_some_and(|aa| aa.get(b"K").is_some() || aa.get(b"F").is_some()))
+        {
+            return None;
+        }
+        let field = super::template_field(tpl?, som)?;
+        if !field.numeric || field.data_picture.is_some() {
+            return None;
+        }
+        let picture = field.display_picture.as_deref()?;
+        let body = picture.strip_prefix("num(en_US){").or_else(|| picture.strip_prefix("num{"))?.strip_suffix('}')?;
+        let (whole, fraction) = body.strip_prefix('$').unwrap_or(body).split_once('.')?;
+        let mut groups = whole.strip_suffix(",zz9")?.split(',');
+        let first = groups.next()?;
+        if !(1..=3).contains(&first.len()) || !first.bytes().all(|c| c == b'z') || !groups.all(|g| g == "zzz") {
+            return None;
+        }
+        if !(1..=18).contains(&fraction.len()) || !fraction.bytes().all(|c| c == b'9') {
+            return None;
+        }
+        Some(Self { currency: body.starts_with('$'), digits: whole.len() - whole.matches(',').count(), places: fraction.len() })
+    }
+
+    fn show(&self, raw: &str) -> Option<String> {
+        let (sign, number) = raw.strip_prefix('-').map_or(("", raw), |s| ("-", s));
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+        if whole.is_empty()
+            || whole.len() > self.digits
+            || fraction.len() > self.places
+            || number.ends_with('.')
+            || !whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        let mut shown = String::from(sign);
+        if self.currency {
+            shown.push('$');
+        }
+        for (i, digit) in whole.chars().enumerate() {
+            if i > 0 && (whole.len() - i).is_multiple_of(3) {
+                shown.push(',');
+            }
+            shown.push(digit);
+        }
+        shown.push('.');
+        shown.push_str(fraction);
+        shown.extend(std::iter::repeat_n('0', self.places - fraction.len()));
+        Some(shown)
+    }
+
+    fn stored(&self, typed: &str) -> String {
+        let raw = typed.replace([',', '$'], "");
+        if self.show(&raw).as_deref() == Some(typed) { raw } else { typed.to_owned() }
+    }
+}
+
 /// The Acrobat date pattern a field's value is kept in: what its keystroke action names
 /// (`AFDate_KeystrokeEx("yyyy-mm-dd")`, the edit picture's), else its format action (a field laid
 /// out before the format action took the display picture names the same pattern in both).
@@ -203,7 +271,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once and only for a time or grouped decimal field.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -218,6 +286,10 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => match data().as_ref().and_then(|d| d.value_at(&path)) {
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
+            },
+            FieldData::Text(t) if let Some(pic) = DecimalPicture::of(doc, tpl, f, &som) => match data().as_ref().and_then(|d| d.value_at(&path)) {
+                Some(old) if old == *t || pic.show(&old).as_ref() == Some(t) => old,
+                _ => pic.stored(t),
             },
             FieldData::Text(t) => match date_pattern_of(doc, f) {
                 Some(p) => match pattern_to_iso(t, &p) {
@@ -271,6 +343,9 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
+            FieldData::Text(_) if let Some(pic) = DecimalPicture::of(doc, tpl, f, &som) => {
+                FieldData::Text(pic.show(text).unwrap_or_else(|| text.to_owned()))
+            }
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),
