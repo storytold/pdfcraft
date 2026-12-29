@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use craft::host::Host;
 use craft::ui::dialog::StackDialog;
 use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog};
-use craft::update::updater::CheckSource;
+use craft::update::updater::{CheckSource, ScreenCheck};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::{Edit, FieldValue};
@@ -16,13 +16,14 @@ use pdfcraft_ui_egui::PdfCraftApp;
 use pdfcraft_ui_egui::settings::{PdfCraftSettings, import_json};
 
 use crate::control::{info, services_asking};
-use crate::support::AppHarness as _;
+use crate::support::{AppHarness as _, step_collecting_urls};
 
 fn release(tag: &str) -> craft::update::Release {
     craft::update::Release {
         tag: tag.to_string(),
         version: craft::update::parse_version(tag),
         html_url: format!("https://github.com/storytold/pdfcraft/releases/tag/{tag}"),
+        notes: "First release note.\nSecond release note.".to_owned(),
         ..Default::default()
     }
 }
@@ -55,6 +56,21 @@ fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, PdfCraftApp> 
     Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         app_asking(source)
+    })
+}
+
+fn harness_with_release(release: craft::update::Release) -> Harness<'static, PdfCraftApp> {
+    Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let updater = craft::update::updater::Updater::scripted_for_tests(
+            &pdfcraft_ui_egui::UPDATE_APP,
+            "0.1.0",
+            ScreenCheck::available(release.clone(), false),
+        );
+        let host = Arc::new(Host::builder(info()).build());
+        let mut app = PdfCraftApp::with_host(host, services_asking(None).with_updater(updater));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app
     })
 }
 
@@ -113,6 +129,37 @@ fn a_newer_release_is_offered_for_download() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(!update_dialog_open(&h), "Escape closes the dialog");
+}
+
+#[test]
+fn offline_check_shows_the_error_without_offering_a_download() {
+    let mut h = harness(Err("The update source is offline"));
+    assert!(h.execute("help.check_updates"));
+    settle(&mut h);
+    h.get_by_label_contains("The update source is offline");
+    h.get_by_label("Check Again");
+    assert!(h.query_by_label("Download").is_none());
+    assert!(step_collecting_urls(&mut h, 2).is_empty());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!update_dialog_open(&h));
+}
+
+#[test]
+fn manual_download_shows_bounded_plain_release_notes_before_opening_the_release_page() {
+    let mut h = harness_with_release(release("v99.0.0"));
+    assert!(h.execute("help.check_updates"));
+    settle(&mut h);
+    h.get_by_label("Download").click();
+    h.run_steps(3);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Release notes");
+    h.get_by_label("First release note.\nSecond release note.");
+    assert!(step_collecting_urls(&mut h, 2).is_empty(), "opening the notes does not open a browser page");
+
+    h.get_by_label("View release page…").click();
+    let urls = step_collecting_urls(&mut h, 3);
+    assert_eq!(urls, ["https://github.com/storytold/pdfcraft/releases/tag/v99.0.0"]);
 }
 
 /// The desktop app's start, with `settings` applied, and the count of what the source was asked.

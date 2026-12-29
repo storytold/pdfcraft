@@ -45,6 +45,8 @@ mod spots_to_process;
 mod text_cache;
 mod tools;
 mod unembed_fonts;
+#[cfg(not(target_arch = "wasm32"))]
+mod updates;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

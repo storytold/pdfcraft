@@ -4,13 +4,114 @@
 
 // PLAN: `craft::update` needs the `update` feature of the craft facade in crates/ui-egui/Cargo.toml (pdf-hub-w1, L-206).
 #[cfg(not(target_arch = "wasm32"))]
-use craft::ui::dialog::DialogResult;
+use craft::ui::contract::ShowContainer as _;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::sections::{DialogRole, FooterButton};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::update::updater::{Action, Status};
+#[cfg(not(target_arch = "wasm32"))]
+use egui::Ui;
 
 use crate::PdfCraftApp;
+
+/// The package probe runs outside the UI frame after a release becomes available.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) enum ManualDownloadContext {
+    #[default]
+    NotStarted,
+    Pending(std::sync::mpsc::Receiver<Option<(craft::update::platform::Platform, craft::update::self_update::Install)>>),
+    Ready(Option<(craft::update::platform::Platform, craft::update::self_update::Install)>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_INLINE_RELEASE_NOTES: usize = 64 * 1024;
+
+/// Plain release notes and the URL requested by craft-update's Download action.
+#[cfg(not(target_arch = "wasm32"))]
+struct ReleaseNotesDialog {
+    id: DialogId,
+    notes: String,
+    target: String,
+    package_name: Option<String>,
+    package_size: Option<u64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReleaseNotesDialog {
+    fn new(release: &craft::update::Release, target: String) -> Self {
+        let selected = release.assets.iter().find(|asset| asset.url == target);
+        Self {
+            id: dialog_id("update-release-notes"),
+            notes: bounded_release_notes(&release.notes),
+            target,
+            package_name: selected.map(|asset| asset.name.clone()),
+            package_size: selected.map(|asset| asset.size),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StackDialog for ReleaseNotesDialog {
+    type Result = String;
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<String>> {
+        let package = self.package_name.is_some();
+        let primary = if package { tl!("Download package…") } else { tl!("View release page…") };
+        let shown = Dialog::prompt(tl!("Release notes"))
+            .buttons([FooterButton::new(primary, DialogRole::Accept), FooterButton::new(tl!("Cancel"), DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                if let Some(name) = &self.package_name {
+                    ui.label(crate::i18n::fmt(tl!("Package: {name}"), &[("name", name)]));
+                    if let Some(size) = self.package_size {
+                        ui.label(crate::i18n::fmt(tl!("Download size: {size} bytes"), &[("size", &size.to_string())]));
+                    }
+                }
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.label(&self.notes);
+                });
+                ui.add_space(8.0);
+                ui.label(tl!("Downloads open in your browser. Installation is manual."));
+            });
+        match shown.output.picked {
+            Some(0) => Some(DialogResult::Ok(self.target.clone())),
+            Some(_) => Some(DialogResult::Cancel),
+            None if shown.output.closed.is_some() => Some(DialogResult::Cancel),
+            None => None,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bounded_release_notes(notes: &str) -> String {
+    let empty = tl!("No release notes were provided.").to_string();
+    let marker = format!("\n\n{}", tl!("Release notes were shortened for display."));
+    let budget = MAX_INLINE_RELEASE_NOTES.saturating_sub(marker.len());
+    let mut end = notes.len().min(budget);
+    while !notes.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded: String = notes[..end]
+        .chars()
+        .filter(|ch| {
+            (*ch == '\n' || *ch == '\t' || !ch.is_control())
+                && !matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    if end < notes.len() {
+        bounded.push_str(&marker);
+    }
+    if bounded.is_empty() { empty } else { bounded }
+}
 
 /// Where every PdfCraft release is listed.
 pub const RELEASES_PAGE: &str = "https://github.com/storytold/pdfcraft/releases";
@@ -36,6 +137,10 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn update_logic(&mut self, ctx: &egui::Context) {
         self.updater.tick(ctx);
+        self.prepare_manual_download_context();
+        if let Some(DialogResult::Ok(url)) = self.dialogs.take::<ReleaseNotesDialog>() {
+            self.open_url(&url);
+        }
         // Settled on the first frame: a preference turned on later waits for the next start.
         if std::mem::take(&mut self.startup_check) && self.update_check_at_start {
             if self.last_update_prompt_day == Some(self.session.today()) {
@@ -54,7 +159,7 @@ impl PdfCraftApp {
         // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
         let can_save = dirty.iter().all(|&i| self.saves_in_place(i));
         match self.updater.run_with_save(&mut self.dialogs, dirty.is_empty(), can_save) {
-            Action::OpenUrl(url) => self.open_url(&url),
+            Action::OpenUrl(url) => self.preview_manual_download(url),
             Action::Close => {
                 self.request_quit(ctx);
             }
@@ -70,6 +175,50 @@ impl PdfCraftApp {
                 // The save path has told the user why.
                 self.updater.save_stopped(None);
             }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn preview_manual_download(&mut self, url: String) {
+        let target = manual_download_target(
+            url,
+            self.updater.available(),
+            match &self.manual_download_context {
+                ManualDownloadContext::Ready(context) => context.as_ref(),
+                ManualDownloadContext::NotStarted | ManualDownloadContext::Pending(_) => None,
+            },
+        );
+        if let Some(release) = self.updater.available() {
+            self.dialogs.open(ReleaseNotesDialog::new(release, target));
+        } else {
+            self.open_url(&target);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prepare_manual_download_context(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+
+        if self.updater.available().is_none() {
+            return;
+        }
+        match std::mem::take(&mut self.manual_download_context) {
+            ManualDownloadContext::NotStarted => {
+                let (send, receive) = std::sync::mpsc::channel();
+                let worker = std::thread::Builder::new().name("pdfcraft-update-package-probe".to_owned()).spawn(move || {
+                    let context = craft::update::platform::Platform::current()
+                        .and_then(|platform| craft::update::self_update::current(&crate::UPDATE_APP).map(|install| (platform, install)));
+                    let _ = send.send(context);
+                });
+                self.manual_download_context =
+                    if worker.is_ok() { ManualDownloadContext::Pending(receive) } else { ManualDownloadContext::Ready(None) };
+            }
+            ManualDownloadContext::Pending(receive) => match receive.try_recv() {
+                Ok(context) => self.manual_download_context = ManualDownloadContext::Ready(context),
+                Err(TryRecvError::Empty) => self.manual_download_context = ManualDownloadContext::Pending(receive),
+                Err(TryRecvError::Disconnected) => self.manual_download_context = ManualDownloadContext::Ready(None),
+            },
+            ready @ ManualDownloadContext::Ready(_) => self.manual_download_context = ready,
         }
     }
 
@@ -126,7 +275,7 @@ impl PdfCraftApp {
             CheckChoice::Update => {
                 self.updater.request_install(clean);
             }
-            CheckChoice::Download => self.open_url(RELEASES_PAGE),
+            CheckChoice::Download => self.preview_manual_download(RELEASES_PAGE.to_owned()),
             CheckChoice::RestartToUpdate if clean => self.updater.restart_to_update(),
             CheckChoice::RestartToUpdate => {
                 self.updater.dismiss_status();
@@ -134,5 +283,130 @@ impl PdfCraftApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compatible_download_url_for(
+    release: &craft::update::Release,
+    platform: craft::update::platform::Platform,
+    install: &craft::update::self_update::Install,
+) -> Option<String> {
+    use craft::update::{
+        PackageKind,
+        platform::pick_asset,
+        release::{expected_download_url, safe_web_link, same_download_url},
+        self_update::Install,
+    };
+
+    let kind = match install {
+        Install::MacApp(_) => PackageKind::Dmg,
+        Install::Msi(_) => PackageKind::Msi,
+        Install::Portable(_) => PackageKind::PortableZip,
+        Install::AppImage(_) => PackageKind::AppImage,
+        Install::Package(kind, _) => *kind,
+        Install::Flatpak => PackageKind::Flatpak,
+        Install::Standalone(_) if platform.os == craft::update::Os::Windows => PackageKind::PortableZip,
+        Install::Standalone(_) => PackageKind::TarGz,
+    };
+    let stems: Vec<&str> = crate::UPDATE_APP.stems().collect();
+    let (asset, _) = pick_asset(release, &stems, platform, &[kind])?;
+    let expected = expected_download_url(crate::UPDATE_APP.repo, &release.tag, &asset.name)?;
+    (safe_web_link(&asset.url) && same_download_url(&asset.url, &expected)).then(|| asset.url.clone())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn manual_download_target(
+    fallback: String,
+    release: Option<&craft::update::Release>,
+    context: Option<&(craft::update::platform::Platform, craft::update::self_update::Install)>,
+) -> String {
+    release.zip(context).and_then(|(release, (platform, install))| compatible_download_url_for(release, *platform, install)).unwrap_or(fallback)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{MAX_INLINE_RELEASE_NOTES, compatible_download_url_for};
+    use craft::update::{
+        Asset, Release,
+        platform::{Arch, Os, Platform},
+        self_update::Install,
+    };
+
+    fn asset(name: &str) -> Asset {
+        Asset { name: name.to_owned(), url: format!("https://github.com/storytold/pdfcraft/releases/download/v99.0.0/{name}"), size: 1, sha256: None }
+    }
+
+    #[test]
+    fn manual_download_selects_this_install_formats_matching_package() {
+        let release = Release {
+            tag: "v99.0.0".to_owned(),
+            assets: vec![asset("pdfcraft-99.0.0-windows-arm64.msi"), asset("pdfcraft-99.0.0-windows-x64.msi")],
+            ..Release::default()
+        };
+        let platform = Platform { os: Os::Windows, arch: Arch::X64 };
+        let install = Install::Msi(std::path::PathBuf::new());
+
+        assert_eq!(
+            compatible_download_url_for(&release, platform, &install).as_deref(),
+            Some("https://github.com/storytold/pdfcraft/releases/download/v99.0.0/pdfcraft-99.0.0-windows-x64.msi")
+        );
+    }
+
+    #[test]
+    fn manual_download_has_no_package_when_this_install_format_is_absent() {
+        let release = Release { tag: "v99.0.0".to_owned(), assets: vec![asset("pdfcraft-99.0.0-windows-x64-portable.zip")], ..Release::default() };
+        let platform = Platform { os: Os::Windows, arch: Arch::X64 };
+        let install = Install::Msi(std::path::PathBuf::new());
+
+        assert!(compatible_download_url_for(&release, platform, &install).is_none());
+    }
+
+    #[test]
+    fn manual_download_rejects_a_matching_asset_name_with_a_foreign_url() {
+        let mut release = Release { tag: "v99.0.0".to_owned(), assets: vec![asset("pdfcraft-99.0.0-windows-x64.msi")], ..Release::default() };
+        release.assets[0].url = "https://example.org/pdfcraft-99.0.0-windows-x64.msi".to_owned();
+        let platform = Platform { os: Os::Windows, arch: Arch::X64 };
+        let install = Install::Msi(std::path::PathBuf::new());
+
+        assert!(compatible_download_url_for(&release, platform, &install).is_none());
+    }
+
+    #[test]
+    fn updater_download_action_uses_the_compatible_package_when_the_probe_is_ready() {
+        let release = Release { tag: "v99.0.0".to_owned(), assets: vec![asset("pdfcraft-99.0.0-windows-x64.msi")], ..Release::default() };
+        let context = (Platform { os: Os::Windows, arch: Arch::X64 }, Install::Msi(std::path::PathBuf::new()));
+
+        assert_eq!(
+            super::manual_download_target("https://github.com/storytold/pdfcraft/releases/tag/v99.0.0".to_owned(), Some(&release), Some(&context)),
+            "https://github.com/storytold/pdfcraft/releases/download/v99.0.0/pdfcraft-99.0.0-windows-x64.msi"
+        );
+    }
+
+    #[test]
+    fn updater_download_action_keeps_its_fallback_while_the_probe_is_pending() {
+        let fallback = "https://github.com/storytold/pdfcraft/releases/tag/v99.0.0".to_owned();
+
+        assert_eq!(super::manual_download_target(fallback.clone(), None, None), fallback);
+    }
+
+    #[test]
+    fn updater_download_action_keeps_the_release_page_when_no_exact_package_exists() {
+        let fallback = "https://github.com/storytold/pdfcraft/releases/tag/v99.0.0".to_owned();
+        let release = Release { tag: "v99.0.0".to_owned(), assets: vec![asset("pdfcraft-99.0.0-windows-x64-portable.zip")], ..Release::default() };
+        let context = (Platform { os: Os::Windows, arch: Arch::X64 }, Install::Msi(std::path::PathBuf::new()));
+
+        assert_eq!(super::manual_download_target(fallback.clone(), Some(&release), Some(&context)), fallback);
+    }
+
+    #[test]
+    fn release_notes_are_plain_text_and_bounded_for_the_companion_dialog() {
+        let notes = format!("A\0\u{202e} note.{}", " Next paragraph.".repeat(MAX_INLINE_RELEASE_NOTES / 8));
+        let shown = super::bounded_release_notes(&notes);
+
+        assert!(shown.len() <= MAX_INLINE_RELEASE_NOTES);
+        assert!(!shown.contains('\0'));
+        assert!(!shown.contains('\u{202e}'));
+        assert!(shown.contains("Release notes were shortened for display."));
     }
 }

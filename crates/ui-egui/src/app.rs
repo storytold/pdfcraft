@@ -369,6 +369,8 @@ impl PdfCraftApp {
             fill_text_default: fill_sign::TextBorder::NONE,
             #[cfg(not(target_arch = "wasm32"))]
             updater,
+            #[cfg(not(target_arch = "wasm32"))]
+            manual_download_context: crate::platform::updates::ManualDownloadContext::default(),
             startup_check: false,
             printer_source: None,
             options_source: None,

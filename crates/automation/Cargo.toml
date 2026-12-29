@@ -25,6 +25,8 @@ base64 = { version = "0.23", optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
 craft-mcp-server = { workspace = true, optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft = { workspace = true, features = ["update"] }
 
 [features]
 default = ["mcp"]
