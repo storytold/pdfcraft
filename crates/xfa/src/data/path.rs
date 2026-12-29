@@ -206,11 +206,18 @@ pub(crate) fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Fie
 pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a Node> {
     let path = som_to_path(som);
     let ((root, _), rest) = path.split_first()?;
-    if tpl.root.common.name.as_deref() != Some(root.as_str()) {
+    // Master fields start at a page-area instance. An anonymous root
+    // contributes no named segment to the path.
+    let (mut children, rest): (&[Node], _) = if tpl.root.common.name.as_deref() == Some(root.as_str()) {
+        (&tpl.root.children, rest)
+    } else if let Some(area) = tpl.root.page_set.iter().flat_map(|ps| &ps.areas).find(|a| a.name.as_deref() == Some(root.as_str())) {
+        (&area.items, rest)
+    } else if tpl.root.common.name.is_none() {
+        (&tpl.root.children, path.as_slice())
+    } else {
         return None;
-    }
+    };
     let ((last, last_index), inner) = rest.split_last()?;
-    let mut children: &[Node] = &tpl.root.children;
     for (name, index) in inner {
         children = match named_at(children, name, *index, 0)? {
             Node::Subform(sf) => &sf.children,

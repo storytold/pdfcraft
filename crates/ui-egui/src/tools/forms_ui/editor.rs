@@ -419,15 +419,19 @@ pub(crate) fn show(
         ended = out.ended;
         shown = Some(out.response.id);
     }
+    // Tab can replace the focus. Let the next pass open its popup with the
+    // new widget's geometry, formatting and picker settings.
     match ended {
         Some(EditorEnd::Commit) => commit(session, form),
         Some(EditorEnd::Next) => {
             session.pending_edit = super::tab_to_next_field(session, info, form, f, widget, true, pages);
             session.forms.refocus = true;
+            return shown;
         }
         Some(EditorEnd::Previous) => {
             session.pending_edit = super::tab_to_next_field(session, info, form, f, widget, false, pages);
             session.forms.refocus = true;
+            return shown;
         }
         Some(EditorEnd::Cancel) => session.forms.focus = None,
         // `EditorEnd` is non-exhaustive: an end this code does not know leaves the session open.

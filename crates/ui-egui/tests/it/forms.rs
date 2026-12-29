@@ -874,6 +874,7 @@ fn xfa_date_picker_none_keeps_keyboard_editing_without_a_popup() {
     h.run_steps(4);
     assert_eq!(value(&h, "typed"), ["03/14/2025"]);
     assert!(h.query_by(|node| node.is_focused() && node.label().as_deref() == Some("host")).is_some(), "Tab moves to the next date field");
+    h.get_by_label(&calendar);
     // Open each of the other date fields through its widget, as with ordinary PDF dates.
     click_field(&mut h, "typed", 0);
     click_field(&mut h, "host", 0);

@@ -9141,3 +9141,16 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn old_layout_picker_lookup_accepts_anonymous_roots_and_master_instances() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform>
+      <pageSet><pageArea name="header"><field name="printed"><ui><dateTimeEdit picker="none"/></ui></field></pageArea></pageSet>
+      <field name="typed"><ui><dateTimeEdit picker="none"/></ui></field>
+      <field name="host"><ui><dateTimeEdit picker="host"/></ui></field>
+    </subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    assert!(field_no_date_picker(&tpl, "header[3].printed[0]"));
+    assert!(field_no_date_picker(&tpl, "typed[0]"));
+    assert!(!field_no_date_picker(&tpl, "host[0]"));
+}
