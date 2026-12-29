@@ -55,11 +55,13 @@ fn rect(h: &Harness<'static, PdfCraftApp>, page: usize) -> Option<egui::Rect> {
     h.state().views[0].page_screen_rect(page)
 }
 
-/// Turns on the Preferences row `label` in the Documents and view card and applies it with OK, as a user does.
+/// Turns on the Preferences row `label` on the Documents and view page and applies it with OK, as a user does.
 fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
-    h.get_by_label(label).scroll_to_me();
+    crate::support::preferences_page(h, "Documents and view");
+    let row = egui::accesskit::Role::CheckBox;
+    h.get_by_role_and_label(row, label).scroll_to_me();
     h.run_steps(4);
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(row, label).click();
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
@@ -68,6 +70,7 @@ fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label:
 /// Picks `option` in the Preferences choice row `row` on the Documents and view page and applies it with OK, as a
 /// user does: the row is a select, whose options show once it is opened.
 fn pick_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, row: &str, option: &str) {
+    crate::support::preferences_page(h, "Documents and view");
     let group = egui::accesskit::Role::RadioGroup;
     if h.query_by_role_and_label(group, row).is_some() {
         // A short choice is a row of segments.
@@ -416,6 +419,26 @@ fn single_page_jump_draws_a_fitting_page_where_it_stays() {
     assert!((first.min.y - settled.min.y).abs() < 0.5, "page 2 drawn where it settles: {first:?} then {settled:?}");
 }
 
+#[test]
+fn two_page_wheel_at_the_top_edge_turns_back_after_end() {
+    // #7087: after End in two-page view (with a cover page, spreads 1 and 2–3, the last spread is
+    // 2–3), the wheel still turns back a spread at the top edge, here to the cover.
+    let mut h = harness_stepping(1.0 / 60.0, &[("layout", "two-page"), ("cover", "on"), ("zoom", "200")]);
+    let at = h.state().views[0].viewport_rect().center();
+    h.hover_at(at);
+    h.run_steps(4);
+    h.key_press(Key::End);
+    h.run_steps(12);
+    assert_eq!(h.state().views[0].current(), 2, "End: page 3, the right-hand page");
+    let mut notches = 0;
+    while h.state().views[0].current() == 2 && notches < 80 {
+        h.event(wheel(MouseWheelUnit::Line, 1.0, TouchPhase::Move));
+        h.run_steps(12);
+        notches += 1;
+    }
+    assert_eq!(h.state().views[0].current(), 0, "a notch at the top edge shows the cover page");
+}
+
 /// The 40 frames from one wheel notch on, with Preferences ▸ Animation effects as given: how far
 /// page 1 has moved up in each frame, or with ⌘/Ctrl held, the view's zoom.
 fn frames_after_a_notch(animation_effects: &str, zooming: bool) -> Vec<f32> {
@@ -697,17 +720,22 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
-/// Preferences names its Appearance card once: the theme settings in it have no second
-/// "Appearance" heading, and Show Page Edge Shadows is in that card, below its title.
+/// Preferences names its Appearance page once: the theme settings in it have no second
+/// "Appearance" heading, and Show Page Edge Shadows is on that page, below its title.
 #[test]
 fn preferences_name_the_appearance_card_once() {
     let label = egui::accesskit::Role::Label;
     let mut h = harness(&[]);
     assert!(h.execute("app.preferences"));
     h.run_steps(3);
+    // Preferences is paged: Appearance is a page of its own, shown from the page list.
+    crate::support::preferences_page(&mut h, "Appearance");
     assert_eq!(h.query_all_by_role_and_label(label, "Appearance").count(), 1, "one Appearance heading");
     let card = h.get_by_role_and_label(label, "Appearance").rect().top();
-    assert!(h.get_by_label("Show Page Edge Shadows").rect().top() > card, "the shadows box is in the Appearance card");
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").rect().top() > card,
+        "the shadows box is in the Appearance card"
+    );
     assert!(h.get_by_label("Appearance Mode").rect().top() > card, "so are the theme settings");
 }
 
@@ -3301,4 +3329,23 @@ fn a_page_whose_content_was_cut_is_named_in_a_notice() {
     // Automation counts pages from 1, as the notice does (review on #2113).
     let state = crate::control::ok(&mut h, &client, "ui.state", serde_json::json!({}));
     assert_eq!(state["active"]["cut_pages"], serde_json::json!([1]), "{state}");
+}
+
+#[test]
+fn full_screen_esc_closes_typed_find_before_exiting() {
+    let mut h = harness(&[]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(6);
+    assert!(h.state().full_screen());
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none() && h.state().full_screen());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().full_screen());
 }

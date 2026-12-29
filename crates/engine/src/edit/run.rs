@@ -1,3 +1,4 @@
+use super::scale::scale_pages;
 use super::{
     AddedContent, Arc, Edit, EditError, FieldValue, ImageEdit, NewAnnotation, Shape, a11y, copy_image, decode_data_file, embed_image, fit_picture,
     image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
@@ -111,6 +112,10 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::ConvertColours { settings, .. } if settings.annotations && !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
+        // Scaling moves the comments on the pages with their content.
+        Edit::ScalePages { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
         // Spots in the appearances of comments and form fields are converted too.
         Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
@@ -190,7 +195,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
         | Edit::Flatten { .. }
-        | Edit::FlattenFillSign => {
+        | Edit::FlattenFillSign
+        // It changes the pages' content, not only which pages there are (Table 22, bit 4).
+        | Edit::ScalePages { .. } => {
             if p.modify() {
                 Ok(())
             } else {
@@ -354,6 +361,7 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_answers: xfa::XfaAnswers,
     /// The form's scripts or new data laid it out again: its pages and widgets were replaced.
     pub(crate) xfa_relaid: bool,
+    pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
     /// Pages in the document, for `xfa.layout.pageCount()`.
@@ -386,6 +394,9 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// What [`Edit::UnembedFonts`] did to each font, for
+    /// [`Session::unembed_fonts`](crate::Session::unembed_fonts).
+    pub(crate) unembedded: Option<pdfcraft_optimize::unembed::Plan>,
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
@@ -430,6 +441,7 @@ impl EditCtx {
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
+            xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
             pages: 0,
             highlight: false,
@@ -444,6 +456,7 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            unembedded: None,
             permissions: None,
         }
     }
@@ -668,24 +681,22 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
 /// Unembed fonts; an error when a name matches no font, a name fits fonts whose names differ in bytes that are not
 /// text, or nothing can be unembedded. The programs
 /// go only on a full rewrite, so the document asks for one.
-fn unembed_fonts(doc: &mut pdfcraft_cos::Document, fonts: &Option<Vec<String>>, keep_subset_tag: bool) -> Result<(), EditError> {
+fn unembed_fonts(
+    doc: &mut pdfcraft_cos::Document,
+    fonts: &Option<Vec<String>>,
+    keep_subset_tag: bool,
+) -> Result<pdfcraft_optimize::unembed::Plan, EditError> {
     let request = pdfcraft_optimize::unembed::Request { fonts: fonts.clone(), keep_subset_tag };
-    let preview = pdfcraft_optimize::unembed::plan(doc, &request);
-    if !preview.unmatched.is_empty() {
-        return Err(EditError::Invalid(format!("no font is named {}", preview.unmatched.join(", "))));
+    // One pass plans and edits; the caller discards the copy when this refuses.
+    let done = pdfcraft_optimize::unembed::unembed(doc, &request).map_err(|e| EditError::Invalid(e.to_string()))?;
+    if !done.unmatched.is_empty() {
+        return Err(EditError::Invalid(format!("no font is named {}", done.unmatched.join(", "))));
     }
-    if !preview.ambiguous.is_empty() {
-        return Err(EditError::Invalid(format!(
-            "the name {} fits more than one font whose name is not text; the document was not changed",
-            preview.ambiguous.join(", ")
-        )));
-    }
-    if preview.unembedded() == 0 {
+    if done.unembedded() == 0 {
         return Err(EditError::Invalid("no font can be unembedded".into()));
     }
-    pdfcraft_optimize::unembed::unembed(doc, &request).map_err(|e| EditError::Invalid(e.to_string()))?;
     doc.require_full_save();
-    Ok(())
+    Ok(done)
 }
 
 /// Perform an edit on a working copy (the caller discards it on error).
@@ -719,6 +730,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
+        Edit::ScalePages { pages, request } => {
+            // The marks an earlier redaction of this edit applied are in the page's old geometry;
+            // checked against the scaled page, they would miss what is under them. Fail closed.
+            if !cx.redaction_marks.is_empty() {
+                return Err(EditError::Invalid(
+                    "a batch that applies redactions can't also scale pages: the scaled pages can't be checked against the marks; the document was not changed"
+                        .into(),
+                ));
+            }
+            scale_pages(doc, pages, request.clone())?
+        }
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
@@ -963,6 +985,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 time_scale: cx.xfa_time_scale,
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,
+                instances_removed: &mut cx.xfa_instances_removed,
             };
             let ran = if matches!(activity.as_str(), "enter" | "exit") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
@@ -1110,7 +1133,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_preflight::convert(doc, *level).map_err(|e| EditError::Invalid(e.to_string()))?;
         }
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
-        Edit::UnembedFonts { fonts, keep_subset_tag } => unembed_fonts(doc, fonts, *keep_subset_tag)?,
+        Edit::UnembedFonts { fonts, keep_subset_tag } => cx.unembedded = Some(unembed_fonts(doc, fonts, *keep_subset_tag)?),
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;

@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 const PROGRAM: usize = 60_000;
 
 fn fixture() -> Vec<u8> {
+    declaring(Some("GTS_PDFX"), None)
+}
+
+/// The fixture with an output intent of type `intent` (none when `None`) and the XMP packet `xmp`.
+fn declaring(intent: Option<&str>, xmp: Option<&str>) -> Vec<u8> {
     let mut doc = Document::new_empty();
     let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
     let data: Vec<u8> = (0..PROGRAM).map(|i| (i * 13 % 251) as u8).collect();
@@ -52,14 +57,22 @@ fn fixture() -> Vec<u8> {
         d.set(b"Count".to_vec(), Object::from(1i64));
     })
     .unwrap();
-    // An output intent, as a PDF/X file carries: unembedding a font breaks that conformance.
-    let intent = Dict::from_iter([
-        (b"Type".to_vec(), Object::name("OutputIntent")),
-        (b"S".to_vec(), Object::name("GTS_PDFX")),
-        (b"OutputConditionIdentifier".to_vec(), Object::String(PdfString::text("Test press"))),
-    ]);
+    // An output intent of type GTS_PDFX, as a PDF/X file carries: unembedding a font breaks that
+    // conformance.
     let root = doc.root().unwrap();
-    doc.update_dict(root, |d| d.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]))).unwrap();
+    if let Some(kind) = intent {
+        let intent = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("OutputIntent")),
+            (b"S".to_vec(), Object::name(kind)),
+            (b"OutputConditionIdentifier".to_vec(), Object::String(PdfString::text("Test press"))),
+        ]);
+        doc.update_dict(root, |d| d.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]))).unwrap();
+    }
+    if let Some(packet) = xmp {
+        let dict = Dict::from_iter([(b"Type".to_vec(), Object::name("Metadata")), (b"Subtype".to_vec(), Object::name("XML"))]);
+        let metadata = doc.add(Object::Stream(Stream::from_raw(dict, packet.as_bytes().to_vec())));
+        doc.update_dict(root, |d| d.set(b"Metadata".to_vec(), Object::Ref(metadata))).unwrap();
+    }
     write_full(&doc, &SaveOptions::default()).unwrap()
 }
 
@@ -220,4 +233,47 @@ fn a_mixed_selection_reports_no_effect_when_the_ambiguous_name_refuses_it() {
     let after = call(&mut a, "doc_unembed_fonts", json!({ "doc": id, "dry_run": true, "fonts": ["Bookish"] }));
     assert_eq!(after["status"], "applicable", "{after}");
     assert_eq!(after["unembedded"], 1, "the refused call changed the valid font: {after}");
+}
+
+#[test]
+fn optimize_unembeds_fonts_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.pdf"), fixture()).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({ "path": "input.pdf" }))["doc"].as_u64().unwrap();
+
+    let plain = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "plain.pdf" }));
+    let lean = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "lean.pdf", "unembed_fonts": true }));
+    assert_eq!(plain["fonts_unembedded"], 0, "{plain}");
+    assert_eq!(lean["fonts_unembedded"], 1, "{lean}");
+    let loses = |r: &Value| r["loses_conformance"].as_array().map(Vec::len).unwrap_or_default();
+    assert_eq!(loses(&plain), 0, "nothing was unembedded, so nothing is lost: {plain}");
+    assert!(loses(&lean) > 0, "the output intent's conformance is not reported as lost: {lean}");
+
+    let outcome = |a: &mut Automation, path: &str| {
+        let opened = call(a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        call(a, "doc_unembed_fonts", json!({ "doc": opened, "dry_run": true }))["fonts"][0]["outcome"].clone()
+    };
+    assert_eq!(outcome(&mut a, "plain.pdf"), "unembed", "plain optimizing kept the program, so it could still be unembedded");
+    assert_eq!(outcome(&mut a, "lean.pdf"), "not-embedded", "the copy still embeds the program");
+    let open = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true }));
+    assert_eq!(open["unembedded"], 1, "the open document must be unchanged: {open}");
+}
+
+#[test]
+fn only_a_declared_standard_that_needs_embedded_fonts_is_reported_as_lost() {
+    const UA: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" pdfuaid:part="1"/></rdf:RDF></x:xmpmeta>"#;
+    let cases =
+        [("a plain output intent", declaring(Some("GTS_PDFA1"), None), false, false), ("a PDF/UA file", declaring(None, Some(UA)), true, true)];
+    for (what, bytes, loses_some, names_ua) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("input.pdf"), bytes).unwrap();
+        let mut a = Automation::new().with_root(dir.path()).unwrap();
+        let doc = call(&mut a, "doc_open", json!({ "path": "input.pdf" }))["doc"].as_u64().unwrap();
+        let preview = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true }));
+        assert_eq!(preview["unembedded"], 1, "{what}: {preview}");
+        let loses = preview["loses_conformance"].as_array().unwrap();
+        assert_eq!(!loses.is_empty(), loses_some, "{what}: {preview}");
+        assert_eq!(loses.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("PDF/UA"))), names_ua, "{what}: {preview}");
+    }
 }
