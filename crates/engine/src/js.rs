@@ -1443,10 +1443,16 @@ pub(crate) fn word_source(doc: &crate::Document) -> pdfcraft_js::WordSource {
     let bytes = doc.display.clone();
     let config = doc.config.clone();
     let pages: Vec<_> = doc.info.pages.iter().map(|p| pdfcraft_render::PageInfo { label: String::new(), ..*p }).collect();
+    // A job holds one revision. Parse it only on the first permitted word query
+    // and reuse that parser when the script moves between pages.
+    let mut renderer = None;
     pdfcraft_js::WordSource::new(move |page| {
         let info = pages.get(page).ok_or("page outside the document")?;
-        let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), config.clone());
+        let renderer = renderer.get_or_insert_with(|| pdfcraft_render::PageRenderer::new(bytes.clone(), config.clone()));
         let text = renderer.filtered_text(page, Default::default())?;
+        if text.truncated {
+            return Err("the renderer could not extract all the text on this page".into());
+        }
         let categories = icu_properties::CodePointMapData::<icu_properties::props::GeneralCategory>::new();
         let trim = |c: char| c.is_whitespace() || icu_properties::props::GeneralCategoryGroup::Punctuation.contains(categories.get(c));
         let mut result = Vec::new();

@@ -11,7 +11,7 @@ pub struct PageWord {
     pub quad: [f64; 8],
 }
 
-type Extract = dyn Fn(usize) -> Result<Vec<PageWord>, String> + Send + Sync;
+type Extract = dyn FnMut(usize) -> Result<Vec<PageWord>, String> + Send;
 
 struct Cache {
     extract: Box<Extract>,
@@ -36,7 +36,7 @@ impl std::fmt::Debug for WordSource {
 }
 
 impl WordSource {
-    pub fn new(extract: impl Fn(usize) -> Result<Vec<PageWord>, String> + Send + Sync + 'static) -> Self {
+    pub fn new(extract: impl FnMut(usize) -> Result<Vec<PageWord>, String> + Send + 'static) -> Self {
         Self(Arc::new(Mutex::new(Cache { extract: Box::new(extract), loads: 0, page: None })))
     }
 
