@@ -2,6 +2,31 @@
 use crate::host::{FieldKey, arg, error, host, read, write};
 use crate::{Attribute, Context, JsObject, JsResult, JsValue, ObjectInitializer};
 
+/// Queue a document icon edit by its name-tree key. The engine removes the names together.
+pub(crate) fn remove_icon(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    {
+        let mut h = host(ctx)?.borrow_mut();
+        if !h.allow_icon_removal || h.calculate_depth != 0 {
+            h.print("removeIcon is available only to a button or the console".into());
+            return Ok(JsValue::undefined());
+        }
+    }
+    let arg = arg(args, 0);
+    let name = match arg.as_object() {
+        Some(o) => o.get(crate::js_string!("cName"), ctx)?,
+        None => arg,
+    };
+    // Never truncate the name of an icon to delete.
+    let invalid = || error("removeIcon needs a nonempty string cName of at most 4096 code units");
+    let key = name.as_string().filter(|s| !s.is_empty() && s.len() <= 4096).ok_or_else(invalid)?.to_std_string().map_err(|_| invalid())?;
+    let mut h = host(ctx)?.borrow_mut();
+    if h.removed_icons.len() >= 16 && !h.removed_icons.contains(&key) {
+        return Err(error("removeIcon can remove at most 16 icons in one run"));
+    }
+    h.removed_icons.insert(key);
+    Ok(JsValue::undefined())
+}
+
 /// Accept omitted/normal face zero only; reject unsupported icon states before touching a field.
 fn normal_face(args: &[JsValue], index: usize, c: &mut Context) -> JsResult<()> {
     if let Some(face) = args.get(index)

@@ -220,6 +220,58 @@ fn a_timer_giving_a_button_another_icon_draws_that_icon_in_its_place() {
 }
 
 #[test]
+fn remove_icon_detaches_names_but_keeps_shared_button_artwork() {
+    // Each name and the button refer to the same original red square.
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /Names 6 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        widget("go", 4, "/AP << /N 5 0 R >> /MK << /I 5 0 R >>"),
+        fill("1 0 0"),
+        "<< /AP 7 0 R /Dests << /Names [] >> >>".into(),
+        "<< /Names 8 0 R >>".into(),
+        "[(first) 5 0 R (keep) 5 0 R (last) 5 0 R]".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("icons.pdf", None, Arc::new(bytes), None).unwrap();
+    let keys = |s: &Session| {
+        let doc = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let catalog = doc.get(doc.root().unwrap());
+        let names = doc.dict(catalog.as_dict().unwrap().get(b"Names").unwrap()).unwrap();
+        assert!(names.contains(b"Dests"));
+        let Some(ap) = names.get(b"AP") else { return Vec::new() };
+        let tree = doc.dict(ap).unwrap();
+        let pairs = doc.resolve(tree.get(b"Names").unwrap());
+        pairs
+            .as_array()
+            .unwrap()
+            .chunks_exact(2)
+            .map(|p| match &p[0] {
+                pdfcraft_cos::Object::String(s) => s.to_text(),
+                _ => panic!("missing icon name"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let out = s.run_javascript(id, "this.removeIcon({cName:'first'}); removeIcon('last');", Some("go")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(keys(&s), ["keep"]);
+    let err = s.run_javascript(id, "removeIcon('keep'); removeIcon('missing');", None).unwrap_err();
+    assert!(err.to_string().contains("removeIcon"));
+    assert_eq!(keys(&s), ["keep"]);
+    s.undo(id).unwrap();
+    assert_eq!(keys(&s), ["first", "keep", "last"]);
+    s.redo(id).unwrap();
+    let out = s.run_javascript(id, "removeIcon('keep');", None).unwrap();
+    assert_eq!(out.error, None);
+    assert!(keys(&s).is_empty());
+    let saved = s.save_bytes(id).unwrap();
+    let next = s.open("changed.pdf", None, saved, None).unwrap();
+    assert_eq!(shown(&s, next, 0, 100, 150), RED);
+    let out = s.run_javascript(next, "console.println(!!getField('go').buttonGetIcon());", None).unwrap();
+    assert_eq!(out.console, ["true"]);
+}
+
+#[test]
 fn get_ocgs_turns_a_layer_in_the_view() {
     let open = "this.getOCGs()[0].state = false;";
     let out = pdf(&[

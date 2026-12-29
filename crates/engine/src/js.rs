@@ -1319,6 +1319,7 @@ impl Session {
     ) -> Result<Outcome, EditError> {
         if o.execution_refused {
             o.changed.clear();
+            o.removed_icons.clear();
             o.requests.clear();
             return Ok(o);
         }
@@ -1408,6 +1409,13 @@ impl Session {
         let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
+        }
+        if !o.removed_icons.is_empty() && (!may_change_pages || opening) {
+            o.console.push("removeIcon needs a button or the console".into());
+            o.removed_icons.clear();
+        }
+        if !o.removed_icons.is_empty() {
+            edits.push(Edit::RemoveNamedIcons { keys: std::mem::take(&mut o.removed_icons) });
         }
         edits.extend(pages);
         if !edits.is_empty() {

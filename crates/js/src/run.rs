@@ -231,6 +231,16 @@ fn bind_event(ctx: &mut Context, event: &Event) -> JsResult<(JsObject, JsObject)
     let (object, store) = event_object(ctx, event)?;
     let mut h = host(ctx)?.borrow_mut();
     h.event_name.clone_from(&event.name);
+    // Use the dispatched event, not the event properties the script can change.
+    h.allow_icon_removal = match (event.kind.as_str(), event.name.as_str()) {
+        ("Doc", "Console") => true,
+        ("Field", "Mouse Up") => h
+            .fields
+            .iter()
+            .find(|f| event.target.as_ref() == Some(&f.name) && event.target_id.is_none_or(|id| f.object_id == Some(id)))
+            .is_some_and(|f| f.kind == crate::FieldType::Button),
+        _ => false,
+    };
     h.current_event = object.clone().into();
     Ok((object, store))
 }
@@ -267,6 +277,8 @@ pub(crate) fn run_in_context(
         cached_keys.unwrap_or_else(|| fields.iter().map(|f| crate::host::field_cache_key(&f.name, f.object_id, f.instance_id)).collect());
     objects.retain(|key, _| field_keys.contains(key));
     ctx.insert_data(RefCell::new(Host {
+        allow_icon_removal: false,
+        removed_icons: Default::default(),
         event_name: String::new(),
         fields,
         icons,
@@ -351,6 +363,7 @@ pub(crate) fn run_in_context(
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
         out.alerts = std::mem::take(&mut h.alerts);
         out.console = std::mem::take(&mut h.console);
+        out.removed_icons = std::mem::take(&mut h.removed_icons);
         out.requests = std::mem::take(&mut h.requests);
         let layers = std::mem::take(&mut h.layers_changed);
         out.layers = layers.into_iter().filter_map(|i| h.doc.layers.get(i).map(|l| (i, l.on))).collect();
