@@ -9,7 +9,8 @@
 //!
 //! Left as they were: form field fonts (`/AcroForm /DR`), and all fonts when the document has hidden
 //! page templates or anything can't be read.
-//! Composite fonts and the font program stay too. The glyph names a font lists are in [`names`].
+//! Composite fonts, a subset's `/CharSet` and the font program stay too. The glyph names in an encoding
+//! are in [`names`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -107,10 +108,10 @@ pub(crate) fn object_of(doc: &Document, object: ObjRef) -> ObjRef {
     (0..32).fold(object, |object, _| doc.get(object).as_ref().as_ref().unwrap_or(object))
 }
 
-/// Whether `font` is written in place, not a reference to one, and is a Type 3 font or has a map, an
-/// encoding or a descriptor that other fonts can share. Its text has no font object to be listed under.
+/// Whether `font` is written in place, not a reference to one, and is a Type 3 font or has a map or
+/// an encoding that other fonts can share. Its text has no font object to be listed under.
 pub(crate) fn placed(doc: &Document, font: &Object) -> bool {
-    let shares = |d: &Dict| [&b"ToUnicode"[..], b"Encoding", b"FontDescriptor"].iter().any(|key| d.reference(key).is_some());
+    let shares = |d: &Dict| [&b"ToUnicode"[..], b"Encoding"].iter().any(|key| d.reference(key).is_some());
     font.as_dict().is_some_and(|d| shares(d) || crate::subtype(doc, d).as_deref() == Some(b"Type3"))
 }
 
