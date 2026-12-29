@@ -332,6 +332,9 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         renamed_fields.extend(imported.renamed_fields);
         let n = crate::page_count(file.src)?;
         let whole = file.pages.iter().collect::<HashSet<_>>().len() == n;
+        if !whole {
+            crate::prune::prune_copies(&mut out, &imported.pages, &[])?;
+        }
         tags.add(&mut out, file.src, &imported.page_map, &imported.objects, whole)?;
         if !file.pages.iter().copied().eq(0..n) {
             // The tags keep the file's order and tag a page listed twice only once: its runs'

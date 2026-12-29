@@ -95,7 +95,15 @@ fn a_page_combined_inserted_or_replacing_another_leaves_them_too() {
         into
     };
     let combined = crate::combine_selected(&[("from", &src, Some(&[0])), ("other", &other, None)]).unwrap();
-    for (case, doc) in [("combined", combined), ("inserted", insert(doc_images(), &src, &[0])), ("replacing", replace(doc_images()))] {
+    // As the Combine dialog does it. A file's pages count together, also with another file between them.
+    let grouped = |pages: &[&[usize]]| {
+        let runs: Vec<crate::Run<'_>> = pages.iter().flat_map(|p| [(0, "from", &src, Some(*p)), (1, "other", &other, None)]).collect();
+        crate::combine_grouped(&runs).unwrap()
+    };
+    assert_eq!(listed(&grouped(&[&[0], &[1]])), ALL, "both pages, in two runs");
+    for (case, doc) in
+        [("combined", combined), ("grouped", grouped(&[&[0]])), ("inserted", insert(doc_images(), &src, &[0])), ("replacing", replace(doc_images()))]
+    {
         assert_eq!(listed(&doc), ["F1", "G1", "P1"], "{case}");
         assert_eq!(category(&doc, 1, b"XObject"), ["ImA", "ImB"], "the other document's page, {case}");
         let options = SaveOptions { drop_unlinked: true, ..SaveOptions::default() };
