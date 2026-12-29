@@ -33,7 +33,9 @@ mod prune;
 
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
-pub(crate) use prune::{prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn};
+pub(crate) use prune::{
+    prune, prune_patterns, prune_properties, reference_chain, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn, with_aliases,
+};
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
 /// is the fail-safe choice for a redaction -- marked content inside a form we cannot read would
@@ -374,7 +376,7 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
+pub(crate) fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
 }
 
