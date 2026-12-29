@@ -648,10 +648,26 @@ pub struct OcrJob {
     /// Per page: the render scale (pixels per point) that shows its images at their own
     /// resolution, if it has any.
     native: Vec<Option<f32>>,
+    /// Per page: whether its images cover enough of it to be content to read
+    /// ([`PICTURE_PAGE_SHARE`]), for the skip-files probe.
+    picture: Vec<bool>,
     pub pages: Vec<usize>,
     pub settings: OcrSettings,
     /// What to check before applying this job's result.
     pub guard: OcrGuard,
+}
+
+/// The share of a page its images must cover for a page without text to count as a picture to
+/// read: less is a logo or a stamp on an otherwise empty page, not a scan (#9151).
+const PICTURE_PAGE_SHARE: f64 = 0.1;
+
+/// Whether `images` cover at least [`PICTURE_PAGE_SHARE`] of a page whose crop box is `crop`.
+/// Their visible areas are added up, so a scan stored in strips counts as a whole.
+fn covers_page(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
+    let [x0, y0, x1, y1] = crop.map(f64::from);
+    let page = ((x1 - x0) * (y1 - y0)).abs();
+    let shown: f64 = images.iter().filter_map(|i| i.visible_rect).map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+    page > 0.0 && shown >= page * PICTURE_PAGE_SHARE
 }
 
 /// A page's "has text" probe for skip-text: at least one non-blank text run. A failed probe
@@ -718,11 +734,11 @@ impl OcrJob {
     /// Whether "Skip files that already contain text" passes this file over: it has text, and
     /// none of its pages is a picture without any (a scanned page among typed ones, #9151).
     /// Such a file is read instead, where the page skip leaves its typed pages alone and the
-    /// scanned ones get their text. A page with neither text nor a picture is blank and
-    /// decides nothing.
+    /// scanned ones get their text. A page without text whose images cover less than
+    /// [`PICTURE_PAGE_SHARE`] of it (none, a logo, a stamp) decides nothing.
     pub fn is_text_file(&self) -> bool {
         let text = self.pages_with_text();
-        let unread_picture = |(&page, &has_text): (&usize, &bool)| !has_text && self.native.get(page).copied().flatten().is_some();
+        let unread_picture = |(&page, &has_text): (&usize, &bool)| !has_text && self.picture.get(page) == Some(&true);
         text.contains(&true) && !self.pages.iter().zip(&text).any(unread_picture)
     }
 
@@ -1005,24 +1021,35 @@ impl Session {
             }
             deduped
         };
-        let native = (0..all)
+        let (native, picture) = (0..all)
             .map(|p| {
                 if seen.get(p) != Some(&true) {
-                    return None;
+                    return (None, false);
                 }
-                doc.page_images(p)
+                let mut images = doc.page_images(p);
+                images.retain(|i| i.width > 1 && i.height > 1);
+                let native = images
                     .iter()
-                    .filter(|i| i.width > 1 && i.height > 1)
                     .map(|i| {
                         let m = i.matrix;
                         let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
                         (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
                     })
-                    .reduce(f32::max)
+                    .reduce(f32::max);
+                (native, doc.info.pages.get(p).is_some_and(|info| covers_page(&images, info.crop)))
             })
-            .collect();
+            .unzip();
         let guard = OcrGuard { doc: id, pages: all, revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() };
-        Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings, guard })
+        Some(OcrJob {
+            bytes: doc.bytes.clone(),
+            password: doc.password.clone(),
+            infos: doc.info.pages.clone(),
+            native,
+            picture,
+            pages,
+            settings,
+            guard,
+        })
     }
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
@@ -1814,7 +1841,20 @@ mod tests {
         assert_eq!(out.pages[0].skipped.as_deref(), Some("the page already contains text"));
         assert_eq!((out.pages[1].skipped.clone(), out.pages[1].words.len()), (None, 1));
 
+        let mut s = s;
         let blank = s.create_blank(200.0, 300.0, 1).unwrap();
+        let stamped = s.open("stamped.pdf", None, blank.clone(), None).unwrap();
+        let stamp = export::encode_png(20, 20, &vec![0; 20 * 20 * 4]).unwrap();
+        s.apply(
+            stamped,
+            Edit::AddImage { page: 0, rect: Some([10.0, 10.0, 30.0, 30.0]), name: "stamp.png".into(), bytes: std::sync::Arc::new(stamp) },
+        )
+        .unwrap();
+        let stamped = s.save_bytes(stamped).unwrap();
+        let with_stamp = s.combine(&[("t.pdf".into(), typed.clone()), ("stamped.pdf".into(), stamped)]).unwrap();
+        let out = recognize_file("stamp.pdf", with_stamp, None, settings.clone(), &r, true, |_, _| true).unwrap();
+        assert_eq!(out.file_skipped.as_deref(), Some("the file already contains text"), "a stamp is not a scan");
+
         let with_blank = s.combine(&[("t.pdf".into(), typed), ("blank.pdf".into(), blank)]).unwrap();
         let out = recognize_file("blank.pdf", with_blank, None, settings, &r, true, |_, _| true).unwrap();
         assert_eq!(fake.calls(), 1, "the engine did not run again");
