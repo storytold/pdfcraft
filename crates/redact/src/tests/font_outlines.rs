@@ -49,6 +49,13 @@ const UNICODE: &str = "/ToUnicode 10 0 R";
 /// `unicode`, and their CIDFont the entry `gids`: object 10 is a ToUnicode map, and object 11 gives K for
 /// the CID 1, E for 2, Q for 3 and 5, and Z for 4.
 fn embedded(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
+    let mut doc = marked(program, more, unicode, gids);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    doc
+}
+
+/// [`embedded`] before the apply.
+fn marked(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
     let (more, second) = if more.contains("/F4") { ("", more) } else { (more, "") };
     let content = format!("BT /F1 10 Tf 20 250 Td <00010002> Tj 0 -100 Td <00030004> Tj ET {more}");
     let page = |content: u32| {
@@ -76,7 +83,6 @@ fn embedded(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
         b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Some /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor << /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 4 /FontFile3 8 0 R >> >>".to_vec(),
     ]);
     mark(&mut doc, 0, &[[10.0, 140.0, 100.0, 165.0]], "");
-    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
     doc
 }
 
@@ -144,6 +150,32 @@ fn a_glyph_that_is_only_an_advance_leaves_the_program() {
     assert_eq!(after[4], [0; 2], "Z");
     after[4] = before[4];
     assert_eq!(after, before);
+}
+
+/// The `/CIDSet` loses the CIDs whose glyph left the program, here with one missing in it (2, E). It stays
+/// when the program does, and when it lists all CIDs up to its last.
+#[test]
+fn the_cid_set_lists_what_the_program_has() {
+    let set = |bits: u8, more: &str, second: &str| {
+        let mut doc = marked(&program(&ADVANCES), more, UNICODE, "");
+        let set = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![bits])));
+        doc.update_dict(ObjRef::new(7, 0), |d| d.set(b"CIDSet".to_vec(), Object::Ref(set))).unwrap();
+        if second == "a CIDFont of its own" {
+            let own = doc.add((*doc.get(ObjRef::new(6, 0))).clone());
+            let mut font = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
+            font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(own)]));
+            doc.set(ObjRef::new(9, 0), Object::Dict(font));
+        }
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let descriptor = doc.get(ObjRef::new(7, 0)).as_dict().cloned().unwrap();
+        let Object::Stream(set) = &*doc.resolve(descriptor.get(b"CIDSet").unwrap()) else { panic!("no /CIDSet") };
+        (outlined(&doc), set.decoded().unwrap())
+    };
+    assert_eq!(set(0b1101_1000, "", ""), (vec![1, 2], vec![0b1100_0000]));
+    assert_eq!(set(0b1111_1000, "", ""), (vec![1, 2], vec![0b1111_1000]), "every CID to the last");
+    let q = "BT /F2 10 Tf 20 50 Td <00010003> Tj ET";
+    assert_eq!(set(0b1101_1000, q, "a CIDFont of its own"), (vec![1, 2, 3, 5], vec![0b1101_0000]), "Q is still shown");
+    assert_eq!(set(0b1101_1000, q, "a simple font"), (vec![1, 2, 3, 4, 5], vec![0b1101_1000]), "the program stays");
 }
 
 /// A program stays as it was when an empty glyph would point the removed ones out, when a font that can't

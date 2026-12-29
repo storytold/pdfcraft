@@ -1,7 +1,8 @@
 //! The character lists of a composite font's CIDFont: its `/W` widths and `/W2` vertical metrics, and its
 //! `/CIDToGIDMap`. Only fonts with the encoding Identity-H or Identity-V, whose two-byte codes are the
-//! CIDs; another encoding and a CIDFont written in place stay as they are. So does a `/CIDSet`: it lists
-//! what the font program has, and that stays (PDF/A-2 asks for every glyph of the program in it).
+//! CIDs; another encoding and a CIDFont written in place stay as they are. A `/CIDSet` lists what the font
+//! program has (PDF/A-2 asks for every glyph of the program in it), so it changes with that, in
+//! [`super::outlines`].
 
 use std::collections::{HashMap, HashSet};
 
