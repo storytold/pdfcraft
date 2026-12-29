@@ -273,11 +273,15 @@ impl Automation {
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let password = a.opt_str("password")?;
-        let id = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xdp")) {
+        // Resolving an in-root link can change the extension. Use the requested
+        // name for the format hint, but keep all reads on the checked path.
+        let source = Path::new(requested);
+        let xdp = source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xdp"));
+        let id = if xdp && !bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
             if password.is_some() {
                 return Err(Args::wrong("password", "omitted for a standalone XDP"));
             }
-            let name = path.with_extension("pdf").file_name().ok_or_else(|| failed("missing file name"))?.to_string_lossy().into_owned();
+            let name = source.with_extension("pdf").file_name().ok_or_else(|| failed("missing file name"))?.to_string_lossy().into_owned();
             self.session.open_xdp(name, bytes).map_err(failed)?
         } else {
             self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), password).map_err(failed)?

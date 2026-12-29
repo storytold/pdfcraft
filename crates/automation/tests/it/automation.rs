@@ -18046,6 +18046,8 @@ fn doc_open_xdp_keeps_the_xml_source_and_saves_a_filled_pdf() {
     let path = dir.path().join("entry.XDP");
     std::fs::write(&path, &xml).unwrap();
     let opened = ok(&mut a, "doc_open", json!({"path":"entry.XDP"}));
+    assert_eq!(opened["dirty"], true);
+    assert!(matches!(err(&mut a, "doc_close", json!({"doc":opened["doc"]})), ToolError::Failed(m) if m.contains("unsaved")));
     assert_eq!(opened["save_in_place"], false, "{opened}");
     let doc = opened["doc"].clone();
     let family = |a: &mut Automation, doc: &Value| {
@@ -18059,6 +18061,28 @@ fn doc_open_xdp_keeps_the_xml_source_and_saves_a_filled_pdf() {
     let again = ok(&mut a, "doc_open", json!({"path":"filled.pdf"}));
     assert_eq!(family(&mut a, &again["doc"]), "Lee");
     assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
+}
+
+#[test]
+fn doc_open_xdp_still_opens_a_pdf_under_that_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = auto(dir.path());
+    std::fs::write(dir.path().join("renamed.xdp"), fixture(2)).unwrap();
+    let opened = ok(&mut a, "doc_open", json!({"path":"renamed.xdp"}));
+    assert_eq!(opened["pages"], 2);
+    assert_eq!(opened["dirty"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn doc_open_xdp_uses_the_requested_extension_for_a_link_inside_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = auto(dir.path());
+    std::fs::write(dir.path().join("form.xml"), pdfcraft_xfa::fixtures::template_with_data(1, "<form/>")).unwrap();
+    std::os::unix::fs::symlink("form.xml", dir.path().join("entry.xdp")).unwrap();
+    let opened = ok(&mut a, "doc_open", json!({"path":"entry.xdp"}));
+    assert_eq!(opened["dirty"], true);
+    assert_eq!(opened["save_in_place"], false);
 }
 
 #[test]

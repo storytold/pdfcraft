@@ -48,7 +48,7 @@ pub use write::{
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
 /// Most data nodes read.
-const MAX_NODES: u32 = 1_000_000;
+pub(crate) const MAX_NODES: u32 = 1_000_000;
 const MAX_DEPTH: usize = 64;
 
 /// One element of the data document.

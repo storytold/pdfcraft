@@ -1521,7 +1521,9 @@ pub fn validate_standalone_xdp(bytes: &[u8]) -> Result<(), XfaError> {
     if crate::xml_nesting_depth(&xml) > crate::MAX_XML_DEPTH {
         return Err(XfaError::TooLarge("the XDP is too deeply nested".into()));
     }
-    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    // The datasets reader also parses this entire document. Reject an input
+    // it cannot read before layout can substitute defaults for the data.
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES.min(crate::data::MAX_NODES) };
     let doc = crate::xml::Document::parse_with_options(&xml, opts).map_err(XfaError::Malformed)?;
     let root = doc.root_element();
     if root.tag_name().name() != "xdp" || root.tag_name().namespace() != Some("http://ns.adobe.com/xdp/") {

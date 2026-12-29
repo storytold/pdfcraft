@@ -116,10 +116,10 @@ impl Session {
         use crate::EditError;
         use pdfcraft_cos::{Dict, Object, Stream};
 
-        pdfcraft_xfa::parse::validate_standalone_xdp(&bytes).map_err(|e| EditError::Source(e.to_string()))?;
+        pdfcraft_xfa::parse::validate_standalone_xdp(&bytes).map_err(|e| EditError::Invalid(e.to_string()))?;
         let (width, height) = pdfcraft_create::LETTER;
         let mut shell = pdfcraft_create::blank(width, height, 1)?;
-        let root = shell.root().ok_or_else(|| EditError::Source("missing PDF catalog".into()))?;
+        let root = shell.root().ok_or_else(|| EditError::Invalid("missing PDF catalog".into()))?;
         let xdp = shell.add(Object::Stream(Stream::from_raw(Dict::new(), bytes)));
         let mut form = Dict::new();
         form.set(b"XFA".to_vec(), Object::Ref(xdp));
@@ -129,12 +129,20 @@ impl Session {
                 catalog.set(b"NeedsRendering".to_vec(), Object::Bool(true));
                 catalog.set(b"AcroForm".to_vec(), Object::Dict(form));
             })
-            .map_err(|e| EditError::Source(e.to_string()))?;
-        let prepared = self.prepare_open(name, None, self.write_new(&shell)?, None).map_err(|e| EditError::Source(e.to_string()))?;
+            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        // This is the in-memory source for opening, never a file to publish.
+        // Leave password fields intact until the ordinary save path clears them.
+        let source = pdfcraft_cos::write_full(&shell, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?;
+        let mut prepared = self.prepare_open(name, None, Arc::new(source), None).map_err(|e| EditError::Invalid(e.to_string()))?;
         if prepared.document.xfa.is_none() {
-            return Err(EditError::Source("the XDP could not be laid out as a dynamic form".into()));
+            let why = prepared.document.info.warnings.join(" ");
+            return Err(EditError::Invalid(if why.is_empty() { "the XDP could not be laid out as a dynamic form".into() } else { why }));
         }
-        Ok(self.commit_open(prepared))
+        // The shell and layout revisions are temporary. Only the current,
+        // writable form may be included in the first save or recovery file.
+        let editor = prepared.document.editor.as_mut().ok_or_else(|| EditError::Invalid("the XDP form could not be opened for editing".into()))?;
+        editor.cos.require_full_save();
+        Ok(self.commit_new(prepared))
     }
 
     /// Synchronous convenience API used by the CLI and automation.

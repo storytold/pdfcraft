@@ -18534,3 +18534,18 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+#[test]
+fn opening_xdp_keeps_password_values_only_in_the_open_form() {
+    let xml = pdfcraft_xfa::fixtures::fields_template("<form><page1><pin>sample</pin></page1></form>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open_xdp("form.pdf".into(), xml.into_bytes()).unwrap();
+    let open = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+    assert!(pdfcraft_xfa::has_password_values(open));
+    for bytes in [s.save_bytes(id).unwrap(), s.recovery_snapshot(id).unwrap().bytes] {
+        let saved = pdfcraft_cos::Document::open(bytes).unwrap();
+        assert!(!pdfcraft_xfa::has_password_values(&saved));
+        assert!(!pdfcraft_forms::has_password_values(&saved));
+        assert!(saved.revisions().len() < open.revisions().len());
+    }
+}
