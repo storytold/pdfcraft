@@ -205,3 +205,24 @@ fn every_interface_language_can_be_translated_into() {
         pdfcraft_ui_egui::i18n::LANGUAGES.iter().filter(|l| pdfcraft_engine::translate::language(l.code).is_none()).map(|l| l.code).collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+#[test]
+fn opening_preferences_closes_the_popup() {
+    let (address, _) = model_server();
+    let (mut h, at) = harness_clip(two_lines(), RecordingClipboard::default(), readable_zoom);
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    click(&mut h, "Translate");
+    type_into(&mut h, "Address", &address);
+    type_into(&mut h, "Model", "small-model");
+    click(&mut h, "OK");
+    double_click(&mut h, at);
+    h.get_by_label("Translate").click();
+    wait_to_see(&mut h, "by local model");
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!preferences_shown(&h));
+    assert!(!shows(&h, "by local model"), "an answer never shows beside settings changed since");
+}

@@ -104,6 +104,44 @@ fn connect(dir: &Path) -> Arc<std::sync::Mutex<ControlClient>> {
     Arc::new(std::sync::Mutex::new(ControlClient::connect(addr, token.trim()).unwrap()))
 }
 
+// What an agent types into Preferences › Translate would send documents' text to its address once the person
+// applies something else, so it never gets that far.
+#[test]
+fn an_agent_can_not_leave_a_translation_address_for_the_person_to_apply() {
+    use crate::preferences::{click, type_into};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    let base = temp("translate");
+    let (dir, folder) = (base.join("settings"), base.join("agents"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = window(&dir, &folder, Arc::new(AtomicBool::new(true)));
+    assert!(frames_until(&mut h, || read_connection(&dir).ok().flatten().is_some()));
+    let client = connect(&dir);
+    let address = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::TextInput, "Address").value().unwrap_or_default();
+    let open = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.state_mut().open_preferences();
+        h.run_steps(4);
+        click(h, "Translate");
+    };
+
+    open(&mut h);
+    let before = address(&h);
+    let field = agent_call(&mut h, &client, "ui.inspect", json!({"query": "Address", "role": "TextInput"})).unwrap();
+    agent_call(&mut h, &client, "ui.focus", json!({"id": field["widgets"][0]["id"]})).unwrap();
+    agent_call(&mut h, &client, "ui.type", json!({"text": "http://192.0.2.1"})).unwrap();
+    h.run_steps(5);
+    click(&mut h, "Fill & Sign");
+    click(&mut h, "OK");
+    open(&mut h);
+    assert_eq!(address(&h), before, "the person never chose the agent's address");
+
+    type_into(&mut h, "Address", "http://localhost:1234");
+    click(&mut h, "OK");
+    open(&mut h);
+    assert_eq!(address(&h), "http://localhost:1234", "the person's own edit is taken");
+    let _ = std::fs::remove_dir_all(base);
+}
+
 // The launcher's switch on: the window listens and publishes where; off: it stops and the
 // connection file goes, so `pdfcraft-cli mcp` finds no window.
 #[test]
@@ -171,43 +209,5 @@ fn a_bound_request_runs_only_under_the_folders_it_was_checked_against() {
     assert_eq!(state["agents"]["allowed"], true, "the checked folders hold: it ran");
     let refused = agent_call(&mut h, &client, "agents.call", bound(&other)).unwrap_err();
     assert!(refused.contains("changed"), "{refused}");
-    let _ = std::fs::remove_dir_all(base);
-}
-
-// What an agent types into Preferences › Translate would send documents' text to its address once the person
-// applies something else, so it never gets that far.
-#[test]
-fn an_agent_can_not_leave_a_translation_address_for_the_person_to_apply() {
-    use crate::preferences::{click, type_into};
-    use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable as _;
-    let base = temp("translate");
-    let (dir, folder) = (base.join("settings"), base.join("agents"));
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut h = window(&dir, &folder, Arc::new(AtomicBool::new(true)));
-    assert!(frames_until(&mut h, || read_connection(&dir).ok().flatten().is_some()));
-    let client = connect(&dir);
-    let address = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::TextInput, "Address").value().unwrap_or_default();
-    let open = |h: &mut Harness<'static, PdfCraftApp>| {
-        h.state_mut().open_preferences();
-        h.run_steps(4);
-        click(h, "Translate");
-    };
-
-    open(&mut h);
-    let before = address(&h);
-    let field = agent_call(&mut h, &client, "ui.inspect", json!({"query": "Address", "role": "TextInput"})).unwrap();
-    agent_call(&mut h, &client, "ui.focus", json!({"id": field["widgets"][0]["id"]})).unwrap();
-    agent_call(&mut h, &client, "ui.type", json!({"text": "http://192.0.2.1"})).unwrap();
-    h.run_steps(5);
-    click(&mut h, "Fill & Sign");
-    click(&mut h, "OK");
-    open(&mut h);
-    assert_eq!(address(&h), before, "the person never chose the agent's address");
-
-    type_into(&mut h, "Address", "http://localhost:1234");
-    click(&mut h, "OK");
-    open(&mut h);
-    assert_eq!(address(&h), "http://localhost:1234", "the person's own edit is taken");
     let _ = std::fs::remove_dir_all(base);
 }

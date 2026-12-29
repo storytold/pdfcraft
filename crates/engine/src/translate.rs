@@ -219,7 +219,8 @@ pub fn language(code: &str) -> Option<&'static Language> {
     let mut parts = code.split(['-', '_']);
     let code = match parts.next()? {
         "nb" | "nn" => "no",
-        "zh" if parts.any(|p| matches!(p, "hant" | "tw" | "hk" | "mo")) => "zh-tw",
+        // The script, when there is one, comes before the region and settles it.
+        "zh" if parts.find(|p| matches!(*p, "hans" | "hant" | "tw" | "hk" | "mo")).is_some_and(|p| p != "hans") => "zh-tw",
         primary => primary,
     };
     LANGUAGES.iter().find(|l| l.code == code)
@@ -593,7 +594,9 @@ mod tests {
         for traditional in ["zh-hant", "zh-Hant-HK", "zh_TW"] {
             assert_eq!(name(traditional), Some("Chinese (Traditional)"), "{traditional}");
         }
-        assert_eq!(name("zh-hans"), Some("Chinese (Simplified)"));
+        for simplified in ["zh", "zh-hans", "zh-Hans-HK"] {
+            assert_eq!(name(simplified), Some("Chinese (Simplified)"), "{simplified}");
+        }
         assert_eq!(name("nb-NO"), Some("Norwegian"));
         assert_eq!((name("pt-br"), name("xx")), (Some("Portuguese"), None));
     }
