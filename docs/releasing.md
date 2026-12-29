@@ -20,7 +20,7 @@ ids stay lowercase (`pdfcraft-<version>-<platform>-<arch>.<ext>`, `ai.storytelle
 
    Commit the change through the normal review flow (see the `Release: PdfCraft v0.2.1` PR).
 2. **Merge `main` into `release`** (or fast-forward it) and push. The workflow starts by itself.
-3. **Wait for the draft.** When every job has finished (notarization is the slow part), the
+3. **Wait for the draft.** When every job has finished (the macOS compile is the long wait, then signing and notarization), the
    Releases page has a draft `PdfCraft v0.3.0` targeting the pushed commit, with every artifact
    and `SHA256SUMS.txt`. The notes are generated from the merged PRs.
 4. **Check it.** Download an installer or two and read the job summaries. A `::warning::` there
@@ -44,17 +44,19 @@ published (`gh workflow run release.yml --ref <branch>`).
 
 | Platform | Artifacts | Built on |
 |---|---|---|
-| macOS 11+ (universal: Apple silicon + Intel) | `pdfcraft-<v>-macos-universal.dmg`, `pdfcraft-cli-<v>-macos-universal.zip` | `macos-15` |
+| macOS 11+ (Apple silicon, Intel, and universal) | `pdfcraft-<v>-macos-<arch>.dmg`, `pdfcraft-cli-<v>-macos-<arch>.zip` | `macos-15` (each architecture on its own runner, then packaged) |
 | Windows 10+ x64 | `pdfcraft-<v>-windows-x64.msi`, `pdfcraft-<v>-windows-x64-portable.zip` | `windows-latest` |
 | Windows 10+ x86 (32-bit) | `pdfcraft-<v>-windows-x86.msi`, `pdfcraft-<v>-windows-x86-portable.zip` | `windows-latest` |
 | Windows 11 on ARM64 | `pdfcraft-<v>-windows-arm64.msi`, `pdfcraft-<v>-windows-arm64-portable.zip` | `windows-latest` (cross-compiled) |
 | Linux x86_64 | `pdfcraft-<v>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm,tar.gz}`, `pdfcraft-cli-<v>-linux-x86_64.tar.gz` | `ubuntu-22.04` |
 | Linux aarch64 | `pdfcraft-<v>-linux-aarch64.{AppImage,AppImage.zsync,deb,rpm,tar.gz}`, `pdfcraft-cli-<v>-linux-aarch64.tar.gz` | `ubuntu-22.04-arm` |
-| Linux riscv64 | `pdfcraft-<v>-linux-riscv64.tar.gz`, `pdfcraft-cli-<v>-linux-riscv64.tar.gz` (glibc 2.39+) | `ubuntu-24.04` (cross-compiled; CLI smoke-tested under QEMU) |
+| Linux riscv64 | `pdfcraft-<v>-linux-riscv64.{deb,rpm,tar.gz}` (glibc 2.39+) | `ubuntu-24.04` (cross-compiled; CLI smoke-tested under QEMU) |
 | Flatpak x86_64 | `pdfcraft-<v>-linux-x86_64.flatpak` | `ubuntu-24.04` (repackages the Linux tarball) |
 | Flatpak aarch64 | `pdfcraft-<v>-linux-aarch64.flatpak` | `ubuntu-24.04-arm` (repackages the Linux tarball) |
-| FreeBSD 14 x86_64 | `pdfcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD VM on `ubuntu-latest` |
+| FreeBSD 15.1+ x86_64 | `pdfcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD VM on `ubuntu-latest` |
 | Web | `pdfcraft-web-<v>.zip` (a static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 The ARM64 Windows build is cross-compiled on the x64 runner, so signing and WiX work as for the
 other Windows builds; `.github/workflows/windows-arm64.yml` installs and runs it on ARM64 hardware.
@@ -66,7 +68,7 @@ date in the AppStream metadata. The binaries don't embed the commit yet.
 
 **Fonts:** every job checks out [craft-fonts](https://github.com/storytold/craft-fonts) at the commit
 pinned in `release.yml` and builds with `CRAFT_FONTS_DIR` and `CRAFT_FONTS_REQUIRED=1`, so releases
-embed its Japanese fonts and fail rather than ship without them (`AGENTS.md` §1.4). Bump the pin
+embed its Japanese fonts and fail rather than ship without them (docs/development.md "Fonts and attribution"). Bump the pin
 deliberately.
 
 **OCR models:** desktop packaging stages the Scan & OCR models (#103).
@@ -86,11 +88,15 @@ The web build does not include these models, and OCR remains limited to the Lati
 
 ### macOS
 
-`packaging/macos/package.sh` builds both architectures, joins them with `lipo`, and assembles
-`PdfCraft.app` from `Info.plist.in` (bundle id `ai.storyteller.pdfcraft`, macOS 11+, PDF declared
-as a document type with rank Alternate, so PdfCraft is offered under Open With without taking over
-from Preview). Files opened from Finder arrive as Apple events, which
+`packaging/macos/package.sh` builds both architectures (or, with `--skip-build`, uses binaries
+already in `target/<triple>/release` for `pdfcraft` and `pdfcraft-cli`), joins them with `lipo`,
+and assembles `PdfCraft.app` from `Info.plist.in` (bundle id `ai.storyteller.pdfcraft`, macOS 11+,
+PDF declared as a document type with rank Alternate, so PdfCraft is offered under Open With
+without taking over from Preview). Files opened from Finder arrive as Apple events, which
 `apps/pdfcraft/src/apple_events.rs` receives.
+
+The release workflow sets `macos-split-build: true`, so each architecture is compiled on its own
+`macos-15` runner and the packaging job runs `packaging/macos/package.sh --arch universal --skip-build`.
 
 - **Signing** uses the hardened runtime and a secure timestamp, executable first, then the bundle.
   `packaging/macos/import-cert.sh` puts the certificate in a temporary keychain, deleted at the end
@@ -108,6 +114,7 @@ Without certificates (locally) the script signs ad-hoc and skips notarization:
 
 ```sh
 packaging/macos/package.sh --arch aarch64     # quicker, host-only; --arch universal needs both targets
+packaging/macos/package.sh --arch universal --skip-build  # lipo, sign and notarize prebuilt binaries
 ```
 
 ### Windows
@@ -128,9 +135,16 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   this.
 - `installer-ui.wxs` supplies native welcome, maintenance, progress, files-in-use and outcome
   dialogs. Full UI confirms success with Finish; failures and cancellations have distinct messages.
-  The welcome dialog has a "Create a desktop shortcut" checkbox and an "Edit with PdfCraft"
-  right-click menu checkbox, both ticked by default. `/qn` and `/qb` stay unattended and create
-  both unless `INSTALLDESKTOPSHORTCUT=0` or `INSTALLPDFCONTEXTMENU=0` is passed;
+  The welcome dialog has an "Install to" row (a `PathEdit`, and Browse… into `BrowseFolder`, a
+  native folder browser: drive list, folder list, Up, New folder, typed path; #1139), a "Create a
+  desktop shortcut" checkbox and an "Add Edit and Combine files to the right-click menu of PDF
+  files" checkbox, both ticked by default. Install sets the folder (`SetTargetPath`) before the
+  dialog closes. `INSTALLFOLDER` is secure, so the choice reaches the elevated install, and
+  `INSTALLFOLDER=<path>` works on the command line. The row starts on the folder
+  `install-policy.wxi` chose for the scope picked on the first page (the recorded folder on an
+  update), and an update installs into the recorded folder unless the command line gives one
+  (`INSTALLATION.md`). `/qn` and `/qb` stay unattended and create both unless
+  `INSTALLDESKTOPSHORTCUT=0` or `INSTALLPDFCONTEXTMENU=0` is passed;
   `INSTALLIMAGECONTEXTMENU=0` (no checkbox) leaves out the image menu. An update (the launcher runs
   `msiexec /passive` with no properties) keeps the desktop shortcut only if `PdfCraft.lnk` is still
   on the all-users desktop, so deleting it once keeps it away (#1058), and keeps each menu only if
@@ -144,7 +158,10 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   limit for a `Document` verb) start one `pdfcraft.exe "<file>"` each, and the single-instance
   hand-off opens them as tabs. On Windows 11 it is under "Show more options"; a first-level entry
   needs an `IExplorerCommand` handler and package identity (a sparse MSIX package), which the MSI
-  doesn't have.
+  doesn't have. "Combine files in PdfCraft" (#585) is a second verb in the same component,
+  `PdfCraft.Combine`, running `pdfcraft --combine "<file>"` once per selected file; the
+  single-instance hand-off sends them with `"combine": true`, and the running app adds them to
+  its Combine files tab (`Intake::OpenFor` with action "combine"). Both verbs come and go with `INSTALLPDFCONTEXTMENU`.
 - The image right-click entry (#190) is the same kind of verb, `PdfCraft.CreatePdf`, for ten image
   types, in its own component (`PdfcraftImageContextMenu`) since it became optional. Its rows moved
   out of `PdfcraftApp`; that's safe because `MajorUpgrade` removes the old version before installing
@@ -184,6 +201,15 @@ install), a **.deb** and an **.rpm** (built with [nfpm](https://nfpm.goreleaser.
 **`pdfcraft-cli-<v>-linux-<arch>.tar.gz`** (the stripped `pdfcraft-cli` plus the licences and
 README, for servers, CI and agent sandboxes). `--formats` picks a subset (`appimage deb rpm tar cli`).
 
+The tree also carries the file managers' own entries that add "Combine files in PdfCraft" to the right-click menu of
+selected PDFs and pictures (#585): a KDE service menu for Dolphin (`kio-servicemenus/`, `usr/share/kio/servicemenus/`),
+a Nemo action (`nemo-actions/`, `usr/share/nemo/actions/`) and a libfm action for PCManFM (`file-manager-actions/`,
+`usr/share/file-manager/actions/`), each running `pdfcraft --combine %F`. The `.desktop` file's `Combine` action is only a
+launcher quicklist entry (it has no selection). GNOME Files has no declarative menu format: `nautilus-scripts/` holds a
+script the .deb and .rpm put in `usr/share/pdfcraft/nautilus-scripts/`, to copy to `~/.local/share/nautilus/scripts/`.
+The .deb and .rpm install all of these; the Nightly .deb and .rpm leave them out, since Nightly installs no `pdfcraft` command and the stable package owns those paths. The AppImage and the .tar.gz carry the files but do not install them (copy them
+to the file manager's user folder by hand, for example `~/.local/share/kio/servicemenus/`), and the Flatpak exports none.
+
 The binaries are built on Ubuntu 22.04, the oldest GitHub-hosted image, so they need only
 **glibc ≥ 2.35**: Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10. Windowing (X11, Wayland,
 xkbcommon) and the GPU (Vulkan, EGL) are loaded at runtime from the system; the .deb and .rpm declare
@@ -208,10 +234,63 @@ freedesktop runtime comes from Flathub.
 Locally (on Linux, with nfpm): `packaging/linux/package.sh` or `--formats "deb tar"`; then
 `packaging/linux/flatpak-bundle.sh` for the Flatpak.
 
+#### Local CLI container
+
+The [CLI Dockerfile](../packaging/linux/cli.Dockerfile) packages the existing Linux CLI
+and its notices on a non-root, glibc-based runtime. It does not publish an image.
+Use Docker Buildx with a clean build context containing one unpacked CLI release per
+target architecture. For example, from the repository root with the verified x86_64
+archive in `dist/`, run the following on an amd64 host.
+
+```sh
+(
+  set -eu
+  version=0.23.2
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  mkdir "$context/cli-amd64"
+  tar -xzf "dist/pdfcraft-cli-$version-linux-x86_64.tar.gz" --strip-components=1 -C "$context/cli-amd64"
+  docker buildx build --platform linux/amd64 --load -t "pdfcraft-cli:$version" \
+    -f packaging/linux/cli.Dockerfile "$context"
+  docker run --rm --network none "pdfcraft-cli:$version" --version
+)
+```
+
+Check the reported version against the archive. For arm64 use the `aarch64` tarball,
+`$context/cli-arm64` and `linux/arm64`. To produce a two-platform archive with a Buildx
+builder that supports OCI export, extract both tarballs of the same version into
+their respective subdirectories and run a separate build with
+`--platform linux/amd64,linux/arm64 --output type=oci,dest=pdfcraft-cli.oci.tar`
+in place of `--platform linux/amd64 --load -t ...`. That export only writes the
+archive. It loads no image into the local Docker image store, so do not run
+`docker run` with the version tag after it: Docker would use an older local image
+with that tag or try to pull it. Run the version check and the examples below on
+the `--load` build of each architecture, and treat the archive as an unverified
+export of the same context.
+
+The default command shows help. To inspect a file or start the [MCP server](mcp.md)
+over stdio, put the input files in `input/` and create an empty `output/` first.
+The example passes the calling Linux user's numeric IDs, which gives the container the
+same access to the mounts only on a Docker daemon without user-namespace remapping.
+With rootless Docker or a remapped daemon, `--user` IDs are container IDs that map to
+other host IDs, so the container may be unable to read an owner-only PDF or write
+`output/`. Then map the caller explicitly (in rootless Docker, `--user 0:0` is the
+calling host user) or make the two directories accessible to the mapped ID, and check
+that the container can read `input/` and write `output/`. These commands use the locally loaded `pdfcraft-cli:0.23.2` image
+from the `--load` build above. Keep stdin open with `-i` and omit a terminal for MCP.
+
+```sh
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" pdfcraft-cli:0.23.2 info /input/document.pdf
+docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" -v "$PWD/output:/output:rw" pdfcraft-cli:0.23.2 \
+  mcp --automation-read-root /input --automation-write-root /output
+```
+
 ### FreeBSD
 
 GitHub has no FreeBSD runners, so the `freebsd` job runs `packaging/freebsd/package.sh` in a FreeBSD
-VM with the packages from `.github/workflows/freebsd.yml`. The tarball is a `/usr/local`-style tree
+15.1 VM (shared 15.1-STABLE target) with the packages from `.github/workflows/freebsd.yml`. The tarball is a `/usr/local`-style tree
 with the same desktop entry, metainfo and icons as Linux. FreeBSD has no code signing for loose
 binaries; check the tarball against `SHA256SUMS.txt`.
 
@@ -286,3 +365,48 @@ a match of the `CobaltStrikeBeacon` family rule.
 7. **Report.** To the scanner, send the file's SHA-256, the release URL, the rule name and revision,
    and the matched identifiers and offsets. Report PdfCraft problems at
    <https://github.com/storytold/pdfcraft/issues> with the same facts.
+
+## Flatpak OCI images
+
+The release run builds and signs the Flatpak OCI images but pushes no registry tag
+(`stage-flatpak-oci: true`, storytold/craft-common-actions#536). Publishing the draft starts the
+Release workflow's `flatpak-oci` job, which pushes the staged images to
+`ghcr.io/storytold/pdfcraft` (`<version>-<arch>` and, for a stable version, `stable-<arch>`), so
+nothing reaches Flatpak users while the release is a draft. Publish in the GitHub UI or with `gh`
+as yourself: a release published with the workflow's `GITHUB_TOKEN` fires no `release` event. If
+the job fails, rerun it, or run the Release workflow by hand on `release` with `flatpak-oci-tag`
+set to the tag (`v1.2.3`). The staged images expire with the run's artifacts (90 days by default),
+so publish before then, or push to `release` again to rebuild the draft.
+
+### Check that Flatpak sees the published update
+
+For a stable release, keep a test installation from the distribution remote on the
+previous version. Before publishing, run the following in a terminal on that machine.
+Use `scope=--system` for a system installation. Set `arch` to the installed architecture
+if it differs from the host default. Repeat for both x86_64 and aarch64.
+
+```sh
+scope=--user
+arch=$(flatpak --default-arch)
+ref="app/ai.storyteller.pdfcraft/$arch/stable"
+origin=$(flatpak info "$scope" --show-origin "$ref") &&
+    flatpak remote-info "$scope" --show-commit -- "$origin" "$ref"
+```
+
+Record the commit. After the publication job finishes, run the same check again **before
+updating the test installation**. Both readings must come from the same remote and ref.
+A missing origin, an unavailable remote or a failed lookup is inconclusive. A standalone
+bundle without an update remote cannot exercise this path.
+
+If the commit is unchanged, check the versioned and stable tags for that architecture
+and the index served to Flatpak. A successful registry push can leave clients seeing
+the previous release (#6117). Report the architecture, branch, both readings and the
+time of the check. Registry digests and Flatpak commits can use different identifiers.
+
+If the commit changed, confirm which version reached the client. The following updates
+the test copy and runs its bundled CLI. Check the version against the published release.
+
+```sh
+flatpak update "$scope" "$ref" &&
+    flatpak run "$scope" --arch="$arch" --branch=stable --command=pdfcraft-cli ai.storyteller.pdfcraft --version
+```
