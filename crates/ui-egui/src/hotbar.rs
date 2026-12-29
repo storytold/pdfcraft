@@ -28,6 +28,8 @@ const TOOL_EDIT_TEXT: &str = "edit.edit_text";
 const SLOT_SELECT: SlotId = 0;
 const SLOT_HAND: SlotId = 1;
 const SLOT_CROP: SlotId = 2;
+const SLOT_UNDO: SlotId = 3;
+const SLOT_REDO: SlotId = 4;
 /// The first comment group's slot; group `g` is `SLOT_COMMENT + g`.
 const SLOT_COMMENT: SlotId = 10;
 const SLOT_EDIT_TEXT: SlotId = 20;
@@ -56,6 +58,9 @@ pub(crate) struct Hotbar {
     /// The tool each slot showed last, as the rail was last given it; written only when it changes.
     #[serde(skip)]
     rail_last_used: Tracked<LastUsed<String>>,
+    /// The tool a right click (or the Menu key) on its slot selected as it opened the slot's flyout, until its command runs.
+    #[serde(skip)]
+    pub(crate) context_pick: Option<String>,
 }
 
 impl Hotbar {
@@ -136,6 +141,14 @@ fn slots_with(app: &PdfCraftApp, user: &[String]) -> Vec<ToolSlot<String>> {
         ToolSlot::new(SLOT_HAND, vec![rail_tool(TOOL_HAND)]),
         ToolSlot::ending_group(SLOT_CROP, vec![rail_tool(TOOL_CROP)]),
     ];
+    // Older custom toolbars may already have these actions in their preferred positions.
+    // Give each a default slot only when the user has not pinned it.
+    let history = [(SLOT_UNDO, "edit.undo"), (SLOT_REDO, "edit.redo")];
+    let mut defaults = history.into_iter().filter(|(_, id)| !user.iter().any(|tool| tool == id)).peekable();
+    while let Some((id, command)) = defaults.next() {
+        let tools = vec![rail_tool(command)];
+        slots.push(if defaults.peek().is_none() { ToolSlot::ending_group(id, tools) } else { ToolSlot::new(id, tools) });
+    }
     let groups = comments::GROUPS.len();
     for (g, tools) in comments::GROUPS.iter().enumerate() {
         let tools = tools.iter().map(|tool| rail_tool(tool.command())).collect();
@@ -267,6 +280,19 @@ fn show_rail_over(app: &mut PdfCraftApp, ui: &mut egui::Ui, toolbar: &Tracked<Ve
         rail = rail.editing();
     }
     let output = rail.show_rail(ui, |ui, _footer| footer_controls(ui, app));
+    // A right click selects the slot's tool and opens its flyout; its command runs at the start of the next frame. A
+    // frame laid out twice shows the rail again without the click, and that pass keeps the pick.
+    if let Some(id) = output.select {
+        let context = ui.input(|i| {
+            i.pointer.secondary_released()
+                || i.key_pressed(egui::Key::Menu)
+                || i.key_pressed(egui::Key::F10)
+                || i.events.iter().any(|event| {
+                    matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::ShowContextMenu)
+                })
+        });
+        app.hotbar.context_pick = context.then_some(id);
+    }
     if let Some(next) = output.last_used {
         app.hotbar.last_used = next;
     }
