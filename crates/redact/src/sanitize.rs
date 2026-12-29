@@ -833,6 +833,13 @@ fn listed_layers(doc: &Document) -> std::collections::HashSet<ObjRef> {
     oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
 }
 
+/// The off layers a removal takes out of the configuration. A group `/OCGs` does not list keeps its off
+/// state: what is not page content (an annotation) may still be on it, and would show without it.
+fn removable_layers(doc: &Document) -> Vec<ObjRef> {
+    let listed = listed_layers(doc);
+    hidden_layers(doc).into_iter().filter(|g| listed.contains(g)).collect()
+}
+
 /// Glyphs of hidden text, or content of hidden layers, on every page (`write` = remove them).
 fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Result<(usize, std::collections::HashSet<ObjRef>), RedactError> {
     let (off, listed) = if layers { (hidden_layers(doc), listed_layers(doc)) } else { (Vec::new(), std::collections::HashSet::new()) };
@@ -1030,7 +1037,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 }
                 Hidden::HiddenText => content_pass(&mut doc2, true, false, false).map(|(n, _)| n).unwrap_or(0),
                 Hidden::HiddenLayers => {
-                    let off = hidden_layers(doc).len();
+                    let off = removable_layers(doc).len();
                     off + content_pass(&mut doc2, false, true, false).map(|(n, _)| n).unwrap_or(0)
                 }
                 Hidden::Bookmarks => sub(doc, &cat, b"Outlines").map_or(0, |o| outline_len(doc, o.get(b"First"), 0)),
@@ -1271,7 +1278,7 @@ pub(crate) fn remove_counted(
         let gone: std::collections::HashSet<ObjRef> = listed_before.difference(&still).copied().collect();
         crate::tags::drop_object_refs(doc, &gone)?;
     }
-    let off = hidden_layers(doc);
+    let off = removable_layers(doc);
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
     for &h in which {

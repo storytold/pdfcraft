@@ -4931,9 +4931,11 @@ fn content_hidden_by_an_off_group_the_document_does_not_list_is_removed() {
             "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-DIRECT) Tj ET EMC\n",
             "/OC /MC2 BDC BT /F1 12 Tf 72 480 Td (SECRET-USAGE-RULE) Tj ET EMC\n",
             "/OC /MC3 BDC BT /F1 12 Tf 72 400 Td (VISIBLE-ANYOFF) Tj ET EMC\n",
+            "/OC /MC4 BDC BT /F1 12 Tf 72 320 Td (SECRET-NOT-OFF) Tj ET EMC\n",
+            "/OC /MC5 BDC BT /F1 12 Tf 72 240 Td (SECRET-NOT-USAGE-RULE) Tj ET EMC\n",
         )
         .as_bytes(),
-        "/Properties << /MC0 11 0 R /MC1 8 0 R /MC2 10 0 R /MC3 12 0 R >>",
+        "/Properties << /MC0 11 0 R /MC1 8 0 R /MC2 10 0 R /MC3 12 0 R /MC4 13 0 R /MC5 14 0 R >>",
         vec![
             b"<< /Type /OCG /Name (Listed) >>".to_vec(),
             b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
@@ -4941,6 +4943,9 @@ fn content_hidden_by_an_off_group_the_document_does_not_list_is_removed() {
             b"<< /Type /OCG /Name (Unlisted, by rule) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
             b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/And 7 0 R 8 0 R] >>".to_vec(),
             b"<< /Type /OCMD /OCGs [9 0 R] /P /AnyOff >>".to_vec(),
+            // An unlisted operand makes the expression malformed: it is not read as "8 is off, so show".
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/Not 8 0 R] >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [10 0 R] /P /AnyOn /VE [/Not 10 0 R] >>".to_vec(),
         ],
     );
     let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
@@ -4964,7 +4969,54 @@ fn content_hidden_by_an_off_group_the_document_does_not_list_is_removed() {
     let catalog = doc.get(root).as_dict().unwrap().clone();
     let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
     let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
-    assert_eq!(config.get(b"OFF"), Some(&refs(&[9])), "the group the kept content depends on stays off");
+    assert_eq!(config.get(b"OFF"), Some(&refs(&[8, 9])), "the groups the document does not list stay off");
+}
+
+/// A group `/OCGs` does not list stays off after its page content is removed: annotations are not page content, so one
+/// on such a group is still in the file and must stay hidden.
+#[test]
+fn an_annotation_on_an_off_group_the_document_does_not_list_stays_hidden() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: listed, off. Object 8: unlisted, off by /OFF. Object 9: unlisted, off by a usage rule.
+    let mut doc = one_page(
+        b"BT /F1 12 Tf 72 720 Td (VISIBLE) Tj ET /OC /L BDC BT /F1 12 Tf 72 640 Td (SECRET) Tj ET EMC",
+        "/Properties << /L 8 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (Listed) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
+            b"<< /Type /OCG /Name (Unlisted, by rule) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /OC 8 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Square /Rect [60 10 90 50] /OC 9 0 R >>".to_vec(),
+        ],
+    );
+    let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+    let rule = Object::Dict(Dict::from_iter([
+        (b"Event".to_vec(), Object::name("View")),
+        (b"Category".to_vec(), Object::Array(vec![Object::name("View")])),
+        (b"OCGs".to_vec(), refs(&[9])),
+    ]));
+    let rules = Object::Array(vec![rule]);
+    let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[7, 8])), (b"AS".to_vec(), rules.clone())]));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7])), (b"D".to_vec(), config)])));
+    })
+    .unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), refs(&[10, 11]))).unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert_eq!(text, "VISIBLE");
+    assert_eq!(pdfcraft_model::pages(&doc)[0].dict.get(b"Annots"), Some(&refs(&[10, 11])), "the annotations are still there");
+    let catalog = doc.get(root).as_dict().unwrap().clone();
+    let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
+    let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(config.get(b"OFF"), Some(&refs(&[8])), "the listed layer goes, the annotation's group stays off");
+    assert_eq!(config.get(b"AS"), Some(&rules), "the rule that hides the other annotation stays");
+    assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, 0)], "nothing is left to remove");
 }
 
 #[test]
