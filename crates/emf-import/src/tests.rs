@@ -365,6 +365,17 @@ fn a_sampled_tile_is_placed_once_inside_its_path_and_not_tiled() {
 }
 
 #[test]
+fn a_sampled_tile_used_by_two_shapes_writes_its_image_once() {
+    let tile =
+        Arc::new(Tile { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128], cell: [5.0, 5.0], origin: [10.0, 10.0], sampled: true });
+    let (doc, root, _) = import_items(vec![pattern(&tile), pattern(&tile)]);
+    let c = content(&doc, root);
+    assert_eq!(c.matches(" Do").count(), 2, "both shapes still draw: {c}");
+    assert_eq!(c.matches("h\nW\nn\n").count(), 2, "each inside its own path: {c}");
+    assert_eq!(resources(&doc, root, b"XObject").len(), 1, "one image for the one tile");
+}
+
+#[test]
 fn text_is_drawn_in_a_standard_14_face_chosen_from_the_font() {
     let items = vec![
         text("a", face("Arial", 400, false), vec![]),
