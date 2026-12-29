@@ -641,11 +641,13 @@ fn som_of(som: &str, path: &str) -> String {
 /// `#class`, with `[n]` or `[*]`; [`MAX_PATH`] steps at most.
 fn resolve(h: &XHost, node: usize, path: &str, expr: &str) -> Vec<String> {
     let mut at = vec![path.to_string()];
-    for step in expr.split('.').map(str::trim).filter(|s| !s.is_empty()).take(MAX_PATH) {
+    for step in super::nodes::som_segments(expr, false).map(str::trim).filter(|s| !s.is_empty()).take(MAX_PATH) {
         let (name, index) = match step.split_once('[') {
             Some((n, rest)) => (n, Some(rest.trim_end_matches(']').trim())),
             None => (step, None),
         };
+        let decoded = super::nodes::som_name(name);
+        let name = decoded.as_ref();
         let mut next = Vec::new();
         for p in &at {
             if steps(p).len() >= MAX_PATH {
