@@ -2253,6 +2253,44 @@ fn a_refreshed_field_takes_its_value_from_its_own_template_field() {
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"), "not the first x's default");
 }
 
+#[test]
+fn compact_dates_in_data_are_dates_only_in_date_fields() {
+    let xml = bound_date_template("<form><page><due>20240229</due><when>20240229</when></page></form>")
+        .replace(r#"<bind match="once"><picture>date{YYYYMMDD}</picture></bind>"#, "")
+        .replacen("<dateTimeEdit/>", "<textEdit/>", 1)
+        .replacen("<value><date/></value>", "<value><text/></value>", 1);
+    let form = layout_xml(&xml).unwrap();
+    let all: Vec<_> = form.pages.iter().flat_map(widgets).collect();
+    let by = |n: &str| all.iter().find(|w| w.name == n).unwrap().value.as_deref();
+    assert_eq!(by("when"), Some("02/29/2024"));
+    assert_eq!(by("due"), Some("20240229"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let root = form_tree(&tpl, Some(&data), &Overrides::default()).root;
+    assert_eq!(node_at(&root, "form[0].page[0].when[0]").unwrap().value, "2024-02-29");
+    assert_eq!(node_at(&root, "form[0].page[0].due[0]").unwrap().value, "20240229");
+    for invalid in ["20230229", "2024011", "2024/1/1", "20241201T"] {
+        assert_eq!(crate::data::data_to_iso(invalid, None), invalid);
+    }
+    assert_eq!(crate::data::data_to_iso("20240229", Some("dd/mm/yyyy")), "20240229");
+}
+
+#[test]
+fn editing_another_field_keeps_a_basic_date_in_the_data() {
+    let xml = bound_date_template("<form><page><due>20240301</due><when>20240229</when></page></form>");
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let path = som_to_path("form.page.when");
+    for (name, value, expected) in [("due", "03/02/2024", "20240229"), ("when", "03/03/2024", "2024-03-03")] {
+        fields.iter_mut().find(|f| f.name == name).unwrap().data = FieldData::Text(value.into());
+        write_datasets(&mut doc, &fields).unwrap();
+        let data = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.text_at(&path), Some(expected));
+        assert_eq!(data.text_at(&som_to_path("form.page.due")), Some("20240302"));
+    }
+}
+
 /// Scripts read a date as the ISO date another viewer gives them as `rawValue`
 /// (`2026-10-18`), whatever the field's data picture writes in the data (`20261018`), so a
 /// script's `String(rawValue).length == 10` holds. A field without a data picture keeps the

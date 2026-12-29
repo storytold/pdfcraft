@@ -30,10 +30,21 @@ pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
 }
 
 /// A date as the data holds it, written in `data_pattern` (the field's data picture), read as
-/// an ISO date. A value that doesn't match, or a field without a data picture, is taken as it
-/// is: the data holds ISO dates by default.
+/// an ISO date. Without a data picture the data holds an extended or basic ISO date.
 pub(crate) fn data_to_iso(value: &str, data_pattern: Option<&str>) -> String {
-    data_pattern.and_then(|p| pattern_to_iso(value, p)).unwrap_or_else(|| value.to_string())
+    if let Some(pattern) = data_pattern {
+        return pattern_to_iso(value, pattern).unwrap_or_else(|| value.to_string());
+    }
+    // A canonical date can also use the basic form (XFA 3.3, p. 1045).
+    // Only expand a complete, valid date. Other data must survive unchanged.
+    let basic = value.trim();
+    if basic.len() == 8
+        && basic.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(date) = chrono::NaiveDate::parse_from_str(basic, "%Y%m%d")
+    {
+        return date.to_string();
+    }
+    value.to_string()
 }
 
 /// An ISO date as the data should hold it: in `data_pattern` when the field has one and the
