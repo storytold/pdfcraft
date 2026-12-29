@@ -11521,6 +11521,25 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
 }
 
 #[test]
+fn js_event_previews_a_field_keystroke_without_a_widget() {
+    let dir = workdir("js-keystroke-no-widget");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /FT /Tx /T (code) /AA << /K << /S /JavaScript /JS (event.change = 'X';) >> >> >>",
+    ]);
+    std::fs::write(dir.join("field.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"field.pdf"}))["doc"].clone();
+    let args = json!({"doc":doc, "field":"code", "event":"keystroke", "value":"a", "change":"b", "sel_start":1, "sel_end":1});
+    let result = ok(&mut a, "js_event", args);
+    assert_eq!(result["draft"], "aX");
+    assert!(a.call("js_event", &json!({"doc":doc, "field":"code", "event":"mouse_up"})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn js_event_previews_text_keystrokes_without_committing_the_draft() {
     let dir = workdir("js-keystroke");
     let mut a = auto(&dir);

@@ -241,12 +241,6 @@ impl Automation {
                     None => failed(format!("there is no field named {name:?} (see form_fields)")),
                 },
             )?;
-        let widgets = field.widgets.len();
-        let widget = a.opt_int("widget")?.unwrap_or(1);
-        let widget = usize::try_from(widget).ok().and_then(|w| w.checked_sub(1)).filter(|w| *w < widgets).ok_or_else(|| match widgets {
-            0 => ToolError::InvalidArgs(format!("{name:?} has no widget")),
-            n => ToolError::InvalidArgs(format!("widget must be 1 to {n} for {name:?}")),
-        })?;
         let (id, object) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj));
         if event == "keystroke" {
             let offset = |key| u32::try_from(a.int(key)?).map_err(|_| ToolError::InvalidArgs(format!("{key} must be a nonnegative UTF-16 offset")));
@@ -258,6 +252,12 @@ impl Automation {
             result["draft"] = json!(preview.draft);
             return Ok(result);
         }
+        let widgets = field.widgets.len();
+        let widget = a.opt_int("widget")?.unwrap_or(1);
+        let widget = usize::try_from(widget).ok().and_then(|w| w.checked_sub(1)).filter(|w| *w < widgets).ok_or_else(|| match widgets {
+            0 => ToolError::InvalidArgs(format!("{name:?} has no widget")),
+            n => ToolError::InvalidArgs(format!("widget must be 1 to {n} for {name:?}")),
+        })?;
         let trigger = pdfcraft_engine::FieldTrigger::from_id(event).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
                 "event must be keystroke, mouse_enter, mouse_exit, mouse_down, mouse_up, on_focus or on_blur, not {event:?}"
