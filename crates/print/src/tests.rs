@@ -347,6 +347,19 @@ fn booklet_creep_cannot_reverse_a_clip_when_a_narrow_page_reaches_the_fold() {
 }
 
 #[test]
+fn booklet_output_refuses_creep_that_would_hide_a_page() {
+    let source = fixture(20);
+    let print = |gutter| {
+        let mut job = settings((0..20).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 10.0, gutter });
+        job.paper = (90.0, 792.0);
+        impose(&source, &job)
+    };
+    assert!(matches!(print(Some(0.0)), Err(PrintError::Invalid(_))));
+    assert!(print(Some(80.0)).is_ok());
+    assert!(print(None).is_ok());
+}
+
+#[test]
 fn booklet_gutter_must_leave_room_for_both_pages() {
     for gutter in [-1.0, f64::NAN, f64::INFINITY, 792.0 - 2.0 * MARGIN] {
         let job = settings(vec![0], Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0, gutter: Some(gutter) });
