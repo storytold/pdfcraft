@@ -1207,14 +1207,53 @@ impl<'a, 'b> Runner<'a, 'b> {
         if let Some(e) = &o.error {
             self.error(format!("{} ({}): {e}", ev.som, ev.activity));
         }
+        let removed = self.run.instances_removed.len();
         if self.apply_effects(ev, &o.effects)? {
             if self.defer_relayout {
                 self.relayout_owed = true;
             } else {
                 self.relayout()?;
+                if ev.activity == "click" && !self.relayouts_skipped {
+                    self.index_changes(&o.effects, removed)?;
+                }
             }
         }
         Ok(Some(o))
+    }
+
+    /// On append the new row needs its index. On removal every later row
+    /// moves down. Use the rebuilt form so a removed row never runs, and a
+    /// row shifted several times by one click sees only its final position.
+    fn index_changes(&mut self, effects: &[XfaEffect], removed: usize) -> Result<(), String> {
+        let mut first = HashMap::<String, usize>::new();
+        // Only removals the datasets accepted have shifted any rows.
+        let added = effects.iter().filter_map(|e| match e {
+            XfaEffect::AddInstance { som } => Some(som),
+            _ => None,
+        });
+        for som in added.chain(self.run.instances_removed.iter().skip(removed)) {
+            if let Some((group, index)) = indexed_som_tail(som) {
+                first.entry(group.to_owned()).and_modify(|start| *start = (*start).min(index)).or_insert(index);
+            }
+        }
+        if first.is_empty() {
+            return Ok(());
+        }
+        let rows = self.changes.rows;
+        for ev in self.events_named("indexChange") {
+            if let Some((group, index)) = indexed_som_tail(&ev.som)
+                && first.get(group).is_some_and(|start| index >= *start)
+            {
+                self.run(&ev, "")?;
+                // A handler can itself change the row set. Do not send the
+                // remaining callbacks to different rows at their old paths.
+                if self.changes.rows != rows {
+                    self.error("An indexChange script changed the rows. Further index changes were skipped.".into());
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Every calculate script, in document order: the field takes the script's result unless
