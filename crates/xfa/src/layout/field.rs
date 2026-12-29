@@ -139,7 +139,7 @@ impl Layouter<'_> {
                 .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
             let data_value = f
                 .draws_data_as_text()
-                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
+                .then(|| self.data.and_then(|d| d.field_value_at(f, &data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
@@ -173,8 +173,11 @@ impl Layouter<'_> {
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+            let value = self
+                .data
+                .and_then(|d| d.field_value_at(f, &data_path(self.tpl, &som_path())))
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| f.value.plain());
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -205,7 +208,7 @@ impl Layouter<'_> {
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
         let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+            self.data.and_then(|d| d.field_value_at(f, &data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());

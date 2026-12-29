@@ -82,7 +82,10 @@ that warning and keeps the existing layout and accepted widget values.
   repeating subform or table row gets as many instances as the data has (in flowed and positioned
   containers alike), up to its `occur max` and at
   most 1 000 (`MAX_INSTANCES`, a work bound; the rows past it are left out with a layout
-  warning). `write_datasets` merges the
+  warning). For text fields, a bind picture such as `text{999-99-9999}` keeps literal separators
+  in the data and gives the field and scripts the digits. This covers groups of ASCII digits
+  separated by a single hyphen, slash, dot or space. Other text pictures pass through unchanged.
+  `write_datasets` merges the
   AcroForm fields' values (by `/PCSom`, or by the Designer field names of a static form) into
   the existing `xfa:data`: only the bound nodes' text changes and missing nodes are added, so
   unbound data, other namespaces, attributes and comments stay byte for byte. Values it can't
