@@ -111,7 +111,7 @@ impl Automation {
     }
 }
 
-fn one_based(path: &[usize]) -> Vec<usize> {
+pub(crate) fn one_based(path: &[usize]) -> Vec<usize> {
     path.iter().map(|i| i.saturating_add(1)).collect()
 }
 

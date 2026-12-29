@@ -116,7 +116,12 @@ impl Automation {
         let answers = answers(a)?;
         let id = self.doc(a)?.id;
         let path = a.path("path")?;
-        let (o, edit) = self.session.with_own_js_output(id, |s| s.run_bookmark_javascript(id, &path, &answers)).map_err(failed)?;
+        let (o, edit) = self.session.with_own_js_output(id, |s| s.run_bookmark_javascript(id, &path, &answers)).map_err(|error| match error {
+            pdfcraft_engine::EditError::Bookmark(pdfcraft_organize::OutlineError::NoSuchBookmark(_)) => {
+                failed(format!("there is no bookmark at {:?}", crate::bookmark_io::one_based(&path)))
+            }
+            other => failed(other),
+        })?;
         Self::click_result(o, edit)
     }
 

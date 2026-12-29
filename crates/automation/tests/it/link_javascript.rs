@@ -85,6 +85,8 @@ fn bookmark_run_javascript_uses_the_document_realm_and_undo() {
     let doc = tool(&mut a, "doc_open", json!({"path":"outline.pdf"}))["doc"].clone();
     let log = |a: &mut Automation| tool(a, "form_fields", json!({"doc":doc}))["fields"][0]["value"].clone();
     let run = "bookmark_run_javascript";
+    let missing = a.call(run, &json!({"doc":doc,"path":[1, 7]})).unwrap_err();
+    assert!(missing.to_string().contains("[1, 7]"), "{missing}");
     tool(&mut a, "js_run", json!({"doc":doc,"script":"var prefix = 'ok/';"}));
     let out = tool(&mut a, run, json!({"doc":doc,"path":[1],"answers":["blue"]}));
     assert!(out["error"].is_null(), "{out}");
