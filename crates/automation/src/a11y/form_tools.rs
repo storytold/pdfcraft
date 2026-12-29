@@ -219,22 +219,23 @@ impl Automation {
         let field = doc
             .form
             .iter()
-            .find(|f| f.name == name && identity.is_none_or(|i| pdfcraft_engine::js::field_object_id(f.obj) == i))
+            .filter(|f| f.name == name && identity.is_none_or(|i| pdfcraft_engine::js::field_object_id(f.obj) == i))
+            .min_by_key(|f| f.kind != pdfcraft_engine::FormFieldKind::PushButton)
             .ok_or_else(|| failed(format!("there is no field {name:?} with the requested identity (see form_fields)")))?;
         if field.kind != pdfcraft_engine::FormFieldKind::PushButton {
             return Err(ToolError::InvalidArgs(format!("{name:?} is not a push button")));
         }
         let widget = a.opt_int("widget")?.unwrap_or(1);
-        let w = usize::try_from(widget)
+        let (index, w) = usize::try_from(widget)
             .ok()
             .and_then(|n| n.checked_sub(1))
-            .and_then(|i| field.widgets.get(i))
+            .and_then(|i| field.widgets.get(i).map(|w| (i, w)))
             .ok_or_else(|| ToolError::InvalidArgs(format!("widget must be between 1 and {} for {name:?}", field.widgets.len())))?;
         let page = w.page.ok_or_else(|| failed(format!("{name:?} has no page for this widget")))?;
         if !doc.allows_form_filling() || w.read_only || field.read_only() || !doc.shown_by_scripts(name).unwrap_or(!w.hidden) {
             return Err(failed(format!("{name:?} cannot be pressed on this document")));
         }
-        let action = field.button.clone().ok_or_else(|| failed(format!("{name:?} has no supported primary action")))?;
+        let action = doc.widget_button_action(field, index).ok_or_else(|| failed(format!("{name:?} has no supported primary action")))?;
         let (id, object, generation) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj), doc.edit_generation());
         let last = doc.info.pages.len().saturating_sub(1);
         let edit = doc.button_edit(&action);
@@ -248,7 +249,18 @@ impl Automation {
                 }
                 js_output_json(&out)
             }
-            B::Script(source) => self.run_script_result(id, &source, Some(name), Some(object), &answers)?,
+            B::Script(source) => {
+                let mut value = self.run_script_result(id, &source, Some(name), Some(object), &answers)?;
+                let mut errors = value["document_errors"].as_array().cloned().unwrap_or_default();
+                if !value["error"].is_null() {
+                    errors.push(value["error"].clone());
+                }
+                if let Some(warnings) = value["warnings"].as_array() {
+                    errors.extend(warnings.iter().cloned());
+                }
+                value["errors"] = Value::Array(errors);
+                value
+            }
             B::SetLayers { changes, preserve_rb } => {
                 let changes: Vec<_> = changes
                     .into_iter()
@@ -273,6 +285,7 @@ impl Automation {
                 value["requests"] = json!([{"choose_field_image":name,"field_id":object}]);
                 value
             }
+            B::Named(ref menu) if (menu == "NextPage" && page >= last) || (menu == "PrevPage" && page == 0) => js_output_json(&out),
             action => {
                 let request = match action {
                     B::Named(ref menu) => match menu.as_str() {

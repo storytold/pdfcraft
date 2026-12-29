@@ -799,6 +799,11 @@ impl Document {
         Some(form_appearance::text_box(cos, f, w))
     }
 
+    /// The complete primary action of this push button's selected widget (zero-based).
+    pub fn widget_button_action(&self, field: &pdfcraft_forms::Field, widget: usize) -> Option<crate::form_scripts::ButtonAction> {
+        pdfcraft_forms::widget_button_action(&self.editor.as_ref()?.cos, field, widget)
+    }
+
     /// The undoable form edit for a push button's native ResetForm or Hide action, shared by
     /// the viewer and automation. A parent name selects its named descendants as well.
     pub fn button_edit(&self, action: &crate::form_scripts::ButtonAction) -> Option<Edit> {

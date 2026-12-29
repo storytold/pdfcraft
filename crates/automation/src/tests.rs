@@ -12,6 +12,10 @@ fn numbered_pages(n: usize) -> Vec<u8> {
         let body = format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1);
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
     }
+    objects_pdf(&objs)
+}
+
+fn objects_pdf(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -36,6 +40,25 @@ fn json(a: &mut Automation, tool: &str, args: Value) -> Value {
 
 fn search_document(a: &mut Automation, pages: usize) -> DocId {
     a.session.open("synthetic.pdf", None, Arc::new(numbered_pages(pages)), None).unwrap()
+}
+
+#[test]
+fn a_push_button_runs_only_the_selected_widgets_action() {
+    let pdf = objects_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /FT /Btn /Ff 65536 /T (press) /Kids [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [10 10 40 30] /A << /S /Named /N /Print >> >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [10 40 40 60] /A << /S /Named /N /NextPage >> >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [10 70 40 90] >>".into(),
+    ]);
+    let mut a = Automation::new();
+    let doc = a.session.open("buttons.pdf", None, Arc::new(pdf), None).unwrap();
+    let press = |widget| json!({"doc":doc.0, "field":"press", "widget":widget});
+    assert_eq!(json(&mut a, "form_press", press(1))["requests"], json!([{"print":true}]));
+    assert_eq!(json(&mut a, "form_press", press(2))["requests"], json!([]));
+    assert!(a.call("form_press", &press(3)).is_err());
 }
 
 #[test]
@@ -72,6 +95,13 @@ fn a_push_button_runs_its_primary_action_headlessly() {
     set_action(&mut a, json!({"trigger":"mouse_up","javascript":"getField('other').value = 'scripted';"}));
     assert_eq!(press(&mut a)["changed"], true);
     assert_eq!(field_value(&a, "other"), ["scripted"]);
+    set_action(&mut a, json!({"trigger":"mouse_up","javascript":"this.print(); getField('other').value = 'after print';"}));
+    let out = press(&mut a);
+    assert_eq!(out["errors"], json!([]));
+    assert_eq!(out["requests"], json!([{"print":true}]));
+    assert_eq!(field_value(&a, "other"), ["after print"]);
+    set_action(&mut a, json!({"trigger":"mouse_up","javascript":"throw new Error('test failure');"}));
+    assert!(press(&mut a)["errors"].as_array().is_some_and(|errors| !errors.is_empty()));
     assert!(a.call("form_press", &json!({"doc":doc.0,"field":"other"})).is_err());
     assert!(a.call("form_press", &json!({"doc":doc.0,"field":"press","widget":2})).is_err());
     let other_id = pdfcraft_engine::js::field_object_id(a.session.get(doc).unwrap().form.iter().find(|f| f.name == "other").unwrap().obj);
