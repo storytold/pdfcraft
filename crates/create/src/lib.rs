@@ -310,11 +310,23 @@ fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     if png_declared_bytes(bytes).is_some_and(|declared| declared > (bytes.len() as u64).saturating_mul(PNG_MAX_EXPANSION).saturating_add(1 << 20)) {
         return Err(bad("image too large: its header declares far more pixels than the file holds".into()));
     }
+    profiled_image(name, bytes, craft_image_codecs::Format::Png, true)
+}
+
+/// A WebP image: its first frame, turned upright as a JPEG is, since an image XObject has no orientation.
+fn webp(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
+    profiled_image(name, bytes, craft_image_codecs::Format::WebP, false)
+}
+
+/// A PNG or WebP as 8-bit samples, with its resolution, its ICC profile and a soft mask when any
+/// pixel is not opaque.
+fn profiled_image(name: &str, bytes: &[u8], format: craft_image_codecs::Format, keep_orientation: bool) -> Result<Embedded, CreateError> {
+    let bad = |m: String| CreateError::Image(name.into(), m);
     let opts = craft_image_codecs::DecodeOptions {
-        keep_orientation: true,
+        keep_orientation,
         limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
     };
-    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, bytes, &opts).map_err(|e| match e {
+    let img = craft_image_codecs::decode_as_with(format, bytes, &opts).map_err(|e| match e {
         craft_image_codecs::CodecError::LimitExceeded(m) => bad(format!("image too large: {m}")),
         other => bad(other.to_string()),
     })?;
@@ -333,7 +345,7 @@ fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     } else if let Some(u16s) = img.to_u16_samples() {
         std::borrow::Cow::Owned(u16s.into_iter().map(|v| (v >> 8) as u8).collect())
     } else {
-        return Err(bad("expected 8-bit or 16-bit PNG samples".into()));
+        return Err(bad("expected 8-bit or 16-bit samples".into()));
     };
     let has_alpha = channels == 2 || channels == 4;
     let colour_n = if has_alpha { channels - 1 } else { channels };
@@ -497,7 +509,7 @@ fn pcx(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
 /// Largest GIF logical screen, in pixels (4096×4096).
 const MAX_GIF_PIXELS: u64 = 1 << 24;
 
-/// Most decoded bytes one TIFF page or PNG may take: room for the 768 MiB CMYK poster in #665,
+/// Most decoded bytes one TIFF page, PNG or WebP may take: room for the 768 MiB CMYK poster in #665,
 /// twice over.
 const MAX_DECODED_BYTES: usize = 2 << 30;
 
@@ -619,14 +631,14 @@ pub enum SourceKind {
 }
 
 /// File extensions of the images Create converts to PDF.
-pub const IMAGE_EXTENSIONS: [&str; 11] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx", "pcx"];
+pub const IMAGE_EXTENSIONS: [&str; 12] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp", "jp2", "j2k", "jpx", "pcx"];
 
 /// File extensions of the plain-text files Create converts to PDF.
 pub const TEXT_EXTENSIONS: [&str; 2] = ["txt", "text"];
 
 /// File extensions Create converts to PDF itself: [`IMAGE_EXTENSIONS`] and [`TEXT_EXTENSIONS`]
 /// (Office documents go through LibreOffice, [`OFFICE_EXTENSIONS`]).
-pub const CONVERTIBLE: [&str; 13] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx", "pcx", "txt", "text"];
+pub const CONVERTIBLE: [&str; 14] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp", "jp2", "j2k", "jpx", "pcx", "txt", "text"];
 
 /// A PCX file: its manufacturer byte, a version (1 was never used), run-length coding and 1 or 8
 /// bits per plane. `pcx` says when the rest of the header isn't one it can read.
@@ -644,11 +656,17 @@ fn is_gif(bytes: &[u8]) -> bool {
     bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")
 }
 
+/// A WebP's RIFF header; browsers often save one under a .jpg name.
+fn is_webp(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")
+}
+
 fn is_image(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xD8])
         || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || is_tiff(bytes)
         || is_gif(bytes)
+        || is_webp(bytes)
         || is_pcx(bytes)
         // JPEG 2000: a JP2 file or a raw codestream.
         || is_jpx(bytes)
@@ -687,12 +705,14 @@ fn embed(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, Creat
         Ok(vec![decoded(name, &pdfcraft_xfa::image::bmp_with_pixel_offset(bytes), craft_image_codecs::Format::Bmp)?])
     } else if is_gif(bytes) {
         Ok(vec![decoded(name, bytes, craft_image_codecs::Format::Gif)?])
+    } else if is_webp(bytes) {
+        Ok(vec![webp(name, bytes)?])
     } else if is_pcx(bytes) {
         Ok(vec![pcx(name, bytes)?])
     } else if is_jpx(bytes) {
         Ok(vec![jpx(name, bytes)?])
     } else {
-        Err(CreateError::Image(name.into(), "use a PNG, JPEG, JPEG 2000, TIFF, GIF or BMP image".into()))
+        Err(CreateError::Image(name.into(), "use a PNG, JPEG, JPEG 2000, TIFF, GIF, BMP or WebP image".into()))
     }
 }
 

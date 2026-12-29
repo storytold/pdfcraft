@@ -404,6 +404,37 @@ fn backgrounds_and_watermarks_from_a_file() {
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), Some("Add background"));
 }
 
+/// #5311: every picker that asks for a picture shows the WebP files among the ones it lists.
+#[test]
+fn picture_pickers_list_webp_files() {
+    let files = Arc::new(craft::host::ScriptedFiles::new());
+    let mut h = harness_with_files(FIXTURE.to_vec(), files.clone());
+    let press = |h: &mut Rig, label: &str| {
+        h.get_by_label(label).scroll_to_me();
+        h.steps(3);
+        h.get_by_label(label).click();
+        h.steps(3);
+    };
+    for command in ["create.images", "create.multiple", "edit.image", "comment.stamp", "edit.background"] {
+        let asked = files.requests().len();
+        assert!(h.execute(command), "{command}");
+        h.steps(3);
+        match command {
+            "comment.stamp" => press(&mut h, "Create custom stamp…"),
+            "edit.background" => {
+                h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "File").click();
+                h.steps(2);
+                press(&mut h, "Browse…");
+            }
+            _ => {}
+        }
+        let requests = files.requests();
+        assert_eq!(requests.len(), asked + 1, "{command} asks for a file");
+        let listed = requests[asked].filters.iter().flat_map(|f| &f.extensions).any(|e| e == "webp");
+        assert!(listed, "{command}: {:?}", requests[asked].filters);
+    }
+}
+
 /// Three pages: a white backdrop of its own (as browsers write), a page-sized picture (a scan)
 /// and bare paper.
 fn backdrop_fixture() -> Vec<u8> {

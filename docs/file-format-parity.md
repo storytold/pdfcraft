@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-11-26 · **Last updated:** 2026-11-26 · **Change:** minor (rows brought up to date with the code and `parity/acrobat-features.toml`: PCX in Create PDF, the portfolio view, Markdown export, and OCR's editable output, second engine, scan clean-up and camera images) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-11-26 · **Last updated:** 2026-12-29 · **Change:** minor (WebP in Create PDF) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Every format Acrobat Pro reads or writes, and PdfCraft's support for it. Acrobat's list comes from
 its bundle's `Info.plist` `CFBundleDocumentTypes` (what it opens) and its public documentation
@@ -64,6 +64,7 @@ features total).
 | Source | Acrobat | PdfCraft | Fidelity | Tests and evidence |
 |---|---|---|---|---|
 | JPEG, PNG, TIFF (multipage, and BigTIFF), GIF, BMP, JPEG 2000 | yes | yes (ICC profiles kept; DPI choices) | good | `create.from-images`, `create.from-multipage-tiff`, `bigtiff_images_become_pages` |
+| WebP | not checked | yes: an animation's first frame; stored losslessly, so a photo grows | good | `create.from-images`, `a_webp_becomes_the_page_its_png_does` (#5311) |
 | PCX | yes | yes: 8-bit with 1 or 3 planes and 1-bit with 1 to 4 planes; other layouts are refused | good | `pcx_images_become_pages`, `a_pcx_run_may_cross_planes_but_not_scanlines` (#6396, #7378); not yet named in `create.from-images` |
 | Plain text | yes | yes | good | `create.from-text` |
 | Clipboard (image or text) | yes | yes | good | `create.from-clipboard` |
@@ -111,6 +112,7 @@ features total).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-29 | minor | Create PDF, Combine and the tools that place a picture read WebP (#5311); signatures and XFA forms don't. |
 | 2026-11-26 | minor | Rows brought up to date: Create PDF reads PCX (#6396, #7378); the portfolio view is partial (#5259); Markdown export is listed (#5208); OCR's editable output, the tesseract engine and its languages, rotation and deskew, scan clean-up and camera images are basic, not none. |
 | 2026-10-22 | minor | Office documents (Word, Excel, PowerPoint, OpenDocument, RTF) open from File ▸ Open as new PDFs, converted by an installed LibreOffice; `create.from-office` partial. |
 | 2026-10-19 | patch | Certificates row: `.p7b`/`.p7c` bundles (DER or PEM `PKCS7`/`CMS`) are read for trust import. |

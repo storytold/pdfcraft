@@ -352,7 +352,7 @@ impl PdfCraftApp {
     pub(crate) fn pick_stamp_file(&mut self) {
         let request = PickRequest::open("stamp")
             .title(tl!("Select a file for the stamp"))
-            .filter(tl!("PDF or image"), &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"]);
+            .filter(tl!("PDF or image"), &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp", "jp2", "j2k", "jpx"]);
         self.pick_file(request, None, move |app, ctx, picked| match picked {
             Picked::Paths(paths) => {
                 let Some(path) = paths.into_iter().next() else { return };

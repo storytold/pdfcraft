@@ -1272,7 +1272,7 @@ impl crate::PdfCraftApp {
     fn pick_image(&mut self, title: &str, then: impl FnOnce(&mut Self, &egui::Context, String, Vec<u8>) + 'static) {
         let request = craft::host::PickRequest::open("image")
             .title(title)
-            .filter(tl!("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"]);
+            .filter(tl!("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "webp", "jp2", "j2k", "jpx"]);
         let target = self.pick_target(self.active_ids().map(|(_, id)| id));
         self.pick_first(request, target, move |app: &mut Self, ctx: &egui::Context, path: std::path::PathBuf| match std::fs::read(&path) {
             Ok(bytes) => {
