@@ -372,7 +372,10 @@ fn choose_rewrite_path(
         && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none()));
     // The styled layout places runs along page x. Even a whole-paragraph edit can select it
     // implicitly for a vertical column with several runs (#11077). Read each CMap only once.
-    if explicit_styled_text || (has_multiple_runs && use_styled_path) {
+    // A deletion places no glyphs. A replacement face, on the other hand,
+    // can flatten a mixed column even through the single-style path.
+    let replaces_face = style.family.is_some() || style.bold.is_some();
+    if explicit_styled_text || (has_multiple_runs && text != Some("") && (use_styled_path || replaces_face)) {
         let mut checked = HashSet::new();
         for line in members {
             if !checked.insert(&line.font) {

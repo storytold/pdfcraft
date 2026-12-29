@@ -13387,12 +13387,16 @@ fn whole_edits_of_a_multirun_vertical_column_keep_the_column_in_place() {
     assert_eq!(blocks[0].text.replace(' ', ""), "ABC");
     let before = write_full(&original, &SaveOptions::default()).unwrap();
     let colour = text::BlockStyle { color: Some([0.0, 0.0, 1.0]), ..Default::default() };
-    for (draft, style) in [(None, colour), (Some("CBA"), text::BlockStyle::default())] {
+    let bold = text::BlockStyle { bold: Some(true), ..Default::default() };
+    for (draft, style) in [(None, colour), (None, bold), (Some("CBA"), text::BlockStyle::default())] {
         let mut doc = original.clone();
         let error = text::rewrite_block(&mut doc, 0, 0, draft, &style).unwrap_err();
         assert!(error.to_string().contains("vertical text"), "{error}");
         assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
     }
+    let mut doc = original;
+    text::rewrite_block(&mut doc, 0, 0, Some(""), &text::BlockStyle::default()).unwrap();
+    assert!(text::text_blocks(&doc, 0).unwrap().iter().all(|block| block.text.trim().is_empty()));
 }
 
 /// Gives `/V1` an embedded CMap that uses itself: which way its glyphs advance can't be known.
