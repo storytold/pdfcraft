@@ -249,15 +249,15 @@ if ($pdfCheckbox[2] -notmatch '&Edit' -or $pdfCheckbox[2] -notmatch 'Combine fil
 $pdfChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLPDFCONTEXTMENU''' 1
 Assert-Equal $pdfChecked[0] '1' 'Welcome PDF context-menu value'
 Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' '.pdf default app'
-# #1080: Explorer is told the associations changed (SHCNE_ASSOCCHANGED) after install/uninstall,
-# without ever failing setup. 34 = exe in a directory; 64 = ignore its exit code.
-$notify = Read-Row 'SELECT `Type`, `Source`, `Target` FROM `CustomAction` WHERE `Action` = ''NotifyAssociationsChanged''' 3
-Assert-Equal $notify[0] '98' 'Association notify action type'
-Assert-Equal $notify[1] 'SystemFolder' 'Association notify directory'
-if ($notify[2] -notmatch 'SHChangeNotify\(0x8000000,0,0,0\)' -or $notify[2].Length -gt 255) { throw "Association notify command: '$($notify[2])'" }
-$after = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''NotifyAssociationsChanged''' 1
-$finalize = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''InstallFinalize''' 1
-if ([int] $after[0] -le [int] $finalize[0]) { throw 'Association notify must run after InstallFinalize' }
+# No custom action runs PowerShell: Defender blocks hidden PowerShell that P/Invokes shell32 as
+# malicious (it did for #1080's SHChangeNotify action), and the user sees a security alert.
+$actionView = $Database.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')
+try {
+  [void] $actionView.Execute()
+  while ($record = $actionView.Fetch()) {
+    if ($record.StringData(2) -like '*powershell*') { throw "custom action runs PowerShell: $($record.StringData(1))" }
+  }
+} finally { [void] $actionView.Close() }
 
 # "Combine files in PdfCraft" (#585): in the PDF menu's component, so the one switch covers both
 # verbs. Each selected file starts `pdfcraft --combine "<file>"` (Document), and the running
@@ -315,6 +315,18 @@ foreach ($exit in @(@('InstallComplete', '-1'), @('InstallCancelled', '-2'), @('
 }
 $title = Read-Row 'SELECT `Text` FROM `Control` WHERE `Dialog_` = ''InstallComplete'' AND `Control` = ''Title''' 1
 if ($title[0] -notmatch 'completed successfully') { throw 'Success dialog does not confirm completion' }
+# On failure show one recovery path, depending on whether Windows Installer has a log.
+foreach ($hint in @(@('FailureLog', 'MsiLogFileLocation', 'NOT MsiLogFileLocation', '[MsiLogFileLocation]'),
+                    @('CaptureLog', 'NOT MsiLogFileLocation', 'MsiLogFileLocation', '/L*V'))) {
+  $control = " WHERE ``Dialog_`` = 'InstallFailed' AND ``Control_`` = '$($hint[0])'"
+  foreach ($action in @('Show', 'Hide')) {
+    $row = Read-Row ('SELECT `Condition` FROM `ControlCondition`' + $control + " AND ``Action`` = '$action'") 1
+    $expected = if ($action -eq 'Show') { $hint[1] } else { $hint[2] }
+    Assert-Equal $row[0] $expected "$($hint[0]) $action condition"
+  }
+  $row = Read-Row "SELECT ``Text`` FROM ``Control`` WHERE ``Dialog_`` = 'InstallFailed' AND ``Control`` = '$($hint[0])'" 1
+  if (-not $row[0].Contains($hint[3])) { throw "Missing setup failure details for $($hint[0])" }
+}
 # OCR models (#103): installed into models\ beside pdfcraft.exe, where the app looks for them.
 $modelsDir = Read-Row 'SELECT `Directory_Parent`, `DefaultDir` FROM `Directory` WHERE `Directory` = ''ModelsFolder''' 2
 Assert-Equal $modelsDir[0] 'INSTALLFOLDER' 'OCR models folder parent'
@@ -332,6 +344,28 @@ foreach ($model in @('text-detection.onnx', 'text-recognition.onnx')) {
 }
 $rm = Read-Row 'SELECT `Dialog` FROM `Dialog` WHERE `Dialog` = ''MsiRMFilesInUse''' 1
 Assert-Equal $rm[0] 'MsiRMFilesInUse' 'Files-in-use dialog'
+# "Combine files in PdfCraft" (#585) on PDFs and on the image menu's pictures. Each verb sits in
+# its menu's own component, so it follows INSTALLPDFCONTEXTMENU / INSTALLIMAGECONTEXTMENU, is kept or
+# left out with that menu on update and is removed on uninstall. One process per selected file
+# (Document), each handing its file to the first: --combine "%1". The order in which those processes
+# reach the first instance is not defined, so Explorer's selection order is not guaranteed in the list.
+$combineVerbs = @(,@('pdf', 'PdfcraftPdfContextMenu'))
+foreach ($ext in @('png', 'jpg', 'jpeg', 'tif', 'tiff', 'gif', 'bmp', 'jp2', 'j2k', 'jpx')) { $combineVerbs += ,@($ext, 'PdfcraftImageContextMenu') }
+foreach ($pair in $combineVerbs) {
+  $ext = $pair[0]
+  $component = $pair[1]
+  $key = 'Software\Classes\SystemFileAssociations\.' + $ext + '\shell\PdfCraft.Combine'
+  $menu = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $key + ''' AND `Name` IS NULL') 3
+  Assert-Equal $menu[0] 'Combine files in PdfCraft' "$ext Combine label"
+  Assert-Equal $menu[1] $component "$ext Combine component"
+  Assert-Equal $menu[2] '-1' "$ext Combine context-sensitive root"
+  $selection = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $key + ''' AND `Name` = ''MultiSelectModel''') 2
+  Assert-Equal $selection[0] 'Document' "$ext Combine selection"
+  Assert-Equal $selection[1] $component "$ext Combine selection component"
+  $command = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $key + '\command''') 2
+  Assert-Equal $command[0] '"[#PdfcraftExe]" --combine "%1"' "$ext Combine command"
+  Assert-Equal $command[1] $component "$ext Combine command component"
+}
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($Database)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($Installer)
-Write-Output 'ok MSI: dual-scope guards, publisher, persistent progress text, Start Menu shortcut, optional desktop shortcut and PDF (Edit, Combine files) and image context menus (on for a first install, kept on update only while present; checkboxes for the first two), install folder (welcome row and browse dialog), icon/key path, full-UI success/cancel/error and Finish controls, files-in-use dialog, OCR models'
+Write-Output 'ok MSI: dual-scope guards, publisher, persistent progress text, Start Menu shortcut, optional desktop shortcut and PDF (Edit, Combine files) and image context menus with Combine files (on for a first install, kept on update only while present; checkboxes for the first two), install folder (welcome row and browse dialog), icon/key path, full-UI success/cancel/error and Finish controls, files-in-use dialog, OCR models'

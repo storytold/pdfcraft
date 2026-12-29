@@ -1,13 +1,28 @@
 use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
-use super::interp::{Carry, Clip, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
+use super::interp::{Carry, Clip, FontId, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
 
 impl TextLine {
     /// The baseline's height in user space.
     pub fn origin_baseline(&self) -> f64 {
         self.origin.baseline
+    }
+
+    /// The text rise (`Ts`, §9.3.7) the line starts drawn with, as the height it moves the
+    /// baseline in user space: positive is raised (a superscript), negative lowered (a
+    /// subscript), zero on the baseline. On upright text, `origin_baseline() - rise()` is the
+    /// unraised baseline.
+    pub fn rise(&self) -> f64 {
+        self.origin.state.rise * self.rise_scale()
+    }
+
+    /// How far one unit of `Ts` moves the baseline across itself in user space: the text space y
+    /// axis's part square to the baseline, so a slanted y axis counts only its height.
+    pub(crate) fn rise_scale(&self) -> f64 {
+        let m = Matrix(self.origin.tm).then(&Matrix(self.origin.ctm));
+        to_frame(direction(&m), (m.0[2], m.0[3])).1
     }
 
     /// Paint position of the line's first operator: `(content-stream index, operator index in
@@ -19,14 +34,25 @@ impl TextLine {
         (self.stream, self.ops.iter().min().copied().unwrap_or(0))
     }
 
+    /// Whether all the line's drawing operators are inside one text object in the joined
+    /// page stream. A line can join runs from several text objects.
+    pub fn drawn_within(&self, operators: &std::ops::Range<usize>) -> bool {
+        if self.actual_text {
+            return !self.ops.is_empty() && self.ops.iter().all(|op| operators.contains(op));
+        }
+        // Glyph shows are appended in stream order.
+        self.ops.first().zip(self.ops.last()).is_some_and(|(first, last)| operators.contains(first) && operators.contains(last))
+    }
+
     /// The runs of text the line joins, in content order: each run's text as its glyphs show it,
     /// the boxes of its words (a part of `ink`), and whether joining put a space between it and
     /// the run before (`text` has one there; runs closer together join with none, so one word
-    /// can span runs). None when the line's text was reordered for reading (right-to-left or
-    /// visual-order Indic text): then only the line's text as a whole says what it reads.
+    /// can span runs). A word of visual-order Indic text that several runs draw is one run here, in
+    /// typing order; when it can't be told apart from its neighbours, those runs stay as drawn. None when the line's text was reordered as a whole for reading
+    /// (right-to-left): then only the line's text says what it reads.
     pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
         let mut start = 0;
-        self.runs.iter().map(move |(text, end, spaced)| {
+        self.runs.iter().map(move |(text, end, spaced, _)| {
             let ink = self.ink.get(start..*end).unwrap_or_default();
             start = *end;
             (text.as_str(), ink, *spaced)
@@ -431,13 +457,13 @@ fn fill_color(fill: &[Op]) -> [f64; 3] {
 
 /// The lines of text on a page (0-based), in content order.
 pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, &page_dict(doc, page)?, true, false)
+    text_lines_in(doc, &page_dict(doc, page)?, true, false, None)
 }
 
 /// [`text_lines`] with every show of invisible text a line of its own, however alike its
 /// neighbours: an OCR layer's words, which an edit can keep or change one by one.
 pub(crate) fn word_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, &page_dict(doc, page)?, true, true)
+    text_lines_in(doc, &page_dict(doc, page)?, true, true, None)
 }
 
 /// The lines `page`'s glyphs show, in content order, without `/ActualText` replacements: what the
@@ -445,12 +471,27 @@ pub(crate) fn word_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, E
 /// not trust that metadata (the redaction audit). Takes the page itself, so a caller going
 /// through every page doesn't walk the page tree again for each.
 pub fn glyph_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, page, false, false)
+    text_lines_in(doc, page, false, false, None)
+}
+
+/// Extracts the glyph lines and records text-clipping shows whose glyphs have no outlines.
+pub fn glyph_text_lines_with_blank_clips(
+    doc: &Document,
+    page: &pdfcraft_model::Page,
+    blank_clips: &mut std::collections::HashSet<usize>,
+) -> Result<Vec<TextLine>, EditError> {
+    text_lines_in(doc, page, false, false, Some(blank_clips))
 }
 
 /// [`text_lines`] of `p`; with `actual_text`, `/ActualText` replaces the glyphs it spans, and with
 /// `invisible_apart`, no show of invisible text joins the one before it.
-fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, invisible_apart: bool) -> Result<Vec<TextLine>, EditError> {
+fn text_lines_in(
+    doc: &Document,
+    p: &pdfcraft_model::Page,
+    actual_text: bool,
+    invisible_apart: bool,
+    blank_clips: Option<&mut std::collections::HashSet<usize>>,
+) -> Result<Vec<TextLine>, EditError> {
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut cache = HashMap::new();
     let mut lines: Vec<TextLine> = Vec::new();
@@ -462,6 +503,9 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     let shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
+    if let Some(blank_clips) = blank_clips {
+        blank_clips.extend(shown.iter().filter(|s| (4..=7).contains(&s.state.render_mode) && !s.may_draw_outline).map(|s| s.op));
+    }
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     for mut s in shown {
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
@@ -503,17 +547,18 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             if spaced {
                 l.text.push(' ');
             }
+            l.run_fonts.push(RunFont::new(l.text.len(), &s));
             l.text.push_str(&s.text);
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
-            l.runs.push((s.text.clone(), l.ink.len(), spaced));
+            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
-            l.visual_order |= s.visual_order;
             l.actual_text |= s.actual_text;
             l.clips |= s.state.render_mode >= 4;
+            l.hides |= s.state.render_mode == 3;
             if l.unreadable_mode.is_none() {
                 l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
             }
@@ -527,12 +572,15 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 ink: s.ink.clone(),
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
+                font_id: s.font_id.clone(),
+                run_fonts: vec![RunFont::new(0, &s)],
                 size: s.size,
                 bold: s.bold,
                 italic: s.italic,
+                slanted: s.slanted,
                 color: fill_color(&s.state.fill),
                 decodable: s.decodable,
-                visual_order: s.visual_order,
+                visual_order: false,
                 face: s.face.clone(),
                 stream: si,
                 scope: s.scope,
@@ -541,8 +589,9 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 logical_order: s.logical_order,
                 actual_text: s.actual_text,
                 clips: s.state.render_mode >= 4,
+                hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-                runs: vec![(s.text.clone(), s.ink.len(), false)],
+                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
@@ -563,13 +612,10 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
         }
         last = Some((si, Pen::after(&s)));
     }
+    read_visual_indic_fonts(&mut lines);
     // Content streams draw right-to-left lines in visual order; the editor works in typing order.
     for l in lines.iter_mut().filter(|l| !l.logical_order) {
-        // A visual-order Indic font draws pre-base vowel signs before their consonant.
         let shown = l.text.clone();
-        if l.visual_order && !l.actual_text {
-            l.text = crate::indic::to_logical(&l.text);
-        }
         l.text = crate::bidi::to_logical(&l.text);
         // The runs hold the text in drawing order, which no longer reads as the line does.
         if l.text != shown {
@@ -579,6 +625,208 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     // Lines of only spaces aren't editable text.
     lines.retain(|l| !l.text.trim().is_empty());
     Ok(lines)
+}
+
+/// The font a line's text is in from byte `start` on.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RunFont {
+    start: usize,
+    font: Option<FontId>,
+    /// The run is known to be in visual order: a legacy font, or glyphs drawn as the visual order
+    /// of their `/ActualText`.
+    visual_order: bool,
+    /// The run's text is `/ActualText`, already in typing order.
+    actual_text: bool,
+    /// Where in the run's text each of its word boxes starts ([`Shown::ink_at`]).
+    ink_at: Vec<usize>,
+}
+
+impl RunFont {
+    fn new(start: usize, s: &Shown) -> Self {
+        Self { start, font: s.font_id.clone(), visual_order: s.visual_order, actual_text: s.actual_text, ink_at: s.ink_at.clone() }
+    }
+}
+
+/// A word of a line, the whitespace after it, and the part of it each run draws.
+struct Word<'a> {
+    start: usize,
+    text: &'a str,
+    gap: &'a str,
+    parts: Vec<(&'a RunFont, &'a str)>,
+}
+
+impl<'a> Word<'a> {
+    /// The words of `text`, whose runs are `fonts`.
+    fn all(text: &'a str, fonts: &'a [RunFont]) -> impl Iterator<Item = Word<'a>> {
+        let mut at = 0;
+        text.split_inclusive(char::is_whitespace).map(move |piece| {
+            let (word, gap) = piece.split_at(piece.trim_end().len());
+            let (start, end) = (at, at + word.len());
+            at += piece.len();
+            let first = fonts.partition_point(|run| run.start <= start).saturating_sub(1);
+            let last = fonts.partition_point(|run| run.start < end);
+            let parts = (first..last).filter_map(|i| {
+                let run = fonts.get(i)?;
+                let run_end = fonts.get(i + 1).map_or(end, |next| next.start.min(end));
+                Some((run, text.get(run.start.max(start)..run_end)?))
+            });
+            Word { start, text: word, gap, parts: parts.collect() }
+        })
+    }
+
+    /// The fonts whose glyphs show the word's order: all of a word read whole, else those of its
+    /// plain glyphs only, as `/ActualText` says nothing about its font.
+    fn fonts(&self) -> impl Iterator<Item = &'a Option<FontId>> {
+        let whole = self.drawn_whole();
+        Self::letters(&self.parts).filter(move |(run, _)| whole || !run.actual_text).map(|(run, _)| &run.font)
+    }
+
+    /// The `parts` that draw Indic letters (not just punctuation).
+    fn letters(parts: &[(&'a RunFont, &'a str)]) -> impl Iterator<Item = (&'a RunFont, &'a str)> {
+        // Vowel signs are alphabetic, nuktas and viramas aren't; dandas and digits are no letters.
+        let letter = |c: char| {
+            matches!(c, '\u{0900}'..='\u{0D7F}') && (c.is_alphabetic() || crate::indic::is_indic_nukta(c) || crate::indic::is_indic_virama(c))
+        };
+        parts.iter().copied().filter(move |(_, text)| text.chars().any(letter))
+    }
+
+    /// Whether its glyphs' text can be read as one word: it has some, and any `/ActualText` in it
+    /// is the same in both orders (a conjunct's, say), so it stands where its glyphs are drawn.
+    fn drawn_whole(&self) -> bool {
+        let same = |text: &str| crate::indic::to_visual(text) == text && crate::indic::to_logical(text) == text;
+        self.parts.iter().any(|(run, _)| !run.actual_text) && self.parts.iter().all(|(run, text)| !run.actual_text || same(text))
+    }
+
+    /// The word in typing order, given the fonts drawn in visual order. `/ActualText` that puts
+    /// letters in typing order itself stays as it is, and only the glyphs beside it are reordered.
+    fn to_logical(&self, visual: &std::collections::HashSet<Option<FontId>>) -> String {
+        if !self.fonts().any(|font| visual.contains(font)) {
+            return self.text.to_owned();
+        }
+        if self.drawn_whole() {
+            return crate::indic::to_logical(self.text);
+        }
+        let mut out = String::with_capacity(self.text.len());
+        for parts in self.parts.chunk_by(|a, b| a.0.actual_text == b.0.actual_text) {
+            let text: String = parts.iter().map(|(_, text)| *text).collect();
+            let drawn = Self::letters(parts).any(|(run, _)| !run.actual_text && visual.contains(&run.font));
+            out.push_str(&if drawn { crate::indic::to_logical(&text) } else { text });
+        }
+        out
+    }
+}
+
+/// Puts text drawn in Indic visual order into typing order, and flags the lines whose font draws
+/// that way as `visual_order`, so edits are written back in drawing order. A Unicode font shaped by
+/// its producer has no legacy name to go by, and one line seldom shows the order on its own
+/// ("बढ़िया" drawn as ब ि ढ़ या reads as valid text): the font's other words on the page do
+/// ([`crate::indic::shows_visual_order`], #2509). A line can join runs of different font objects,
+/// so what a word shows counts for the fonts of that word only: a producer that splits one font
+/// into subsets can draw a word in several, but shapes it as one. `/ActualText` is already in
+/// typing order and shows nothing by itself.
+fn read_visual_indic_fonts(lines: &mut [TextLine]) {
+    let mut visual: std::collections::HashSet<Option<FontId>> = std::collections::HashSet::new();
+    for l in lines.iter() {
+        visual.extend(l.run_fonts.iter().filter(|run| run.visual_order).map(|run| run.font.clone()));
+        if l.logical_order {
+            continue;
+        }
+        for word in Word::all(&l.text, &l.run_fonts) {
+            // The glyphs beside `/ActualText` in a word show the order too: a ि after it still
+            // follows no consonant.
+            if word.parts.iter().any(|(run, _)| !run.actual_text) && crate::indic::shows_visual_order(word.text) {
+                visual.extend(word.fonts().cloned());
+            }
+        }
+    }
+    for l in lines.iter_mut() {
+        let fonts = std::mem::take(&mut l.run_fonts);
+        // The line's own font decides: an edit writes the whole line in it.
+        l.visual_order = visual.contains(&l.font_id);
+        if visual.is_empty() || l.logical_order {
+            continue;
+        }
+        let mut text = String::with_capacity(l.text.len());
+        let mut moved = Vec::new();
+        for word in Word::all(&l.text, &fonts) {
+            let logical = word.to_logical(&visual);
+            if logical != word.text {
+                moved.push(word.start..word.start + word.text.len());
+            }
+            text.push_str(&logical);
+            text.push_str(word.gap);
+        }
+        if !moved.is_empty() {
+            l.runs = reordered_runs(&l.runs, &fonts, &l.text, &text, moved);
+            l.text = text;
+        }
+    }
+}
+
+/// The `runs` of a line that `shown` its glyphs' text, whose words at `moved` were put into typing
+/// order, giving `text`. Reordering moves letters within a word only, so every run keeps its place in
+/// the line. A moved word drawn by several runs can't be told apart by run any more: it becomes a
+/// run of its own, apart from the other words of the runs it starts and ends in, so what lies on one
+/// word is not taken to lie on its neighbours (the redaction audit, #2509). Drawn in several fonts,
+/// it names none. Where such a run can't be cut beside the word, because no word box starts there
+/// (one glyph draws letters of two words, or the text is `/ActualText`), the word's runs stay as
+/// they are, with the letters each one draws.
+fn reordered_runs(
+    runs: &[(String, usize, bool, String)],
+    fonts: &[RunFont],
+    shown: &str,
+    text: &str,
+    mut moved: Vec<std::ops::Range<usize>>,
+) -> Vec<(String, usize, bool, String)> {
+    // Whether the run that `at` is inside of has a box that starts with the first word from there on.
+    let cuts_at = |at: usize| {
+        let i = fonts.partition_point(|run| run.start < at).saturating_sub(1);
+        let (Some(run), Some((drawn, ..))) = (fonts.get(i), runs.get(i)) else { return false };
+        let at = at.saturating_sub(run.start);
+        let rest = drawn.get(at..).unwrap_or_default();
+        let gap = rest.len() - rest.trim_start().len();
+        rest.trim().is_empty() || run.ink_at.iter().any(|ink| (at..=at + gap).contains(ink))
+    };
+    let mut kept = String::with_capacity(text.len());
+    moved.retain(|word| {
+        let first = fonts.partition_point(|run| run.start <= word.start);
+        let split = fonts.get(first).is_some_and(|run| run.start < word.end);
+        let starts_run = fonts.get(first.saturating_sub(1)).is_some_and(|run| run.start == word.start);
+        let whole = !split || ((starts_run || cuts_at(word.start)) && cuts_at(word.end));
+        // Up to a word left as drawn, the text is in typing order.
+        if !whole {
+            kept.push_str(text.get(kept.len()..word.start).unwrap_or_default());
+            kept.push_str(shown.get(word.clone()).unwrap_or_default());
+        }
+        whole
+    });
+    kept.push_str(text.get(kept.len()..).unwrap_or_default());
+
+    // The moved word that `at` is inside of, not at an edge of.
+    let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
+    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>)> = Vec::new();
+    let mut ink_start = 0;
+    for ((drawn, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
+        let (start, end) = (run.start, run.start + drawn.len());
+        let cuts = [inside(start).map(|word| word.end), inside(end).map(|word| word.start)];
+        let mut from = start;
+        for to in cuts.into_iter().flatten().filter(|cut| (start + 1..end).contains(cut)).chain([end]) {
+            let ink = if to == end { *ink_end } else { ink_start + run.ink_at.partition_point(|ink| *ink < to - start) };
+            match out.last_mut() {
+                Some(last) if inside(from).is_some() => {
+                    (last.0.end, last.1) = (to, ink);
+                    // No one font may encode a word of two: its width is not measured in either.
+                    last.3 = last.3.filter(|first| *first == font);
+                }
+                _ => out.push((from..to, ink, *spaced && from == start, Some(font))),
+            }
+            from = to;
+        }
+        ink_start = *ink_end;
+    }
+    out.into_iter()
+        .map(|(range, ink, spaced, font)| (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
+        .collect()
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
@@ -624,17 +872,18 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         if spaced {
             l.text.push(' ');
         }
+        l.run_fonts.push(RunFont::new(l.text.len(), &s));
         l.text.push_str(&s.text);
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
-        l.runs.push((s.text.clone(), l.ink.len(), spaced));
+        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
-        l.visual_order |= s.visual_order;
         l.actual_text |= s.actual_text;
         l.clips |= s.state.render_mode >= 4;
+        l.hides |= s.state.render_mode == 3;
         if l.unreadable_mode.is_none() {
             l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
         }
@@ -647,12 +896,15 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             ink: s.ink.clone(),
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
+            font_id: s.font_id.clone(),
+            run_fonts: vec![RunFont::new(0, &s)],
             size: s.size,
             bold: s.bold,
             italic: s.italic,
+            slanted: s.slanted,
             color: fill_color(&s.state.fill),
             decodable: s.decodable,
-            visual_order: s.visual_order,
+            visual_order: false,
             face: s.face.clone(),
             stream,
             scope: s.scope,
@@ -661,8 +913,9 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             logical_order: s.logical_order,
             actual_text: s.actual_text,
             clips: s.state.render_mode >= 4,
+            hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-            runs: vec![(s.text.clone(), s.ink.len(), false)],
+            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
@@ -917,14 +1170,38 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
-    // A visual-order Indic font draws pre-base vowel signs before their consonant.
-    for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {
-        let shown = l.text.clone();
-        l.text = crate::indic::to_logical(&l.text);
-        if l.text != shown {
-            l.runs.clear();
-        }
-    }
+    read_visual_indic_fonts(&mut lines);
     lines.retain(|l| !l.text.trim().is_empty());
     Ok((lines, w.budget.truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A word drawn in two fonts is one run that names neither, so its width is not measured in a
+    /// font that may not encode it; the words beside it keep their own font and boxes.
+    #[test]
+    fn a_word_of_two_fonts_is_a_run_of_its_own_without_a_font() {
+        let run = |start, font: &str, ink_at: &[usize]| RunFont {
+            start,
+            font: Some(FontId::Inline(font.len() as u64)),
+            visual_order: true,
+            actual_text: false,
+            ink_at: ink_at.to_vec(),
+        };
+        let own = |text: &str, ink, font: &str| (text.to_string(), ink, false, font.to_string());
+        // कन ि, then न कन: नि is drawn in both.
+        let (first, second) = ("\u{0915}\u{0928} \u{093F}", "\u{0928} \u{0915}\u{0928}");
+        let typed = "\u{0915}\u{0928} \u{0928}\u{093F} \u{0915}\u{0928}";
+        let runs = |b: &str, second_ink: &[usize]| {
+            let fonts = [run(0, "F1", &[0, 7]), run(first.len(), b, second_ink)];
+            reordered_runs(&[own(first, 2, "F1"), own(second, 4, b)], &fonts, &format!("{first}{second}"), typed, std::iter::once(7..13).collect())
+        };
+        let split = |b: &str| runs(b, &[0, 4]);
+        assert_eq!(split("F20"), [own("\u{0915}\u{0928} ", 1, "F1"), own("\u{0928}\u{093F}", 3, ""), own(" \u{0915}\u{0928}", 4, "F20")]);
+        assert_eq!(split("F1").get(1), Some(&own("\u{0928}\u{093F}", 3, "F1")));
+        // No box starts with the second कन: the runs stay as drawn.
+        assert_eq!(runs("F20", &[0, 1]), [own(first, 2, "F1"), own(second, 4, "F20")]);
+    }
 }
