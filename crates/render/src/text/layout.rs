@@ -201,11 +201,20 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    unread block above the next one, on the column's side of the gutter, is the column's own (the
 ///    words of a justified line set far apart, the parts of a formula) and comes first. A block of
 ///    blanks holds up no column. A table whose cells are several lines long looks like such columns,
-///    but its rows start level below cells that end at different heights, and it reads by rows.
-///    Known limit: without running text on both sides of a gutter (short lines, or fewer than three),
-///    a paragraph in the next column that starts on the same line as the continuation (text on a
-///    baseline grid) counts as a row and the top-most rule applies, so the column order of #3658 is
-///    lost there.
+///    but its rows start level in three columns or more, below cells that end at different heights,
+///    and it reads by rows. Two columns alone start level like that by chance, twice on a page too
+///    (below a heading with more white above it), and are no table's. Short entries level row after
+///    row across a gutter are a list's and read across: a block of at most three lines with a
+///    figure's gap under it, above a row that goes on.
+///    Known limits: a table of running text in which fewer than three columns keep step (two columns
+///    only, or a third with empty cells) is not told from columns of text, and may read down its
+///    columns. Numbers or notes hung beside a column's paragraphs stand as a column too, so two
+///    columns of such paragraphs that start level twice may read across, as three columns of text
+///    in step do. A short paragraph with a figure's gap under it, above one level with a paragraph
+///    of the next column, reads as a list's entry. Without running text on both sides of a gutter
+///    (short lines, or fewer than three), a paragraph in the next column that starts on the same line
+///    as the continuation (text on a baseline grid) counts as a row and the top-most rule applies, so
+///    the column order of #3658 is lost there.
 ///    The rows of a barcode drawn with a font (a QR or Aztec code) join no other text and are read
 ///    after everything else, top to bottom.
 /// 4. Within a segment glyphs run left to right; runs of right-to-left script are reversed so the
@@ -984,9 +993,12 @@ fn column_bands_again(columns: &mut Bands, segs: &[Seg], found: &[[f32; 4]], in_
 }
 
 /// The block to read next where `pick` is the block order's choice after block `last`: `pick`, or the block that
-/// [`before_next_column`] puts before it. A block whose first line is level with the one just read, with no gutter
-/// found between the two, is the next cell of its row, and stays `pick`; so do the cells of a table whose rows are
-/// several lines high ([`Tables`]).
+/// [`before_next_column`] puts before it. A block whose first line is level with the one just read is the next
+/// cell of its row, and stays `pick`, when no gutter is found between the two, or when the rows go on
+/// ([`rows_go_on`]): the one just read is at most [`COLUMN_LINES`] lines, and the next block below it has a block
+/// level with it in the span of `pick` too (the short entries of a list set in two columns). A column's paragraph followed
+/// by a formula is no row, however short: the formula has nothing level with it in the next column. The cells of a
+/// table whose rows are several lines high stay `pick` as well ([`Tables`]).
 fn column_first(
     (blocks, segs): (&[Block], &[Seg]),
     inks: (&[(f32, f32)], &[bool]),
@@ -996,9 +1008,9 @@ fn column_first(
     pick: usize,
 ) -> usize {
     let first_seg = |b: usize| blocks.get(b).and_then(|(members, _)| members.first()).and_then(|&s| segs.get(s));
-    if let Some((a, b)) = last.and_then(first_seg).zip(first_seg(pick))
+    if let Some((last, (a, b))) = last.and_then(|l| Some((l, first_seg(l)?))).and_then(|(l, a)| Some((l, (a, first_seg(pick)?))))
         && level(&a.bbox, &b.bbox)
-        && !parted_by_gutter(segs, a, b, gutters)
+        && (!parted_by_gutter(segs, a, b, gutters) || rows_go_on((blocks, segs), inks.1, remaining, last, pick))
     {
         return pick;
     }
@@ -1011,15 +1023,45 @@ fn level(a: &[f32; 4], b: &[f32; 4]) -> bool {
     a[3].min(b[3]) - a[1].max(b[1]) > 0.3 * (a[3] - a[1]).max(b[3] - b[1])
 }
 
-/// Two columns are a table's when they share at least this many rows with uneven ends ([`Tables`]).
+/// Whether block `last`, just read, and block `pick`, level with it beside it, are cells of rows that go on: `last`
+/// is at most [`COLUMN_LINES`] lines, and the nearest unread block below it in its own span has an unread block
+/// level with its first line in the span of `pick`. Blocks of blanks (`inked` false: the empty paragraphs a word
+/// processor draws) are no cells, as they hold up no column in the block order.
+fn rows_go_on((blocks, segs): (&[Block], &[Seg]), inked: &[bool], remaining: &[usize], last: usize, pick: usize) -> bool {
+    let (Some((members, lb)), Some((_, pb))) = (blocks.get(last), blocks.get(pick)) else { return false };
+    if members.len() > COLUMN_LINES {
+        return false;
+    }
+    let first_line = |b: usize| blocks.get(b).and_then(|(m, _)| m.first()).and_then(|&s| segs.get(s)).map(|s| s.bbox);
+    let across = |a: &[f32; 4], b: &[f32; 4]| a[2].min(b[2]) > a[0].max(b[0]);
+    // Half the height of the last line read: a block starting less than that above its bottom is not below it.
+    let tol = members.last().and_then(|&s| segs.get(s)).map_or(0.0, |s| s.h * 0.5);
+    let inked = |r: usize| inked.get(r).copied().unwrap_or(true);
+    let below = remaining
+        .iter()
+        .copied()
+        .filter(|&r| r != pick && inked(r) && blocks.get(r).is_some_and(|(_, rb)| rb[1] >= lb[3] - tol && across(rb, lb)))
+        .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]));
+    let Some((below, next)) = below.and_then(|b| Some((b, first_line(b)?))) else { return false };
+    remaining.iter().any(|&r| {
+        r != pick && r != below && inked(r) && blocks.get(r).is_some_and(|(_, rb)| across(rb, pb)) && first_line(r).is_some_and(|f| level(&f, &next))
+    })
+}
+
+/// Two columns are a table's when they share at least this many rows with uneven ends that a third column has a
+/// cell in ([`Tables`]).
 const UNEVEN_ROWS: usize = 2;
 
 /// The tables among a page's blocks whose cells are several lines long.
 ///
-/// The next row of a table starts level in its columns though the cells above it end at different heights. In two
-/// columns of running text the next paragraph follows the one above it as closely in either, and one that starts level
-/// after an uneven end does so by chance, or below a figure as wide as the page. So two columns that share
-/// [`UNEVEN_ROWS`] such rows are a table's.
+/// The next row of a table starts level in its columns though the cells above it end at different heights. In
+/// columns of running text the next paragraph follows the one above it as closely in each, and one that starts level
+/// after an uneven end does so by chance, or below a figure as wide as the page. Two columns do that twice on one
+/// page often enough: a heading with more white above it in each is all it takes. So a row counts only where a
+/// third column has a block level with it too, above one level with the next row: three columns of running text
+/// seldom keep step like that. Two columns that share [`UNEVEN_ROWS`] such rows are a table's. A column is a chain of
+/// blocks under one another on one left edge or centre, so numbers or notes hung beside a column's paragraphs stand as
+/// one. A table in which only two columns keep step, its cells running text, is not told from two columns of text.
 struct Tables {
     /// The column each block stands in, named by its top-most block.
     column: Vec<usize>,
@@ -1054,11 +1096,16 @@ impl Tables {
         let mut uneven: HashMap<(usize, usize), usize> = HashMap::new();
         for (a, next) in below.iter().enumerate() {
             let (Some(next), Some((line, bb))) = (*next, block(a)) else { continue };
-            for b in (a + 1..blocks.len()).take_while(|&b| blocks[b].1[1] < line.bbox[3]) {
-                if (blocks[b].1[3] - bb[3]).abs() > line.h * 0.5
-                    && starts_level(a, b)
-                    && below[b].is_some_and(|beside| beside != next && starts_level(next, beside))
-                {
+            // The other cells of its row: the blocks that start level with it, above blocks that start level with the
+            // one below it. A level line shares 30% of the taller one's height ([`level`]): it starts above the bottom of
+            // this line, and less than 7/3 of this line's height above its top.
+            let cell = |b: &usize| starts_level(a, *b) && below[*b].is_some_and(|beside| beside != next && starts_level(next, beside));
+            let before = (0..a).rev().take_while(|&b| blocks[b].1[1] > line.bbox[1] - 2.5 * (line.bbox[3] - line.bbox[1]));
+            let after = (a + 1..blocks.len()).take_while(|&b| blocks[b].1[1] < line.bbox[3]);
+            let cells: Vec<usize> = before.chain(after).filter(cell).collect();
+            for &b in cells.iter().filter(|&&b| b > a) {
+                let third = cells.iter().any(|&c| column[c] != column[a] && column[c] != column[b]);
+                if third && (blocks[b].1[3] - bb[3]).abs() > line.h * 0.5 {
                     *uneven.entry(pair(column[a], column[b])).or_default() += 1;
                 }
             }

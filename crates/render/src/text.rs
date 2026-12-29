@@ -818,7 +818,11 @@ impl PageText {
         // the gutter of two columns. With as many lines' words on both sides of it as lines end before it
         // or start after it, it is a word gap, which two lines of a justified paragraph may leave in the
         // same place. One that ends at `x1`, where the pointer is, is the white beside a line: the pointer is
-        // in it, not past it.
+        // in it, not past it. A line's height past the line's end the pointer is out in a gap, as it was before
+        // narrower strips were looked for: where no running text shows a gutter (beside a formula, as between
+        // the cells of a table's row), nothing tells the white beside a line from the gap between two cells,
+        // and a drag that ends between two cells takes their rows. So the part of a gutter further than a
+        // line's height from the line counts as crossed there.
         let wide_enough = |g0: f32, g1: f32| {
             let count = |side: &dyn Fn(f32, f32) -> bool| inks.iter().filter(|&&(l, r)| side(l, r)).count();
             let (across, before, after) = (count(&|l, r| l < g0 && r > g1), count(&|_, r| r <= g0), count(&|l, _| l >= g1));

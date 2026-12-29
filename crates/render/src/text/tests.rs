@@ -2314,22 +2314,69 @@ fn column(v: &mut Vec<TextGlyph>, lines: &[&str], x: f32, y: f32) {
 
 /// Two columns of running text whose paragraphs start level (#3682): the second paragraph of the left column
 /// reads before the right column, and is no row with the paragraph beside it. Neither are three paragraphs level with
-/// three, nor two of which one starts level though the text above it ends a line higher.
+/// three, nor two of which one starts level though the text above it ends a line higher. Nor are three of which the
+/// second and the third both do, the longer paragraph on the left and then on the right, as a heading with more white
+/// above it leaves them: twice by chance is no table of two columns, whether the paragraphs are short or long. With the
+/// shorter paragraph first on the left, paragraphs of four lines and more are no entries of a list either.
+///
+/// Three columns are no table either where their paragraphs start level row after row and end level too, where their
+/// second paragraphs start level once below first ones of two and three lines, where their paragraphs start level
+/// twice and the ones below those do not, nor where the third column keeps step with two such columns once and not
+/// again: a table's rows start level one after the other, below cells that end at different heights, more than once.
 #[test]
 fn paragraphs_level_across_a_gutter_are_no_rows() {
     let a = ["The first paragraph of the", "left column takes up three", "lines of running text and"];
     let b = ["the second one starts level", "with a paragraph beside it", "across the columns' gutter"];
     let c = ["The right column has a first", "paragraph too, and it reads", "after the whole left column"];
     let d = ["and so does its second, which", "starts where the left one's", "second paragraph starts too."];
-    let pages: [[Vec<&[&str]>; 2]; 3] = [[vec![&a, &b], vec![&c, &d]], [vec![&a, &b, &a], vec![&c, &d, &c]], [vec![&a, &b], vec![&c[..2], &d]]];
-    for page in pages {
+    let (ab, cd) = ([a, b].concat(), [c, d].concat());
+    // Each page: how far apart its paragraphs start, and the paragraphs of its columns. The last page's start 46 apart:
+    // with a figure's gap under its two-line paragraph, that one would be an entry of a list (`rows_go_on`).
+    let pages: [(f32, Vec<Vec<&[&str]>>); 8] = [
+        (48.0, vec![vec![&a, &b], vec![&c, &d]]),
+        (48.0, vec![vec![&a, &b, &a], vec![&c, &d, &c]]),
+        (48.0, vec![vec![&a, &b], vec![&c[..2], &d]]),
+        (48.0, vec![vec![&a, &b[..2], &a], vec![&c[..2], &d, &c]]),
+        (72.0, vec![vec![&ab[..5], &ab[..4], &a], vec![&cd[..4], &cd[..5], &c]]),
+        (72.0, vec![vec![&cd[..4], &cd[..5], &c], vec![&ab[..5], &ab[..4], &a]]),
+        (48.0, vec![vec![&a, &b, &a], vec![&c, &d, &c], vec![&a, &b, &a]]),
+        (46.0, vec![vec![&a, &b], vec![&c[..2], &d], vec![&a, &b]]),
+    ];
+    for (apart, page) in pages {
         let mut v = Vec::new();
-        for (paragraphs, x) in page.iter().zip([10.0, 200.0]) {
+        for (paragraphs, x) in page.iter().zip([10.0, 200.0, 390.0]) {
             for (row, lines) in paragraphs.iter().enumerate() {
-                column(&mut v, lines, x, 10.0 + 48.0 * row as f32);
+                column(&mut v, lines, x, 10.0 + apart * row as f32);
             }
         }
         assert_eq!(layout(v).plain_text(), page.concat().concat().join("\n"));
+    }
+    // Three columns, each paragraph with the top of its first line. The first page is level at 10 and at 106, and nowhere
+    // after either. The second is the page of long paragraphs above with a third column that keeps step with it at 10 and
+    // at 82, and not below that.
+    type Column<'a> = Vec<(f32, &'a [&'a str])>;
+    let abab = [a, b, a, b].concat();
+    let in_step: [[Column; 3]; 2] = [
+        [
+            vec![(10.0, &a[..]), (58.0, &b[..]), (106.0, &a[..]), (154.0, &b[..])],
+            vec![(10.0, &c[..2]), (46.0, &cd[..4]), (106.0, &c[..2]), (142.0, &d[..])],
+            vec![(10.0, &a[..1]), (34.0, &b[..]), (82.0, &c[..1]), (106.0, &a[..])],
+        ],
+        [
+            vec![(10.0, &ab[..5]), (82.0, &ab[..4]), (154.0, &a[..])],
+            vec![(10.0, &cd[..4]), (82.0, &cd[..5]), (154.0, &c[..])],
+            vec![(10.0, &ab[..5]), (82.0, &abab[..7]), (190.0, &a[..])],
+        ],
+    ];
+    for page in in_step {
+        let mut v = Vec::new();
+        for (paragraphs, x) in page.iter().zip([10.0, 200.0, 390.0]) {
+            for (top, lines) in paragraphs {
+                column(&mut v, lines, x, *top);
+            }
+        }
+        let want: Vec<&str> = page.iter().flatten().flat_map(|(_, lines)| lines.iter().copied()).collect();
+        assert_eq!(layout(v).plain_text(), want.join("\n"));
     }
 }
 
@@ -2906,6 +2953,31 @@ fn a_short_paragraph_before_a_formula_keeps_the_column_order() {
     assert_eq!(layout(v).plain_text(), want);
 }
 
+/// The entries of a list set in two columns: two lines each, level row after row, with a figure's gap of white under
+/// each (2.5 line heights). A gutter parts the columns, but an entry this short above rows that go on is a cell, and
+/// each row is read across. A paragraph that the next one of its column follows more closely is no entry, and its
+/// column reads on below it (`paragraphs_level_across_a_gutter_are_no_rows`).
+#[test]
+fn short_entries_level_row_after_row_read_across() {
+    let left = [
+        ["The first entry of a list", "set in two columns, with"],
+        ["its third entry under it", "after a row's white, and"],
+        ["the fifth one under that,", "each of them on two lines"],
+    ];
+    let right = [
+        ["the second entry beside", "it on the same two lines,"],
+        ["the fourth entry beside", "the third, level with it,"],
+        ["and the sixth and last in", "the row of the fifth one."],
+    ];
+    let mut v = Vec::new();
+    for (row, (l, r)) in left.iter().zip(&right).enumerate() {
+        column(&mut v, l, 10.0, 10.0 + 48.0 * row as f32);
+        column(&mut v, r, 200.0, 10.0 + 48.0 * row as f32);
+    }
+    let want: Vec<&str> = left.iter().zip(&right).flat_map(|(l, r)| l.iter().chain(r).copied()).collect();
+    assert_eq!(layout(v).plain_text(), want.join("\n"));
+}
+
 /// The lines of the lower part of a table of fossil localities in three columns, as their left and right edges,
 /// their tops and where their word gaps fall: each row a locality, its quadrangle and coordinates, its age and its
 /// collector, each cell up to three lines of 8 pt text.
@@ -2976,6 +3048,24 @@ fn table_cells_several_lines_long_read_by_rows() {
     read.dedup();
     let want: Vec<_> = (0..rows.len()).flat_map(|row| (0..3).map(move |column| (Some(row), Some(column)))).collect();
     assert_eq!(read, want);
+}
+
+/// A table of three rows and three columns whose middle cells are four lines long and whose outer ones are two: the
+/// outer columns end level with each other in every row, and only beside the middle one do the rows' ends differ,
+/// twice before the last row. The last column is its table's all the same, by the rows it shares with the middle one,
+/// and each row is read across.
+#[test]
+fn a_table_with_a_tall_middle_column_reads_by_rows() {
+    let (short, tall) = NARROW_COLUMNS;
+    let mut v = Vec::new();
+    let mut want = Vec::new();
+    for row in 0..3 {
+        for (cell, x) in [(&short[..2], 10.0), (&tall[..4], 200.0), (&short[3..], 390.0)] {
+            column(&mut v, cell, x, 10.0 + 60.0 * row as f32);
+            want.extend_from_slice(cell);
+        }
+    }
+    assert_eq!(layout(v).plain_text(), want.join("\n"));
 }
 
 /// Empty paragraphs drawn as runs of spaces, level with each other across the gutter, are no table rows: the left
