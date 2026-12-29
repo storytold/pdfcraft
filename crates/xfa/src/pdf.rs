@@ -1060,7 +1060,9 @@ fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<P
         // Each piece is placed with its own `Tm`, which `Tz` doesn't scale: a condensed span is
         // scaled about its start instead.
         let (open, close) = if scaled {
-            (format!("q {} 0 0 1 {} 0 cm BT", n(s.face.h_scale), n(s.x * (1.0 - s.face.h_scale))), "ET Q")
+            // The scale multiplies every glyph position. Rounding it like a page coordinate
+            // visibly widens narrow spans when their font size also compensates for height.
+            (format!("q {:.9} 0 0 1 {} 0 cm BT", s.face.h_scale, n(s.x * (1.0 - s.face.h_scale))), "ET Q")
         } else {
             ("BT".to_string(), "ET")
         };
