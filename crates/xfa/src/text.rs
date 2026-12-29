@@ -109,16 +109,20 @@ impl Face {
     }
 
     /// This face with what a rich-text run sets in place of its own: weight, posture,
-    /// underline, size and horizontal scale. The family and color stay.
+    /// underline, size and glyph scales. The family and color stay.
     pub fn with_run(&self, run: &Run) -> Face {
+        // PDF font size scales both axes. Compensate for the actual change in
+        // height (including clamping) so only the horizontal scale affects advances.
+        let original = run.size.unwrap_or(self.size).clamp(1.0, 300.0);
+        let size = (original * run.v_scale.unwrap_or(1.0)).clamp(1.0, 300.0);
         Face {
             family: self.family,
             bold: run.bold.unwrap_or(self.bold),
             italic: run.italic.unwrap_or(self.italic),
-            size: run.size.unwrap_or(self.size).clamp(1.0, 300.0),
+            size,
             color: self.color,
             underline: run.underline.unwrap_or(self.underline),
-            h_scale: run.h_scale.unwrap_or(self.h_scale).clamp(0.01, 10.0),
+            h_scale: run.h_scale.unwrap_or(self.h_scale).clamp(0.01, 10.0) * (original / size),
         }
     }
 
