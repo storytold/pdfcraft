@@ -215,7 +215,19 @@ impl Session {
         settings: &optimize::Settings,
         discard: &[Hidden],
     ) -> Result<(Arc<Vec<u8>>, OptimizeReport, crate::optimizer::CopyCheck), EditError> {
-        let job = self.optimize_job(id, settings, discard)?;
+        self.optimized_candidate_with(id, settings, discard, false)
+    }
+
+    /// [`Self::optimized_candidate`], first unembedding the fonts a reader can substitute when
+    /// `unembed_fonts` is set ([`crate::optimizer::OptimizeJob::unembed_fonts`]).
+    pub fn optimized_candidate_with(
+        &self,
+        id: DocId,
+        settings: &optimize::Settings,
+        discard: &[Hidden],
+        unembed_fonts: bool,
+    ) -> Result<(Arc<Vec<u8>>, OptimizeReport, crate::optimizer::CopyCheck), EditError> {
+        let job = self.optimize_job(id, settings, discard)?.unembed_fonts(unembed_fonts);
         let check = job.copy_check();
         let (bytes, report) = job.run(|_| true)?;
         Ok((bytes, report, check))
@@ -629,6 +641,32 @@ impl Session {
             return Err(EditError::NotPermitted("extracting pages"));
         }
         Ok(PageExtractor { session: self, extractor: pdfcraft_organize::Extractor::new(src) })
+    }
+
+    /// A new one-page PDF holding `view_rect` of page `page` (points from the top-left of the
+    /// displayed page, as a rectangle drawn on screen gives it), with everything outside it removed from
+    /// the file. The document itself is not changed. Needs the permission to extract pages.
+    pub fn region_pdf(&self, id: DocId, page: usize, view_rect: [f64; 4]) -> Result<(Arc<Vec<u8>>, pdfcraft_region::RegionReport), EditError> {
+        let src = self.cos(id)?;
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::NotPermitted("saving an area of a page"));
+        }
+        let info = self.get(id).and_then(|d| d.info.pages.get(page)).ok_or(pdfcraft_region::RegionError::NoSuchPage(page))?;
+        // A rectangle too large or not finite for f32 becomes infinite and is refused as an invalid area.
+        let [x0, y0, x1, y1] = view_rect.map(|v| v as f32);
+        let u = info.view_rect_to_user([x0, y0, x1, y1]);
+        // The page as it is shown, as the print copy has it: fields drawn from their values and
+        // comments with no appearance drawn, then every layer as it stands on screen (the View
+        // usage rules included, whether or not the Layers panel was touched).
+        let mut shown = std::borrow::Cow::Borrowed(src);
+        if let Some(displayed) = crate::doc_state::guard_logged("drawing the area's page", || crate::document::as_displayed(src)).flatten() {
+            shown = std::borrow::Cow::Owned(displayed);
+        }
+        if let Some(doc) = self.get(id).filter(|d| !d.info.layers.is_empty()) {
+            set_default_layer_state(shown.to_mut(), &doc.info.layers);
+        }
+        let (out, report) = pdfcraft_region::extract_region(&shown, page, u.map(f64::from))?;
+        Ok((self.write_new(&out)?, report))
     }
 
     /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page

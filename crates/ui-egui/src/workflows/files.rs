@@ -548,7 +548,7 @@ impl PdfCraftApp {
                 }
             };
             #[cfg(not(target_arch = "wasm32"))]
-            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), Some(id), delete);
+            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), Some(id), opts.delete, delete);
             // The web has no folder to ask for: the files download now, and the pages go with them.
             #[cfg(target_arch = "wasm32")]
             if self.download_files(&named) {
@@ -596,7 +596,7 @@ impl PdfCraftApp {
     /// Mark-of-the-Web `from` recorded when it opened from an attachment (#7888).
     pub(crate) fn write_files_from(&mut self, from: Option<DocId>, named: &[(String, Arc<Vec<u8>>)], title: &str) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.write_files_then(named.to_vec(), title, from, |_, _| {});
+        self.write_files_then(named.to_vec(), title, from, false, |_, _| {});
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (from, title);
@@ -607,13 +607,15 @@ impl PdfCraftApp {
     /// [`Self::write_files_from`], then `after` once every file is written, on the later frame
     /// when the user chooses the folder. `after` never runs when writing fails or is cancelled.
     /// Every name must be a plain file name ([`is_plain_file_name`]); otherwise nothing is written
-    /// and no folder is asked for.
+    /// and no folder is asked for. With `keep_existing`, a name already taken in the folder gets a
+    /// number instead of replacing that file.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn write_files_then(
         &mut self,
         named: Vec<(String, Arc<Vec<u8>>)>,
         title: &str,
         from: Option<DocId>,
+        keep_existing: bool,
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) {
         if !self.plain_file_names(&named) {
@@ -636,15 +638,20 @@ impl PdfCraftApp {
                     app.remember_export_folder_of(id, doc_path, dir.clone());
                 }
                 for (name, bytes) in &named {
-                    let path = dir.join(name);
-                    match app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
-                        Ok(taken_by_host) => {
+                    let files = app.host.files();
+                    let target = if keep_existing { crate::actions_ui::free_name(files, &dir, name) } else { Ok(name.clone()) };
+                    let written = target.and_then(|target| {
+                        let path = dir.join(target);
+                        files.write(&path, bytes, WriteIntent::SaveAs).map(|taken_by_host| (path, taken_by_host)).map_err(|e| e.to_string())
+                    });
+                    match written {
+                        Ok((path, taken_by_host)) => {
                             if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
                                 Self::mark_written(&path, zone);
                             }
                         }
                         Err(e) => {
-                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
+                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e)]);
                             return;
                         }
                     }
@@ -843,11 +850,25 @@ impl PdfCraftApp {
         self.pick_file(request, target, |app, ctx, picked| match app.read_picked(picked) {
             Ok(files) => {
                 for (name, bytes) in files {
-                    app.apply_edit(ctx, pdfcraft_engine::Edit::ImportData { name, bytes: Arc::new(bytes) });
+                    let Some((_, id)) = app.active_ids() else { return };
+                    app.apply_edit_and_tell(ctx, id, Edit::ImportData { name, bytes: Arc::new(bytes) });
                 }
             }
             Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
         });
+    }
+
+    /// Applies `edit` to the active document `id`, and tells the user what it left out or left
+    /// behind (the repairs it recorded), which otherwise show only in Document properties.
+    pub(crate) fn apply_edit_and_tell(&mut self, ctx: &egui::Context, id: DocId, edit: Edit) {
+        let before = self.session.get(id).map_or(0, |d| d.repair_log().len());
+        if !self.apply_edit(ctx, edit) {
+            return;
+        }
+        let left: Vec<String> = self.session.get(id).map(|d| d.repair_log().into_iter().skip(before).collect()).unwrap_or_default();
+        if !left.is_empty() {
+            self.notify_error(left.join("\n"));
+        }
     }
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
