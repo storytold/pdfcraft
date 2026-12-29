@@ -112,8 +112,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// What the palette searches: the menus' commands, each ready tool group, and the catalogue items
-/// that are not commands of their own.
+/// Keep the menu and tool rows first, then include registry commands with no row of their own.
 fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
     for group in TOOL_GROUPS {
@@ -129,5 +128,45 @@ fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
             }
         }
     }
+    // Menu entries carry paths and may take parameters (e.g. a particular recent file).
+    // Keep those rows and fill in only the missing, unparameterized commands.
+    let listed: std::collections::HashSet<_> = entries.iter().map(|entry| entry.command().key_text()).collect();
+    let missing: Vec<_> = pdfcraft_engine::commands::COMMANDS.iter().filter(|spec| !listed.contains(spec.id)).collect();
+    for spec in missing {
+        let mut entry = HelpEntry::new(spec.id, crate::i18n::menu_label(spec.id, spec.label)).with_english(spec.label);
+        if let Some(menu) = spec.menu {
+            entry = entry.with_path([tl!(menu)]);
+        }
+        entries.push(entry);
+    }
     entries
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_lists_each_registry_command_once_alongside_recent_files() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.recent.push(crate::RecentFile { name: "one.pdf".into(), path: "/nowhere/one.pdf".into(), pages: 1, size: 0 });
+        let entries = palette_entries(&app, &egui::Context::default());
+        for spec in pdfcraft_engine::commands::COMMANDS {
+            let command = CommandRef::new(spec.id);
+            assert_eq!(entries.iter().filter(|entry| entry.command() == &command).count(), 1, "{}", spec.id);
+        }
+        assert!(entries.iter().any(|entry| entry.command().id == "file.open_recent" && crate::menus::param_index(entry.command()) == Some(0)));
+    }
+
+    #[test]
+    fn palette_finds_tools_by_name_without_a_menu_entry() {
+        let app = PdfCraftApp::for_unit_tests();
+        let entries = palette_entries(&app, &egui::Context::default());
+        let synonyms = Synonyms::of(&craft_i18n::Words::english().set::<SearchWords>());
+        let index = SearchIndex::for_host(&app.host, &entries, &synonyms);
+        for (query, id) in [("callout", "comment.callout"), ("watermark", "edit.watermark")] {
+            let matches = craft::ui::menu::rank(&index, query, &[], &|_| 0);
+            assert!(matches.iter().any(|&i| entries[i].command().id == id), "{query} should find {id}");
+        }
+    }
 }
