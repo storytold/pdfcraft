@@ -2303,6 +2303,7 @@ s"#
     /// FormCalc resolves form objects, assigns to them and records the effects.
     #[test]
     fn a_length_field_is_distinct_from_a_node_collection_length() {
+        assert_eq!(calc("Sum(table.row[*].length) == null"), "1");
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
         for row in &mut table.children {

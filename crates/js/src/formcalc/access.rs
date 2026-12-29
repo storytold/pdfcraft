@@ -232,9 +232,6 @@ impl Interp<'_> {
         match base {
             Val::Node(i) => self.node_member(i, name),
             Val::NodeList(items) if name == "length" => Ok(Val::Num(items.len() as f64)),
-            Val::List(items) if name == "length" && !items.iter().any(|v| matches!(v, Val::Node(i) if child_named(self.h, *i, name).is_some())) => {
-                Ok(Val::Num(items.len() as f64))
-            }
             Val::List(items) | Val::NodeList(items) => {
                 let mut out = Vec::new();
                 let mut seen = HashSet::new();
