@@ -46,7 +46,7 @@ pub struct Session {
     /// How often every open document's signatures were validated again after a trust change.
     #[cfg(test)]
     pub(crate) revalidations: usize,
-    /// Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript, inverted (on by default).
+    /// Preferences ▸ JavaScript ▸ Use JavaScript, inverted (on by default).
     pub(crate) js_off: bool,
     /// Preferences ▸ Date format, when not the default (see [`dates`]).
     pub(crate) date_format: Option<String>,
