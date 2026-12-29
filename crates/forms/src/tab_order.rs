@@ -36,7 +36,7 @@ impl TabOrder {
 /// A widget on a page for tab ordering: (page, field, widget, rect, annotation index).
 type TabItem = (usize, usize, usize, [f64; 4], usize);
 
-/// Every widget's place in the tab order.
+/// Every widget's place in the tab order and in its page's annotations.
 pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::collections::HashMap<ObjRef, usize>, out: &mut [Field]) {
     let mut items: Vec<TabItem> = Vec::new();
     for (fi, f) in out.iter().enumerate() {
@@ -95,6 +95,7 @@ pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::col
     for f in out.iter_mut() {
         for w in &mut f.widgets {
             w.tab = usize::MAX;
+            w.annot_index = annot_index.get(&w.obj).copied();
         }
     }
     for (rank, (fi, wi)) in ordered.into_iter().enumerate() {

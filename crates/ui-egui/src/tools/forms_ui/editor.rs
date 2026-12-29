@@ -484,6 +484,7 @@ mod tests {
                 on_state: None,
                 state: None,
                 tab: 0,
+                annot_index: Some(0),
                 locked: false,
                 hidden: false,
                 read_only: false,

@@ -135,6 +135,9 @@ pub struct Widget {
     /// Position in the document's tab order (pages in order; within a page by its `/Tabs`:
     /// rows, columns, or annotation/structure order). `usize::MAX` when not on a page.
     pub tab: usize,
+    /// Position in its page's `/Annots`, which is drawing order: a later widget is drawn over an
+    /// earlier one. `None` when not on a page.
+    pub annot_index: Option<usize>,
     /// The widget's Locked flag (`/F` bit 8): its properties can't be changed.
     pub locked: bool,
     /// The widget's Hidden or NoView flag (`/F` bit 2 or 6): it isn't shown and takes no input.

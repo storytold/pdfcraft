@@ -322,8 +322,7 @@ pub(super) fn veiled(view: &DocView) -> bool {
 
 /// The sign tabs of one page: their parts, and the layouts those parts and the paint share.
 pub(crate) struct OverlayParts {
-    /// One part per tab, over the field parts: the tab wins where a field's widget lies under it (the stacking
-    /// order is the order of the slice the page body registers, so the body appends these after the fields').
+    /// One part per tab, over the field parts: the tab wins where a field's widget lies under it.
     pub parts: Vec<PagePart>,
     /// The tab layouts, in the order of `parts`, for [`PageOverlays`].
     pub tabs: Vec<SignTab>,
@@ -364,11 +363,14 @@ pub(crate) fn overlay_parts(
         return out;
     }
     let width = SignTabMetrics::new(tl!("Sign")).show_at(ui, Rect::from_min_size(xf.rect.min, Vec2::ZERO)).width;
-    for (_, [x0, y0, x1, y1], field) in empty {
+    for (order, (_, [x0, y0, x1, y1], field)) in (crate::forms_ui::OVER_FIELDS..).zip(empty) {
         let on_screen = xf.user_rect(info, page, [x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
         let Some(tab) = sign_tab_on_page(on_screen, xf.rect, width) else { continue };
         out.parts.push(
-            PagePart::new(Owner::SignTab { field }, page, HitShape::Rect(tab.rect), PageLayer::Field).cursor(CursorIcon::PointingHand).passes_drag(),
+            PagePart::new(Owner::SignTab { field }, page, HitShape::Rect(tab.rect), PageLayer::Field)
+                .cursor(CursorIcon::PointingHand)
+                .passes_drag()
+                .stacked(order),
         );
         out.tabs.push(tab);
     }

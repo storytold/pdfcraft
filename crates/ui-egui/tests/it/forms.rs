@@ -1578,6 +1578,86 @@ fn fields_over_text() -> Vec<u8> {
     pdf_from_objects(&objs.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
+/// Pairs of widgets one on the other, a pair to a row: each row's widgets in drawing order (`/Annots`), then in
+/// `/Fields` with the one that must not take the press first. The page's open action hides `veil` and shows `revealed`.
+fn stacked_fields(rows: &[Stacked]) -> Vec<u8> {
+    let first = 6;
+    let (mut widgets, mut drawn, mut listed) = (Vec::new(), String::new(), String::new());
+    for (i, row) in rows.iter().enumerate() {
+        let (below, above) = (first + 2 * i, first + 2 * i + 1);
+        let top = 390 - 30 * i;
+        for dict in [row.below, row.above] {
+            widgets.push(format!("<< /Type /Annot /Subtype /Widget /Rect [20 {} 200 {top}] /P 3 0 R {dict} >>", top - 20));
+        }
+        drawn += &format!("{below} 0 R {above} 0 R ");
+        let (loser, winner) = if row.takes_it == Takes::Above { (below, above) } else { (above, below) };
+        listed += &format!("{loser} 0 R {winner} 0 R ");
+    }
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R {listed}] /DA (/Helv 0 Tf 0 g) >> >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{drawn}] /AA << /O 4 0 R >> >>"),
+        "<< /S /JavaScript /JS (getField\\('veil'\\).display = display.hidden; getField\\('revealed'\\).display = display.visible;) >>".into(),
+        "<< /FT /Tx /T (twice) /Kids [6 0 R 7 0 R] >>".into(),
+    ];
+    objects.extend(widgets);
+    pdf_from_objects(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    Below,
+    Above,
+}
+
+/// Two widgets on one place, which of them takes the press, and the field and widget that then has the focus (or the
+/// notice shown, for a field that can't be filled).
+struct Stacked {
+    below: &'static str,
+    above: &'static str,
+    takes_it: Takes,
+    outcome: Result<(&'static str, usize), &'static str>,
+    cursor: egui::CursorIcon,
+}
+
+/// #8198: where widgets overlap, the pointer and a click go to the one drawn on top, wherever the form lists it. One
+/// that is not on screen takes nothing, and a read-only one lets the press through to a field under it.
+#[test]
+fn a_press_goes_to_the_field_drawn_on_top() {
+    use Takes::{Above, Below};
+    use egui::CursorIcon::{NotAllowed, PointingHand, Text};
+    let row = |below, above, takes_it, outcome, cursor| Stacked { below, above, takes_it, outcome, cursor };
+    let rows = [
+        row("/Parent 5 0 R", "/Parent 5 0 R", Above, Ok(("twice", 1)), Text),
+        row("/FT /Btn /Ff 65537 /T (plate) /TU (The plate)", "/FT /Tx /T (label) /TU (The label)", Above, Ok(("label", 0)), Text),
+        row("/FT /Tx /T (under box)", "/FT /Btn /T (box)", Above, Ok(("box", 0)), PointingHand),
+        row("/FT /Btn /T (under text)", "/FT /Tx /T (text)", Above, Ok(("text", 0)), Text),
+        row("/FT /Btn /T (box under)", "/FT /Tx /Ff 1 /T (caption)", Below, Ok(("box under", 0)), PointingHand),
+        row("/FT /Tx /Ff 1 /T (low)", "/FT /Tx /Ff 1 /T (high)", Above, Err("high is read-only"), NotAllowed),
+        row("/FT /Ch /Opt [(a) (b)] /T (list)", "/FT /Tx /F 32 /T (no view)", Below, Ok(("list", 0)), PointingHand),
+        row("/FT /Tx /T (veiled)", "/FT /Tx /T (veil)", Below, Ok(("veiled", 0)), Text),
+        row("/FT /Tx /T (covered)", "/FT /Tx /F 2 /T (revealed)", Above, Ok(("revealed", 0)), Text),
+        // Last: its list opens over the rows below.
+        row("/FT /Ch /Ff 131072 /Opt [(a) (b)] /T (combo)", "/FT /Tx /F 2 /T (hidden)", Below, Ok(("combo", 0)), PointingHand),
+    ];
+    let mut h = harness_with_bytes("stacked.pdf", stacked_fields(&rows));
+    let first = field_rect(&h, "twice");
+    let scale = first.height() / 20.0;
+    for (i, row) in rows.iter().enumerate() {
+        let at = first.center() + egui::vec2(0.0, 30.0 * scale * i as f32);
+        h.hover_at(at);
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, row.cursor, "row {i}: {} under {}", row.below, row.above);
+        click_at(&mut h, at);
+        match row.outcome {
+            Ok((name, widget)) => assert_eq!(focused(&h), Some((name.into(), widget)), "row {i}: {} under {}", row.below, row.above),
+            Err(said) => assert_eq!(notice(&h).as_deref(), Some(said), "row {i}"),
+        }
+    }
+    rest_on_field(&mut h, "plate");
+    assert!(h.query_by_label("The label").is_some() && h.query_by_label("The plate").is_none(), "the tooltip is the top field's");
+}
+
 #[test]
 fn buttons_over_text_show_the_pointing_hand_not_the_i_beam() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
