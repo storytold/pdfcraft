@@ -557,7 +557,7 @@ fn one_of_child(h: &XHost, node: usize, path: &str) -> Option<String> {
 
 /// `isPropertySpecified(name)`: the template writes the attribute or property `name` here, or
 /// this run's script set it.
-fn specified(h: &XHost, node: usize, path: &str, name: &str) -> bool {
+pub(crate) fn specified(h: &XHost, node: usize, path: &str, name: &str) -> bool {
     if template_attrs(h, node, path).iter().any(|(k, _)| k == name) || template_children(h, node, path).iter().any(|p| p.tag == name) {
         return true;
     }
@@ -1359,23 +1359,27 @@ pub(crate) fn is_property_specified(_: &JsValue, args: &[JsValue], r: &JsObject,
     Ok(JsValue::from(yes))
 }
 
+/// A form node's own attributes, shared by JavaScript and FormCalc. Read the
+/// live node first so changes to presence and access show up immediately.
+pub(crate) fn node_attribute<'a>(h: &'a XHost, node: usize, name: &str) -> &'a str {
+    match (h.nodes.get(node), name) {
+        (Some(n), "name") => &n.name,
+        (Some(n), "presence") => &n.presence,
+        (Some(n), "access") => &n.access,
+        _ => template_attrs(h, node, "").iter().find(|(k, _)| k == name).map_or("", |(_, v)| v),
+    }
+}
+
 /// `getAttribute(name)`: the attribute's value (this run's write, the template's, the
 /// default), empty when there is none. On a node, its name, presence and access as they are now.
 pub(crate) fn get_attribute(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
     let (node, path) = prop_ref(r, ctx)?;
     let name = text(&arg(args, 0), ctx)?;
     let h = host(ctx)?.borrow();
-    let v = if path.is_empty() {
-        match (h.nodes.get(node), name.as_str()) {
-            (Some(n), "name") => n.name.to_string(),
-            (Some(n), "presence") => n.presence.to_string(),
-            (Some(n), "access") => n.access.to_string(),
-            _ => template_attrs(&h, node, &path).iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).unwrap_or_default(),
-        }
-    } else {
-        attr(&h, node, &path, &name).unwrap_or_default()
-    };
-    Ok(s(&v))
+    if path.is_empty() {
+        return Ok(s(node_attribute(&h, node, &name)));
+    }
+    Ok(s(&attr(&h, node, &path, &name).unwrap_or_default()))
 }
 
 /// `setAttribute(value, name)` on a property: kept for later reads in this run.

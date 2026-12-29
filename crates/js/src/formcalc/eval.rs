@@ -348,6 +348,22 @@ impl Interp<'_> {
                 _ => Ok(Val::Null),
             },
             Val::Node(i) => match m.as_str() {
+                "getattribute" | "ispropertyspecified" => {
+                    let name = self.arg_str(args, 0)?;
+                    let Some(n) = self.node(i) else { return Ok(Val::Null) };
+                    let work = n.props.attrs.len().saturating_add(n.props.elements.len());
+                    self.charge(work.saturating_add(name.len() / 256) as u64)?;
+                    if m == "ispropertyspecified" {
+                        return Ok(Val::Num(f64::from(crate::xfa::specified(self.h, i, "", &name))));
+                    }
+                    let value = crate::xfa::node_attribute(self.h, i, &name);
+                    if value.len() > super::MAX_STRING {
+                        return Err(super::STRING_TOO_LONG.into());
+                    }
+                    let value = value.to_owned();
+                    self.charge((value.len() / 256) as u64)?;
+                    Ok(Val::Str(value))
+                }
                 "resolvenode" | "resolvenodes" => {
                     let s = self.arg_str(args, 0)?;
                     let found = resolve_som(self.h, i, &s);
