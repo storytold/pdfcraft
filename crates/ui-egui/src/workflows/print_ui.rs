@@ -592,22 +592,23 @@ impl PdfCraftApp {
         // leaves: it can add one from a template that is too big.
         self.check_marks_before_print(id)?;
         let action_ran = self.run_will_print(ctx, id);
-        // What the action changed stays, so a refusal after it says that it ran.
-        self.print_after_action(id).map_err(|reason| marks::refused_after_action(reason, action_ran))
+        self.print_after_action(id, action_ran)
     }
 
-    /// The rest of [`Self::print_now`], on the document as the Will Print action left it.
-    fn print_after_action(&mut self, id: crate::DocId) -> Result<PrintStart, String> {
+    /// The rest of [`Self::print_now`], on the document as the Will Print action left it. What the action changed
+    /// stays, so a refusal in preparing the print says that it ran; one in handing it on (writing, submitting) doesn't.
+    fn print_after_action(&mut self, id: crate::DocId, action_ran: bool) -> Result<PrintStart, String> {
+        let refused = |reason: String| marks::refused_after_action(reason, action_ran);
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         let (name, count) = (doc.name.clone(), doc.info.pages.len());
         let page_sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
         // `settings` words its errors for the person already.
-        let settings = self.print_draft.settings(count, &labels)?;
+        let settings = self.print_draft.settings(count, &labels).map_err(refused)?;
         let marks = self.dialog_marks(id);
         // The sheets run the way the marked pages do: the marks can turn a page landscape.
         let sizes = self.marked_pages(id, &settings.pages).map_or(page_sizes, |m| m.iter().map(|p| p.size).collect());
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| e.to_string())?;
+        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| refused(e.to_string()))?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
