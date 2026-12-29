@@ -261,14 +261,14 @@ fn clear_last_frame() {
 
 /// Open the browser's print dialog on `html` in a hidden iframe once its pictures (`urls`) are
 /// decoded. What goes wrong after this returns (a picture that won't decode, a browser that
-/// refuses to print from a frame) is pushed to `failed` with `id`, for the app to report; `wake` asks for the
+/// refuses to print from a frame) is pushed to `failed` with the job `id` and its `action_ran` flag, for the app to report; `wake` asks for the
 /// frame that reports it.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn print_in_iframe(
     html: &str,
     urls: Vec<String>,
-    id: u64,
-    failed: std::sync::Arc<std::sync::Mutex<Vec<(u64, String)>>>,
+    (id, action_ran): (u64, bool),
+    failed: std::sync::Arc<std::sync::Mutex<Vec<(u64, bool, String)>>>,
     wake: craft::host::Wake,
 ) -> Result<(), String> {
     use wasm_bindgen::JsCast;
@@ -287,7 +287,7 @@ pub(crate) fn print_in_iframe(
             wasm_bindgen_futures::spawn_local(async move {
                 let report = |e: String| {
                     if let Ok(mut q) = failed.lock() {
-                        q.push((id, e));
+                        q.push((id, action_ran, e));
                     }
                     wake.wake();
                 };
