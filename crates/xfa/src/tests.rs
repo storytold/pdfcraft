@@ -705,6 +705,32 @@ fn rich_text_max_length_reaches_the_field_and_layout() {
 }
 
 #[test]
+fn saved_character_limits_reach_widgets_and_script_properties_together() {
+    for (kind, attr) in [("text", "maxChars"), ("exData", "maxLength")] {
+        let field = format!(r#"<field name="note" w="2in" h="20pt"><ui><textEdit/></ui><value><{kind} {attr}="12"/></value></field>"#);
+        for (mode, saved, expected) in
+            [("auto", "6", 6), ("auto", "0", 0), ("manual", "4", 12), ("auto", "bad", 12), ("auto", "-1", if kind == "text" { 12 } else { 0 })]
+        {
+            let xml = one_area_form(&format!(r#"restoreState="{mode}""#), &field).replace(
+                "</xdp:xdp>",
+                &format!(
+                    r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+                <field name="note"><value><{kind} {attr}="{saved}"/></value></field></subform></form></xdp:xdp>"#
+                ),
+            );
+            let form = layout_xml(&xml).unwrap();
+            assert_eq!(widgets(&form.pages[0])[0].max_chars, (expected > 0).then_some(expected));
+            let (tpl, _) = parse(&xml).unwrap();
+            let live = form_tree(&tpl, None, &Overrides::default());
+            let note = node_at(&live.root, "form[0].note[0]").unwrap();
+            let value = note.props.elements.iter().find(|p| p.tag == "value").unwrap();
+            let property = if expected == 12 { "12" } else { saved };
+            assert!(value.children[0].attrs.iter().any(|(k, v)| k == attr && v == property));
+        }
+    }
+}
+
+#[test]
 fn the_xdp_template_wins_over_the_config_packets_template_element() {
     // The config packet has a <template> too; the real one is in the xfa-template namespace.
     let (tpl, _) = parse(&template(0)).unwrap();
