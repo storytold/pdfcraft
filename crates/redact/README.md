@@ -29,8 +29,12 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   (8/16-bit and 1/2/4-bit images, image masks; Flate/LZW/RL/A85/AHx, and CCITT fax or JBIG2 as
   the last filter, decoded through `ImageBudget::decode`, a JBIG2 image with its
   `/JBIG2Globals`; `/DecodeParms` given by reference, numbers inside included, count). 8-bit
-  DeviceGray and DeviceRGB DCT (JPEG) images are decoded so unmarked parts of a scan remain, and
-  their decode is charged to the image allowance like any other codec's. The copy
+  DCT (JPEG) images in DeviceGray, DeviceRGB, CalGray, CalRGB or a gray or RGB ICCBased space are
+  decoded so unmarked parts of a scan remain, whether DCT is the only filter or the last one after
+  Flate/LZW/RL/A85/AHx (`[/FlateDecode /DCTDecode]`); the filters, the ICC profile and the JPEG are
+  charged to the image allowance like any other codec's, and the copy keeps the colour space and
+  `/Decode`. An ICCBased space counts only when `/N`, the profile's header and any `/Alternate`
+  agree. The copy
   is Flate, or for a one-bit image of one component (a scan as a rule) CCITT Group 4, or JBIG2
   when it was JBIG2, whichever is smallest as stored, coded from the cleared samples; it refers to
   no globals. Globals hold the shapes of every image that shares them (a scan's pages, often),
@@ -66,7 +70,9 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   or `/Mask` data, and images whose data decodes to more than three times their declared raster
   and a byte per row, plus 4 KiB (ASCIIHex text broken into lines under Flate is a little over
   twice; for a fax image's code, about a byte per pixel), are removed whole;
-  cleared copies drop `/Alternates` so alternate pixels cannot survive;
+  a cleared copy keeps only the entries that say how the image is drawn (size, colour space, `/Decode`,
+  `/Interpolate`, `/Intent`, `/OC`, `/StructParent`), so nothing `/Alternates`, `/PieceInfo`, `/AF`, `/OPI`, `/Metadata`
+  or a producer's own entry leads to survives through it;
   A run that would decode more of its images than one redaction may (`pdfcraft_cos::ImageBudget`,
   filters, decoders and pixels alike) is refused
   and changes nothing: such an image can't be cleared, and removing it whole would take what no mark
@@ -235,4 +241,5 @@ Patterns are heuristic: dates, protocol identifiers and longer number runs are r
 Custom code sets aren't supported yet.
 
 Not yet: pattern locales, struct-tree/alt-text cleanup, re-encoding of DCT images outside the
-supported 8-bit DeviceGray/DeviceRGB layouts (those are removed whole, fail-closed).
+supported 8-bit gray and RGB layouts (Indexed, Lab, Separation, CMYK: those are removed whole,
+fail-closed).
