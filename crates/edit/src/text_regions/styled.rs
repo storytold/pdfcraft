@@ -2,9 +2,10 @@ use super::super::interp::TextState;
 use super::grouping::{across, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
-    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    leans_right, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family,
-    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, with_actual_text, write_type3_glyphs,
+    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, encode_typed, fallback_face,
+    japanese_glyph_from, leans_right, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break,
+    source_encodes, source_family, source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, with_actual_text,
+    write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -643,6 +644,11 @@ fn line_nominal_width(
     // has no metrics leaves the line uncalibrated rather than measured in a font that may not
     // encode it. A row restyled into another face keeps the runs it was read from, but is
     // written in that face (`apply_range_styles`): it is measured whole in it, as before.
+    // A word drawn in several fonts is a run that names none (`reordered_runs`): no one font
+    // measures the line, wherever in it the word is.
+    if source.runs.iter().any(|run| run.3.is_empty()) {
+        return None;
+    }
     let read_as_drawn = source.runs.first().is_some_and(|run| run.3 == source.font);
     if read_as_drawn && source.runs.iter().any(|run| run.3 != source.font) {
         return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font)| {
@@ -814,7 +820,7 @@ fn line_fits(
         let size = state.font.as_ref().map_or(1.0, |(_, size)| *size);
         let width_in = |name: &str, m: &Metrics, text: &str| source_width(m, text, size, space_of(name, m), state.char_spacing, state.word_spacing);
         // A letter shown with code 32 is not in its word's box: the words' width is then unknown.
-        let blank_code = |m: &Metrics, word: &str| m.encode(word).is_some_and(|b| m.codes(&b).iter().any(|(c, len)| m.is_space(*c, *len)));
+        let blank_code = |m: &Metrics, word: &str| encode_typed(m, word).is_some_and(|b| m.codes(&b).iter().any(|(c, len)| m.is_space(*c, *len)));
         let words_in = |name: &str, m: &Metrics, text: &str| {
             text.split_whitespace().map(|word| if blank_code(m, word) { f64::NAN } else { width_in(name, m, word) }).sum()
         };
@@ -839,7 +845,7 @@ fn line_fits(
 /// measured with. Word spacing would widen only single-byte code 32, so an adjustment follows each
 /// one, or stands for it when the font has no glyph for it.
 fn show_fitted(m: &Metrics, text: &str, size: f64, space: f64, state: &TextState, widths: &[f64]) -> Result<Vec<Op>, EditError> {
-    let encode = |text: &str| m.encode(text).map(|bytes| Object::String(PdfString::literal(bytes)));
+    let encode = |text: &str| encode_typed(m, text).map(|bytes| Object::String(PdfString::literal(bytes)));
     let mut shown = Vec::new();
     let mut at = 0;
     for part in text.split_inclusive(char::is_whitespace) {
@@ -856,7 +862,8 @@ fn show_fitted(m: &Metrics, text: &str, size: f64, space: f64, state: &TextState
         }
     }
     let shown = vec![Op::new("TJ", vec![Object::Array(shown)])];
-    Ok(if m.encode(text).is_some() { shown } else { with_actual_text(m, text, shown) })
+    let reads_as_typed = encode(text).is_some() && (!m.visual_order || text.trim().is_empty());
+    Ok(if reads_as_typed { shown } else { with_actual_text(m, text, shown) })
 }
 
 /// The letter scales fit each word to its box at its own size (its `Tf` in its text space,
@@ -2797,7 +2804,58 @@ pub(crate) fn rewrite_styled_block(
 
 #[cfg(test)]
 mod tests {
-    use super::styled_run_end;
+    use super::{Metrics, Object, Op, TextState, line_nominal_width, show_fitted, source_show, source_width, styled_run_end};
+
+    /// A line with a word drawn in several fonts is not measured in its first font, also when it
+    /// starts with that word (#2509).
+    #[test]
+    fn a_line_with_a_run_without_a_font_has_no_nominal_width() {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let doc = crate::tests::build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            &crate::tests::stream("", "BT /F1 12 Tf 40 500 Td (ab) Tj ( ba) Tj ET"),
+            font,
+        ]);
+        let mut line = crate::text_lines(&doc, 0).unwrap().remove(0);
+        let font = doc.get(pdfcraft_cos::ObjRef::new(5, 0));
+        let metrics = std::collections::BTreeMap::from([(line.font.clone(), Metrics::from_dict(&doc, font.as_dict().unwrap()))]);
+        let width = |line: &_| line_nominal_width(0, line, &[], &metrics, |_, m, text| source_width(m, text, 12.0, 0.25, 0.0, 0.0));
+        assert!(width(&line).is_some_and(|width| width > 0.0));
+        for i in 0..2 {
+            let named = std::mem::take(&mut line.runs[i].3);
+            assert_eq!(width(&line), None, "run {i}");
+            line.runs[i].3 = named;
+        }
+    }
+
+    /// Widened spaces don't change how text in a visual-order Indic font is drawn or read back: the same
+    /// glyphs, and the same marked `/ActualText`, as at the font's own width.
+    #[test]
+    fn widened_spaces_keep_indic_visual_order() {
+        let doc = crate::tests::shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "");
+        let mut metrics = Metrics::from_dict(&doc, doc.get(pdfcraft_cos::ObjRef::new(5, 0)).as_dict().unwrap());
+        metrics.visual_order = true;
+        // दिन धर्म, then नर् with a dead RA.
+        let typed = "\u{0926}\u{093F}\u{0928} \u{0927}\u{0930}\u{094D}\u{092E} \u{0928}\u{0930}\u{094D}";
+        let own = source_show(&metrics, typed, 12.0, 0.25, 0.0, 0.0).unwrap();
+        let widened = show_fitted(&metrics, typed, 12.0, 0.25, &TextState::initial(), &vec![9.0; typed.chars().count()]).unwrap();
+        let drawn = |ops: &[Op]| ops.iter().flat_map(|op| op.operands.iter().flat_map(shown_bytes)).collect::<Vec<u8>>();
+        assert_eq!(drawn(&own), b"BMN HIJ NRQ");
+        assert_eq!(drawn(&widened), drawn(&own));
+        assert_eq!(widened.first(), own.first(), "the typing order and the mark");
+        assert_eq!(own.len(), widened.len());
+    }
+
+    /// The bytes of a `Tj` string, or of the strings in a `TJ` array.
+    fn shown_bytes(operand: &Object) -> Vec<u8> {
+        match operand {
+            Object::String(text) => text.bytes.clone(),
+            Object::Array(items) => items.iter().flat_map(shown_bytes).collect(),
+            _ => Vec::new(),
+        }
+    }
 
     #[test]
     fn styled_runs_stop_at_style_or_font_changes() {

@@ -52,8 +52,9 @@ use blocks::{kept_words, leans_right, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
 use editor::{builtin_thai_choice, layout_draft};
 use fallback::{
-    MAX_TYPE3_GLYPHS, Type3Glyph, fallback_face, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font, source_encodes,
-    source_family, source_program, source_show, source_space, source_width, type3_faces, type3_glyph, with_actual_text, write_type3_glyphs,
+    MAX_TYPE3_GLYPHS, Type3Glyph, encode_typed, fallback_face, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font,
+    source_encodes, source_family, source_program, source_show, source_space, source_width, type3_faces, type3_glyph, with_actual_text,
+    write_type3_glyphs,
 };
 #[cfg(test)]
 pub(crate) use fallback::{SOURCE_SPACE_CALLS, take_source_character_measurements};
@@ -106,6 +107,12 @@ pub struct TextLine {
     pub visual_order: bool,
     /// The Japanese or Hebrew fallback face the font subsets, when the line is in one (see [`same_font`]).
     face: Option<String>,
+    /// Which font object the line starts in, so what one font shows is not taken for another font
+    /// with the same resource name and `/BaseFont` when reading Indic order. An inline font is
+    /// known by its dictionary as written, so two reads of one page give the same identity.
+    font_id: Option<interp::FontId>,
+    /// The fonts the line joins, until its Indic order is read (then empty).
+    run_fonts: Vec<lines::RunFont>,
     /// Its box along and across its baseline, `[along0, across0, along1, across1]` (see
     /// [`TextLine::frame_rect`]). Upright text has `rect`; turned text has its own box, which is
     /// narrower than `rect` turned into the same frame.
