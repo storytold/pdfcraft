@@ -42,6 +42,32 @@ fn log(s: &Session, id: DocId) -> String {
     s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",")
 }
 
+/// Original two-widget form. The second copy is hidden, the first is visible and printable.
+#[test]
+fn field_print_preserves_each_widgets_screen_visibility() {
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /FT /Tx /T (copies) /Kids [5 0 R 6 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [20 210 180 230] /P 3 0 R /F 2 >>".into(),
+    ]);
+    let mut session = Session::new();
+    let id = session.open("copies.pdf", None, Arc::new(bytes), None).unwrap();
+    // Even the first assignment, which leaves the first widget unchanged, updates the second.
+    for print in [true, false, true] {
+        let out = session.run_javascript(id, &format!("getField('copies').print = {print};"), None).unwrap();
+        assert_eq!(out.error, None);
+        let doc = pdfcraft_cos::Document::open(session.save_bytes(id).unwrap()).unwrap();
+        for (number, screen) in [(5, true), (6, false)] {
+            let flags = doc.get(pdfcraft_cos::ObjRef::new(number, 0)).as_dict().unwrap().int(b"F").unwrap_or_default();
+            assert_eq!(flags & (2 | 32) == 0, screen);
+            assert_eq!(flags & 2 == 0 && flags & 4 != 0, print);
+        }
+    }
+}
+
 #[test]
 fn field_print_reports_and_persists_effective_widget_print_visibility() {
     use pdfcraft_cos::{Document, ObjRef, Object, SaveOptions, write_incremental};

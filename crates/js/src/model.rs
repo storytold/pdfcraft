@@ -51,6 +51,10 @@ pub struct FieldState {
     pub readonly: bool,
     pub required: bool,
     pub display: i32,
+    /// A print-only assignment must retain the individual widgets' screen states.
+    pub print_written: bool,
+    pub display_written: bool,
+    pub print_mixed: bool,
     /// Choice options (export value, display text); check boxes and radios: their export
     /// values, one per widget.
     pub options: Vec<(String, String)>,
@@ -95,6 +99,9 @@ impl FieldState {
             readonly: false,
             required: false,
             display: DISPLAY_VISIBLE,
+            print_written: false,
+            display_written: false,
+            print_mixed: false,
             options: Vec::new(),
             char_limit: None,
             text_color: None,

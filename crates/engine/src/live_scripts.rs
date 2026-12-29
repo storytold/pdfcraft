@@ -194,6 +194,8 @@ fn take_view_changes(states: &[pdfcraft_js::FieldState], o: &mut Outcome) -> (Ve
             shown.push((a.name.clone(), a.display));
             a.display = b.display;
         }
+        a.print_written = false;
+        a.display_written = false;
         if a.icon_written && a.icon != b.icon {
             icons.push((a.name.clone(), a.icon));
         }

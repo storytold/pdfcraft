@@ -281,9 +281,8 @@ fn kind(k: FieldKind) -> pdfcraft_js::FieldType {
     }
 }
 
-/// `field.display` from the first widget's annotation flags.
-fn display(doc: &pdfcraft_cos::Document, f: &Field) -> i32 {
-    let Some(w) = f.widgets.first() else { return pdfcraft_js::DISPLAY_VISIBLE };
+/// Effective display from one widget's annotation flags.
+fn display(doc: &pdfcraft_cos::Document, w: &pdfcraft_forms::Widget) -> i32 {
     let flags = doc.get(w.obj).as_dict().and_then(|d| d.get(b"F")).and_then(|v| doc.resolve(v).as_int()).unwrap_or_default();
     // Hidden suppresses both screen and print; NoView suppresses only screen. Without /F the
     // PDF's default is zero, so the widget is not printed unless the Print bit is set.
@@ -321,7 +320,10 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
-    s.display = display(doc, f);
+    let mut displays = f.widgets.iter().map(|w| display(doc, w));
+    s.display = displays.next().unwrap_or(pdfcraft_js::DISPLAY_VISIBLE);
+    let printed = |state| matches!(state, pdfcraft_js::DISPLAY_VISIBLE | pdfcraft_js::DISPLAY_NO_VIEW);
+    s.print_mixed = displays.any(|state| printed(state) != printed(s.display));
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
     s.char_limit = f.max_len;
@@ -417,7 +419,8 @@ fn changes(
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
-                display: (a.display != b.display).then_some(a.display),
+                display: (a.display != b.display || (a.print_written && b.print_mixed)).then_some(a.display),
+                print_only: a.print_written && !a.display_written,
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
@@ -1262,6 +1265,7 @@ impl Session {
                 read_only,
                 required,
                 display,
+                print_only: _,
                 rect,
                 stroke_color,
                 text_size,

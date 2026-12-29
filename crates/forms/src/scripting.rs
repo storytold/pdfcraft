@@ -47,6 +47,8 @@ pub struct FieldChange {
     pub required: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
     pub display: Option<i32>,
+    /// Apply only the print component of display, preserving each widget's screen visibility.
+    pub print_only: bool,
     /// Normal push-button caption, applied to every widget of the field.
     pub caption: Option<String>,
     pub text_color: Option<Vec<String>>,
@@ -337,14 +339,7 @@ pub(crate) fn apply_changes(
         if let Some(display) = c.display {
             for w in &f.widgets {
                 let old = doc.get(w.obj).as_dict().and_then(|d| d.get(b"F")).and_then(|v| doc.resolve(v).as_int()).unwrap_or(0);
-                // Hidden 2, Print 4, NoView 32 (Table 167).
-                let base = old & !(2 | 4 | 32);
-                let new = match display {
-                    1 => base | 2 | 4,
-                    2 => base,
-                    3 => base | 4 | 32,
-                    _ => base | 4,
-                };
+                let new = widget_flags(old, display, c.print_only);
                 if new != old {
                     doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(new)))?;
                 }
@@ -800,4 +795,17 @@ fn set_script_of(doc: &mut Document, f: &Field, event: &str, js: Option<&str>) -
         crate::calc_order::keep_listed(doc, f.obj, js.is_some())?;
     }
     Ok(())
+}
+
+/// Hidden suppresses both screen and print. NoView suppresses only screen (Table 167).
+fn widget_flags(old: i64, display: i32, print_only: bool) -> i64 {
+    let print = matches!(display, 0 | 3);
+    let screen = if print_only { old & (2 | 32) == 0 } else { matches!(display, 0 | 2) };
+    let base = old & !(2 | 4 | 32);
+    match (screen, print) {
+        (true, true) => base | 4,
+        (true, false) => base,
+        (false, true) => base | 4 | 32,
+        (false, false) => base | 2 | 4,
+    }
 }
