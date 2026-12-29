@@ -19,7 +19,7 @@ impl Layouter<'_> {
         let c = node.common();
         let spent = self.measures.get().saturating_add(1);
         self.measures.set(spent);
-        if depth > MAX_DEPTH || spent > MAX_MEASURES {
+        if depth > MAX_DEPTH || spent > MAX_MEASURES || self.inline_bytes.get() > super::MAX_DRAW_CHARS {
             return (c.w.unwrap_or(avail_w), c.h.unwrap_or(0.0));
         }
         let own = ctx.with_som(c, index);
@@ -282,7 +282,10 @@ impl Layouter<'_> {
         let font = ctx.font.apply(&f.common.font);
         if let Some(joined) = self.inline_text(f, ctx, || ctx.som.clone()) {
             let width = (inner_w - f.ui_margin.horizontal()).max(1.0);
-            return self.value_height(&joined, width, ctx) + f.ui_margin.vertical();
+            return self.value_height(&joined, width, ctx) + 4.0 + f.ui_margin.vertical();
+        }
+        if self.inline_bytes.get() > super::MAX_DRAW_CHARS {
+            return 0.0;
         }
         // An empty multi-line field is three lines tall, unless it gives a minimum height (`minH`,
         // XFA 3.3 p. 731): then that is where it starts, as a growable table cell does, and one

@@ -226,6 +226,8 @@ struct Layouter<'t> {
     label_cache: Cell<usize>,
     /// Characters the draw phase has laid out, each pass counted (see [`MAX_DRAW_CHARS`]).
     drawn_chars: Cell<usize>,
+    /// Bytes processed joining captions to values, including measurement before drawing.
+    inline_bytes: Cell<usize>,
     /// The fields and draws of the block being placed: (first item, one past the last, top,
     /// bottom) on the last page. A page break keeps each whole (see `split_block`).
     leaves: Vec<(usize, usize, f64, f64)>,
@@ -326,6 +328,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         measures: Cell::new(0),
         label_cache: Cell::new(0),
         drawn_chars: Cell::new(0),
+        inline_bytes: Cell::new(0),
         leaves: Vec::new(),
         splitting: None,
         field_border: None,

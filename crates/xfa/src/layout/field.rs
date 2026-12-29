@@ -6,6 +6,14 @@ use super::{
 };
 
 impl Layouter<'_> {
+    /// Charge each pass before copying any text. One large default can be
+    /// measured under many different instance paths before anything is drawn.
+    fn charge_inline(&self, bytes: usize) -> Option<()> {
+        let spent = self.inline_bytes.get().saturating_add(bytes);
+        self.inline_bytes.set(spent);
+        (spent <= super::MAX_DRAW_CHARS).then_some(())
+    }
+
     /// A non-interactive text field can lay its caption and value out as a
     /// single paragraph (XFA 3.3 pp. 643–645). Keep the separate label box
     /// for content or font properties a text run cannot represent.
@@ -15,6 +23,7 @@ impl Layouter<'_> {
             || f.ui != Ui::TextEdit
             || cap.placement != Placement::Inline
             || cap.presence != Presence::Visible
+            || cap.para != Default::default()
             || cap.font.typeface.as_ref().is_some_and(|family| family != &ctx.font.typeface)
             || cap.font.color.is_some_and(|color| color != ctx.font.color)
             || !matches!(f.value, Value::Text(_) | Value::Empty)
@@ -22,6 +31,29 @@ impl Layouter<'_> {
             return None;
         }
         let Value::Text(label) = &cap.value else { return None };
+        self.charge_inline(label.len())?;
+        let node = self.data.filter(|_| f.binds_data()).and_then(|d| d.get(&data_path(self.tpl, &som())));
+        if let Some(n) = node {
+            // value_at can also join a list of picks. Bound the scan and the
+            // strings it might copy before constructing that list.
+            self.charge_inline(n.text.len().saturating_add(n.children.len()))?;
+            if n.holds_picks() {
+                for child in &n.children {
+                    self.charge_inline(child.text.len())?;
+                }
+            }
+        }
+        let data = node.and_then(|n| n.value_at(&[]));
+        let value = match data.as_deref().filter(|v| !v.trim().is_empty()) {
+            Some(v) => v,
+            None => match &f.value {
+                Value::Text(t) => {
+                    self.charge_inline(t.len())?;
+                    t.as_str()
+                }
+                _ => "",
+            },
+        };
         let mut joined = text::plain(label);
         for run in joined.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
             run.bold = cap.font.bold;
@@ -30,9 +62,7 @@ impl Layouter<'_> {
             run.size = cap.font.size;
             run.h_scale = cap.font.h_scale;
         }
-        let data = self.data.filter(|_| f.binds_data()).and_then(|d| d.value_at(&data_path(self.tpl, &som())));
-        let value = data.filter(|v| !v.trim().is_empty()).or_else(|| f.value.plain()).unwrap_or_default();
-        let mut paragraphs = text::plain(&value).paragraphs.into_iter();
+        let mut paragraphs = text::plain(value).paragraphs.into_iter();
         joined.paragraphs.last_mut()?.runs.extend(paragraphs.next()?.runs);
         joined.paragraphs.extend(paragraphs);
         Some(Value::Rich(joined))
@@ -68,6 +98,7 @@ impl Layouter<'_> {
         if let Some(joined) = self.inline_text(f, &fctx, som_path) {
             return self.draw_value_text(&joined, inner.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
+        self.check_measures()?;
         let (mut ui, mut cap_rect) = (inner, None);
         // A caption without a font of its own is drawn in the field's (XFA 3.3, "Formatting Text
         // That Appears as Fixed or Variable Content", p. 43), in the paragraph around the field,
