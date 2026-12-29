@@ -318,7 +318,13 @@ impl Interp<'_> {
                 // Number pictures: `9` digit, `z` optional digit, `,` separator, `.` point, `$`.
                 let pic = self.arg_str(args, 0)?;
                 let v = self.arg(args, 1)?;
-                if date_clause(&pic).is_some() || pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
+                if date_clause(&pic).is_some() {
+                    // Format takes ISO date data (XFA 3.3 p. 1125), including compact
+                    // YYYYMMDD strings that would otherwise look like a serial day.
+                    let date = parse_iso_date(&self.to_str(&v));
+                    return Ok(Val::Str(date.map(|(y, m, d)| format_date(y, m, d, &pic)).unwrap_or_default()));
+                }
+                if pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
                     let text = self.to_str(&v);
                     let days = parse_num(&text).filter(|d| is_numeric_text(&text) && d.abs() < MAX_DAYS).map(|d| d as i64);
                     return Ok(match days {
@@ -358,8 +364,13 @@ impl Interp<'_> {
             }
             "parse" => {
                 let pic = self.arg_str(args, 0)?;
-                let s = self.arg_str(args, 1)?;
-                if date_clause(&pic).is_some() || pic.to_ascii_uppercase().contains("YY") {
+                let Some(s) = self.arg_str_or_null(args, 1)? else { return Ok(Val::Null) };
+                if date_clause(&pic).is_some() {
+                    // Parse distinguishes malformed text from null input (p. 1131).
+                    let date = parse_date(&s, &pic);
+                    return Ok(Val::Str(date.map(|(y, m, d)| format_date(y, m, d, "YYYY-MM-DD")).unwrap_or_default()));
+                }
+                if pic.to_ascii_uppercase().contains("YY") {
                     // The canonical form of a date is ISO.
                     return Ok(parse_date(&s, &pic).map_or(Val::Null, |(y, m, d)| Val::Str(format_date(y, m, d, "YYYY-MM-DD"))));
                 }
