@@ -576,8 +576,10 @@ fn function_limits_public_construction_work_and_depth() {
     for _ in 0..2 {
         over = format!("<< /FunctionType 3 /Domain [0 1] /Functions [{over}] /Bounds [] /Encode [0 1] >>");
     }
-    // `craft-libs` hayro-syntax caps direct container nesting at 64 levels.
-    assert!(Object::from_bytes(over.as_bytes()).is_none(), "the parser refuses direct nesting past its cap");
+    // `craft-libs` hayro-syntax caps direct container nesting at 64 levels. The outermost dictionary
+    // reads without the entry nested past the cap, here its `/Functions`, so it is no function.
+    let over = Object::from_bytes(over.as_bytes()).expect("the outermost dictionary reads");
+    assert!(Function::new(&over).is_none(), "the entry nested past the cap is left out");
 
     // One root plus 10,000 leaves is one node past the common budget. This input remains
     // below a megabyte and does not attempt excessive recursion or an allocation failure.
@@ -1168,7 +1170,8 @@ fn a_reference_to_a_reference_is_what_it_names() {
 fn a_functions_arrays_can_start_with_a_reference() {
     use super::*;
     let render = |function: String| -> [u8; 4] {
-        let content = "/C cs 0.25 sc 0 0 200 200 re f";
+        // Off the middle of the first interval, where a reversed `/Encode` gives the same input.
+        let content = "/C cs 0.125 sc 0 0 200 200 re f";
         let bytes = format!(
             "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
                  2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
@@ -2000,9 +2003,21 @@ trailer << /Root 1 0 R >>
     let mut renderer = PageRenderer::new(Arc::new(pdf.to_vec()), config);
     let whole = renderer.render(RenderRequest { page: 0, scale: 4.0, ..Default::default() });
     assert!(whole.error.as_deref().is_some_and(|error| error.contains("exceeds renderer limits")));
+    // The limit is also named in dpi (72 * the maximum scale, rounded down), which is what the CLI's --dpi takes.
+    let max_dpi = (effective_scale(14_400.0, 14_400.0, 4.0) * 72.0).floor();
+    assert!(whole.error.as_deref().is_some_and(|error| error.contains(&format!("about {max_dpi} dpi"))), "{:?}", whole.error);
     let tile = renderer.render(RenderRequest { page: 0, tile: Some(Tile { x: 0, y: 0, w: 32, h: 32 }), scale: 4.0, ..Default::default() });
     assert!(tile.error.is_none(), "tiled rendering must remain available: {:?}", tile.error);
     assert_eq!((tile.width, tile.height), (32, 32));
+}
+
+/// A page too large for even 1 dpi gets a fractional limit, not "about 0 dpi".
+#[test]
+fn dpi_hint_keeps_fractions_below_one_dpi() {
+    assert_eq!(dpi_hint(0.91022223), "65");
+    assert_eq!(dpi_hint(1.0), "72");
+    assert_eq!(dpi_hint(0.5 / 72.0), "0.50");
+    assert_eq!(dpi_hint(0.0123 / 72.0), "0.012");
 }
 
 fn allocation_budget_page(width: f32, height: f32, content: &str) -> Arc<Vec<u8>> {
@@ -4161,8 +4176,10 @@ fn deeply_nested_direct_objects_do_not_overflow_the_stack() {
             let value = nested(depth, kind);
             let siblings = format!("{value} [] []");
             let mut reader = Reader::new(siblings.as_bytes());
-            assert_eq!(reader.skip::<Object<'_>>(false).is_some(), depth <= 64, "{kind}: depth {depth}");
-            if depth > 64 {
+            // An outermost dictionary reads without the entry nested past the cap; an array is refused.
+            let read = depth <= 64 || kind != "array";
+            assert_eq!(reader.skip::<Object<'_>>(false).is_some(), read, "{kind}: depth {depth}");
+            if !read {
                 assert_eq!(reader.offset(), 0, "failed skips restore the offset");
                 reader.jump(value.len());
             }

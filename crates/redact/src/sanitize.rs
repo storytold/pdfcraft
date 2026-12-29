@@ -431,7 +431,7 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
 /// `/Type /Pages`, or reached from the catalog's `/Pages`) that has no other `/Type`, which keeps
 /// one the walk cut off before reaching (a limit) when it has no `/Type /Page`. A `/Kids` array
 /// elsewhere (a form field's widgets) does not name pages.
-fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
+pub(crate) fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
     let mut found: std::collections::BTreeSet<ObjRef> = pdfcraft_model::pages(doc)
         .into_iter()
         .filter(|p| p.dict.contains(b"Thumb") && matches!(p.dict.name(b"Type"), None | Some(b"Page")))

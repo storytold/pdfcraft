@@ -336,10 +336,14 @@ fn a_survivor_in_a_compressed_object_stream_is_found() {
 fn a_survivor_in_a_page_thumbnail_is_found() {
     // The page's /Thumb holds a picture of the page as it was, secret included (uncompressed
     // pixels, so the stored bytes are the pixels). A thumbnail is not page content, so only
-    // the object sweep can find it.
+    // the object sweep can find it. Applying removes it (#6749), so the test puts it back afterwards,
+    // as a redaction that missed it would have left it.
     let thumb = stream("/Type /XObject /Subtype /Image /Width 7 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8", b"junk SECRETVALUE junk");
     let mut doc = marked(Spec { page: "/Thumb 7 0 R", extra: vec![thumb], ..Spec::default() });
-    let (_, proof) = run(&mut doc);
+    let mut snap = Snapshot::capture(&doc, None).unwrap();
+    applied(&mut doc, &mut snap).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Thumb".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+    let proof = snap.prove(&doc, None, &ProofOptions::default());
     let s = surface(&proof, Surface::DecodedStreams);
     assert_eq!(s.verdict, Verdict::Survivor, "{}", proof.to_text());
     assert!(s.locations.iter().any(|l| l.contains("(raw)")), "{:?}", s.locations);
@@ -1665,4 +1669,27 @@ fn page_content(doc: &Document) -> String {
     let p = &pdfcraft_model::pages(doc)[0];
     let (_, data) = page_streams(doc, &p.dict, 0).unwrap();
     data.iter().map(|d| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>().join("\n")
+}
+
+/// Six thin lines wandering down a 400 x 400 one-bit image: Group 4 codes it smaller than Flate.
+#[test]
+fn a_cleared_one_bit_image_written_as_group_4_passes_the_proof() {
+    let mut data = vec![0u8; 50 * 400];
+    let mut x = 12345u32;
+    let mut pos = [30i32, 90, 150, 210, 270, 330];
+    for r in 0..400usize {
+        for p in pos.iter_mut() {
+            x = x.wrapping_mul(1103515245).wrapping_add(12345);
+            *p = (*p + ((x >> 16) % 3) as i32 - 1).clamp(2, 390);
+            for b in *p as usize..*p as usize + 3 {
+                data[r * 50 + b / 8] |= 0x80 >> (b % 8);
+            }
+        }
+    }
+    let image = stream("/Type /XObject /Subtype /Image /Width 400 /Height 400 /ColorSpace /DeviceGray /BitsPerComponent 1", &data);
+    let spec = Spec { resources: "/XObject << /Im1 7 0 R >>", extra: vec![image], ..Spec::default() };
+    let mut doc = marked_region(b"q 100 0 0 100 100 100 cm /Im1 Do Q", spec);
+    let (r, proof) = run(&mut doc);
+    assert_eq!(r.unwrap().images_cleared, 1);
+    assert!(proof.passed(), "{}", proof.to_text());
 }

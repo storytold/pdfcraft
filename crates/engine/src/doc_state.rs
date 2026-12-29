@@ -188,4 +188,6 @@ pub struct OptimizeReport {
     pub discarded: Vec<(Hidden, usize)>,
     /// Layers flattened, when the settings asked for it.
     pub flattened: pdfcraft_redact::flatten_layers::Flattened,
+    /// Fonts whose embedded program was taken out (0 unless the job asked for it).
+    pub unembedded_fonts: usize,
 }
