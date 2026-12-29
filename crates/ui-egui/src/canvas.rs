@@ -962,6 +962,7 @@ fn finish_sign_requests(
 /// What the page body reads besides the session, settled before the page view is shown: the document, the tool and
 /// the frame's facts. One per pass; the body never changes it.
 struct PageBodyCx<'a> {
+    focus_scripts: bool,
     doc: &'a pdfcraft_engine::Document,
     info: &'a DocInfo,
     revisions: &'a PageRevisions,
@@ -1609,7 +1610,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         }
     }
     // The focused field's editor, and the Fill & Sign text being typed, over their pages.
-    if let Some(editor) = crate::forms_ui::editor::show(ui, body, session, cx.doc, cx.form, cx.info, cx.today, cx.geometry(body))
+    if let Some(editor) = crate::forms_ui::editor::show(ui, body, session, cx.focus_scripts, cx.doc, cx.form, cx.info, cx.today, cx.geometry(body))
         && session.forms.focus.is_some()
         && (*field_arrived || focus::is_focused(ui.ctx(), parts_out.response.id) || ui.memory(|memory| memory.focused().is_none()))
     {
@@ -1988,6 +1989,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         custom_stamp,
     };
     let cx = PageBodyCx {
+        focus_scripts: app.active == Some(index),
         doc,
         info,
         revisions,

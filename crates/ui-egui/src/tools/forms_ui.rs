@@ -302,6 +302,26 @@ impl OpeningList {
         let (name, object) = doc.xfa_field_objects().remove(&som)?;
         Some((name, Some(object), self.widget))
     }
+
+    /// Keep a surviving combo's editor and focus together. A removed row can
+    /// leave its generated name to a different instance, so never follow by name.
+    pub(crate) fn follow(&self, doc: &pdfcraft_engine::Document, forms: &mut FormView) {
+        let Some(draft) = forms.focus.as_mut().filter(|f| f.list_open) else { return };
+        let tracked = forms.focused.as_ref().is_some_and(|(name, obj, widget)| *name == draft.name && *obj == draft.obj && *widget == draft.widget);
+        let target = self.resolve(doc);
+        if tracked {
+            forms.focused = target.clone();
+        }
+        if let Some((name, obj, widget)) = target {
+            draft.name = name;
+            draft.obj = obj;
+            draft.widget = widget;
+        } else {
+            forms.focus = None;
+            forms.opening_list = None;
+            forms.list_attempted = false;
+        }
+    }
 }
 
 /// The page part of the field the focus is on, for the page parts' focus.

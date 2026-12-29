@@ -259,6 +259,71 @@ fn an_xfa_click_is_kept_when_the_view_changes_while_it_asks() {
 }
 
 #[test]
+fn xfa_dropdown_opens_in_the_old_half_of_a_comparison() {
+    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::choice_open_template());
+    let mut h = open(bytes.clone());
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "new.pdf", None, bytes).unwrap();
+    app.set_option(&ctx, "left", "closed").unwrap();
+    app.set_option(&ctx, "zoom", "50").unwrap();
+    app.compare_old = Some(app.views[0].id);
+    app.run_compare(&ctx);
+    crate::support::settle(&mut h);
+    assert!(h.state().compare.as_ref().unwrap().side_by_side);
+    let view = &h.state().views[0];
+    let doc = h.state().session.get(view.id).unwrap();
+    let city = doc.form.iter().find(|f| f.name == "city").unwrap();
+    let rect = pdfcraft_ui_egui::forms_ui::field_screen_rect(view, &doc.info, city, 0).unwrap();
+    assert!(view.viewport_rect().contains(rect.center()), "{rect:?} in {:?}", view.viewport_rect());
+    // The first click makes this half lead the synchronized views.
+    let at = view.viewport_rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(2);
+    assert_eq!(h.state().compare.as_ref().unwrap().views.lead, craft::pages::ui::Lead::Left);
+    click_field(&mut h, "city");
+    assert!(h.state().views[0].session.forms.focus.as_ref().is_some_and(|f| f.list_open));
+    h.get_by_label("Bergen");
+    assert_eq!(h.state().active, Some(1));
+}
+
+#[test]
+fn xfa_dropdown_follows_the_opened_row_or_closes_when_it_is_removed() {
+    let template = pdfcraft_xfa::fixtures::choice_open_template()
+        .replace(
+            r#"<field name="city""#,
+            r#"<subform name="table" layout="tb"><subform name="row" layout="tb"><occur min="1" initial="3" max="-1"/><field name="city""#,
+        )
+        .replace(r#"<field name="log""#, r#"</subform></subform><field name="log""#)
+        .replace(r#"log.rawValue = "before";"#, "table._row.removeInstance(0);")
+        .replace(
+            "</xdp:xdp>",
+            r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+            <form><table><row><city>Oslo</city></row><row><city>Bergen</city></row><row><city>Oslo</city></row></table></form>
+            </xfa:data></xfa:datasets></xdp:xdp>"#,
+        );
+    for (name, survivor) in [("city_2", Some("city")), ("city", None)] {
+        let mut h = open(pdfcraft_xfa::fixtures::shell(&template));
+        crate::support::settle(&mut h);
+        click_field(&mut h, name);
+        h.run_steps(3);
+        let app = h.state();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert_eq!(doc.form.iter().filter(|f| f.name.starts_with("city")).count(), 2, "{:?}", app.js_console.log);
+        let focus = app.views[0].session.forms.focus.as_ref();
+        assert_eq!(focus.map(|f| f.name.as_str()), survivor);
+        if let Some(focus) = focus {
+            assert_eq!(focus.obj, Some(doc.form.iter().find(|f| f.name == focus.name).unwrap().obj));
+            h.get_by_label("Bergen");
+        }
+    }
+}
+
+#[test]
 fn xfa_dropdown_opens_once_per_visit_and_runs_both_scripts_in_order() {
     let template =
         pdfcraft_xfa::fixtures::choice_open_template().replace("log.rawValue = \"before\";", "log.rawValue = (log.rawValue || '') + 'before';");

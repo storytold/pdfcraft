@@ -642,6 +642,12 @@ impl PdfCraftApp {
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
+        // Committing the field the click left can rebuild the combo it just opened.
+        let opening = self.views.get(i).and_then(|view| {
+            let focus = view.session.forms.focus.as_ref().filter(|f| f.list_open && (queued || view.session.forms.scroll_commit.is_some()))?;
+            let list = crate::forms_ui::OpeningList::capture(self.session.get(view.id)?, focus)?;
+            Some((focus.obj, list))
+        });
         let options = self.queued_choice_form(i);
         let scroll_field = self.queued_scroll_target(i);
         let committed_field = self.queued_committed_object(i);
@@ -660,6 +666,13 @@ impl PdfCraftApp {
             && let Some(view) = self.views.get_mut(i)
         {
             view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
+        }
+        if let Some((object, list)) = opening
+            && let Some(view) = self.views.get_mut(i)
+            && view.session.forms.focus.as_ref().is_some_and(|f| f.obj == object)
+            && let Some(doc) = self.session.get(view.id)
+        {
+            list.follow(doc, &mut view.session.forms);
         }
         // After the queued edit: a value typed into the field the focus left has been taken (and
         // its change has run the field's exit) before the focus scripts run.
@@ -1065,6 +1078,17 @@ impl PdfCraftApp {
         // The field's object too: moving between fields sharing a name is a move (#344 review).
         let now = view.session.forms.focus.as_ref().map(|f| (f.name.clone(), f.obj, f.widget));
         let moved = view.session.forms.focused != now;
+        // A press gives the combo focus before its click completes. If preOpen
+        // removes this row, the release would open its successor a second time.
+        if moved
+            && view.session.forms.focus.as_ref().is_some_and(|f| f.list_open)
+            && self.session.get(view.id).is_some_and(|doc| doc.info.xfa.is_some())
+            && ctx.input(|input| input.pointer.primary_down() || input.pointer.primary_released())
+        {
+            // Edits are processed both before and after the page sees the release.
+            // The waiting editor requests the next pass on release.
+            return;
+        }
         let post = if moved || view.session.forms.list_attempted {
             view.session.forms.list_attempted = false;
             view.session.forms.opening_list.take()
@@ -1081,7 +1105,10 @@ impl PdfCraftApp {
         if pre.is_some() {
             view.session.forms.opening_list = pre.clone();
         }
-        let post = post.and_then(|list| list.resolve(self.session.get(id)?));
+        // postOpen often runs in its own pass. If focus moved, its old
+        // list no longer owns the editor.
+        let current = pre.as_ref().or_else(|| post.as_ref().filter(|_| !moved));
+        let post = post.as_ref().and_then(|list| list.resolve(self.session.get(id)?));
         let events = [
             post.map(|f| (f, FieldFocus::PostOpen)),
             left.map(|f| (f, FieldFocus::Exit)),
@@ -1089,15 +1116,17 @@ impl PdfCraftApp {
             now.filter(|_| pre.is_some()).map(|f| (f, FieldFocus::PreOpen)),
         ];
         for (target, focus) in events.into_iter().flatten() {
-            let (name, obj, widget) = if matches!(focus, FieldFocus::PreOpen) {
-                let Some(target) = pre.as_ref().and_then(|list| list.resolve(self.session.get(id)?)) else { continue };
+            let (name, obj, widget) = if matches!(focus, FieldFocus::Enter | FieldFocus::PreOpen)
+                && let Some(list) = &pre
+            {
+                let Some(target) = self.session.get(id).and_then(|doc| list.resolve(doc)) else { continue };
                 target
             } else {
                 target
             };
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
-            let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
+            let before: Option<(String, Vec<String>)> = self.views.get(i).and_then(|v| v.session.forms.focus.as_ref()).and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
             match self.session.field_focus_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus) {
@@ -1107,13 +1136,10 @@ impl PdfCraftApp {
                         && let Some(view) = self.views.get_mut(i)
                     {
                         view.document_changed(ctx, &info);
-                        if let Some(list) = &pre
-                            && let Some((name, object, widget)) = self.session.get(id).and_then(|doc| list.resolve(doc))
-                            && let Some(draft) = view.session.forms.focus.as_mut()
-                            && draft.name == name
+                        if let Some(list) = current
+                            && let Some(doc) = self.session.get(id)
                         {
-                            draft.obj = object;
-                            view.session.forms.focused = Some((name, object, widget));
+                            list.follow(doc, &mut view.session.forms);
                         }
                         if let Some(before) = &before
                             && let Some(draft) = view.session.forms.focus.as_mut()

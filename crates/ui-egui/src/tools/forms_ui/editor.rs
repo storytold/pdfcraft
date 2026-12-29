@@ -370,6 +370,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
+    focus_scripts: bool,
     doc: &Document,
     form: &[FormField],
     info: &DocInfo,
@@ -382,11 +383,15 @@ pub(crate) fn show(
         return None;
     };
     let widget = focus.widget;
-    if focus.list_open && doc.info.xfa.is_some() {
+    // Only the active view dispatches focus events. The old half of a comparison
+    // also draws editors, but it would wait forever for that pass.
+    if focus_scripts && focus.list_open && doc.info.xfa.is_some() {
         // A newly focused list waits for the end-of-pass enter and preOpen scripts before its
         // first display. Their edits can replace the field or change what its value shows.
         if session.forms.focused.as_ref().is_none_or(|(name, obj, wi)| *name != focus.name || *obj != focus.obj || *wi != widget) {
-            ui.ctx().request_repaint();
+            if !ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().request_repaint();
+            }
             return None;
         }
         // Even a list that can't be drawn (e.g. off screen) needs its postOpen.
