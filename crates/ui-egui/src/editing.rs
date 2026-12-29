@@ -918,6 +918,12 @@ impl PdfCraftApp {
         if pages.is_empty() || pages.len() >= doc.info.pages.len() {
             return;
         }
+        // Without a dialog the request still must belong to the active document. In
+        // particular, do not delete from the other half of a side-by-side comparison.
+        if !self.confirm_page_deletion && self.active_ids().map(|(_, active)| active) != Some(id) {
+            self.notify_tr("Switch to that document tab before deleting pages.");
+            return;
+        }
         self.delete_pages_draft = Some(crate::DeletePagesDraft { doc: id, generation: doc.edit_generation(), pages: pages.clone() });
         if self.confirm_page_deletion {
             self.ask_delete_pages(&pages);

@@ -402,6 +402,14 @@ impl PdfCraftApp {
         }
     }
 
+    /// Change the page deletion confirmation from outside Preferences, preserving other draft edits.
+    pub(crate) fn set_live_confirm_page_deletion(&mut self, on: bool) {
+        self.confirm_page_deletion = on;
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.confirm_page_deletion = on;
+        }
+    }
+
     /// Applies a placement change from outside Preferences without discarding other draft edits.
     pub(crate) fn set_live_rail_controls_top(&mut self, top: bool) {
         self.rail_controls_top = top;

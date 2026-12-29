@@ -379,7 +379,7 @@ impl PdfCraftApp {
             self.show_secured_notice = on;
         }
         if let Some(on) = s.confirm_page_deletion {
-            self.confirm_page_deletion = on;
+            self.set_live_confirm_page_deletion(on);
         }
         if let Some(on) = s.show_signature_badges {
             self.show_signature_badges = on;

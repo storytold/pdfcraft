@@ -9027,6 +9027,7 @@ fn page_deletion_confirmation_can_be_disabled_and_restored() {
     assert!(h.state().views[0].selected.items.is_empty());
     let ctx = h.ctx.clone();
     h.state_mut().request_delete_pages(&ctx, 0, vec![0, 1, 2]);
+    h.run_steps(3);
     assert_eq!(page_texts(h.state()).len(), 3, "cannot delete every page even with the ask disabled");
 
     // Re-enable the same preference and the usual confirmation returns.
@@ -9045,6 +9046,66 @@ fn page_deletion_confirmation_can_be_disabled_and_restored() {
     h.run_steps(3);
     assert!(crate::support::dialog_open(&h));
     assert_eq!(page_texts(h.state()).len(), 3, "waits for confirmation again");
+}
+
+/// The no-ask path must not delete pages from either tab when the request names an inactive document.
+#[test]
+fn immediate_page_delete_refuses_an_inactive_document() {
+    let mut h = pages_panel(5);
+    let first = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, fixture(3)).unwrap();
+    h.run_steps(4);
+    let other = h.state().views[1].id;
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(other));
+    h.set_option("confirm-page-deletion", "false").unwrap();
+
+    h.state_mut().request_delete_pages(&ctx, 0, vec![0]);
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("Switch to that document tab before deleting pages."));
+    assert!(!support::dialog_open(&h));
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(3);
+    for (id, pages) in [(first, 5), (other, 3)] {
+        let doc = h.state().session.get(id).unwrap();
+        assert_eq!(doc.info.pages.len(), pages);
+        assert!(doc.can_undo().is_none());
+    }
+}
+
+/// External changes update the open live draft so editing another preference cannot undo them.
+#[test]
+fn page_deletion_confirmation_external_updates_survive_live_preferences() {
+    let mut h = pages_panel(5);
+    h.set_option("confirm-page-deletion", "false").unwrap();
+    assert!(!h.state().confirm_page_deletion);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").scroll_to_me();
+    h.run_steps(4);
+
+    let mut saved = h.state().settings_snapshot();
+    saved.layout.confirm_page_deletion = Some(true);
+    h.state_mut().apply_settings(&saved);
+    h.run_steps(2);
+    let notice_before = h.state().show_secured_notice;
+    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
+    h.run_steps(2);
+    assert_ne!(h.state().show_secured_notice, notice_before, "the other preference was applied");
+    assert!(h.state().confirm_page_deletion, "the unrelated live edit keeps the externally restored confirmation");
+
+    h.set_option("confirm-page-deletion", "false").unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
+    h.run_steps(2);
+    assert!(!h.state().confirm_page_deletion, "the live edit also keeps a new control-channel choice");
+    assert_eq!(h.set_option("confirm-page-deletion", "maybe"), Err("confirm-page-deletion must be true or false".into()));
+    assert!(!h.state().confirm_page_deletion, "invalid values leave the preference unchanged");
+    h.set_option("confirm-page-deletion", "true").unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
+    h.run_steps(2);
+    assert!(h.state().confirm_page_deletion);
 }
 
 /// Dismissing the pages delete ask (Escape) deletes nothing and drops the ask with it.

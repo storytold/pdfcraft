@@ -485,6 +485,11 @@ impl PdfCraftApp {
                     _ => return Err("secured-notice must be true or false".into()),
                 };
             }
+            // `--confirm-page-deletion false`: delete pages without asking first.
+            ("confirm-page-deletion", _) => {
+                let on = value.parse::<bool>().map_err(|_| "confirm-page-deletion must be true or false")?;
+                self.set_live_confirm_page_deletion(on);
+            }
             // `--signature-badges false`: no validation outline and mark over signed signatures.
             ("signature-badges", _) => {
                 self.show_signature_badges = match value {
