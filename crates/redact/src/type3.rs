@@ -483,7 +483,7 @@ fn scan_appearances(ctx: &mut ScanContext<'_>, page: &Dict, page_ref: ObjRef, pa
 /// The streams an annotation can show: its normal, rollover and down appearances (ISO 32000-2
 /// §12.5.5), each one stream or a dictionary of streams by appearance state. Readers draw no
 /// other `/AP` entry, so one can't keep a glyph the page no longer shows.
-fn appearance_streams(doc: &Document, annot: &Object) -> Vec<ObjRef> {
+pub(crate) fn appearance_streams(doc: &Document, annot: &Object) -> Vec<ObjRef> {
     let Some(ap) = doc.resolve(annot).as_dict().and_then(|a| a.get(b"AP").cloned()) else { return Vec::new() };
     let Some(ap) = doc.resolve(&ap).as_dict().cloned() else { return Vec::new() };
     let mut streams = Vec::new();
@@ -592,7 +592,7 @@ fn scan_stream_object(
 }
 
 /// The font object an ExtGState's `/Font` entry names (its first element), if any.
-fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
+pub(crate) fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
     let state = doc.resolve(state_obj).as_dict()?.clone();
     let font_entry = doc.resolve(state.get(b"Font")?).as_array()?.clone();
     font_entry.into_iter().next()

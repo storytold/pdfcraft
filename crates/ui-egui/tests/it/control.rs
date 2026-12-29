@@ -2396,3 +2396,17 @@ fn find_escape_cancels_composition_before_closing_the_bar() {
     h.run_steps(3);
     assert!(h.state().views[0].find.is_none(), "the next Escape closes Find");
 }
+
+#[test]
+fn a_refused_picker_request_leaves_save_as_waiting_for_the_person() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, control) = harness_with_files(1, files.clone());
+    let refused = call(&mut h, &control, "ui.pick", json!({"cancel": true})).expect_err("queueing must be refused");
+    assert!(refused.contains("picker answers cannot be queued"), "{refused}");
+    assert!(files.requests().is_empty());
+
+    assert!(h.execute("file.save_as"));
+    h.run_steps(3);
+    assert_eq!(files.open(), 1, "Save As still waits for the person's answer");
+    assert!(matches!(files.requests().as_slice(), [request] if request.kind == craft::host::PickKind::Save));
+}
