@@ -1030,11 +1030,14 @@ fn assist_speak_reads_its_text_and_attributes() {
 #[test]
 fn edit_value_is_the_text_the_field_shows() {
     let items = |attrs: &[(&str, &str)], entries: &[&str]| p("items", attrs, entries.iter().map(|e| t("text", &[], e)).collect());
-    let list = |name: &str, value: &str, lists: Vec<_>| {
-        let mut n = node(name, XfaKind::Field, &[], lists);
+    let widget = |name: &str, value: &str, ui: &str, mut props: Vec<_>| {
+        props.push(p("ui", &[], vec![p(ui, &[], vec![])]));
+        let mut n = node(name, XfaKind::Field, &[], props);
         n.value = value.into();
         n
     };
+    let list = |name: &str, value: &str, lists: Vec<_>| widget(name, value, "choiceList", lists);
+    let long = "L".repeat(1000);
     let root = XfaNode {
         name: "form1".into(),
         som: "form1[0]".into(),
@@ -1048,6 +1051,9 @@ fn edit_value_is_the_text_the_field_shows() {
             list("unmarked", "FR", vec![items(&[], &["Canada", "France"]), items(&[], &["CA", "FR"])]),
             list("several", "CA\nMars\nFR", vec![items(&[], &["Canada", "France"]), items(&[("save", "1")], &["CA", "FR"])]),
             list("empty", "", vec![]),
+            list("unset", "", vec![items(&[], &["Choose a country", "France"]), items(&[("save", "1")], &["", "FR"])]),
+            widget("typed", "FR", "textEdit", vec![items(&[], &["France"]), items(&[("save", "1")], &["FR"])]),
+            list("many", "", vec![items(&[], &[&long]), items(&[("save", "1")], &["X"])]),
         ],
         ..Default::default()
     };
@@ -1059,4 +1065,10 @@ fn edit_value_is_the_text_the_field_shows() {
     }
     assert_eq!(eval_on(&root, "'Chosen: ' + this.editValue", "country"), "Chosen: France");
     assert_eq!(eval_on(&root, "'[' + this.locale + ']'", "country"), "[]");
+    // An unset list shows nothing, not the entry that saves nothing; a text field shows its value, whatever lists it has.
+    assert_eq!(eval_on(&root, "this.editValue", "unset"), "");
+    assert_eq!(eval_on(&root, "this.editValue", "typed"), "FR");
+    // Many picks of a long entry stay within what a value may hold.
+    let many = "this.rawValue = new Array(32768).join('X\\n') + 'X'; var t = this.editValue; t.length + '|' + t.charAt(1000).charCodeAt(0)";
+    assert_eq!(eval_on(&root, many, "many"), "65536|10");
 }
