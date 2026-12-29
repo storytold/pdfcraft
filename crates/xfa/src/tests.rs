@@ -99,6 +99,13 @@ fn absolute_set_property_data_supplies_field_captions_and_tooltips() {
     assert!(drawn.contains("Saved") && !drawn.contains("NewCaption"), "{drawn}");
     assert_eq!(self::widgets(&restored.pages[0])[0].tooltip.as_deref(), Some("NewTip"));
 
+    let padded = xdp.replace("<help>NewTip", &format!("<help>{}NewTip", " ".repeat(crate::parse::MAX_OBJECT_PROP_BYTES)));
+    let form = layout_xml(&padded).unwrap();
+    assert_eq!(self::widgets(&form.pages[0])[0].tooltip.as_deref(), Some("OldTip"));
+    assert!(form.warnings.iter().any(|w| w.contains("merge work or text limits")));
+    let empty = xdp.replace("<value><text>OldCaption</text></value>", "<value/>");
+    assert!(texts(&layout_xml(&empty).unwrap().pages[0]).join("").contains("NewCaption"));
+
     let long = "x".repeat(crate::parse::MAX_OBJECT_PROP_BYTES);
     let cut = xdp.replace(
         r#"<caption><value><integer>123</integer></value></caption>"#,

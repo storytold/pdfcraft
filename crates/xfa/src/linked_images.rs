@@ -223,6 +223,13 @@ impl Found<'_> {
         self.value(&mut f.value);
         if let Some(c) = f.caption.as_mut() {
             self.value(&mut c.value);
+            // The snapshot used for subsequent property merges was captured
+            // before linked pictures were resolved.
+            if matches!(&c.value, Value::Image { data, .. } if !data.is_empty())
+                && let Some(original) = &mut f.property_source
+            {
+                std::sync::Arc::make_mut(original).caption = Some(c.clone());
+            }
         }
     }
 

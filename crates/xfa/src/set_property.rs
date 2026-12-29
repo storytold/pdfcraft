@@ -90,6 +90,11 @@ impl<'data> Merge<'data, '_> {
         // Each merge starts from the template, even if the new record is
         // missing a property that was present in the previous one.
         if let Some(original) = &field.property_source {
+            if original.saved_caption
+                && original.caption.as_ref().is_some_and(|c| matches!(&c.value, Value::Text(t) if t.len() > crate::parse::MAX_OBJECT_PROP_BYTES))
+            {
+                self.warn("A saved XFA caption exceeds the script property limit. Scripts may read the earlier caption.");
+            }
             field.caption.clone_from(&original.caption);
             field.tooltip.clone_from(&original.tooltip);
             field.common.props = Arc::clone(&original.props);
@@ -118,11 +123,13 @@ impl<'data> Merge<'data, '_> {
             _ => return Err(UNSUPPORTED),
         };
         let value = self.lookup(attr("ref").ok_or(UNSUPPORTED)?)?;
-        let value = if path[0] == "assist" { value.trim() } else { value };
+        // Charge the raw leaf before scanning it. A padded or whitespace-only
+        // tooltip must not make repeated references free.
         if value.len() > crate::parse::MAX_OBJECT_PROP_BYTES {
             return Err(LIMIT);
         }
         self.bytes = self.bytes.checked_sub(value.len().saturating_mul(2)).ok_or(LIMIT)?;
+        let value = if path[0] == "assist" { value.trim() } else { value };
         if path[0] == "caption" {
             field.caption.get_or_insert_with(Default::default).value = Value::Text(value.to_string());
         } else {
@@ -153,7 +160,13 @@ fn plain_caption(field: &Field) -> bool {
     field.caption.as_ref().is_none_or(|cap| matches!(&cap.value, Value::Text(_) | Value::Empty))
         && field.common.props.elements.iter().find(|p| p.tag == "caption").and_then(|p| p.children.iter().find(|v| v.tag == "value")).map_or_else(
             || field.caption.as_ref().is_none_or(|cap| matches!(cap.value, Value::Empty)),
-            |v| !v.children.is_empty() && v.children.iter().all(|child| child.tag == "text"),
+            |v| {
+                if v.children.is_empty() {
+                    field.caption.as_ref().is_some_and(|cap| matches!(cap.value, Value::Empty))
+                } else {
+                    v.children.iter().all(|child| child.tag == "text")
+                }
+            },
         )
 }
 
