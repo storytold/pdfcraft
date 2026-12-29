@@ -462,7 +462,7 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
         let shown = crate::data::canonical_to_pattern(raw, &pattern);
         return (shown != raw).then_some(shown);
     }
-    let first = picture.split('|').next()?.trim();
+    let first = crate::picture::expand_predefined(picture.split('|').next()?).trim();
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {
         return None;

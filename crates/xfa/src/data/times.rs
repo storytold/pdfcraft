@@ -14,7 +14,7 @@ pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
 /// Recognize the time category even when its symbols need a fallback in the editor.
 fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
     let first = crate::picture::alternatives(picture).into_iter().next()?;
-    let (qualifier, body) = first.trim().strip_prefix("time")?.split_once('{')?;
+    let (qualifier, body) = crate::picture::expand_predefined(first).trim().strip_prefix("time")?.split_once('{')?;
     let locale = match qualifier.trim() {
         "" => None,
         q => {

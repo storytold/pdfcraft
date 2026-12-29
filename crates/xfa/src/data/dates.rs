@@ -5,6 +5,7 @@ use super::{Field, Template};
 /// `date{YYYY-MM-DD}`, or `None` when it has none this reads (empty, or with symbols beyond
 /// years, months, days and separators).
 pub(crate) fn date_letters(picture: &str) -> Option<String> {
+    let picture = if picture.trim_start().starts_with("date.") { crate::picture::expand_predefined(picture.split('|').next()?) } else { picture };
     let inner = picture
         .find('{')
         .and_then(|a| {
