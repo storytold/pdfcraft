@@ -382,7 +382,10 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     let chosen = dir.join("contract copy.pdf");
     let bytes = one_page_pdf();
     std::fs::write(&source, &bytes).unwrap();
-    let (service, mut panels) = FileService::scripted(Wake::none(), Vec::<Answer>::new());
+    let (service, mut panels) = FileService::scripted(
+        Wake::none(),
+        [Answer::Saved { path: source.clone(), filter: None }, Answer::Saved { path: chosen.clone(), filter: None }],
+    );
     // What the macOS panel does: it gets the folder with the suggested name appended.
     let files = crate::confined_files::ConfinedFiles::with_save_panel(Arc::new(service), true);
     let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
@@ -403,6 +406,12 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
     app.placed_signatures.insert(id);
 
+    let original = std::fs::read(&source).unwrap();
+    let guard: crate::agent_scope::Guard = Arc::new(|_, _| Ok(()));
+    assert!(!crate::agent_scope::confine(Some(&guard), || app.save_active(&ctx, SaveTarget::As)));
+    assert!(app.pending_lock.is_none() && app.prompts.lock_signatures.is_none(), "agents cannot start save questions");
+    assert_eq!(std::fs::read(&source).unwrap(), original, "the refused save changes no file");
+
     // File › Save As asks to lock first; Lock and save is the default answer.
     assert!(!app.save_active(&ctx, SaveTarget::As), "the lock question holds the save");
     let lock = app.prompts.lock_signatures.expect("the lock question is open");
@@ -419,7 +428,6 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     // The same name first: the panel answers the document's own file, which is written and
     // stays clean.
     let before = std::fs::read(&source).unwrap();
-    app.host.files().answer_next(Picked::Saved { path: source.clone(), file_type: None }).unwrap();
     panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
     app.save_flow_pass(&ctx);
     assert_ne!(std::fs::read(&source).unwrap(), before, "the Save As wrote the document's own file");
@@ -435,7 +443,6 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     assert!(!app.save_active(&ctx, SaveTarget::As), "the picker holds the second Save As");
 
     // The panel answers the chosen path: the save writes it and the document takes it.
-    app.host.files().answer_next(Picked::Saved { path: chosen.clone(), file_type: None }).unwrap();
     panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
     app.save_flow_pass(&ctx);
     assert!(chosen.is_file(), "the Save As wrote the chosen file");
