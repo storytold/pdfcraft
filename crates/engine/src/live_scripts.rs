@@ -93,12 +93,19 @@ impl ScriptRun {
 /// The inspector has already separated comments from links, widgets and multimedia.
 /// Share just the fields scripts can read across callbacks and limit the extra copy.
 pub(crate) fn js_comments(info: &pdfcraft_render::DocInfo) -> Option<std::sync::Arc<Vec<pdfcraft_js::Comment>>> {
-    if info.annotations.len() > 10_000 {
+    if !info.annotations_complete {
+        return None;
+    }
+    comment_snapshot(&info.annotations)
+}
+
+pub(crate) fn comment_snapshot(annotations: &[pdfcraft_render::Annotation]) -> Option<std::sync::Arc<Vec<pdfcraft_js::Comment>>> {
+    if annotations.len() > 10_000 {
         return None;
     }
     let mut budget = 8_usize << 20;
-    let mut comments = Vec::with_capacity(info.annotations.len());
-    for a in &info.annotations {
+    let mut comments = Vec::with_capacity(annotations.len());
+    for a in annotations {
         budget = budget.checked_sub(a.subtype.len())?;
         for s in [&a.name, &a.author, &a.contents, &a.in_reply_to].into_iter().flatten() {
             budget = budget.checked_sub(s.len())?;

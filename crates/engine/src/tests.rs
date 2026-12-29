@@ -2844,6 +2844,20 @@ fn rect_comment(page: usize, rect: [f64; 4]) -> Edit {
 }
 
 #[test]
+fn javascript_lists_comments_after_metadata_edits_but_refuses_a_partial_snapshot() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, rect_comment(0, [80., 80., 120., 120.])).unwrap();
+    let doc = s.get(id).unwrap();
+    let cos = &doc.editor.as_ref().unwrap().cos;
+    let mut runner = crate::js::JsRunner::new(cos, "comments.pdf", false);
+    runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
+    runner.refresh_after_batch_edit(cos, &Edit::SetInfo { key: "Title".into(), value: "New".into() });
+    assert_eq!(runner.doc.comments.as_ref().unwrap()[0].contents, "Look here");
+    s.doc_mut(id).unwrap().info.annotations_complete = false;
+    assert!(s.run_javascript(id, "getAnnots()", None).unwrap().error.is_some());
+}
+
+#[test]
 fn javascript_lists_comments_and_finds_names_only_on_the_requested_page() {
     let (mut s, id) = session_with(2);
     s.apply(id, rect_comment(1, [80., 80., 120., 120.])).unwrap();

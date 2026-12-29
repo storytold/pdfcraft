@@ -1160,6 +1160,7 @@ fn repeated_annotations_are_listed_once_within_a_byte_budget() {
     assert!(notes.iter().all(|a| a.page == 0), "the shared array is the first page's");
     assert!(notes.len() > 1);
     assert!(notes.iter().map(retained).sum::<usize>() <= MAX_ANNOTATION_BYTES);
+    assert!(!info.annotations_complete);
 }
 
 /// Blank text is not kept, so only reading it is charged: many comments sharing one large blank

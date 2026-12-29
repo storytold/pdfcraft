@@ -347,6 +347,7 @@ impl<'a> Inspector<'a> {
             }
             info.annotations.push(annotation);
         }
+        info.annotations_complete = !comments_full;
         info.annotations.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
         link_replies(&mut info.annotations);
         fill_group_text(&mut info.annotations);

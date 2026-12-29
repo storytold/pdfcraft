@@ -399,10 +399,12 @@ impl<'a> Inspector<'a> {
     }
 
     pub(super) fn text(&self, d: &Dictionary, key: &[u8]) -> Option<String> {
+        // Annotation names are identifiers, so even whitespace can be significant.
         // Typewriter outer whitespace belongs to the text (keep in step with annot's summaries).
-        let s = if key == b"Contents"
-            && self.name(d, b"Subtype").as_deref() == Some("FreeText")
-            && self.name(d, b"IT").as_deref() == Some("FreeTextTypeWriter")
+        let s = if key == b"NM"
+            || key == b"Contents"
+                && self.name(d, b"Subtype").as_deref() == Some("FreeText")
+                && self.name(d, b"IT").as_deref() == Some("FreeTextTypeWriter")
         {
             match self.resolve(d.get(key).ok()?) {
                 Object::String(bytes, _) => text_string(bytes).trim_matches('\0').to_owned(),
@@ -412,7 +414,7 @@ impl<'a> Inspector<'a> {
         } else {
             trimmed_text(self.resolve(d.get(key).ok()?))?
         };
-        (!s.trim().is_empty()).then_some(s)
+        (key == b"NM" || !s.trim().is_empty()).then_some(s)
     }
 
     /// Whitespace-trimmed metadata, spent from `budget` as [`spend`] does, so text that trims

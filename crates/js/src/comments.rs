@@ -70,12 +70,22 @@ fn query(args: &[JsValue], single: bool, ctx: &mut Context) -> JsResult<JsValue>
     let comments = host(ctx)?.borrow().doc.comments.clone().ok_or_else(|| error("annotation list unavailable or too large"))?;
     // Account for scanning even when a name or page has no matches, and for
     // repeated construction of large strings and objects in a script loop.
-    let mut budget = std::mem::take(&mut host(ctx)?.borrow_mut().comment_budget);
-    budget = budget.checked_sub(comments.len()).ok_or_else(|| error("too many comment queries"))?;
+    let mut h = host(ctx)?.borrow_mut();
+    h.comment_budget = h.comment_budget.checked_sub(comments.len()).ok_or_else(|| error("too many comment queries"))?;
     let mut list = Vec::new();
     for a in comments.iter() {
-        if page.is_some_and(|p| a.page != p) || single && a.name != name {
+        if page.is_some_and(|p| a.page != p) {
             continue;
+        }
+        if let Some(name) = &name {
+            let candidate = a.name.as_deref().unwrap_or_default();
+            if candidate.len() != name.len() {
+                continue;
+            }
+            h.comment_budget = h.comment_budget.checked_sub(candidate.len()).ok_or_else(|| error("too much comment data requested"))?;
+            if candidate != name {
+                continue;
+            }
         }
         let cost = 1024
             + a.subtype.len()
@@ -83,13 +93,13 @@ fn query(args: &[JsValue], single: bool, ctx: &mut Context) -> JsResult<JsValue>
             + a.contents.len()
             + a.name.as_ref().map_or(0, String::len)
             + a.in_reply_to.as_ref().map_or(0, String::len);
-        budget = budget.checked_sub(cost).ok_or_else(|| error("too much comment data requested"))?;
+        h.comment_budget = h.comment_budget.checked_sub(cost).ok_or_else(|| error("too much comment data requested"))?;
         list.push(a);
         if single {
             break;
         }
     }
-    host(ctx)?.borrow_mut().comment_budget = budget;
+    drop(h);
     if list.is_empty() {
         return Ok(JsValue::null());
     }
@@ -111,7 +121,8 @@ pub(crate) fn get_annots(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
 #[test]
 fn annotation_queries_reject_bad_arguments_and_expose_read_only_snapshots() {
     let a = Comment { name: Some("item".into()), contents: "Original".into(), ..Default::default() };
-    let doc = crate::DocInfo { num_pages: 1, comments: Some(std::sync::Arc::new(vec![a])), ..Default::default() };
+    let unnamed = Comment { contents: "No name".into(), ..Default::default() };
+    let doc = crate::DocInfo { num_pages: 1, comments: Some(std::sync::Arc::new(vec![a, unnamed])), ..Default::default() };
     let run = |script| crate::run(script, &crate::Event::doc("Console"), &doc, &[], &[], Default::default());
     for bad in [
         "getAnnots(0.5)",
@@ -125,4 +136,5 @@ fn annotation_queries_reject_bad_arguments_and_expose_read_only_snapshots() {
     }
     let out = run("getAnnots({ get nPage() { return getAnnot(0,'item').page; } })[0].contents");
     assert_eq!(out.result.as_deref(), Some("Original"));
+    assert_eq!(run("getAnnot(0, getAnnots()[1].name).contents").result.as_deref(), Some("No name"));
 }

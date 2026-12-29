@@ -107,6 +107,9 @@ pub(crate) fn text_value(doc: &Document, d: &Dict, key: &[u8]) -> Option<String>
         _ => return None,
     };
     let s = s.trim_matches('\0');
+    if key == b"NM" {
+        return Some(s.to_owned());
+    }
     // Typewriter outer whitespace belongs to the text (keep in step with render's inspector).
     let name_is = |key: &[u8], expected: &[u8]| d.get(key).is_some_and(|o| doc.resolve(o).as_name() == Some(expected));
     let keep_breaks = key == b"Contents" && name_is(b"Subtype", b"FreeText") && name_is(b"IT", b"FreeTextTypeWriter");

@@ -554,6 +554,14 @@ impl JsRunner {
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
+        // Keep the shared snapshot across edits that cannot change comments. A full
+        // structural edit can move pages, so do not expose old page numbers.
+        use crate::history::{Scope, scope_of};
+        current.doc.comments = match scope_of(edit) {
+            Scope::Metadata | Scope::Content | Scope::Form | Scope::Links => self.doc.comments.take(),
+            Scope::Comments if self.doc.comments.is_some() => crate::live_scripts::comment_snapshot(&crate::comments::comment_list(cos)),
+            Scope::Comments | Scope::Full => None,
+        };
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
         self.calculations = None;
