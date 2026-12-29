@@ -105,7 +105,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     });
     if app.palette_open {
         let ctx = ui.ctx().clone();
-        let entries = palette_entries(app, &ctx);
+        let entries = palette_entries(app, &ctx, menus);
         let env = Env::of(ui);
         let view = env.view();
         let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
@@ -115,7 +115,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// What the palette searches: the reading tools, menus, ready tool groups and catalogue items
 /// that are not commands of their own.
-fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
+fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context, menus_visible: bool) -> Vec<HelpEntry> {
     // Select and Hand live on the quick toolbar, outside the menus. The palette starts
     // with the first entries until it has recent commands to show.
     let mut entries = Vec::new();
@@ -125,8 +125,9 @@ fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
         }
     }
     for entry in app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options()) {
-        // Show just the top-level menu beside the command. Keep the full path searchable.
-        let menu = entry.path().first().cloned();
+        // The palette also uses home as its footer when it cannot point to a control.
+        // Keep the result count when the menu bar is native or hidden.
+        let menu = entry.path().first().filter(|_| menus_visible).cloned();
         entries.push(match menu {
             Some(menu) => entry.with_home(menu),
             None => entry,
