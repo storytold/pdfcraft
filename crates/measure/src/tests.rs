@@ -201,6 +201,23 @@ fn measurement_csv_quotes_newlines_and_blocks_formula_cells() {
 }
 
 #[test]
+fn measurement_strokes_reject_malformed_cmyk_and_ignore_clouds_on_lines() {
+    let doc = fixture("", "", &[]);
+    let mut style = Dict::new();
+    let mut effect = Dict::new();
+    effect.set(b"S".to_vec(), Object::name("C"));
+    effect.set(b"I".to_vec(), Object::Int(1));
+    style.set(b"BE".to_vec(), Object::Dict(effect));
+    style.set(b"C".to_vec(), Object::Array(vec![Object::Int(1), Object::name("invalid"), Object::Int(0), Object::Int(0)]));
+    for (kind, expected) in [("Line", "Solid"), ("PolyLine", "Solid"), ("Polygon", "Cloudy")] {
+        style.set(b"Subtype".to_vec(), Object::name(kind));
+        let stroke = pdfcraft_annot::appearance::stroke_attributes(&doc, &style);
+        assert!(stroke.color.is_none());
+        assert_eq!(stroke.line_style, Some(expected));
+    }
+}
+
+#[test]
 fn measurement_csv_includes_saved_stroke_attributes() {
     let mut doc = fixture("", "", &[]);
     let mut m = new(Kind::Distance, vec![[10.0, 20.0], [30.0, 40.0]]);

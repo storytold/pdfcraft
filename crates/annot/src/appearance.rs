@@ -393,56 +393,72 @@ pub struct StrokeAttributes {
     pub line_style: Option<&'static str>,
 }
 
-/// Only the small, scalar parts of the stored style that the stroke readers use. Do not copy
-/// unrelated annotation data or walk unrelated entries in imported border dictionaries.
+/// Borrow direct values. Resolving a direct object would clone the entire subtree
+/// before the style reader can check its type and size.
+fn stroke_part<T>(doc: &Document, value: &Object, read: impl FnOnce(&Object) -> T) -> T {
+    match value {
+        Object::Ref(_) => read(&doc.resolve(value)),
+        _ => read(value),
+    }
+}
+
+/// Keep only the scalar parts of the saved style used by the stroke readers.
 fn stroke_values(doc: &Document, d: &Dict) -> Dict {
-    let number = |o: &Object| doc.resolve(o).as_f64().map_or(Object::Null, Object::Real);
+    let number = |o: &Object| stroke_part(doc, o, Object::as_f64).map_or(Object::Null, Object::Real);
     let mut out = Dict::new();
-    if let Some(color) = d.get(b"C").map(|o| doc.resolve(o))
-        && let Some(entries) = color.as_array().filter(|a| a.len() <= 4)
-    {
-        let values =
-            entries.iter().map(|o| doc.resolve(o).as_f64().map_or_else(|| o.as_ref().map_or(Object::Null, Object::Ref), Object::Real)).collect();
-        out.set(b"C".to_vec(), Object::Array(values));
+    if let Some(color) = d.get(b"C") {
+        stroke_part(doc, color, |value| {
+            if let Some(entries) = value.as_array().filter(|a| a.len() <= 4) {
+                let values: Vec<_> = entries.iter().map(number).collect();
+                if values.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)) {
+                    out.set(b"C".to_vec(), Object::Array(values));
+                }
+            }
+        });
     }
     for (key, number_key) in [(b"BS".as_slice(), b"W".as_slice()), (b"BE", b"I")] {
-        let Some(style) = d.get(key).map(|o| doc.resolve(o)) else { continue };
-        let Some(style) = style.as_dict() else { continue };
-        let mut direct = Dict::new();
-        if let Some(o) = style.get(number_key) {
-            direct.set(number_key.to_vec(), number(o));
-        }
-        if let Some(o) = style.get(b"S") {
-            // All standard border style names have one byte. Retain an unknown name as unknown
-            // rather than copying arbitrary name bytes or treating it as the absent default.
-            let name = doc.resolve(o);
-            let name = name.as_name().filter(|n| n.len() == 1).unwrap_or(b"?");
-            direct.set(b"S".to_vec(), Object::Name(name.to_vec()));
-        }
-        out.set(key.to_vec(), Object::Dict(direct));
+        let Some(style) = d.get(key) else { continue };
+        stroke_part(doc, style, |value| {
+            let Some(style) = value.as_dict() else { return };
+            let mut direct = Dict::new();
+            if let Some(o) = style.get(number_key) {
+                direct.set(number_key.to_vec(), number(o));
+            }
+            if let Some(o) = style.get(b"S") {
+                // All standard styles have one-byte names. Keep an unknown name distinct from an absent style.
+                let name = stroke_part(doc, o, |v| v.as_name().filter(|n| n.len() == 1).unwrap_or(b"?").to_vec());
+                direct.set(b"S".to_vec(), Object::Name(name));
+            }
+            out.set(key.to_vec(), Object::Dict(direct));
+        });
     }
-    if let Some(border) = d.get(b"Border").map(|o| doc.resolve(o))
-        && let Some(entries) = border.as_array()
-    {
-        let mut direct = vec![Object::Null, Object::Null];
-        if let Some(o) = entries.get(2) {
-            direct.push(number(o));
-        }
-        if let Some(dash) = entries.get(3).map(|o| doc.resolve(o))
-            && let Some(items) = dash.as_array().filter(|a| a.len() <= MAX_DASH)
-        {
-            direct.push(Object::Array(items.iter().map(number).collect()));
-        }
-        out.set(b"Border".to_vec(), Object::Array(direct));
+    if let Some(border) = d.get(b"Border") {
+        stroke_part(doc, border, |value| {
+            let Some(entries) = value.as_array() else { return };
+            let mut direct = vec![Object::Null, Object::Null];
+            if let Some(o) = entries.get(2) {
+                direct.push(number(o));
+            }
+            if let Some(dash) = entries.get(3) {
+                stroke_part(doc, dash, |value| {
+                    if let Some(items) = value.as_array().filter(|a| a.len() <= MAX_DASH) {
+                        direct.push(Object::Array(items.iter().map(number).collect()));
+                    }
+                });
+            }
+            out.set(b"Border".to_vec(), Object::Array(direct));
+        });
     }
     out
 }
 
 /// The stored stroke colour, border width and style, without regenerating the appearance.
 pub fn stroke_attributes(doc: &Document, d: &Dict) -> StrokeAttributes {
+    let supports_cloud =
+        d.get(b"Subtype").is_some_and(|o| stroke_part(doc, o, |v| matches!(v.as_name(), Some(b"Square" | b"Circle" | b"Polygon" | b"FreeText"))));
     let d = stroke_values(doc, d);
     let color = color(&d, b"C").flatten().filter(|rgb| rgb.iter().all(|x| x.is_finite())).map(|rgb| rgb.map(|x| x.clamp(0.0, 1.0)));
-    let line_style = if cloud_intensity(&d).is_some() {
+    let line_style = if supports_cloud && cloud_intensity(&d).is_some() {
         Some("Cloudy")
     } else if let Some(bs) = d.get(b"BS").and_then(Object::as_dict) {
         match bs.name(b"S") {
