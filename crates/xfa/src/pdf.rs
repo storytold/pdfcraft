@@ -946,9 +946,12 @@ impl Emitter<'_> {
             rect = turned_rect(rect, m);
             *last = None;
         }
+        // Scripted runs share the line's baseline even though their ink is
+        // raised or lowered. The clickable rectangle still follows the ink.
+        let baseline = s.baseline + s.face.rise;
         if let Some(prev) = last.as_mut()
             && prev.uri == target
-            && (prev.baseline - s.baseline).abs() < 0.01
+            && (prev.baseline - baseline).abs() < 0.01
             && (-0.01..=s.face.size).contains(&(rect[0] - prev.rect[2]))
         {
             prev.rect = [prev.rect[0].min(rect[0]), prev.rect[1].min(rect[1]), prev.rect[2].max(rect[2]), prev.rect[3].max(rect[3])];
@@ -968,7 +971,7 @@ impl Emitter<'_> {
         d.set(b"Border".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(0)]));
         d.set(b"A".to_vec(), Object::Dict(action));
         let annot = self.doc.add(Object::Dict(d));
-        *last = Some(LinkPiece { annot, uri: target, baseline: s.baseline, rect });
+        *last = Some(LinkPiece { annot, uri: target, baseline, rect });
         Ok(Some(annot))
     }
 

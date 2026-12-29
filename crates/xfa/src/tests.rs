@@ -1360,6 +1360,26 @@ fn a_links_pieces_share_one_address() {
 /// A link's text becomes a link annotation on the page, one over each line it takes when it
 /// wraps, each over its own text; a second layout replaces them rather than adding more.
 #[test]
+fn shifted_runs_fit_their_auto_height_and_share_the_link_on_their_line() {
+    let body = r#"<a href="https://example.com/">CO<sub>2</sub> and x<sup>2</sup></a>"#;
+    let mut doc = Document::open(Arc::new(shell(&rich_draw_form("4in", body)))).unwrap();
+    render_into(&mut doc).unwrap();
+    assert_eq!(text_links(&doc).len(), 1);
+    let xml = rich_draw_form("4in", r#"<span style="font-size:100pt"><sup>X</sup><sub>y</sub></span>"#);
+    let (tpl, _) = parse(&xml).unwrap();
+    let Node::Draw(d) = &tpl.root.children[0] else { panic!("the draw") };
+    let Value::Rich(rich) = &d.value else { panic!("rich text") };
+    let base = text::Face::of(&Font { size: 10.0, ..Font::default() });
+    let block = text::layout(rich, Rect::new(0.0, 0.0, 288.0, 0.0), &Para::default(), &base, &|_, _| String::new());
+    assert_eq!(block.spans.len(), 2);
+    assert!(block.spans[0].baseline < block.spans[1].baseline);
+    for span in block.spans {
+        assert!(span.baseline - span.face.size * 0.8 >= -0.01);
+        assert!(span.baseline + span.face.size * 0.2 <= block.height + 0.01);
+    }
+}
+
+#[test]
 fn links_in_rich_text_become_link_annotations_one_per_line() {
     let body = r#"See <a href="https://example.com/forms/help">the help pages for this form, which explain every block</a> first."#;
     let mut doc = Document::open(Arc::new(shell(&rich_draw_form("2in", body)))).unwrap();

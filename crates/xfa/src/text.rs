@@ -250,6 +250,23 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
     out
 }
 
+/// Height and distance from the line top to its common baseline. An automatic
+/// line expands on the side where a shifted run extends beyond the leading.
+fn line_metrics(size: f64, words: &[Word], fixed: Option<f64>) -> (f64, f64) {
+    let height = fixed.unwrap_or_else(|| line_height(size));
+    let baseline = height - (height - size * 0.8).max(0.0) / 2.0 - size * 0.08;
+    if fixed.is_some() {
+        return (height, baseline);
+    }
+    let mut above = 0.0_f64;
+    let mut below = 0.0_f64;
+    for word in words {
+        above = above.max(word.face.size * 0.8 + word.face.rise - baseline);
+        below = below.max(baseline + word.face.size * 0.2 - word.face.rise - height);
+    }
+    (height + above + below, baseline + above)
+}
+
 /// Lay `rich` out inside `rect` with `para` and `base` face. `embed` resolves embedded fields to
 /// their text. Returns the spans (absolute coordinates) and the height the text takes.
 pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> Block {
@@ -329,8 +346,8 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         }
         total += para.space_above + para.space_below;
     }
-    let heights: Vec<f64> = lines.iter().map(|(l, _)| para.line_height.unwrap_or_else(|| line_height(l.size))).collect();
-    total += heights.iter().sum::<f64>();
+    let metrics: Vec<_> = lines.iter().map(|(l, _)| line_metrics(l.size, &l.words, para.line_height)).collect();
+    total += metrics.iter().map(|(height, _)| height).sum::<f64>();
     let start_y = match para.v_align {
         crate::model::VAlign::Top => rect.y,
         crate::model::VAlign::Middle => rect.y + ((rect.h - total) / 2.0).max(0.0),
@@ -338,7 +355,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     };
     let mut spans = Vec::new();
     let mut y = start_y + para.space_above;
-    for ((line, align), lh) in lines.into_iter().zip(heights) {
+    for ((line, align), (lh, offset)) in lines.into_iter().zip(metrics) {
         let indent = if line.first { first_indent } else { 0.0 };
         // Trailing spaces don't count for alignment: those of the last word with ink, and any
         // words of spaces alone after it.
@@ -357,8 +374,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
             HAlign::Right => (avail - indent - used).max(0.0),
         };
-        // Baseline: ascent sits about 0.8 of the size below the line top for these faces.
-        let baseline = y + lh - (lh - line.size * 0.8).max(0.0) / 2.0 - line.size * 0.08;
+        let baseline = y + offset;
         // Words of one face and one link make one span, so a link's text is a span of its own.
         let mut run: Option<Span> = None;
         for w in line.words {
