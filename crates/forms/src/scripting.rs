@@ -812,7 +812,7 @@ fn page_javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::D
     let d = a.as_dict()?;
     match d.name(b"S")? {
         b"JavaScript" => crate::script(doc, action, budget),
-        b"Rendition" if d.get(b"JS").is_none() => {
+        b"Rendition" if d.get(b"JS").is_none_or(|v| matches!(&*doc.resolve(v), Object::Null)) => {
             issues.playback_unavailable = true;
             None
         }

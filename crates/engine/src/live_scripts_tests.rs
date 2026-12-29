@@ -99,6 +99,23 @@ fn page_actions_close_annotations_before_the_page_and_then_open_the_next_page() 
 }
 
 #[test]
+fn rendition_null_scripts_report_unavailable_playback() {
+    for script in ["null", "4 0 R"] {
+        let bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /AA << /O << /S /Rendition /JS {script} /OP 0 >> >> >>"),
+            "null".into(),
+        ]);
+        let mut s = Session::new();
+        let id = s.open("media.pdf", None, Arc::new(bytes), None).unwrap();
+        let out = s.show_page(id, 0, 0.0).output;
+        assert!(out.errors.iter().any(|e| e.contains("playback")), "{out:?}");
+        assert!(!out.errors.iter().any(|e| e.contains("rendition script")), "{out:?}");
+    }
+}
+
+#[test]
 fn page_renditions_run_scripts_in_order_and_report_unavailable_media() {
     // Original two-page document. A page passes state to a Screen annotation's stream.
     let script = "console.println(label + ' screen');";
