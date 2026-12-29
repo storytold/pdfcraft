@@ -146,10 +146,19 @@ pub struct LinkItem {
 /// lists as [`LinkAction::Other`].
 pub(crate) const MAX_URI_BYTES: usize = 16 << 20;
 
+fn number(doc: &Document, value: &Object) -> Option<f64> {
+    match value {
+        Object::Ref(_) => doc.resolve(value).as_f64(),
+        _ => value.as_f64(),
+    }
+}
+
+/// Read a fixed prefix, without copying a direct array or searching past invalid entries.
 fn nums(doc: &Document, o: Option<&Object>, limit: usize) -> Vec<f64> {
-    o.map(|o| doc.resolve(o))
-        .and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).take(limit).collect()))
-        .unwrap_or_default()
+    let Some(o) = o else { return Vec::new() };
+    let resolved = o.as_ref().map(|_| doc.resolve(o));
+    let Some(values) = resolved.as_deref().unwrap_or(o).as_array() else { return Vec::new() };
+    values.iter().take(limit).map(|x| number(doc, x)).collect::<Option<Vec<_>>>().unwrap_or_default()
 }
 
 fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize) -> LinkAction {
@@ -191,7 +200,7 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
 fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
     let bs = d.get(b"BS").and_then(|b| doc.resolve(b).as_dict().cloned());
     let width = match &bs {
-        Some(b) => b.get(b"W").and_then(Object::as_f64).unwrap_or(1.0),
+        Some(b) => b.get(b"W").and_then(|w| number(doc, w)).unwrap_or(1.0),
         None => nums(doc, d.get(b"Border"), 3).get(2).copied().unwrap_or(1.0),
     };
     let s = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();

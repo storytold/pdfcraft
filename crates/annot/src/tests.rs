@@ -3400,6 +3400,21 @@ fn doc_of(objs: &[String]) -> Document {
 }
 
 #[test]
+fn link_metadata_keeps_array_positions_and_resolves_indirect_widths() {
+    let doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Subtype /Link /Rect [0 null 0 10 10] >>".into(),
+        "<< /Subtype /Link /Rect [0 0 10 10] /BS << /W 6 0 R >> >>".into(),
+        "3".into(),
+    ]);
+    let links = links::metadata(&doc, 2, 2).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].style.width, 3.0);
+}
+
+#[test]
 fn link_listing_skips_repeated_refs_and_caps_web_address_text() {
     // One link referenced 1000 times, and 300 small links sharing one 64 KiB address.
     let annots = format!("{}{}", " 4 0 R".repeat(1000), "<< /Subtype /Link /Rect [0 0 1 1] /A 5 0 R >>".repeat(300));
