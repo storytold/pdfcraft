@@ -565,6 +565,17 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
+    // Remove a method from this table when its page operation lands (#8693).
+    // Do not inspect arguments or queue a request for an unavailable operation.
+    for (name, len) in [("newPage", 3), ("insertPages", 5), ("deletePages", 2), ("extractPages", 3), ("movePage", 2), ("replacePages", 5)] {
+        let unavailable = NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let message = format!("Doc.{name} is not supported in PdfCraft yet");
+            let err = crate::JsNativeError::error().with_message(message).into_opaque(ctx);
+            err.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(crate::JsError::from_opaque(err.into()))
+        });
+        ctx.register_global_builtin_callable(JsString::from(name), len, unavailable)?;
+    }
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));
 
