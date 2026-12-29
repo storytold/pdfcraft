@@ -12,7 +12,8 @@
 //!
 //! A verification pass then re-reads every redacted page; if any glyph or inline image is still
 //! under a region the whole operation fails (callers keep the previous document: fail-closed).
-//! Finally, document metadata (`/Info` entries, XMP) that repeats the removed text is removed.
+//! Finally, document metadata (`/Info` entries, XMP) that repeats the removed text is removed, and
+//! so is the catalog's and pages' XMP that carries a thumbnail of a page as it was.
 //! Places it leaves as they are (bookmark titles, attachments, remaining comments, other XMP)
 //! are only counted when they still hold that text ([`Report::still_holding`]). Last, a shared
 //! JBIG2 symbol dictionary (`/JBIG2Globals`) that anything gone by then used leaves the file too:
@@ -35,6 +36,7 @@ mod overlay;
 mod pattern_guard;
 pub mod patterns;
 pub mod sanitize;
+mod shown;
 mod tags;
 
 #[cfg(test)]
@@ -42,7 +44,6 @@ mod tests;
 #[cfg(test)]
 mod tests_verify;
 pub(crate) mod type3;
-pub(crate) mod type3_tables;
 pub mod user_regex;
 pub mod verify;
 
@@ -275,7 +276,9 @@ pub struct Report {
     /// only streams a check for text left under the marks may skip: an input stream labelled
     /// like an overlay (`/PCMark /Redaction`) is checked like any other.
     pub overlays: Vec<ObjRef>,
-    /// Document information entries and XMP streams removed because they held redacted text.
+    /// Document information entries and XMP streams removed because they held redacted text,
+    /// and the catalog's and pages' XMP streams removed because they carried a thumbnail, a
+    /// picture of a page as it was (#7921).
     pub metadata: usize,
     /// What became of the PDF/A and PDF/UA identification when the catalog's XMP packet was
     /// removed: written back in a packet of its own, or lost (see [`Identification`]).
@@ -657,6 +660,9 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let widget_owner: Vec<(ObjRef, ObjRef)> =
         pdfcraft_forms::fields(doc).into_iter().flat_map(|f| f.widgets.iter().map(|w| (w.obj, f.obj)).collect::<Vec<_>>()).collect();
     let listed_before = listed_annotations(doc);
+    let thumbed: Vec<(ObjRef, Vec<Object>)> =
+        source_pages.iter().filter(|p| p.dict.contains(b"Thumb")).map(|p| (p.obj, annots_of(doc, &p.dict))).collect();
+    let marked_pages: HashSet<ObjRef> = by_page.iter().filter_map(|&pi| source_pages.get(pi)).map(|p| p.obj).collect();
     let mut applying = Applying {
         report,
         doomed_fields: Vec::new(),
@@ -834,11 +840,17 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
+    // Every annotation that goes is gone by now, so this sees each page that lost one. A page can
+    // list its thumbnail among its XObjects too: `clear_unshown` below sees to that.
+    let thumbnails = drop_stale_thumbnails(doc, &thumbed, &marked_pages)?;
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
+    shown::guard_appearances(doc, &doomed_xobjects)?;
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
+    // And a removed thumbnail, wherever it is listed, unless a page shows it.
+    shown::clear_unshown(doc, &thumbnails)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -897,6 +909,41 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // rewritten file is a different file from its source, so it gets a new identifier.
     doc.require_full_save_with_new_id();
     Ok(report)
+}
+
+/// A page's thumbnail (`/Thumb`) pictures it as it was before the marks were applied (#6749).
+/// `thumbed` are the pages that had one, with the annotations they listed then. It goes from every
+/// page in `marked`, whatever its marks covered, and from a page that lost annotations with them (a
+/// removed field's widget shows the field's value on each page it is on). Another page can name the
+/// same picture, under any generation that reads it or through another reference, which would keep it
+/// in the file, so it goes from there too. Gives what the removed entries named.
+fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<Vec<ObjRef>, RedactError> {
+    let named = |doc: &Document, page: ObjRef| {
+        let object = doc.get(page);
+        object.as_dict().and_then(|d| d.get(b"Thumb")).map_or(Ok(Vec::new()), |t| shown::whole_chain(doc, t))
+    };
+    let mut pictures: Vec<ObjRef> = Vec::new();
+    for (page, annots) in thumbed {
+        if marked.contains(page) || doc.get(*page).as_dict().is_some_and(|d| annots_of(doc, d) != *annots) {
+            pictures.extend(named(doc, *page)?);
+            doc.update_dict(*page, |d| {
+                d.remove(b"Thumb");
+            })?;
+        }
+    }
+    if pictures.is_empty() {
+        return Ok(pictures);
+    }
+    let aliases = interp::with_aliases(doc, &pictures);
+    // The page walk also reads a leaf with a wrong `/Type`, which `page_thumbnails` leaves out.
+    for page in thumbed.iter().map(|(page, _)| *page).chain(sanitize::page_thumbnails(doc)) {
+        if named(doc, page)?.iter().any(|r| aliases.contains(r)) {
+            doc.update_dict(page, |d| {
+                d.remove(b"Thumb");
+            })?;
+        }
+    }
+    Ok(pictures)
 }
 
 /// What applying the marks collects across pages.

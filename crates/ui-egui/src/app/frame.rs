@@ -8,11 +8,7 @@ impl PdfCraftApp {
     /// the runtime hands over what it gathered since the last frame (the commands fired) and takes this frame's root values,
     /// command states and host. eframe calls the hook once per frame, before the first pass, so
     /// a second pass of the same frame runs on what this call set and fires nothing twice.
-    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // The find bar's field takes the first Escape to clear itself, and the runtime drops the event before
-        // the bar is drawn. Note it here, ahead of both, so the bar can close in the same press (#9254).
-        let escape = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-        crate::canvas::note_escape(ctx, escape);
+    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
         // The toolkit gives the undecorated window its caption back whenever it changes the window's flags (maximize,
         // restore, ...): take it off again before the frame is laid out.
         #[cfg(target_os = "windows")]
@@ -27,14 +23,17 @@ impl PdfCraftApp {
         }
         self.control_before_input(ctx);
         let typing_refused = std::mem::take(&mut self.typing_refused);
+        let command_guard = self.take_agent_command_guard();
         embed::before_input(ctx, |output| {
-            for fired in &output.fired {
-                // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
-                if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
-                    continue;
+            crate::agent_scope::confine(command_guard.as_ref(), || {
+                for fired in &output.fired {
+                    // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
+                    if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
+                        continue;
+                    }
+                    self.run_fired(ctx, fired);
                 }
-                self.run_fired(ctx, fired);
-            }
+            });
             for declined in &output.declined {
                 self.run_declined(declined);
             }
@@ -53,7 +52,10 @@ impl PdfCraftApp {
             catalogs.set_dates(craft_i18n::DateFormat::new(&craft_i18n::Region::from_tag(date_language)));
             self.host_date_language = Some(date_language.to_string());
         }
-        let lang = catalogs.from_code(language.code()).unwrap_or(craft_i18n::Lang::EN);
+        // The shared widgets' own words (Preferences' title, page list, OK, Apply, Cancel) follow open Preferences'
+        // language pick, as the app's strings do, so the preview is one language. Dates keep the saved one.
+        let drawn = self.drawn_language();
+        let lang = catalogs.from_code(drawn.code()).unwrap_or(craft_i18n::Lang::EN);
         if self.host.lang() != lang {
             self.host = std::sync::Arc::new(self.host.with_lang(lang));
         }
