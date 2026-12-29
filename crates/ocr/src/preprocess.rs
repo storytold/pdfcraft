@@ -1,6 +1,7 @@
 //! Preprocessing: a pure function between the page raster and recognition, in fixed order —
-//! (a) DPI normalization, then the four opt-in steps (b) orientation, (c) deskew, (d) denoise,
-//! (e) binarization. Normalization exists for those steps (their windows and thresholds are
+//! (a) orientation, (b) DPI normalization, (c) deskew, (d) denoise, (e) binarization. All but
+//! (b) are opt-in, and denoise takes single specks off right after (a), at the scan's own
+//! resolution. Normalization exists for those steps (their windows and thresholds are
 //! calibrated for 300 dpi), so it runs only when at least one of them is on: with every step
 //! off the raster is handed to the engines exactly as it was rendered. (Enlarging a render
 //! on its own changes what the models read: a 72 dpi scan of "due: €250" read as "ue: ?250"
@@ -68,9 +69,22 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
     }
     // What the page needs is judged on the pixels as scanned: enlarging turns the hard edges of
     // a black-and-white page grey and smooths noise.
+    let binarize = options.binarize && !is_bilevel(&grayscale(&current), current.width as usize, current.height as usize);
+    let options = PreprocessOptions { binarize, ..*options };
+    // How much a scan under 300 dpi is enlarged for the steps that need letter-sized strokes.
+    let scale = f64::from(300.0 / dpi);
+    // (a) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images). It comes
+    // before the specks go: a decimal point is told from dust by the strokes beside and below it.
+    if options.auto_rotate {
+        let (w, h) = (current.width, current.height);
+        let turns = if dpi < 300.0 { detect_orientation(&resize_bilinear(&current, scale)?) } else { detect_orientation(&current) };
+        if turns != 0 {
+            current = rotate_quarter_turns(&current, turns);
+            inverse = compose(&inverse, &inverse_quarter_turns(turns, w, h));
+        }
+    }
     let (w, h) = (current.width as usize, current.height as usize);
-    let gray = if options.denoise || options.binarize { grayscale(&current) } else { Vec::new() };
-    let options = PreprocessOptions { binarize: options.binarize && !is_bilevel(&gray, w, h), ..*options };
+    let gray = if options.denoise { grayscale(&current) } else { Vec::new() };
     let noisy = options.denoise && is_noisy(&gray, w, h);
     let dust = if options.denoise && !noisy { find_dust(&gray, w, h) } else { None };
     let mut median = noisy;
@@ -94,22 +108,12 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
         };
     }
     drop(gray);
-    // (a) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
+    // (b) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
     // they see letter-sized strokes. With every step off nothing is resampled.
     if options.any() && dpi < 300.0 {
-        let scale = f64::from(300.0 / dpi);
         current = resize_bilinear(&current, scale)?;
         inverse = compose(&inverse, &InverseTransform::scale(1.0 / scale));
         dpi = 300.0;
-    }
-    // (b) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images).
-    if options.auto_rotate {
-        let (w, h) = (current.width, current.height);
-        let turns = detect_orientation(&current);
-        if turns != 0 {
-            current = rotate_quarter_turns(&current, turns);
-            inverse = compose(&inverse, &inverse_quarter_turns(turns, w, h));
-        }
     }
     // (c) Deskew: straighten skewed lines (opt-in; no-op under 64 px, blank, or without a
     // clear margin or below 0.1°).
@@ -1402,6 +1406,31 @@ mod tests {
             let p = preprocess(src, 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
             let kept = points.iter().filter(|&&(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128).count();
             assert_eq!(kept, points.len(), "side {side}, {apart} pixels apart");
+        }
+    }
+
+    /// Which way is up is found before the dust goes. On a sideways scan the digit after a decimal point
+    /// lies below it, where a stroke marks the point as dust.
+    #[test]
+    fn denoise_keeps_decimal_points_on_a_dusty_sideways_scan() {
+        let on = PreprocessOptions { auto_rotate: true, denoise: true, ..Default::default() };
+        for (side, apart) in [(1, 4), (1, 5), (2, 4)] {
+            let (mut src, points) = dusty_numbers(side, apart);
+            // Feet on both digits: the detector knows upright type by its heavier bottom.
+            for &(x, y) in &points {
+                let foot = y + side - 2;
+                fill(&mut src, x - apart - 7, foot, 8, 2);
+                fill(&mut src, x + side + apart, foot, 8, 2);
+            }
+            let upright = preprocess(src.clone(), 150.0, &on).unwrap();
+            assert_eq!(upright.inverse_transform.apply(2.0, 4.0), (1.0, 2.0), "an upright page is not turned");
+            let kept = |image: &OcrImage| points.iter().filter(|&&(x, y)| image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128).count();
+            assert_eq!(kept(&upright.image), points.len(), "side {side}, {apart} pixels apart");
+            for turns in 1..=3 {
+                let turned = preprocess(rotate_quarter_turns(&src, turns), 150.0, &on).unwrap();
+                assert_eq!(kept(&turned.image), points.len(), "side {side}, {apart} pixels apart, {turns} quarter turns");
+                assert!(turned.image.rgba == upright.image.rgba, "side {side}, {apart} pixels apart, {turns} quarter turns");
+            }
         }
     }
 
