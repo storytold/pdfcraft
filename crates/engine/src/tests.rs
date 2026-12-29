@@ -11196,6 +11196,33 @@ fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
 }
 
 #[test]
+fn xfa_layout_dimensions_follow_the_widgets_after_a_relayout() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"
+          console.println(xfa.layout.w(details.note));
+          console.println(xfa.layout.w(qty) > 0 &amp;&amp; xfa.layout.h(qty, "in", 1) === 0);
+          details.presence = "visible";"#,
+        )
+        .replace(
+            r#"<script contentType="application/x-javascript">qty.rawValue * price.rawValue</script>"#,
+            r#"<script>$layout.w(details.note, "in") * 72</script>"#,
+        )
+        .replace("var t = 0; var rows", "var t = xfa.layout.h(details.note, 'mm') * 72 / 25.4; var rows");
+    let mut s = Session::new();
+    let id = s.open("dimensions.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert_eq!(out.console, ["0", "true"], "a hidden field and a missing fragment have no extent");
+    let fields = &s.get(id).unwrap().form;
+    let [x1, y1, x2, y2] = fields.iter().find(|f| f.name == "note").unwrap().widgets[0].rect;
+    for (name, expected) in [("total", x2 - x1), ("grand", y2 - y1)] {
+        let measured = field_text(&s, id, name).parse::<f64>().unwrap();
+        assert!((measured - expected).abs() < 0.01, "{name}: {measured} vs {expected}");
+    }
+}
+
+#[test]
 fn xfa_focus_follows_the_surviving_row_after_removal() {
     let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
         r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,

@@ -526,6 +526,28 @@ impl ResetTargets {
     }
 }
 
+/// Geometry of generated widgets in the last layout, keyed by instance
+/// path so repeated fields with the same name stay distinct.
+fn widget_sizes(doc: &pdfcraft_cos::Document) -> HashMap<String, [f64; 2]> {
+    let mut sizes = HashMap::new();
+    for field in pdfcraft_forms::fields(doc) {
+        for widget in field.widgets {
+            let Some(som) = field_som(doc, widget.obj).or_else(|| field_som(doc, field.obj)) else { continue };
+            let [x1, y1, x2, y2] = widget.rect;
+            let size = [x2 - x1, y2 - y1];
+            if size.iter().all(|v| v.is_finite()) {
+                sizes.entry(som).or_insert(size);
+            }
+        }
+    }
+    sizes
+}
+
+fn field_som(doc: &pdfcraft_cos::Document, obj: pdfcraft_cos::ObjRef) -> Option<String> {
+    let object = doc.get(obj);
+    doc.resolve(object.as_dict()?.get(pdfcraft_xfa::SOM_KEY)?).as_string().map(|s| s.to_text())
+}
+
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
@@ -541,18 +563,13 @@ struct FieldInfo {
 
 /// The generated fields of `doc`, by name, as the runner tracks them.
 fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
-    // The SOM path a widget or field records for its XFA object.
-    let som_of = |obj: pdfcraft_cos::ObjRef| {
-        let object = doc.get(obj);
-        object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string().map(|s| s.to_text())
-    };
     pdfcraft_forms::fields(doc)
         .into_iter()
         .map(|f| {
             let on_state = f.widgets.first().and_then(|w| w.on_state.clone()).unwrap_or_else(|| "1".into());
             let multi = f.kind == pdfcraft_forms::FieldKind::List && f.has(pdfcraft_forms::flags::MULTI_SELECT);
             let buttons = if f.kind == pdfcraft_forms::FieldKind::Radio {
-                f.widgets.iter().filter_map(|w| Some((w.on_state.clone()?, som_of(w.obj)?))).collect()
+                f.widgets.iter().filter_map(|w| Some((w.on_state.clone()?, field_som(doc, w.obj)?))).collect()
             } else {
                 Vec::new()
             };
@@ -681,11 +698,16 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
         self.session.get_or_insert_with(|| {
+            let doc_info = XfaDoc {
+                page_count: self.run.page_count,
+                highlight: self.run.highlight,
+                widget_sizes: Arc::new(widget_sizes(self.doc)),
+                ..Default::default()
+            };
             let session = XfaSession::new(doc_info).with_time_scale(scale);
             #[cfg(not(target_arch = "wasm32"))]
             let session = match prompts {
@@ -922,11 +944,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.run.relaid = true;
         self.embedded_changed = false;
         let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
-        if report.pages != self.run.page_count {
-            // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
-            self.run.page_count = report.pages;
-            self.session = None;
-        }
+        // A widget can grow or appear without changing the page count.
+        self.run.page_count = report.pages;
+        self.session = None;
         self.console(report.warnings);
         crate::xfa_redraw(self.doc)?;
         self.console(crate::undrawn_field_warnings(self.doc));

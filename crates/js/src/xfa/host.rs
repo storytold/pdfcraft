@@ -117,6 +117,26 @@ pub(crate) struct XHost {
 }
 
 impl XHost {
+    /// A widget has one fragment. Detached nodes, unlaid fields and other
+    /// fragments have no extent in the last layout.
+    pub(crate) fn widget_extent(&self, node: usize, height: bool, unit: &str, fragment: f64) -> f64 {
+        if fragment != 0.0 {
+            return 0.0;
+        }
+        let Some(n) = self.nodes.get(node).filter(|n| !n.gone) else { return 0.0 };
+        let Some(size) = self.doc.widget_sizes.get(n.som.as_ref()) else { return 0.0 };
+        let points = size[usize::from(height)];
+        match unit.trim().to_ascii_lowercase().as_str() {
+            "" | "pt" => points,
+            "in" => points / 72.0,
+            "mm" => points * 25.4 / 72.0,
+            "cm" => points * 2.54 / 72.0,
+            "pc" => points / 12.0,
+            "mp" => points * 1000.0,
+            _ => 0.0,
+        }
+    }
+
     /// The host for a script on `root` (the template's root subform), with `this` at the node
     /// named by `target`. `xfa.form` is a synthetic root whose child is the root subform.
     /// With `reuse`, the flattened form is kept on this thread for the next script given the
