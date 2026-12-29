@@ -359,11 +359,8 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     // unused descriptions and doomed XObjects remain reachable too, even after every page
     // holder is cleaned.
     unlink_from_forms(doc, &holder_nodes, &doomed, retired_properties)?;
-    // A private reference -- a /VPriv, a /PieceInfo, a stray key, a shared dictionary -- can
-    // keep a doomed XObject reachable even after every page-tree holder and form is cleaned: a
-    // full save writes whatever the trailer reaches by any reference at all (#9795). The proof
-    // runs once the metadata scrub and image unshare are done, in `lib` (see `doomed_leak_guard`),
-    // so it sees the file as it will be saved -- here the scrubbed metadata still names it.
+    // A private reference can keep a doomed XObject reachable after every holder and form is
+    // cleaned; `doomed_leak_guard` (run later, in `lib`) fails closed on it (#9795).
     Ok(())
 }
 
