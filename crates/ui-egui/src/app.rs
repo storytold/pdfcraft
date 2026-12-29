@@ -251,6 +251,7 @@ impl PdfCraftApp {
             let _ = recovery_dir;
             (Vec::new(), Autosave::new(None))
         };
+        let ocr_lanes = Arc::new(ocr_ui::LaneStarts::new(host.jobs_shared().clone()));
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             // PLAN: assumed open_worker::queue(&Host, Wake) -> JobQueue<u64, ResultKind> (pdf-shell-w13).
@@ -264,8 +265,10 @@ impl PdfCraftApp {
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
             text_copies_inline: cfg!(target_arch = "wasm32"),
             reveal_jobs: queue(&host, &wake, "pdfcraft-reveal"),
-            ocr_runs: queue(&host, &wake, "pdfcraft-ocr"),
-            ocr_batches: queue(&host, &wake, "pdfcraft-ocr-files"),
+            ocr_runs: JobQueue::new(ocr_lanes.clone(), wake.clone(), QueueOptions { name: "pdfcraft-ocr", ..QueueOptions::default() }),
+            ocr_batches: JobQueue::new(ocr_lanes.clone(), wake.clone(), QueueOptions { name: "pdfcraft-ocr-files", ..QueueOptions::default() }),
+            #[cfg(not(target_arch = "wasm32"))]
+            ocr_lanes,
             verify_jobs: queue(&host, &wake, "pdfcraft-ocr-verify"),
             action_jobs: queue(&host, &wake, "pdfcraft-actions"),
             space_audit_jobs: queue(&host, &wake, "pdfcraft-space-audit"),
