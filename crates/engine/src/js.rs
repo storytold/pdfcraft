@@ -1413,6 +1413,24 @@ impl Session {
             self.field_highlight = on;
         }
         let mut edits = Vec::new();
+        if let Some(doc) = reset_document.as_mut() {
+            // Apply the same defaults to the preview and the undoable edit.
+            // A previous radio default may no longer name any widget. The
+            // final shadow below still wins for values set after a reset.
+            let defaults: Vec<_> = changes(states, &o.changed, &o.formatted)
+                .into_iter()
+                .filter_map(|change| {
+                    Some(FieldChange { name: change.name, object: change.object, button_default: Some(change.button_default?), ..Default::default() })
+                })
+                .collect();
+            if !defaults.is_empty() {
+                if doc.permissions().is_some_and(|p| !p.modify()) {
+                    return Err(EditError::NotPermitted("changes to the document"));
+                }
+                pdfcraft_forms::apply_script_changes(doc, &defaults, &mut pdfcraft_forms::NoScripts)?;
+                edits.push(Edit::ApplyScriptChanges { changes: defaults });
+            }
+        }
         for names in resets {
             let names = (!names.is_empty())
                 .then(|| states.iter().filter(|field| reset_name_matches(&field.name, &names)).map(|field| field.name.clone()).collect::<Vec<_>>());
@@ -1427,11 +1445,14 @@ impl Session {
         if let Some(doc) = reset_document {
             let mut values = std::collections::HashMap::new();
             for field in pdfcraft_forms::fields(&doc) {
-                values.entry((u64::from(field.obj.num) << 16) | u64::from(field.obj.generation)).or_insert(field.value);
+                values.entry((u64::from(field.obj.num) << 16) | u64::from(field.obj.generation)).or_insert((field.value, field.default));
             }
             for field in baseline.to_mut() {
-                if let Some(value) = field.object_id.and_then(|id| values.get(&id)) {
+                if let Some((value, default)) = field.object_id.and_then(|id| values.get(&id)) {
                     field.value.clone_from(value);
+                    if matches!(field.kind, pdfcraft_js::FieldType::CheckBox | pdfcraft_js::FieldType::RadioButton) {
+                        field.default.clone_from(default);
+                    }
                 }
             }
         }

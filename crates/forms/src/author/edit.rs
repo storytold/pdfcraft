@@ -319,6 +319,14 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             d.set(b"DA".to_vec(), PdfString::literal(new_da.clone().into_bytes()));
         }
     })?;
+    // The reset state does not affect what the button currently shows.
+    // Redrawing it here would discard custom on and off appearances.
+    if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio)
+        && props.default_value.is_some()
+        && *props == (FieldProps { default_value: props.default_value.clone(), ..Default::default() })
+    {
+        return Ok(new_name);
+    }
     align_own_widgets(doc, &f, props.quadding)?;
     if props.appearance.is_some() || (props.font_size.is_some() && props.look.is_none()) {
         let patch = &props.appearance.unwrap_or_default();

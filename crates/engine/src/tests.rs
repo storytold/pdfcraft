@@ -16449,6 +16449,8 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
 
     let id = s.open("buttons.pdf", None, encrypt(script_button_defaults(), -1 ^ 0b1000), None).unwrap();
     assert_eq!(s.run_javascript(id, "getField('ok').defaultIsChecked(0);", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('ok').defaultIsChecked(0);", Some("ok")).map(|_| ()), refused);
+    assert!(s.get(id).unwrap().form.iter().find(|f| f.name == "ok").unwrap().default.is_empty());
 
     let id = s.open("tagged.pdf", None, encrypt(tagged_headings_fixture(), -1 ^ 0b1_0000), None).unwrap();
     assert_eq!(s.apply(id, Edit::BookmarksFromStructure), Err(EditError::NotPermitted("copying text and images")));
@@ -17494,9 +17496,30 @@ fn script_button_defaults() -> Vec<u8> {
 }
 
 #[test]
+fn javascript_button_default_replaces_an_obsolete_reset_state() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(script_button_defaults())).unwrap();
+    doc.update_dict(pdfcraft_cos::ObjRef::new(4, 0), |d| d.set(b"DV", pdfcraft_cos::Object::name("Gone"))).unwrap();
+    let mut s = Session::new();
+    let id = s.open("old.pdf", None, Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()), None).unwrap();
+    let outcome = s.run_javascript(id, "getField('colour').defaultIsChecked(2); resetForm(['colour']);", None).unwrap();
+    assert!(outcome.error.is_none(), "{outcome:?}");
+    let f = &s.get(id).unwrap().form[0];
+    assert!(f.widget_on(2) && f.default == ["Blue"]);
+    s.undo(id).unwrap();
+    let f = &s.get(id).unwrap().form[0];
+    assert!(f.widget_on(0) && f.default == ["Gone"]);
+}
+
+#[test]
 fn javascript_button_default_changes_reset_without_selecting_the_widget() {
     let mut s = Session::new();
     let id = s.open("buttons.pdf", None, Arc::new(script_button_defaults()), None).unwrap();
+    let appearances = |s: &Session| {
+        let doc = s.get(id).unwrap();
+        let cos = &doc.editor.as_ref().unwrap().cos;
+        doc.form[0].widgets.iter().map(|w| cos.get(w.obj).as_dict().unwrap().get(b"AP").cloned()).collect::<Vec<_>>()
+    };
+    let original = appearances(&s);
     let change = "var f=getField('colour'); console.println(f.defaultIsChecked(2)); f.defaultIsChecked(0,false);";
     let out = s.run_javascript(id, change, None).unwrap();
     assert!(out.error.is_none(), "{out:?}");
@@ -17504,6 +17527,7 @@ fn javascript_button_default_changes_reset_without_selecting_the_widget() {
     let f = &s.get(id).unwrap().form[0];
     assert_eq!(f.default, ["Blue"]);
     assert_eq!(f.value, ["Red"]);
+    assert_eq!(appearances(&s), original);
     s.undo(id).unwrap();
     assert_eq!(s.get(id).unwrap().form[0].default, ["Red"]);
     s.run_javascript(id, change, None).unwrap();
@@ -17513,6 +17537,7 @@ fn javascript_button_default_changes_reset_without_selecting_the_widget() {
     assert!(out.error.is_none(), "{out:?}");
     let form = &s.get(id).unwrap().form;
     assert!(form[0].widget_on(2));
+    assert!(form[0].widgets[1].on_state.is_none());
     assert!(form[1].widget_on(0));
     let out = s.run_javascript(id, "getField('colour').defaultIsChecked(2,false); resetForm(['colour']);", None).unwrap();
     assert!(out.error.is_none(), "{out:?}");

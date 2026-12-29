@@ -303,6 +303,10 @@ fn apply_one_change(
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
         return Ok(());
     };
+    // Field callbacks also use this path outside an ApplyScriptChanges edit.
+    if c.button_default.is_some() && doc.permissions().is_some_and(|p| !p.modify()) {
+        return Err(FormError::Invalid("changing button defaults requires document modification permission".into()));
+    }
     // New items go first, so a value among them is written against them.
     let reread;
     let f = match &c.options {
