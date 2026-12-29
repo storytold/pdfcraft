@@ -139,7 +139,8 @@ fn exclusions(source: &ExportSource, options: Options) -> Result<(Exclusions, bo
     let mut stack = root.get(b"K").map(|k| vec![(k.clone(), None::<ObjRef>, false, 0usize)]).unwrap_or_default();
     let mut seen = HashSet::new();
     let mut out: Exclusions = HashMap::new();
-    let mut unclassified = false;
+    // The XFA writer tags spans and widgets, but cannot distinguish table or code text.
+    let mut unclassified = (options.exclude_tables || options.exclude_code) && root.get(pdfcraft_xfa::LAYOUT_KEY) == Some(&Object::Bool(true));
     let mut visited = 0usize;
     while let Some((object, page, excluded, depth)) = stack.pop() {
         visited += 1;
@@ -294,6 +295,21 @@ mod tests {
         );
         assert_eq!(count(mixed.clone(), &[0], Options::default(), |_| true).unwrap().total.words, 3);
         assert!(count(mixed, &[0], Options { exclude_code: true, ..Options::default() }, |_| true).unwrap_err().contains("replacement text"));
+    }
+
+    #[test]
+    fn word_count_reports_unclassified_xfa_spans_when_filtering_tables_or_code() {
+        let src = source(
+            &["/Span <</MCID 0>> BDC BT /F1 12 Tf 10 270 Td (Cell text) Tj ET EMC"],
+            "/StructTreeRoot << /PCXfaLayout true /K << /S /Span /Pg 4 0 R /K 0 >> >>",
+        );
+        for options in [Options { exclude_tables: true, ..Options::default() }, Options { exclude_code: true, ..Options::default() }] {
+            let report = count(src.clone(), &[0], options, |_| true).unwrap();
+            assert!(report.unclassified_structure);
+            assert_eq!(report.total.words, 2);
+        }
+        let images = count(src, &[0], Options { exclude_images: true, ..Options::default() }, |_| true).unwrap();
+        assert!(!images.unclassified_structure);
     }
 
     #[test]

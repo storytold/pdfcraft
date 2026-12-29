@@ -78,6 +78,7 @@ impl Structure {
         doc.set(self.document, Object::Dict(document));
         let mut tree = Dict::new();
         tree.set(b"Type".to_vec(), Object::name("StructTreeRoot"));
+        tree.set(super::LAYOUT_KEY.to_vec(), Object::Bool(true));
         tree.set(b"K".to_vec(), Object::Ref(self.document));
         tree.set(b"ParentTreeNextKey".to_vec(), Object::Int((self.parents.len() / 2) as i64));
         let mut parents = Dict::new();

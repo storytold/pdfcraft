@@ -767,7 +767,9 @@ fn laid_out_text_and_widgets_have_parent_tree_entries_on_their_new_pages() {
         let elements = document.as_dict().unwrap().get(b"K").unwrap().as_array().unwrap();
         let parents = doc.resolve(tree.get(b"ParentTree").unwrap());
         let nums = parents.as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
-        let lookup = |key| nums.chunks_exact(2).find(|p| p[0].as_int() == Some(key)).map(|p| &p[1]).unwrap();
+        let (pairs, remainder) = nums.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let lookup = |key| pairs.iter().find(|p| p[0].as_int() == Some(key)).map(|p| &p[1]).unwrap();
         let pages = doc.resolve(catalog.get(b"Pages").unwrap());
         let kids = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
         let mut found_widget = false;
@@ -781,6 +783,12 @@ fn laid_out_text_and_widgets_have_parent_tree_entries_on_their_new_pages() {
             let spans = lookup(p.int(b"StructParents").unwrap()).as_array().unwrap();
             assert!(!spans.is_empty());
             assert_eq!(content.matches("/MCID ").count(), spans.len());
+            if page == &kids[0] {
+                assert!(content.contains("/Artifact BMC"));
+                for line in content.lines().filter(|line| line.ends_with(" re f") || line.ends_with(" l S Q")) {
+                    assert!(content.contains(&format!("/Artifact BMC\n{line}\nEMC")));
+                }
+            }
             for (index, span) in spans.iter().enumerate() {
                 assert!(content.contains(&format!("/MCID {index}>> BDC")));
                 assert!(elements.contains(span));
@@ -7879,8 +7887,16 @@ fn a_turned_print_only_draw_nests_its_group_inside_the_turn() {
     let content = page_content(&doc, &page);
     let mut open = Vec::new();
     let mut turned_groups = 0;
+    let mut artifacts = 0;
     for token in content.split_whitespace() {
         match token {
+            "BMC" => {
+                artifacts += 1;
+                open.push(token);
+            }
+            "EMC" if open.last() == Some(&"BMC") => {
+                open.pop();
+            }
             "q" | "BDC" => {
                 if token == "BDC" && open.contains(&"cm") {
                     turned_groups += 1;
@@ -7900,6 +7916,7 @@ fn a_turned_print_only_draw_nests_its_group_inside_the_turn() {
     }
     assert!(open.is_empty(), "{content}");
     assert_eq!(turned_groups, 1, "the turned draw is in a group of its own inside the turn: {content}");
+    assert_eq!(artifacts, draws.matches("<draw").count(), "each decorative line is marked inside its graphics state: {content}");
     let lines = stroked_lines(&content);
     assert_eq!(lines.len(), 3, "{lines:?}");
     let top = 792.0 - 18.0 - 0.95 * 72.0;

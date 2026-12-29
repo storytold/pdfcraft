@@ -30,8 +30,8 @@ pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
 
 /// Private key on generated fields: the template's SOM path, so data can be put back.
 pub const SOM_KEY: &[u8] = b"PCSom";
-/// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
-/// laid out again.
+/// Private key on the AcroForm recording the layout, and on the generated structure
+/// tree identifying its limited set of roles.
 pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
 /// Private key on generated push buttons whose template has a click script: the button has no
 /// PDF action (the script is XFA's, not Acrobat JavaScript); PdfCraft runs the script by the
@@ -824,12 +824,16 @@ impl Emitter<'_> {
             }
             match item {
                 Item::Fill { rect, color } => {
-                    content.extend(format!("{} rg {} {} {} {} re f\n", rgb(*color), n(rect.x), n(h - rect.bottom()), n(rect.w), n(rect.h)).bytes());
+                    write_artifact(
+                        &mut content,
+                        &format!("{} rg {} {} {} {} re f\n", rgb(*color), n(rect.x), n(h - rect.bottom()), n(rect.w), n(rect.h)),
+                    );
                 }
-                Item::Rounded(r) => content.extend(rounded(r, h).bytes()),
+                Item::Rounded(r) => write_artifact(&mut content, &rounded(r, h)),
                 Item::Line { from, to, width, color, dashed } => {
-                    content.extend(
-                        format!(
+                    write_artifact(
+                        &mut content,
+                        &format!(
                             "q {} RG {} w {}{} {} m {} {} l S Q\n",
                             rgb(*color),
                             n(*width),
@@ -838,8 +842,7 @@ impl Emitter<'_> {
                             n(h - from.1),
                             n(to.0),
                             n(h - to.1)
-                        )
-                        .bytes(),
+                        ),
                     );
                 }
                 Item::Text(s) => {
@@ -1055,6 +1058,13 @@ fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
         }),
         None => pdfcraft_fonts::first_undrawable(&s.text),
     }
+}
+
+/// Borders, fills and rules are layout decoration, not reading-order content.
+fn write_artifact(content: &mut Vec<u8>, path: &str) {
+    content.extend_from_slice(b"/Artifact BMC\n");
+    content.extend_from_slice(path.as_bytes());
+    content.extend_from_slice(b"EMC\n");
 }
 
 /// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, its
@@ -1305,8 +1315,8 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     for (node, kids) in nodes {
         em.doc.update_dict(node, |d| d.set(b"Kids".to_vec(), Object::Array(kids.iter().map(|r| Object::Ref(*r)).collect())))?;
     }
-    let Emitter { doc, fields, field_count, mut warnings, groups, used, structure, .. } = em;
-    kept_widgets.restore(doc, &kids, &mut warnings)?;
+    let Emitter { doc, fields, field_count, mut warnings, groups, used, mut structure, .. } = em;
+    kept_widgets.restore(doc, &kids, &mut structure, &mut warnings)?;
     let drawn: Vec<ObjRef> = groups.iter().zip(used).filter(|(_, u)| *u).filter_map(|(g, _)| *g).collect();
     if !drawn.is_empty() {
         register_groups(doc, &mut catalog, &groups, used)?;
