@@ -37,7 +37,7 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
         if quoted {
             // The widget pattern has no literal mode. Keep separators that both
             // the widget and the saved action reader can consume unchanged.
-            if c != ' ' && (!c.is_ascii_punctuation() || matches!(c, '"' | '\\' | '{' | '}')) {
+            if !pdfcraft_model::time_picture::is_time_separator(c) {
                 return None;
             }
             out.push(c);

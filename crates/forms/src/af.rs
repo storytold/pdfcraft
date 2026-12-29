@@ -221,7 +221,8 @@ impl Actions {
 // XFA's picture converter emits this subset; externally marked custom formats retain their
 // existing generic parsing behavior, including alphabetic literals.
 fn generated_time_format(fmt: &str) -> bool {
-    fmt.chars().any(|c| matches!(c, 'H' | 'h')) && fmt.chars().all(|c| matches!(c, 'H' | 'h' | 'M' | 's' | 't' | ':' | '.' | ' ' | '-' | ','))
+    fmt.chars().any(|c| matches!(c, 'H' | 'h'))
+        && fmt.chars().all(|c| matches!(c, 'H' | 'h' | 'M' | 's' | 't') || pdfcraft_model::time_picture::is_time_separator(c))
 }
 
 /// The pattern an `AFDate_KeystrokeEx("…")` keystroke script checks dates against.

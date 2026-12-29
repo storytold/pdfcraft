@@ -1,5 +1,11 @@
 //! Shared bounded parser for time-picture values used by XFA display and data saving.
 
+/// Literal separators that a generated XFA time pattern can carry unchanged
+/// through the widget's quoted script argument and the data parser.
+pub fn is_time_separator(c: char) -> bool {
+    c == ' ' || (c.is_ascii_punctuation() && !matches!(c, '"' | '\\' | '{' | '}'))
+}
+
 /// The tokens of an Acrobat time pattern: runs of `H`, `h`, `M`, `s` or `t`, or a literal
 /// character.
 pub fn time_tokens(pattern: &str) -> Vec<String> {

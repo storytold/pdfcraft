@@ -338,6 +338,18 @@ fn numbers_format_like_acrobat() {
 }
 
 #[test]
+fn quoted_xfa_time_separators_keep_the_widget_and_stored_value_in_agreement() {
+    for (fmt, shown) in [("HH / MM:ss", "14 / 05:09"), ("HH|MM:ss", "14|05:09"), ("HH:MM'ss", "14:05'09")] {
+        let field = Actions { format: Format::Time(fmt.into()), xfa_date: true, ..Actions::default() };
+        assert_eq!(pdfcraft_model::time_picture::pattern_to_canonical(shown, fmt).as_deref(), Some("14:05:09"));
+        for value in [shown, "9:05", "after 2 hours"] {
+            assert_eq!(field.format_value(value), value);
+            assert_eq!(field.keystroke("Time", value), Ok(value.into()));
+        }
+    }
+}
+
+#[test]
 fn xfa_time_fields_keep_unrecognized_text_visible() {
     for fmt in ["h:MM tt", "HH:MM:ss"] {
         let xfa = Actions { format: Format::Time(fmt.into()), xfa_date: true, ..Actions::default() };
