@@ -389,14 +389,15 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
         .ok_or("bad --page: expected a positive page number")?;
     let page_index = page - 1;
     let dpi = parse_dpi(value_of_flag("render", args, RENDER_OPTIONS, "--dpi")?.unwrap_or("96"))?;
-    let out = value_of_flag("render", args, RENDER_OPTIONS, "--out")?.ok_or("render: missing --out (.png, .jpg, .tif or .pam)")?;
+    let out = value_of_flag("render", args, RENDER_OPTIONS, "--out")?.ok_or("render: missing --out (.png, .jpg, .tif, .jxl or .pam)")?;
     // The file is what its name says (#248): a `.png` used to get a netpbm PAM stream.
     let format = match Path::new(out).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).as_deref() {
         Some("png") => Some(ImageFormat::Png),
         Some("jpg" | "jpeg") => Some(ImageFormat::Jpeg { quality: 90 }),
         Some("tif" | "tiff") => Some(ImageFormat::Tiff),
+        Some("jxl") => Some(ImageFormat::Jxl),
         Some("pam") => None,
-        _ => return Err(format!("render: --out {out}: use a .png, .jpg, .tif or .pam name").into()),
+        _ => return Err(format!("render: --out {out}: use a .png, .jpg, .tif, .jxl or .pam name").into()),
     };
     // The app renders a display copy that draws comments missing their /AP streams and the state
     // of named-layer signatures (here with no trusted certificates); the CLI must agree with it

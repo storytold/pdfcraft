@@ -5029,6 +5029,8 @@ fn exporting_images_and_text_through_tools() {
     ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": "out", "dpi": 72, "pages": [2], "format": "tiff" }));
     let tif = std::fs::read(dir.join("out/a_page_2.tif")).unwrap();
     assert!(tif.starts_with(b"II*\0") || tif.starts_with(b"MM\0*"));
+    ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": "out", "dpi": 72, "pages": [2], "format": "jxl" }));
+    assert!(std::fs::read(dir.join("out/a_page_2.jxl")).unwrap().starts_with(&[0xFF, 0x0A]));
     assert!(matches!(a.call("doc_export_images", &json!({ "doc": doc, "folder": "out", "format": "webp" })), Err(ToolError::InvalidArgs(_))));
     ok(&mut a, "doc_export_text", json!({ "doc": doc, "path": "a.txt" }));
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "Page 1\n\u{c}Page 2\n\u{c}Page 3\n");

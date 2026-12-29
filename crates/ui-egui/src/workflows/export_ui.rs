@@ -1,4 +1,4 @@
-//! Export a PDF ▸ Image (PNG, JPEG, TIFF) and Text (Acrobat's Export a PDF tool, first formats).
+//! Export a PDF ▸ Image (PNG, JPEG, TIFF, JPEG XL) and Text (Acrobat's Export a PDF tool, first formats).
 //!
 //! The export runs as a job and reports progress in the notice bar; the files go through the host's
 //! file service, which downloads them on the web.
@@ -64,6 +64,8 @@ impl Default for ExportDraft {
 const DPIS: [u32; 5] = [72, 96, 150, 300, 600];
 const MIN_SIDES: [u32; 6] = [0, 16, 32, 64, 128, 256];
 const DEFAULT_QUALITY: u8 = 85;
+/// The dialog's Format choices, in order.
+const FORMATS: [ImageFormat; 4] = [ImageFormat::Png, ImageFormat::Jpeg { quality: DEFAULT_QUALITY }, ImageFormat::Tiff, ImageFormat::Jxl];
 
 fn min_side_label(n: u32) -> String {
     if n == 0 { tl!("No limit").to_string() } else { crate::i18n::trn(crate::i18n::current(), u64::from(n), "{n} pixel", "{n} pixels") }
@@ -74,7 +76,13 @@ fn format_id(format: ImageFormat) -> &'static str {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg { .. } => "jpeg",
         ImageFormat::Tiff => "tiff",
+        ImageFormat::Jxl => "jxl",
     }
+}
+
+/// The format `id` names, PNG for any other.
+fn format_of(id: Option<&str>) -> ImageFormat {
+    FORMATS.into_iter().find(|f| Some(format_id(*f)) == id).unwrap_or(ImageFormat::Png)
 }
 
 /// The dialog's rows for `kind` over a document of `count` pages.
@@ -85,17 +93,7 @@ fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
             let dpis =
                 DPIS.iter().map(|n| (n.to_string(), Label::from(crate::i18n::fmt(tl!("{dpi} pixels/inch"), &[("dpi", &n.to_string())])))).collect();
             rows.push(Param::new("dpi", tl!("Resolution"), ParamKind::choice(dpis, Some("150".into()))));
-            let formats = ["png", "jpeg", "tiff"]
-                .iter()
-                .map(|id| {
-                    let label = match *id {
-                        "png" => ImageFormat::Png.label(),
-                        "jpeg" => ImageFormat::Jpeg { quality: DEFAULT_QUALITY }.label(),
-                        _ => ImageFormat::Tiff.label(),
-                    };
-                    (id.to_string(), Label::from(label))
-                })
-                .collect();
+            let formats = FORMATS.iter().map(|f| (format_id(*f).to_string(), Label::from(f.label()))).collect();
             rows.push(Param::new("format", tl!("Format"), ParamKind::choice(formats, Some("png".into()))));
             rows.push(
                 Param::new("quality", tl!("Quality"), ParamKind::range(10.0, 100.0, f64::from(DEFAULT_QUALITY), SliderScale::Linear))
@@ -137,11 +135,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
         let usable = PageRangeOptions::value(fields, "pages").is_some_and(|r| !r.pages(count, current, &[]).is_empty());
         let (title, note) = match kind {
             ExportKind::Image => {
-                let f = match fields.text("format") {
-                    Some("jpeg") => ImageFormat::Jpeg { quality: DEFAULT_QUALITY },
-                    Some("tiff") => ImageFormat::Tiff,
-                    _ => ImageFormat::Png,
-                };
+                let f = format_of(fields.text("format"));
                 (tl!("Export to Image"), crate::i18n::fmt(tl!("One {f} file per page, named after the document."), &[("f", f.label())]))
             }
             ExportKind::Text => (tl!("Export to Text"), tl!("Plain text in reading order; pages are separated by form feeds.").to_string()),
@@ -186,8 +180,7 @@ pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
                 let quality = f.number("quality").unwrap_or(f64::from(DEFAULT_QUALITY)).clamp(10.0, 100.0).round() as u8;
                 d.format = ImageFormat::Jpeg { quality };
             }
-            Some("tiff") => d.format = ImageFormat::Tiff,
-            Some(_) => d.format = ImageFormat::Png,
+            Some(id) => d.format = format_of(Some(id)),
             None => {}
         }
         app.start_export(ctx, kind);

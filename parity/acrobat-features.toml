@@ -7441,15 +7441,15 @@ notes = "PNG at 72–600 dpi, page ranges; includes unsaved edits; background th
 
 [[feature]]
 id = "create.export-jpeg-tiff"
-title = "Export pages as JPEG or TIFF"
+title = "Export pages as JPEG, TIFF or JPEG XL"
 area = "J"
 tier = "P0"
 milestone = "M10"
 status = "shipped"
 commands = ["export.image"]
 tools = ["doc_export_images"]
-evidence = ["crates/engine/src/tests.rs::pages_export_as_png_jpeg_and_tiff", "crates/automation/tests/it/automation.rs::exporting_images_and_text_through_tools", "crates/engine/src/export.rs::rasters_of_the_wrong_length_are_rejected"]
-notes = "JPEG with quality, TIFF; flattened onto white; a raster that is not exactly its width × height in pixels is refused, as for PNG"
+evidence = ["crates/engine/src/tests.rs::pages_export_as_png_jpeg_and_tiff", "crates/engine/src/tests.rs::a_page_exports_as_jpeg_xl_at_the_png_size", "crates/automation/tests/it/automation.rs::exporting_images_and_text_through_tools", "crates/engine/src/export.rs::rasters_of_the_wrong_length_are_rejected"]
+notes = "JPEG with quality, TIFF, both flattened onto white; lossless JPEG XL with the pixels of the PNG and no recorded resolution; a raster that is not exactly its width × height in pixels is refused, as for PNG"
 
 [[feature]]
 id = "create.export-jpeg2000"

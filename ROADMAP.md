@@ -275,6 +275,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-28 (M10, JPEG XL export, #8583):** Export ▸ Image, `pdfcraft-cli render --out x.jxl` and `doc_export_images` (`"format": "jxl"`) write pages as lossless JPEG XL, with the same pixels as the PNG. The file records no resolution, and a page under 2 × 2 pixels is refused with the reason. Estimates unchanged.
+
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
 - **2026-11-05 (M7, edit text):** An `ff`, `ffi` or `ffl` ligature that a font names in its `/Differences`, as TeX's Type 1 subsets do without a `/ToUnicode`, reads as U+FB00, U+FB03 or U+FB04 in Edit text, and an edit keeps it. The names were missing from `pdfcraft_fonts`' glyph-name table (Annex D has `fi` and `fl` only), so "diﬀerent" listed as "dierent", and any edit of the paragraph wrote "dierent" to the page. The renderer's text layer already read them.
