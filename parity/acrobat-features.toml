@@ -3573,11 +3573,11 @@ title = "Associated files with relationships (PDF/A-3, PDF 2.0)"
 area = "D"
 tier = "P2"
 milestone = "M12"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["attachment_add", "attachment_delete"]
+evidence = ["crates/organize/src/tests/associated_files.rs::deleting_an_associated_attachment_takes_its_file_out_of_the_document", "crates/organize/src/tests/associated_files.rs::an_associated_attachment_is_one_specification_and_one_stream_in_pdf_1_7_and_2_0", "crates/organize/src/tests/associated_files.rs::other_owners_keep_the_file_and_are_reported", "crates/organize/src/tests/associated_files.rs::a_malformed_af_loses_only_the_entries_that_name_the_file", "crates/engine/tests/it/associated_files.rs::an_associated_file_follows_undo_redo_and_both_kinds_of_save", "crates/automation/tests/it/attachment_relationship.rs::a_relationship_associates_the_attachment_with_the_document_in_pdf_1_7_and_2_0", "crates/automation/tests/it/attachment_relationship.rs::deleting_reports_the_page_that_still_names_the_file"]
+notes = "Document level only, headless only (ISO 32000-2 7.11.3, 7.11.4, 14.13). attachment_add with relationship (Source, Data, Alternative, Supplement, FormData, Schema or Unspecified) writes one indirect Filespec with /AFRelationship and names it from both /Names /EmbeddedFiles and the catalog's /AF, with one EmbeddedFile stream (/Subtype always set, application/octet-stream when the type isn't known or given with mime; /Params /Size and /ModDate; /F and /UF). The document's PDF version is never changed: in a file that declares less than 2.0 (the later of the header and the catalog's /Version) the entries are written all the same and the tool's note says so. attachment_delete removes the name-tree entry and every catalog /AF entry that names the same specification by reference (repeated entries too; an /AF left empty is removed), never edits an /AF array the catalog reached by reference (a page may share it), and lists in remaining_associations the attachments, pages, annotations and other objects that still name the file, which then stays in the document. A relationship another tool wrote, including one the standard doesn't define, is left as it is. One undo step each. Not yet: the Attach a file command and the Attachments panel (no relationship can be chosen or seen there, and a delete from the panel does not show what still names the file); associating a file with a page, an annotation, an XObject, a structure element, marked content or a document part; changing the relationship of a file already attached, or associating one without attaching it again; EncryptedPayload and relationship names of one's own; /Params /CheckSum and /CreationDate; URL and related-file (/RF) specifications; raising a PDF 1.x file to 2.0; PDF/A-3 conformance of the result. Listing and saving associated files is core.pdf20-associated-files."
 
 [[feature]]
 id = "organize.portfolio-view"

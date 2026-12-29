@@ -18,6 +18,18 @@ pub use labels::{BATCH_LABELS, EDIT_LABELS};
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
+/// A file to attach and associate with the document
+/// ([`Session::add_associated_file`](crate::Session::add_associated_file)); the fields are
+/// [`Edit::AddAssociatedFile`]'s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssociatedFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub description: Option<String>,
+    pub mime: Option<String>,
+    pub relationship: pdfcraft_organize::AfRelationship,
+}
+
 /// Edits that can be applied to a document. Page indices are 0-based.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -439,7 +451,18 @@ pub enum Edit {
         description: Option<String>,
         mime: Option<String>,
     },
-    /// Remove the document-level attachment whose name-tree key is `key`.
+    /// [`Edit::AddAttachment`], and the file is also an associated file of the document (ISO
+    /// 32000-2 §14.13): the catalog's `/AF` names the attachment's file specification, which
+    /// says how the file relates to the document. The document's PDF version is not changed.
+    AddAssociatedFile {
+        name: String,
+        bytes: Vec<u8>,
+        description: Option<String>,
+        mime: Option<String>,
+        relationship: pdfcraft_organize::AfRelationship,
+    },
+    /// Remove the document-level attachment whose name-tree key is `key`, and the document's
+    /// association with it (the catalog's `/AF`). Other objects that name the file keep it.
     DeleteAttachment {
         key: String,
     },

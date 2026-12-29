@@ -7,7 +7,7 @@ use super::{
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa,
 };
 use crate::edit::{comments_without_permission, keep_comments};
-use crate::{EditNotice, MarkKind, print_preview_layers};
+use crate::{AssociatedFile, EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
 fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_render::DocInfo, edit: Edit) -> Option<Edit> {
@@ -276,6 +276,31 @@ impl Session {
         let plan = begun.cx.unembedded.take();
         self.finish_edit(id, begun, checked)?;
         plan.ok_or_else(nothing)
+    }
+
+    /// Attach a file that is also an associated file of the document, as one undoable
+    /// [`Edit::AddAssociatedFile`], and say the key it went under and the PDF version the
+    /// document declares (which attaching does not change).
+    pub fn add_associated_file(&mut self, id: DocId, file: AssociatedFile) -> Result<pdfcraft_organize::Attached, EditError> {
+        let nothing = || EditError::Invalid("attaching the file gave no result; the document was not changed".into());
+        let AssociatedFile { name, bytes, description, mime, relationship } = file;
+        let mut begun = self.begin_edit(id, Edit::AddAssociatedFile { name, bytes, description, mime, relationship })?.ok_or_else(nothing)?;
+        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+        let attached = begun.cx.attached.take();
+        self.finish_edit(id, begun, checked)?;
+        attached.ok_or_else(nothing)
+    }
+
+    /// Remove a document-level attachment as one undoable [`Edit::DeleteAttachment`], and say
+    /// what went from the document's associated files and what still names the file: a page,
+    /// an annotation or another object that keeps it in the document.
+    pub fn delete_attachment(&mut self, id: DocId, key: &str) -> Result<pdfcraft_organize::AttachmentRemoval, EditError> {
+        let nothing = || EditError::Invalid("deleting the attachment gave no result; the document was not changed".into());
+        let mut begun = self.begin_edit(id, Edit::DeleteAttachment { key: key.to_owned() })?.ok_or_else(nothing)?;
+        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+        let removal = begun.cx.attachment_removal.take();
+        self.finish_edit(id, begun, checked)?;
+        removal.ok_or_else(nothing)
     }
 
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).

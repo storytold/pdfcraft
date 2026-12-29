@@ -249,6 +249,33 @@ command_run   {"id":"page.rotate","params":{"doc":1,"degrees":90}}
 render_preview {"doc":1,"page":1,"max_side":512}
 ```
 
+### Attachments and associated files
+
+`attachment_add` attaches a file to the document. With `relationship` (`Source`, `Data`,
+`Alternative`, `Supplement`, `FormData`, `Schema` or `Unspecified`) the file is also an associated
+file of the document (ISO 32000-2 §14.13): one file specification, named by the attachment list
+and by the catalog's `/AF`. `mime` sets the media type; an associated file always gets one
+(`application/octet-stream` when none is known). Calls without the two arguments work as before.
+
+```text
+attachment_add    {"doc":1,"path":"invoice.xml","relationship":"Alternative","mime":"application/xml"}
+                  → {"name":"invoice.xml","associated_with":"document","relationship":"Alternative","pdf_version":"1.7","note":"...","document":{...}}
+attachment_delete {"doc":1,"name":"invoice.xml"}
+                  → {...,"remaining_associations":[{"owner":"page","page":2}],"warnings":["..."]}
+```
+
+- The PDF version is never changed. `pdf_version` is the one the document declares (the later of
+  its header and the catalog's `/Version`); below 2.0 the association is written all the same and
+  `note` says so.
+- `attachment_delete` removes the attachment and the document's association with it.
+  `remaining_associations` lists what still names the file (`attachment`, `document`, `page`,
+  `annotation` or `object`); while it is not empty the file stays in the document. It is left out
+  when nothing does. `remaining_associations_checked: false` means the document could not be
+  searched.
+- Not supported: a page, an annotation or another object as the owner; `EncryptedPayload` and
+  relationship names of your own; changing the relationship of a file already attached; listing
+  the associated files (`doc_info` lists the attachment like any other, without its relationship).
+
 Every tool has a title and the four MCP annotation hints. Unknown top-level argument keys return
 JSON-RPC `-32602`; command parameter keys that do not belong to the mapped task tool are ignored
 with warnings. Task failures and escaped tool panics return `isError: true`, and the server keeps
