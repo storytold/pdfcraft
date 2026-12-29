@@ -117,10 +117,12 @@
         </Control>
       </Dialog>
 
-      <Dialog Id="InstallFailed" Width="370" Height="180" Title="[ProductName] Setup">
+      <Dialog Id="InstallFailed" Width="370" Height="215" Title="[ProductName] Setup">
         <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="25" Text="{\InstallerTitle}Setup failed" />
-        <Control Id="Description" Type="Text" X="20" Y="55" Width="330" Height="70" Text="[ProductName] setup could not be completed. Resolve the reported error and run setup again." />
-        <Control Id="Finish" Type="PushButton" X="280" Y="145" Width="70" Height="23" Default="yes" Cancel="yes" Text="&amp;Finish">
+        <Control Id="Description" Type="Text" X="20" Y="50" Width="330" Height="32" Text="[ProductName] setup could not finish. For an update, choose the same users as the existing installation." />
+        <Control Id="FailureLog" Type="Text" X="20" Y="85" Width="330" Height="88" NoPrefix="yes" Text="Check the Windows Installer log for details. It may contain private information.&#13;&#10;[MsiLogFileLocation]" HideCondition="NOT MsiLogFileLocation" ShowCondition="MsiLogFileLocation" />
+        <Control Id="CaptureLog" Type="Text" X="20" Y="85" Width="330" Height="88" Text="To record the error, open Command Prompt in the folder containing the installer. Replace setup.msi with its filename and run&#13;&#10;msiexec /i &quot;setup.msi&quot; /L*V &quot;%TEMP%\PdfCraft-setup.log&quot;&#13;&#10;Keep the log private." HideCondition="MsiLogFileLocation" ShowCondition="NOT MsiLogFileLocation" />
+        <Control Id="Finish" Type="PushButton" X="280" Y="180" Width="70" Height="23" Default="yes" Cancel="yes" Text="&amp;Finish">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
       </Dialog>

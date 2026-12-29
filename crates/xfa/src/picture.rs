@@ -59,9 +59,19 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
 /// another category (`text{…}`, `num{…}`, `time{…}`) is not, whatever its letters.
 fn is_date_clause(clause: &str) -> bool {
     let clause = clause.trim();
-    match clause.find(['{', '(']) {
-        Some(i) => clause.get(..i).is_some_and(|category| category.trim().eq_ignore_ascii_case("date")),
-        None => true,
+    // date_letters reads only the first braced pattern. A compound picture must
+    // neither accept a partial input nor become the destination of a rewrite.
+    let Some((head, body)) = clause.split_once('{') else { return true };
+    if !body.split_once('}').is_some_and(|(_, rest)| rest.is_empty()) {
+        return false;
+    }
+    let head = head.trim();
+    match head.split_once('(') {
+        Some((category, qualifier)) => {
+            category.trim().eq_ignore_ascii_case("date")
+                && qualifier.strip_suffix(')').is_some_and(|locale| !locale.is_empty() && !locale.contains(['(', ')']))
+        }
+        None => head.eq_ignore_ascii_case("date"),
     }
 }
 
@@ -95,6 +105,20 @@ mod tests {
         assert_eq!(typed_date(&tpl, "form[0].bare[0]", "20261018"), None);
         assert_eq!(typed_date(&tpl, "form[0].mixed[0]", "261018").as_deref(), Some("20261018"));
         assert_eq!(typed_date(&tpl, "form[0].mixed[0]", "20261018"), None);
+    }
+
+    #[test]
+    fn typed_date_requires_the_whole_alternative_to_be_a_date() {
+        let tpl = tpl_with_pictures(&[
+            ("first", "date{YYYYMMDD} time{HH:MM}|date{YYMMDD}"),
+            ("later", "date{YYYYMMDD}|date{YYMMDD} time{HH:MM}"),
+            ("suffix", "date{YYYYMMDD}|date{YYMMDD}' due'"),
+            ("qualified", "date(en_US){YYYYMMDD} | date{YYMMDD}"),
+        ]);
+        for name in ["first", "later", "suffix"] {
+            assert_eq!(typed_date(&tpl, &format!("form[0].{name}[0]"), "261018"), None, "{name}");
+        }
+        assert_eq!(typed_date(&tpl, "form[0].qualified[0]", "261018").as_deref(), Some("20261018"));
     }
 
     #[test]

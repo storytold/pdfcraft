@@ -43,6 +43,8 @@ pub(super) const WIDGET_KEYS: &[&[u8]] = &[
     b"BM",
     b"Lang",
     b"AF",
+    // `pdfcraft_fonts::UNDRAWN_MARK`: describes the appearance drawn, so it goes with the widget.
+    b"PCUndrawn",
 ];
 
 pub(crate) struct Copier<'a> {
@@ -66,6 +68,10 @@ pub(crate) struct Copier<'a> {
     /// including actions reached through /AA or /Next.
     pub(super) rebuilding_catalog: bool,
     copying_action: bool,
+    /// Pages a destination may keep pointing at when it targets a page that was not copied: the
+    /// pages of a document copying its own pages into itself (Duplicate Pages, #7276), which are
+    /// still there. Empty when copying into another document, where such a link is dropped.
+    pub(super) staying: HashSet<ObjRef>,
 }
 
 impl<'a> Copier<'a> {
@@ -81,6 +87,7 @@ impl<'a> Copier<'a> {
             kept: None,
             rebuilding_catalog: false,
             copying_action: false,
+            staying: HashSet::new(),
         }
     }
 
@@ -261,7 +268,7 @@ impl<'a> Copier<'a> {
     }
 
     /// Map a source destination (explicit array or reference to one) to the destination
-    /// document; `None` if it targets a page that was not copied.
+    /// document; `None` if it targets a page that was neither copied nor is among `staying`.
     pub(super) fn map_dest(&self, dest: &Object) -> Option<Object> {
         self.map_dest_depth(dest, 0)
     }
@@ -275,7 +282,7 @@ impl<'a> Copier<'a> {
             Object::String(s) => self.map_dest_depth(&named_dest(self.src, &s.bytes, false)?, depth + 1),
             Object::Ref(_) => self.map_dest_depth(&self.src.resolve(dest), depth + 1),
             Object::Dict(d) => self.map_dest_depth(d.get(b"D")?, depth + 1),
-            Object::Array(_) => super::destinations::copied_view(self.src, dest, &self.pages),
+            Object::Array(_) => super::destinations::copied_view(self.src, dest, &self.pages, &self.staying),
             _ => None,
         }
     }
@@ -324,11 +331,13 @@ impl<'a> Copier<'a> {
                         kept: self.kept.clone(),
                         rebuilding_catalog: self.rebuilding_catalog,
                         copying_action: true,
+                        staying: std::mem::take(&mut self.staying),
                         ..Copier::new(self.src, std::mem::take(&mut self.map), std::mem::take(&mut self.pages))
                     };
                     let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
                     self.map = c.map;
                     self.pages = c.pages;
+                    self.staying = c.staying;
                     match copied? {
                         Object::Null => {
                             d.remove(b"A");

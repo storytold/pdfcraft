@@ -243,9 +243,10 @@ impl Target {
 }
 
 /// Remap a local destination using the same scalar view operands as catalog entries.
-pub(super) fn copied_view(src: &Document, value: &Object, pages: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
-    let target = Target::parse(src, value, |page| pages.contains_key(&page))?;
-    Some(target.copied(*pages.get(&target.page)?))
+pub(super) fn copied_view(src: &Document, value: &Object, pages: &HashMap<ObjRef, ObjRef>, staying: &HashSet<ObjRef>) -> Option<Object> {
+    let target = Target::parse(src, value, |page| pages.contains_key(&page) || staying.contains(&page))?;
+    let page = pages.get(&target.page).copied().or_else(|| staying.contains(&target.page).then_some(target.page))?;
+    Some(target.copied(page))
 }
 
 /// Split (including its size pass) indexes the source once and retrieves only candidates
