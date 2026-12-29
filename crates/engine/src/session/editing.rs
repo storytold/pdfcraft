@@ -598,6 +598,9 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        // The viewer also addresses links by their /Annots position. Keep the link refresh
+        // in the history step so undo and redo restore the right positions too.
+        scope = scope_with_link_positions(scope, &doc.info.links, &editor.cos, &next);
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
@@ -1059,6 +1062,32 @@ impl Session {
         doc.bytes = bytes;
         Ok(())
     }
+}
+
+/// A comment edit can shift a link even when another link occupies its old slot. Compare
+/// the raw entries through the last viewer link on each page, once per page. Appending a
+/// comment or editing one in place can still use the cheap comment refresh.
+fn scope_with_link_positions(
+    scope: Scope,
+    links: &[pdfcraft_render::Link],
+    before: &pdfcraft_cos::Document,
+    after: &pdfcraft_cos::Document,
+) -> Scope {
+    if scope != Scope::Comments || links.is_empty() {
+        return scope;
+    }
+    let Ok(pages) = pdfcraft_annot::page_refs(before) else { return Scope::Links };
+    for group in links.chunk_by(|a, b| a.page == b.page) {
+        let Some(last) = group.last() else { continue };
+        let Some(&page) = pages.get(last.page) else { return Scope::Links };
+        let annots = |doc: &pdfcraft_cos::Document| doc.get(page).as_dict()?.get(b"Annots").map(|a| doc.resolve(a));
+        let (Some(old), Some(new)) = (annots(before), annots(after)) else { return Scope::Links };
+        let Some(prefix) = old.as_array().and_then(|a| a.get(..=last.index)) else { return Scope::Links };
+        if new.as_array().and_then(|a| a.get(..=last.index)) != Some(prefix) {
+            return Scope::Links;
+        }
+    }
+    scope
 }
 
 /// Moves each listed 3D annotation to its current `/Annots` position, after comments were added
