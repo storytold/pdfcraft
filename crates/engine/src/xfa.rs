@@ -792,6 +792,25 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
     }
 
+    /// Record the first validation failure immediately, then extend that same
+    /// alert. Later script errors and message boxes cannot lose the summary.
+    fn combined_validation(&mut self, slot: &mut Option<usize>, text: String) {
+        let alerts = &mut self.run.out.alerts;
+        if let Some(message) = slot.and_then(|i| alerts.get_mut(i)) {
+            message.text.push('\n');
+            message.text.push_str(&text);
+            return;
+        }
+        // If a script has already exhausted the allowance, reserve the final
+        // position for validation and count the displaced message as dropped.
+        if alerts.len() == MAX_ALERTS_PER_EVENT {
+            alerts.pop();
+            self.dropped_output += 1;
+        }
+        *slot = Some(alerts.len());
+        alerts.push(crate::js::Message::plain(text));
+    }
+
     /// Change the data's structure (and the in-memory copy scripts read): the form is rebuilt
     /// for the next script.
     fn data_op(&mut self, op: pdfcraft_xfa::DataOp) {
@@ -1592,7 +1611,7 @@ pub(crate) fn on_changes(
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     use pdfcraft_xfa::model::ValidationMessaging;
     let mut failures = 0;
-    let mut combined = String::new();
+    let mut combined = None;
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
     for name in names {
@@ -1641,12 +1660,7 @@ pub(crate) fn on_changes(
                     ValidationMessaging::None => {}
                     ValidationMessaging::First if failures > 1 => {}
                     ValidationMessaging::Together if failures > MAX_ALERTS_PER_EVENT => r.dropped_output += 1,
-                    ValidationMessaging::Together => {
-                        if !combined.is_empty() {
-                            combined.push('\n');
-                        }
-                        combined.push_str(&message());
-                    }
+                    ValidationMessaging::Together => r.combined_validation(&mut combined, message()),
                     ValidationMessaging::First | ValidationMessaging::Individually => r.alert(crate::js::Message::plain(message())),
                 }
             }
@@ -1654,9 +1668,6 @@ pub(crate) fn on_changes(
         if let Some(f) = r.fields().get(name) {
             done.insert(name.clone(), f.value.clone());
         }
-    }
-    if !combined.is_empty() {
-        r.alert(crate::js::Message::plain(combined));
     }
     r.calculates()?;
     r.finish().map(|_| ())

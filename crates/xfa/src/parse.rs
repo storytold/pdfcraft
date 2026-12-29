@@ -1406,7 +1406,10 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     // Only the configuration packet can choose how failures are displayed.
     let config = (root.tag_name().name() == "xdp").then(|| child(root, "config")).flatten();
-    let messaging = config.and_then(|c| child(c, "common")).and_then(|c| child(c, "validationMessaging")).and_then(|m| m.text());
+    let messaging = config.and_then(|config| {
+        let setting = |parent| child(parent, "common").and_then(|c| child(c, "validationMessaging")).and_then(|m| m.text());
+        child(config, "acrobat").and_then(setting).or_else(|| setting(config))
+    });
     let mut tpl = Template {
         validation_messaging: match messaging.map(str::trim) {
             Some("allMessagesTogether") => ValidationMessaging::Together,
