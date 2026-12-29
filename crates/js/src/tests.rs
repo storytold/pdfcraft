@@ -1532,6 +1532,18 @@ mod formcalc {
         let o = run_formcalc(script, &ev, &XfaDoc::default(), &numbered_fields(), Limits::default());
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("20/20/10/30/10/3/2/0"));
+
+        let o = run_formcalc("$.parent.nodes[+0].somExpression", &ev, &XfaDoc::default(), &numbered_fields(), Limits::default());
+        assert_eq!(o.result.as_deref(), Some(ev.target.as_str()), "{o:?}");
+    }
+
+    #[test]
+    fn an_explicit_index_can_reach_a_shorter_sibling_collection() {
+        let mut form = numbered_fields();
+        form.children.retain(|n| n.som != "form1[0].Units[2]");
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].Total[2]".into(), ..Default::default() };
+        let o = run_formcalc(r#"Concat(Units[0], "/", Count(Units[*]), "/", Units[-1])"#, &ev, &XfaDoc::default(), &form, Limits::default());
+        assert_eq!(o.result.as_deref(), Some("10/2/20"), "{o:?}");
     }
 
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.

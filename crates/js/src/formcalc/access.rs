@@ -379,7 +379,7 @@ impl Interp<'_> {
             Idx::Rel(k) => {
                 // From the instance the script runs in, or from the index of its sibling
                 // at that level. Multi-parent lists retain their enclosing-instance lookup.
-                let here = inferred_sibling_index(self.h, &all).or_else(|| all.iter().position(|&i| self.encloses(i, self.h.current))).unwrap_or(0);
+                let here = all.iter().position(|&i| self.encloses(i, self.h.current)).or_else(|| inferred_sibling_index(self.h, &all)).unwrap_or(0);
                 let at = isize::try_from(*k).ok().and_then(|delta| here.checked_add_signed(delta));
                 Ok(at.and_then(|at| all.get(at)).map_or(Val::Null, |i| Val::Node(*i)))
             }
@@ -412,13 +412,9 @@ impl Interp<'_> {
                     let v = self.eval(e)?;
                     return Ok(self.nodes_list(&v));
                 }
-                // The name resolves to its first instance; `row[*]` means every sibling of it.
-                for first in resolve_som(self.h, self.h.current, name) {
-                    match self.node(first).and_then(|n| n.parent.map(|p| (p, n.name.clone()))) {
-                        Some((p, n)) => self.gather(&mut out, &mut seen, instances(self.h, p, &n))?,
-                        None => self.gather(&mut out, &mut seen, [first])?,
-                    }
-                }
+                // Resolve the collection before applying an index. The current
+                // occurrence may lie beyond the last sibling of this name.
+                self.gather(&mut out, &mut seen, resolve_som(self.h, self.h.current, &format!("{name}[*]")))?;
             }
             Expr::Member(base, name) => {
                 let b = self.eval(base)?;
