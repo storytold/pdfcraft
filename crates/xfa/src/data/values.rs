@@ -256,7 +256,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     let mut out = Vec::new();
     // The datasets as they are, read once when needed by time or numeric fields.
     let data = std::cell::OnceCell::new();
-    let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| super::path::parse_datasets_packet(&p.xdp)));
+    let data = || data.get_or_init(|| super::import::datasets_packet(doc).ok().flatten().as_deref().and_then(super::path::parse_datasets_packet));
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);

@@ -2392,6 +2392,33 @@ fn numeric_edits_write_canonical_decimals_only_for_matching_pictures() {
 }
 
 #[test]
+fn unchanged_numeric_data_uses_the_named_packet_in_an_array() {
+    let source = one_area_form("", r#"<field name="amount" w="2in" h="20pt"><ui><numericEdit/><picture>num(en_US){zz9.99}</picture></ui></field>"#);
+    let mut doc = Document::open(Arc::new(shell(&source))).unwrap();
+    let ds = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><amount>50.00</amount></form></xfa:data></xfa:datasets>"#;
+    let other = ds.replace("50.00", "99.00");
+    let parts =
+        [("preamble", source.trim_end().strip_suffix("</xdp:xdp>").unwrap()), ("other", &other), ("datasets", ds), ("postamble", "</xdp:xdp>")]
+            .into_iter()
+            .flat_map(|(name, text)| {
+                let r = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), text.as_bytes())));
+                [Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())), Object::Ref(r)]
+            })
+            .collect();
+    doc.update_dict(doc.root().unwrap(), |c| {
+        let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    fields[0].data = FieldData::Text("50.00".into());
+    let result = write_datasets(&mut doc, &fields).unwrap();
+    assert!(!result.written && result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
 fn unchanged_numeric_data_uses_the_same_packet_as_the_writer() {
     let field = r#"<field name="amount" w="2in" h="20pt"><ui><numericEdit/><picture>num(en_US){zz9.99}</picture></ui></field>"#;
     let xdp = one_area_form("", field).replace(
