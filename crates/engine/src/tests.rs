@@ -7683,6 +7683,42 @@ fn form_javascript_validates_calculates_and_formats() {
 }
 
 #[test]
+fn scripted_multiline_redraws_the_field_and_survives_reopen_and_undo() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let read = "getField('price').multiline";
+    let changed = s.run_javascript(id, "getField('price').multiline = true; getField('price').multiline", None).unwrap();
+    assert_eq!((changed.error, changed.result.as_deref()), (None, Some("true")));
+    let bytes = s.save_bytes(id).unwrap();
+    let doc = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
+    let price = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "price").unwrap();
+    assert!(price.has(pdfcraft_forms::flags::MULTILINE));
+    assert!(normal_appearance(&doc, price.widgets[0].obj.num).contains("2.5"));
+    let reopened = s.open("changed.pdf", None, bytes, None).unwrap();
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("true"));
+    s.undo(id).unwrap();
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("false"));
+    s.run_javascript(reopened, "getField('price').multiline = false", None).unwrap();
+    assert!(!s.get(reopened).unwrap().form.iter().find(|f| f.name == "price").unwrap().has(pdfcraft_forms::flags::MULTILINE));
+}
+
+#[test]
+fn scripted_multiline_refuses_buttons_and_incompatible_text_fields() {
+    use pdfcraft_forms::flags;
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    assert!(s.run_javascript(id, "getField('go').multiline = true", None).unwrap().error.is_some());
+    for flag in [flags::COMB, flags::FILE_SELECT] {
+        let props = FieldProps { max_len: Some(Some(8)), flags: vec![(flag, true)], ..Default::default() };
+        s.apply(id, Edit::SetFieldProps { name: "price".into(), props: Box::new(props) }).unwrap();
+        assert!(s.run_javascript(id, "getField('price').multiline = true", None).unwrap().error.is_some());
+        let price = s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap();
+        assert!(price.has(flag) && !price.has(flags::MULTILINE));
+        s.undo(id).unwrap();
+    }
+}
+
+#[test]
 fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_properties() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -16458,6 +16494,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').multiline = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

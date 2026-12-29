@@ -319,6 +319,8 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
+    s.multiline = f.has(pdfcraft_forms::flags::MULTILINE);
+    s.allows_multiline = f.allows_multiline();
     s.display = display(doc, f);
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
@@ -415,6 +417,7 @@ fn changes(
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
+                multiline: (a.multiline != b.multiline).then_some(a.multiline),
                 display: (a.display != b.display).then_some(a.display),
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
@@ -433,6 +436,7 @@ fn changes(
             (c.value.is_some()
                 || c.read_only.is_some()
                 || c.required.is_some()
+                || c.multiline.is_some()
                 || c.display.is_some()
                 || c.caption.is_some()
                 || c.text_color.is_some()
@@ -497,6 +501,8 @@ impl JsRunner {
                     || state.value != field.value
                     || state.readonly != field.read_only()
                     || state.required != field.has(pdfcraft_forms::flags::REQUIRED)
+                    || state.multiline != field.has(pdfcraft_forms::flags::MULTILINE)
+                    || state.allows_multiline != field.allows_multiline()
             };
             if snapshot.iter().zip(fields).any(|(state, field)| stale(state, field)) {
                 for (state, field) in std::sync::Arc::make_mut(snapshot).iter_mut().zip(fields) {
@@ -505,6 +511,8 @@ impl JsRunner {
                         state.value.clone_from(&field.value);
                         state.readonly = field.read_only();
                         state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                        state.multiline = field.has(pdfcraft_forms::flags::MULTILINE);
+                        state.allows_multiline = field.allows_multiline();
                     }
                 }
             }
@@ -529,6 +537,8 @@ impl JsRunner {
                 state.value.clone_from(&field.value);
                 state.readonly = field.read_only();
                 state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                state.multiline = field.has(pdfcraft_forms::flags::MULTILINE);
+                state.allows_multiline = field.allows_multiline();
                 state
             })
             .collect();
@@ -1261,6 +1271,7 @@ impl Session {
                 bound: _,
                 read_only,
                 required,
+                multiline,
                 display,
                 rect,
                 stroke_color,
@@ -1277,6 +1288,7 @@ impl Session {
             } = c;
             read_only.is_some()
                 || required.is_some()
+                || multiline.is_some()
                 || display.is_some()
                 || rect.is_some()
                 || stroke_color.is_some()

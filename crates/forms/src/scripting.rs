@@ -45,6 +45,7 @@ pub struct FieldChange {
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
+    pub multiline: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
@@ -301,6 +302,11 @@ fn apply_one_change(
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
         return Ok(());
     };
+    if let Some(on) = c.multiline
+        && (f.kind != FieldKind::Text || (on && !f.allows_multiline()))
+    {
+        return Err(FormError::Invalid("multiline requires a text field without comb or file selection".into()));
+    }
     // New items go first, so a value among them is written against them.
     let reread;
     let f = match &c.options {
@@ -381,7 +387,7 @@ fn apply_one_change(
             .transpose()?,
         ..Default::default()
     };
-    if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+    if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() || c.multiline.is_some() {
         crate::author::set_props_object(
             doc,
             &c.name,
@@ -389,6 +395,7 @@ fn apply_one_change(
             &crate::FieldProps {
                 appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
                 font_size: c.text_size,
+                multiline: c.multiline,
                 tooltip: c.user_name.clone(),
                 ..Default::default()
             },

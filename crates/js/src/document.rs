@@ -78,6 +78,19 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let multiline_get = getter!(ctx, n, |f, _c| if f.kind == FieldType::Text { JsValue::from(f.multiline) } else { JsValue::undefined() });
+    let multiline_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            let on = arg(args, 0).to_boolean();
+            let f = read(c, name)?;
+            if f.kind != FieldType::Text || (on && !f.allows_multiline) {
+                return Err(error("multiline requires a text field without comb or file selection"));
+            }
+            write(c, name, |f| f.multiline = on)?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let display_get = getter!(ctx, n, |f, _c| JsValue::from(f.display));
     let display_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -382,6 +395,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("name"), Some(fname), None, rw)
         .accessor(js_string!("readonly"), Some(readonly_get), Some(readonly_set), rw)
         .accessor(js_string!("required"), Some(required_get), Some(required_set), rw)
+        .accessor(js_string!("multiline"), Some(multiline_get), Some(multiline_set), rw)
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
