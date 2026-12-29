@@ -491,6 +491,7 @@ impl PdfCraftApp {
                     _ => return Err("hide-empty-highlight-hover must be true or false".into()),
                 };
             }
+            ("blank-paper", _) => self.set_blank_paper_option(value)?,
             ("page-boxes", _) => {
                 self.show_page_boxes = match value {
                     "on" => true,

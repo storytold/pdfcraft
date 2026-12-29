@@ -191,6 +191,7 @@ impl PdfCraftApp {
             full_screen_fill: Some(self.full_screen_fill),
             full_screen_escape_exits: Some(self.full_screen_escape_exits),
             units: Some(self.units),
+            blank_paper: self.blank_paper_override,
             show_page_boxes: Some(self.show_page_boxes),
             always_default_view: Some(self.always_default_view),
             show_form_field_reminder: Some(self.show_form_field_reminder),
@@ -515,6 +516,7 @@ impl PdfCraftApp {
         if let Some(units) = b.units {
             self.units = units;
         }
+        self.blank_paper_override = b.blank_paper;
         if let Some(on) = b.show_page_boxes {
             self.show_page_boxes = on;
         }

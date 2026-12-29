@@ -1,7 +1,8 @@
 //! The paper size the system's region prints on: the size of a new blank document (Create ▸
 //! Blank page).
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Paper {
     #[default]
     Letter,

@@ -233,9 +233,9 @@ impl PdfCraftApp {
         created.map_err(|e| e.to_string()).and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes))
     }
 
-    /// Create ▸ Blank page: a new untitled document on the system region's paper (#5644).
+    /// Create ▸ Blank page uses the region's paper unless Preferences specifies a size.
     pub(crate) fn create_blank(&mut self) {
-        let (w, h) = self.blank_paper.points();
+        let (w, h) = self.blank_paper_override.unwrap_or(self.blank_paper).points();
         let created = self.session.create_blank(w, h, 1).map_err(|e| e.to_string());
         if let Err(e) = created.and_then(|bytes| self.open_new_document("Untitled.pdf", bytes)) {
             self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
