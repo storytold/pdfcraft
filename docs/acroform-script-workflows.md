@@ -118,9 +118,11 @@ shows such links as `{ "javascript": … }`.
 ## Page actions, timers and layers
 
 When the page being read changes (the active tab's current page), the close actions of the
-page it was at run, then the new page's open actions: the page's own `/AA /O` and `/C`, and
-each annotation's `/PO`, `/PV` (opening) and `/PC`, `/PI` (closing), in `/Annots` order. They
-run in the document realm, so the functions and variables they define are there for buttons,
+page it was at run, then the new page's open actions. When leaving a page, the annotations'
+`/PC` and `/PI` run in `/Annots` order before the page's own `/AA /C`. When entering a page,
+its own `/AA /O` runs before the annotations' `/PO` and `/PV` in the same order.
+The visible and invisible events still follow current-page changes. The scripts run in the
+document realm, so the functions and variables they define are there for buttons,
 the console and timers. This is how LaTeX `animate` animations start and stop.
 
 `app.setInterval`, `app.setTimeOut`, `app.clearInterval` and `app.clearTimeOut` keep up to 64
