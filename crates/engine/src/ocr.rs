@@ -1775,7 +1775,7 @@ mod tests {
         assert_eq!(language_for(EngineChoice::Auto, "ar"), "en", "the built-in engine reads first under Automatic");
         assert_eq!(language_for(EngineChoice::Ocrs, "ar"), "en");
         assert_eq!(language_for(EngineChoice::Ocrs, "en"), "en");
-        for bogus in ["", "ara", "AR", " ar", "klingon", "ar;rm"] {
+        for bogus in ["", "ara", "AR", " ar", "klingon", "ar;rm", "es+en", "en+fr", "ar+en"] {
             assert_eq!(language_for(EngineChoice::Tesseract, bogus), "en", "{bogus:?}");
         }
         // Every code that can be offered has a name to show, and no other code has one.
@@ -1783,6 +1783,8 @@ mod tests {
             assert!(language_name(code).is_some(), "{code}");
         }
         assert_eq!(language_name("klingon"), None);
+        // A set of languages is the tools' (`language_arg`): the list offers single languages.
+        assert_eq!(language_name("es+en"), None);
     }
 
     /// What the interface sees of the cache: a fresh answer as is, an expired failed probe as
