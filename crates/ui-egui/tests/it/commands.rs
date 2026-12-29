@@ -402,6 +402,27 @@ fn snapshot_shortcut_activates_the_pinned_tool_without_capturing_a_page() {
 }
 
 #[test]
+fn snapshot_shortcut_waits_while_typing_and_toggles_off_when_active() {
+    let mut h = harness();
+    let before = h.state().quick_tool;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    h.get_by_label("Find text").click();
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, before);
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    for expected in [pdfcraft_ui_egui::QuickTool::Snapshot, pdfcraft_ui_egui::QuickTool::Select] {
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, expected);
+    }
+}
+
+#[test]
 fn platform_split_chords_fire_their_commands() {
     for (name, row) in CHORDS {
         let (mut h, c) = harness_controlled();
