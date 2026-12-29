@@ -9730,6 +9730,31 @@ fn annot_at(doc: &Document, page: usize, index: usize) -> pdfcraft_cos::ObjRef {
 }
 
 #[test]
+fn flatten_keeps_a_small_dot_on_a_rotated_large_unit_page() {
+    use pdfcraft_annot::{FillMark, Meta, NewAnnotation, Shape, Style, add_annotation};
+
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| {
+        d.set(b"UserUnit".to_vec(), Object::Int(10000));
+        d.set(b"Rotate".to_vec(), Object::Int(90));
+    })
+    .unwrap();
+    let mark = FillMark::Dot;
+    let shape = Shape::Mark { rect: mark.rect_at_size([1.0, 1.0], 90, 4.0 / 10000.0), mark };
+    let style = Style::default_for(&shape);
+    let dot = NewAnnotation { page: 0, shape, style, author: String::new(), contents: String::new() };
+    add_annotation(&mut doc, &dot, &Meta { date: None, id: "dot".into() }).unwrap();
+    assert_eq!(flatten_fill_sign(&mut doc, &[0]).unwrap(), 1);
+    let content = streams(&reopen(&doc), 0);
+    let placement = content.iter().find(|s| s.contains("cm /PCFl")).unwrap();
+    let matrix: Vec<_> = placement.split_whitespace().take_while(|s| *s != "cm").filter_map(|s| s.parse::<f64>().ok()).collect();
+    assert_eq!(matrix.len(), 6);
+    let area = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+    assert!(area.abs() > 0.0 && area.abs() < 1.0, "{placement}");
+}
+
+#[test]
 fn fill_sign_flatten_bakes_marks_keeps_other_comments_and_does_not_reuse_pcfl0() {
     use pdfcraft_annot::{FillMark, Markup, Meta, NewAnnotation, Shape, Style, add_annotation, summaries};
     let mut doc = fixture();
