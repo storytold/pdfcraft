@@ -13035,6 +13035,24 @@ fn script_signature_seed_reads_indirect_values_without_editing_the_field() {
 }
 
 #[test]
+fn script_signature_seed_ignores_null_entries() {
+    let bytes = form_with_seed("/Filter null /Cert 99 0 R /Reasons [(Review)]");
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |d| d.set(b"SV", pdfcraft_cos::Object::Null)).unwrap();
+    let mut s = Session::new();
+    let id = s.open("null.pdf", None, Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()), None).unwrap();
+    let out = s
+        .run_javascript(
+            id,
+            "getField('approval').signatureGetSeedValue().reasons[0] + '|' + typeof getField('other').signatureGetSeedValue().reasons",
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Review|undefined"));
+}
+
+#[test]
 fn script_signature_seed_refuses_incomplete_or_oversized_constraints() {
     let mut s = Session::new();
     for entries in ["/Reasons [(first) /wrong]".to_string(), "/Cert << /Ff 1 >>".into(), format!("/Reasons [{}]", "(reason) ".repeat(1000))] {

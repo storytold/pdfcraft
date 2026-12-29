@@ -319,6 +319,9 @@ fn signature_seed(doc: &pdfcraft_cos::Document, field: &Field) -> Result<Option<
     let object = doc.get(field.obj);
     let Some(sv) = object.as_dict().and_then(|d| d.get(b"SV")) else { return Ok(None) };
     let sv = doc.resolve(sv);
+    if matches!(&*sv, Object::Null) {
+        return Ok(None);
+    }
     let Object::Dict(dict) = &*sv else { return Err(INVALID) };
     let mut seed = pdfcraft_js::SignatureSeed::default();
     // Bound the snapshot even when many fields share indirect strings or arrays.
@@ -337,6 +340,10 @@ fn signature_seed(doc: &pdfcraft_cos::Document, field: &Field) -> Result<Option<
     };
     for (key, raw) in dict.iter() {
         let value = doc.resolve(raw);
+        // A null dictionary value has the same meaning as an absent key.
+        if matches!(&*value, Object::Null) {
+            continue;
+        }
         match key.as_slice() {
             b"Type" if value.as_name() == Some(b"SV") => {}
             b"Ff" => seed.flags = value.as_int().and_then(|v| v.try_into().ok()).ok_or(INVALID)?,
