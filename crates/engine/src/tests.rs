@@ -8855,6 +8855,24 @@ fn xfa_enter_and_exit_scripts_run_on_every_focus_change() {
 }
 
 #[test]
+fn xfa_pointer_changes_preserve_the_exit_already_run_by_typing() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let template = pdfcraft_xfa::fixtures::focus_template().replacen(
+        r#"<event activity="enter">"#,
+        r#"<event activity="mouseExit"><script contentType="application/x-javascript">hint.rawValue = "moved";</script></event><event activity="enter">"#,
+        1,
+    );
+    let mut s = Session::new().with_xfa_time_scale(100);
+    let id = s.open("pointer.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    s.field_focus(id, "probe", 0, Enter).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "probe".into(), value: FieldValue::Text("x".into()) }).unwrap();
+    assert!(s.field_trigger(id, "probe", 0, pdfcraft_forms::Trigger::MouseExit).unwrap());
+    assert_eq!(field_text(&s, id, "hint"), "moved");
+    s.field_focus(id, "probe", 0, Exit).unwrap();
+    assert_eq!(field_text(&s, id, "exits"), "1");
+}
+
+#[test]
 fn xfa_pointer_triggers_address_the_widget_and_keep_focus_separate() {
     use pdfcraft_forms::Trigger::*;
     let xdp = pdfcraft_xfa::fixtures::focus_template()

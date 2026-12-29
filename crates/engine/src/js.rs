@@ -1025,6 +1025,9 @@ impl Session {
                 Trigger::OnFocus | Trigger::OnBlur => return Ok(false),
             };
             let Some(tpl) = &doc.xfa_template else { return Ok(false) };
+            if !doc.allows_form_filling() || !pdfcraft_xfa::has_widget_scripts(tpl, &[activity]) {
+                return Ok(false);
+            }
             let Some(som) = doc
                 .form
                 .iter()
@@ -1037,7 +1040,13 @@ impl Session {
                 return Ok(false);
             }
             let before = doc.generation;
+            // Pointer effects can land between a committed change and the
+            // focus transition for which that change already ran the exit.
+            let exits = self.xfa_focus_exits(id);
             self.apply(id, Edit::XfaEvent { som, activity: activity.into() })?;
+            if let Some(exits) = exits {
+                self.preserve_xfa_focus_exits(id, exits);
+            }
             return Ok(self.get(id).is_some_and(|d| d.generation != before));
         }
         let field = doc

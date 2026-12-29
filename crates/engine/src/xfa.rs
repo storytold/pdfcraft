@@ -1716,10 +1716,13 @@ pub(crate) fn on_widget_event(
     }
     // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
     let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
+    let mut recalculate = false;
     for ev in events {
-        r.run(&ev, &value)?;
+        if let Some(out) = r.run(&ev, &value)? {
+            recalculate |= out.effects.contains(&XfaEffect::Recalculate);
+        }
     }
-    if !r.changes.is_empty() {
+    if recalculate || !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.
         r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
         r.calculates()?;
