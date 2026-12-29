@@ -7246,6 +7246,7 @@ name = "pdfcraft-xfa"
 version = "0.24.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "craft-image-codecs",
  "craft-xfa",
  "craft-xml",

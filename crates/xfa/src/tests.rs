@@ -2024,6 +2024,18 @@ fn formatted_values_follow_time_display_pictures() {
     assert_eq!(shown("time{HH:MM Z}|time{HH:MM}", "14:05:29"), None, "only the first picture is for display");
 }
 
+#[test]
+fn explicit_english_date_names_are_available_to_form_scripts() {
+    let shown = |picture| crate::formatted_value(picture, "2026-10-20");
+    assert_eq!(shown("date(en_US){EEEE, MMMM D, YYYY}").as_deref(), Some("Tuesday, October 20, 2026"));
+    assert_eq!(shown("date(en_GB){EEE D MMM YYYY}|date{YYYYMMDD}").as_deref(), Some("Tue 20 Oct 2026"));
+    assert_eq!(shown("date(fr_FR){D MMMM YYYY}"), None);
+    assert_eq!(shown("date(en_US){MMM D} time{HH:MM}"), None);
+    assert_eq!(shown("date(en_US){MMMMM D}"), None);
+    assert_eq!(shown("date(en_US){DDD MMM YYYY}"), None);
+    assert_eq!(crate::formatted_value("date(en_US){EEEE}", "2026-02-29"), None);
+}
+
 /// Only a supported date display picture changes the ISO date scripts see.
 #[test]
 fn formatted_values_follow_date_display_pictures() {
@@ -2034,7 +2046,7 @@ fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("num{zzz9}", "2026-10-20"), None);
     assert_eq!(crate::formatted_value("date{YYYYMMDD}", "20261020"), None, "not an ISO date");
     assert_eq!(crate::formatted_value("date{YYYYMMDD}", ""), None);
-    // Month and weekday names aren't shown yet: the raw value stands rather than `20 mmm 2026`.
+    // Without an explicit locale, keep the raw value instead of guessing English names.
     assert_eq!(crate::formatted_value("date{DD MMM YYYY}", "2026-10-20"), None);
     assert_eq!(crate::formatted_value("date{EEE MM/DD/YYYY}", "2026-10-20"), None);
     // Only the ISO date's own shape is formatted.
