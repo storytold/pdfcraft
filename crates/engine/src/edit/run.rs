@@ -331,7 +331,8 @@ fn duplicate_comments(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, commen
     }
     let keys: Vec<_> = selected.into_iter().collect();
     let xfdf = pdfcraft_xfdf::export_xfdf_comments(doc, &keys, "");
-    if pdfcraft_xfdf::comment_count(&xfdf) != keys.len() || paste_new_comments(doc, cx, &xfdf, None, Some([12.0, -12.0]))? < keys.len() {
+    let (parents, total) = pdfcraft_xfdf::comment_counts(&xfdf);
+    if parents != keys.len() || paste_new_comments(doc, cx, &xfdf, None, Some([12.0, -12.0]))? != total {
         return Err(EditError::Invalid("Some selected comments cannot be duplicated".into()));
     }
     Ok(())
