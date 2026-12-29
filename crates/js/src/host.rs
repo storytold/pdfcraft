@@ -248,7 +248,7 @@ pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> (Strin
     (if id.is_some() { String::new() } else { name.to_string() }, id, token)
 }
 
-fn field_index(ctx: &Context, name: &FieldKey) -> JsResult<usize> {
+pub(super) fn field_index(ctx: &Context, name: &FieldKey) -> JsResult<usize> {
     let n = name.0.to_std_string_escaped();
     host(ctx)?
         .borrow()
