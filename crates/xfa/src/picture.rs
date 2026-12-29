@@ -143,6 +143,19 @@ mod tests {
     }
 
     #[test]
+    fn edits_on_repeated_master_pages_use_the_page_areas_text_mask() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
+          <pageSet><pageArea name="master"><contentArea w="7in" h="9in"/>
+            <field name="stamp" w="2in" h="0.3in"><ui><textEdit/><picture>text{A9A 9A9}</picture></ui></field>
+          </pageArea></pageSet>
+          <field name="stamp" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+        </subform></template>"#;
+        let (tpl, _) = crate::parse(xml).unwrap();
+        assert_eq!(typed_edit(&tpl, "master[1].stamp[0]", "B2C 3D4").as_deref(), Some("B2C3D4"));
+        assert_eq!(typed_edit(&tpl, "form[0].stamp[0]", "B2C 3D4"), None);
+    }
+
+    #[test]
     fn text_edit_masks_count_characters_and_leave_unsupported_clauses_intact() {
         assert_eq!(unmask_text("text{(AO) X-09}", "(É2) /-B7").as_deref(), Some("É2/B7"));
         for picture in ["text{A-9}|text{A 9}", "text{A*9}", "text{A-9} trailing", "num{A-9}"] {
