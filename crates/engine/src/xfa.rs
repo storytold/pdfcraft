@@ -343,7 +343,7 @@ fn find_container<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a Fo
 }
 
 fn has_node(n: &FormNode, som: &str, depth: usize) -> bool {
-    depth <= 64 && (n.som == som || n.children.iter().any(|c| has_node(c, som, depth + 1)))
+    depth <= 64 && n.presence != "inactive" && (n.som == som || n.children.iter().any(|c| has_node(c, som, depth + 1)))
 }
 
 fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
@@ -524,6 +524,8 @@ struct Runner<'a, 'b> {
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     /// Objects whose own or enclosing container validations are due after this change.
     changed_soms: HashSet<String>,
+    /// Resolve shared widgets to their own SOM paths in one pass at validation time.
+    changed_names: HashSet<String>,
     by_som: Option<HashMap<String, String>>,
     objects_by_som: HashMap<String, pdfcraft_cos::ObjRef>,
     focus_requests: Vec<(usize, Option<String>)>,
@@ -575,6 +577,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             pending: Vec::new(),
             field_changes: Default::default(),
             changed_soms: HashSet::new(),
+            changed_names: HashSet::new(),
             by_som: None,
             objects_by_som: HashMap::new(),
             focus_requests: Vec::new(),
@@ -767,6 +770,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             self.fields().insert(name.clone(), updated);
             self.field_changes.insert(name.clone(), new_value);
+            self.changed_names.insert(name.clone());
             changed = true;
         }
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
@@ -1113,10 +1117,11 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(Some(o))
     }
 
-    /// Every calculate script, in document order: the field takes the script's result unless
+    /// Calculate children before their enclosing subforms, keeping siblings in order: the field takes the script's result unless
     /// the script set a value itself.
     fn calculates(&mut self) -> Result<(), String> {
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
+        let events = children_first(events);
         for ev in &events {
             let Some(o) = self.run(ev, "")? else { continue };
             if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
@@ -1137,7 +1142,11 @@ impl<'a, 'b> Runner<'a, 'b> {
         if self.changed_soms.is_empty() {
             return Ok(());
         }
-        let changed = std::mem::take(&mut self.changed_soms);
+        let mut changed = std::mem::take(&mut self.changed_soms);
+        if !self.changed_names.is_empty() {
+            let names = std::mem::take(&mut self.changed_names);
+            changed.extend(self.by_som().iter().filter(|(_, name)| names.contains(*name)).map(|(som, _)| som.clone()));
+        }
         let mut validations = self.live().events.iter().filter(|e| e.activity == "validate" && e.kind != NodeKind::Field).peekable();
         if validations.peek().is_none() {
             return Ok(());
@@ -1234,7 +1243,6 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// again if the form was laid out again (once: what they lay out doesn't run them a third
     /// time), write what is left, and report what the limits cut.
     fn finish(mut self) -> Result<Changes, String> {
-        self.validate_containers()?;
         #[cfg(test)]
         self.check_live();
         self.owed_relayout()?;
@@ -1242,6 +1250,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.layout_ready()?;
             self.owed_relayout()?;
         }
+        self.validate_containers()?;
+        self.owed_relayout()?;
         self.flush()?;
         if !self.focus_requests.is_empty() {
             self.by_som();

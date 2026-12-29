@@ -10214,6 +10214,28 @@ fn a_page_master_script_of_a_page_gone_does_not_hide_the_form() {
     }
 }
 
+/// Original form where a subform calculation reads its child's calculated value.
+#[test]
+fn xfa_container_reads_new_child_calculation() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="section" layout="tb">
+  <field name="input" w="150pt" h="24pt"><ui><textEdit/></ui></field>
+  <field name="total" w="150pt" h="24pt"><ui><textEdit/></ui>
+   <calculate><script contentType="application/x-javascript">input.rawValue * 2</script></calculate>
+  </field>
+  <field name="echo" w="150pt" h="24pt"><ui><textEdit/></ui></field>
+  <calculate><script contentType="application/x-javascript">echo.rawValue = total.rawValue;</script></calculate>
+ </subform>
+</subform></template></xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("total.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    session.apply(id, Edit::SetFieldValue { name: "input".into(), value: FieldValue::Text("2".into()) }).unwrap();
+    let echo = session.get(id).unwrap().form.iter().find(|f| f.name == "echo").unwrap();
+    assert_eq!(echo.value, ["4"]);
+}
+
 /// An original two-choice form with scripts only on the enclosing section and radio group.
 #[test]
 fn xfa_container_scripts_recalculate_and_validate_the_edited_section() {
