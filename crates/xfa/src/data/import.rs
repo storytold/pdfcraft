@@ -15,6 +15,8 @@ pub struct ImportNode {
     pub attrs: Vec<(Option<String>, String, String)>,
     pub text: String,
     pub children: Vec<ImportNode>,
+    /// Offsets into the direct text before each element child, for forced mixed content.
+    pub child_text_offsets: Vec<usize>,
 }
 
 /// Deepest data an import keeps.
@@ -46,7 +48,7 @@ impl ImportBudget {
 
 /// `n` as an [`ImportNode`], counting nodes and copied bytes against `budget`; `TooLarge` past
 /// the depth or either budget.
-fn import_node(n: crate::xml::Node, depth: usize, budget: &mut ImportBudget) -> Result<ImportNode, XfaError> {
+fn import_node(n: crate::xml::Node, depth: usize, inherited_value: bool, budget: &mut ImportBudget) -> Result<ImportNode, XfaError> {
     if depth > MAX_IMPORT_DEPTH {
         return Err(XfaError::TooLarge(format!("the data file nests more than {MAX_IMPORT_DEPTH} levels deep")));
     }
@@ -59,21 +61,27 @@ fn import_node(n: crate::xml::Node, depth: usize, budget: &mut ImportBudget) -> 
         budget.take_bytes(a.namespace().map_or(0, str::len).saturating_add(a.name().len()).saturating_add(a.value().len()))?;
         attrs.push((a.namespace().map(str::to_string), a.name().to_string(), a.value().to_string()));
     }
+    let forced_value = inherited_value || n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataValue");
     let mut children = Vec::new();
     let mut text = String::new();
+    let mut child_text_offsets = Vec::new();
     for c in n.children() {
         if c.is_element() {
-            children.push(import_node(c, depth + 1, budget)?);
+            if forced_value {
+                budget.take_bytes(std::mem::size_of::<usize>())?;
+                child_text_offsets.push(text.len());
+            }
+            children.push(import_node(c, depth + 1, forced_value, budget)?);
         } else if let Some(t) = c.text() {
             budget.take_bytes(t.len())?;
             text.push_str(t);
         }
     }
-    // A group's own text is layout whitespace.
-    if !children.is_empty() && text.trim().is_empty() {
+    // A group's own text may be layout whitespace; inside a dataValue it is significant.
+    if !forced_value && !children.is_empty() && text.trim().is_empty() {
         text.clear();
     }
-    Ok(ImportNode { name: name.to_string(), ns: ns.map(str::to_string), attrs, text, children })
+    Ok(ImportNode { name: name.to_string(), ns: ns.map(str::to_string), attrs, text, children, child_text_offsets })
 }
 
 /// `nodes` as markup for a packet whose XFA data namespace prefix is `xfa` (declared where
@@ -132,9 +140,17 @@ fn serialize_node(n: &ImportNode, xfa: &str, out: &mut String, depth: usize) {
         return;
     }
     out.push('>');
-    out.push_str(&escape(&n.text).0);
-    for c in &n.children {
-        serialize_node(c, xfa, out, depth + 1);
+    let mut start = 0;
+    for (i, child) in n.children.iter().enumerate() {
+        let end = n.child_text_offsets.get(i).copied().unwrap_or(n.text.len());
+        if let Some(piece) = n.text.get(start..end) {
+            out.push_str(&escape(piece).0);
+        }
+        serialize_node(child, xfa, out, depth + 1);
+        start = end;
+    }
+    if let Some(piece) = n.text.get(start..) {
+        out.push_str(&escape(piece).0);
     }
     out.push_str(&format!("</{tag}>"));
 }
@@ -224,14 +240,14 @@ pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<Impo
             } else if root.tag_name().namespace().is_some() {
                 return Err(XfaError::Malformed(format!("<{local}> is not XFA form data")));
             }
-            let node = import_node(root, 0, &mut ImportBudget::new())?;
+            let node = import_node(root, 0, false, &mut ImportBudget::new())?;
             return Ok(vec![node]);
         }
     };
     let mut budget = ImportBudget::new();
     let mut out = Vec::new();
     for c in data.children().filter(|c| c.is_element()) {
-        out.push(import_node(c, 1, &mut budget)?);
+        out.push(import_node(c, 1, false, &mut budget)?);
     }
     Ok(out)
 }
