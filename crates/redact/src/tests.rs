@@ -5875,6 +5875,28 @@ fn an_unrelated_comment_does_not_refuse_a_redacted_image() {
     }
 }
 
+/// A stamp on the redacted page, outside the mark, has no /Resources and so draws by the names the
+/// page lists. Redacting the page's image drops its name there, so a stamp that draws it refuses.
+#[test]
+fn a_stamp_that_borrows_a_redacted_image_from_its_page_refuses() {
+    for (name, content, refused) in [("draws the image", "/Im Do", true), ("draws a box", "0 0 50 50 re f", false)] {
+        // The page's own list, and one it shares with another page.
+        for shared in [false, true] {
+            let list = if shared { "/Resources 12 0 R" } else { "/Resources << /XObject << /Im 9 0 R >> >>" };
+            let page = format!("{list} /Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [200 200 300 300] /AP << /N 10 0 R >> >>]");
+            let mut doc = three_pages(
+                "",
+                [&page, if shared { list } else { "" }, ""],
+                vec![picture(LISTED, ""), stream(FORM, content.as_bytes()), stream("", DRAW_IT), b"<< /XObject << /Im 9 0 R >> >>".to_vec()],
+            );
+            set_contents(&mut doc, 0, 11);
+            mark(&mut doc, 0, &[[0.0, 0.0, 100.0, 100.0]], "");
+            let applied = apply(&mut doc, None);
+            assert_eq!(applied.is_err(), refused, "{name}, shared list: {shared}: {applied:?}");
+        }
+    }
+}
+
 /// A page outside the page tree that a full save still writes keeps a picture it shows.
 #[test]
 fn a_thumbnail_a_template_page_shows_stays() {

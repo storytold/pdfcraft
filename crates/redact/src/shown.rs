@@ -77,7 +77,7 @@ pub(crate) fn clear_unshown(doc: &mut Document, pictures: &[ObjRef]) -> Result<(
 
 /// Check before shared dictionaries are pruned: a surviving appearance must not lose
 /// a dependency merely because selected page content stopped drawing it.
-pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<(), RedactError> {
+pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef], redacted: &HashSet<ObjRef>) -> Result<(), RedactError> {
     if removed.is_empty() {
         return Ok(());
     }
@@ -99,7 +99,7 @@ pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<()
     for page in pdfcraft_model::pages(doc) {
         let res = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
         // What an unrelated comment draws can't cost it a picture, so it is no reason to refuse.
-        if !appearances_can_reach(doc, &page.dict, &res, &removed) {
+        if !appearances_can_reach(doc, &page.dict, &res, redacted.contains(&page.obj), &removed) {
             continue;
         }
         walk.budget = DecodeBudget::page();
@@ -120,7 +120,10 @@ pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<()
 /// Whether the appearances of `page`'s annotations refer to one of `removed`, through anything
 /// they hold or, for a stream without /Resources, through the page's `res`. Nothing is decoded: an
 /// appearance can only draw what it can reach.
-fn appearances_can_reach(doc: &Document, page: &Dict, res: &Dict, removed: &HashSet<u32>) -> bool {
+///
+/// On a `redacted` page `res` no longer lists what was removed, so there a stream without
+/// /Resources counts as reaching it.
+fn appearances_can_reach(doc: &Document, page: &Dict, res: &Dict, redacted: bool, removed: &HashSet<u32>) -> bool {
     let mut pending: Vec<Object> = Vec::new();
     for annot in annots_of(doc, page) {
         if let Some(annot) = doc.resolve(&annot).as_dict() {
@@ -144,6 +147,9 @@ fn appearances_can_reach(doc: &Document, page: &Dict, res: &Dict, removed: &Hash
             Object::Stream(s) => {
                 let own = s.dict.get(b"Resources").is_some_and(|o| doc.resolve(o).as_dict().is_some());
                 if !own && !with_page && !is_image(doc, &s.dict) {
+                    if redacted {
+                        return true;
+                    }
                     with_page = true;
                     pending.push(Object::Dict(res.clone()));
                 }
