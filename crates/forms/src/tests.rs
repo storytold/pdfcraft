@@ -533,6 +533,35 @@ fn a_button_caption_draws_letters_winansi_lacks_from_the_bundled_face() {
     assert_eq!(undrawn_fields(&doc), [("attach".to_string(), '北')]);
 }
 
+/// A caption the form's font holds but for letters the bundled face draws stays in that font:
+/// `Ař` in Helvetica-Bold keeps its bold `A`, as a field value does.
+#[test]
+fn a_button_caption_keeps_the_forms_font_beside_the_bundled_face() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/HeBo 0 Tf 0 g) /DR << /Font << /HeBo 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (go) /Ff 65536 /DA (/HeBo 10 Tf 0 g) /MK << /CA <FEFF00410159> >> /Rect [50 700 170 720] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    redraw_field(&mut doc, "go").unwrap();
+    assert!(undrawn_fields(&doc).is_empty(), "{:?}", undrawn_fields(&doc));
+    let w = field(&fields(&doc), "go").widgets[0].clone();
+    let shown = ap(&doc, &w);
+    assert!(shown.contains("BT /HeBo 10.00 Tf") && shown.contains("(A) Tj"), "{shown}");
+    let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap();
+    assert!(fonts.contains(b"HeBo") && !fonts.contains(b"Helv"), "the form's own font is the one used");
+    assert!(fonts.iter().any(|(k, _)| k.starts_with(b"PCLa")), "ř comes from the bundled face");
+
+    // A character neither has still falls back to Helvetica for the whole caption.
+    set_props(&mut doc, "go", &FieldProps { caption: Some((0, "Ař 北".into())), ..Default::default() }).unwrap();
+    assert_eq!(undrawn_fields(&doc), [("go".to_string(), '北')]);
+}
+
 /// A field-wide script caption must reach every widget, including shared dictionaries.
 #[test]
 fn script_caption_updates_every_widget_and_survives_save() {

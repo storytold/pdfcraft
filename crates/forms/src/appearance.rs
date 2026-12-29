@@ -421,14 +421,16 @@ fn dr_font(doc: &Document, name: &[u8]) -> Option<(Object, FontText)> {
 
 /// A push button's caption, centered in a `width` × `height` box, in the font, size and color its
 /// `/DA` asks for: the font from the form's `/DR`, else Helvetica, and the size `auto` when the
-/// `/DA` leaves it to the viewer (0). What neither holds is drawn beside Helvetica as field values
-/// are (#6822): Thai from the Thai face, and the Latin, Greek and Cyrillic letters WinAnsi lacks
+/// `/DA` leaves it to the viewer (0). What neither holds is drawn beside that font as field values
+/// are (#6822): Thai (beside Helvetica) from the Thai face, and the Latin, Greek and Cyrillic letters WinAnsi lacks
 /// (the `ř` of "Vložit přílohu") from the bundled Inter face. Returns the content operators, the
 /// font resources they use (Type 3 fonts as direct objects, for `store_streams`), and the first
 /// character still drawn as `?` because no font here can show it.
 pub(crate) fn button_caption(doc: &Document, da: &str, caption: &str, width: f64, height: f64, auto: f64) -> (Vec<u8>, Dict, Option<char>) {
     let da = parse_da_raw(da);
-    let (name, font, enc) = match dr_font(doc, &da.font).filter(|(_, enc)| enc.can_encode(caption)) {
+    // The form's font stays when it holds all but what the bundled face draws beside it.
+    let own: String = caption.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect();
+    let (name, font, enc) = match dr_font(doc, &da.font).filter(|(_, enc)| enc.can_encode(&own)) {
         Some((o, enc)) => (da.font, o, enc),
         None => (b"Helv".to_vec(), helvetica(), FontText::WinAnsi),
     };
