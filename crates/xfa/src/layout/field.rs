@@ -191,7 +191,7 @@ impl Layouter<'_> {
                 return self.push_block(block);
             }
         }
-        let face = match (&f.ui, &f.caption) {
+        let mut face = match (&f.ui, &f.caption) {
             // Buttons show their caption in the caption's font.
             (Ui::Button, Some(cap)) => Face::of(&fctx.font.apply(&cap.font)).unscaled(),
             _ => Face::of(&fctx.font).unscaled(),
@@ -251,6 +251,16 @@ impl Layouter<'_> {
                     Some(b) => widget_border(Some(b), false),
                     None => WidgetBorder { color: None, fill: None, shape: BorderShape::None, width: 0.0 },
                 };
+                // The generated push button centres a single line in the whole widget. Fit
+                // the caption between the insets without changing the clickable rectangle.
+                let inset = f.common.margin.left.max(f.common.margin.right).max(0.0);
+                let room = (rect.w - 2.0 * inset).max(0.0);
+                let width = face.width(&caption);
+                if width > room {
+                    // Appearance streams write the font size to hundredths of a point. Round
+                    // down so the saved caption still fits, subject to the face's 1pt floor.
+                    face.size = ((face.size * room / width * 100.0).floor() / 100.0).max(1.0);
+                }
                 (WidgetKind::Button { caption }, rect, border, None, f.tooltip.clone())
             }
             Ui::DateTimeEdit if crate::data::is_time_field(f) => {
