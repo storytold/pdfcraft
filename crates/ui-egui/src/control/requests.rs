@@ -1,5 +1,4 @@
 use craft::automation::Reply;
-use craft::automation::files::pick_method;
 use craft::automation::screenshot::CaptureGeometry;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::automation::window::window_method;
@@ -23,9 +22,6 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             Ok(_) => Reply::AfterInput,
             Err(e) => Reply::from_result(Err(e)),
         };
-    }
-    if let Some(result) = pick_method(app.host.files(), method, p) {
-        return Reply::from_result(result);
     }
     let str_param = |k: &str| p.get(k).and_then(Value::as_str).ok_or_else(|| format!("{method}: missing string parameter {k}"));
     let r: Result<Value, String> = (|| match method {
@@ -78,7 +74,7 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             Ok(json!({ "quitting": quitting, "needs_confirmation": !quitting }))
         }
         other => Err(format!(
-            "unknown method {other:?} (ui.state, ui.inspect, ui.click, ui.focus, ui.move, ui.release, ui.wheel, ui.key, ui.type, ui.ime, ui.drop, ui.capsLock, ui.dialog.*, ui.pick, ui.window, ui.dock.apply, ui.dock.reset, ui.panel, ui.resize, ui.quit, ui.command, ui.commands, ui.set, ui.open, ui.screenshot)"
+            "unknown method {other:?} (ui.state, ui.inspect, ui.click, ui.focus, ui.move, ui.release, ui.wheel, ui.key, ui.type, ui.ime, ui.drop, ui.capsLock, ui.dialog.*, ui.window, ui.dock.apply, ui.dock.reset, ui.panel, ui.resize, ui.quit, ui.command, ui.commands, ui.set, ui.open, ui.screenshot)"
         )),
     })();
     Reply::from_result(r)
@@ -94,4 +90,67 @@ fn only_params(p: &Value, method: &str, allowed: &[&str]) -> Result<(), String> 
         return Err(format!("{method}: unknown parameter {key:?}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use craft::automation::{ControlRequest, Reply};
+    use craft::dialogs::{Answer, service::FileService};
+    use craft::host::{Host, Wake};
+    use serde_json::json;
+
+    use crate::editing::SaveTarget;
+
+    /// Refusing a queued Save answer still lets the person save the document with the live file service.
+    #[test]
+    fn a_refused_save_answer_still_lets_the_person_save_the_document() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-control-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let chosen = dir.join("chosen.pdf");
+        let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: chosen.clone(), filter: None }]);
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+        let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+        let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "source.pdf", None, bytes.to_vec()).unwrap();
+
+        let request = ControlRequest::new("ui.pick", json!({ "save": chosen.to_string_lossy(), "cancel": null })).0;
+        let reply = app.answer(&ctx, &request);
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == false
+            && answer["error"].as_str().is_some_and(|error| error.contains("picker answers cannot be queued"))));
+        assert!(!chosen.exists(), "the refused answer writes nothing");
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+
+        assert!(std::fs::read(&chosen).unwrap_or_default().starts_with(b"%PDF"), "the document is at the path the person chose");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Refusing a queued Save answer leaves an Open pick for the person, whose answer remains a path.
+    #[test]
+    fn a_refused_save_answer_preserves_the_persons_open_pick() {
+        let chosen = std::env::temp_dir().join("pdfcraft-control-open.pdf");
+        let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Paths(vec![chosen.clone()])]);
+        let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+        let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let asked = app.host.files().pick(craft::host::PickRequest::open("document"));
+
+        let request = ControlRequest::new("ui.pick", json!({ "save": chosen.to_string_lossy() })).0;
+        let reply = app.answer(&ctx, &request);
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == false
+            && answer["error"].as_str().is_some_and(|error| error.contains("picker answers cannot be queued"))));
+        assert!(app.host.files().take_answer(asked).is_none(), "the refused answer does not settle the Open pick");
+        assert!(app.host.files().pending_pick().is_some(), "the Open pick still waits for the person");
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+
+        assert_eq!(app.host.files().take_answer(asked), Some(craft::host::Picked::Paths(vec![chosen])));
+    }
 }

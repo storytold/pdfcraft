@@ -43,6 +43,8 @@ pub(super) const WIDGET_KEYS: &[&[u8]] = &[
     b"BM",
     b"Lang",
     b"AF",
+    // `pdfcraft_fonts::UNDRAWN_MARK`: describes the appearance drawn, so it goes with the widget.
+    b"PCUndrawn",
 ];
 
 pub(crate) struct Copier<'a> {
@@ -65,11 +67,15 @@ pub(crate) struct Copier<'a> {
     /// Whether a redaction mark (`/Subtype /Redact`) is copied as `null` wherever it is reached:
     /// an import that leaves the marks out must not bring one in through another object's link.
     pub(crate) skip_redactions: bool,
+    /// Pages a destination may keep pointing at when it targets a page that was not copied: the
+    /// pages of a document copying its own pages into itself (Duplicate Pages, #7276), which are
+    /// still there. Empty when copying into another document, where such a link is dropped.
+    pub(super) staying: HashSet<ObjRef>,
 }
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, skip_redactions: false }
+        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, skip_redactions: false, staying: HashSet::new() }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -230,7 +236,7 @@ impl<'a> Copier<'a> {
     }
 
     /// Map a source destination (explicit array or reference to one) to the destination
-    /// document; `None` if it targets a page that was not copied.
+    /// document; `None` if it targets a page that was neither copied nor is among `staying`.
     pub(super) fn map_dest(&self, dest: &Object) -> Option<Object> {
         self.map_dest_depth(dest, 0)
     }
@@ -246,7 +252,7 @@ impl<'a> Copier<'a> {
             Object::Dict(d) => self.map_dest_depth(d.get(b"D")?, depth + 1),
             Object::Array(a) => {
                 let page = a.first()?.as_ref()?;
-                let new_page = *self.pages.get(&page)?;
+                let new_page = self.pages.get(&page).copied().or_else(|| self.staying.contains(&page).then_some(page))?;
                 let mut a = a.clone();
                 a[0] = Object::Ref(new_page);
                 Some(Object::Array(a))
