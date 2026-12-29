@@ -188,7 +188,10 @@ impl Automation {
         let (Some(page), Some(index)) = (a.opt_int("page")?, a.opt_int("index")?) else {
             return Err(ToolError::InvalidArgs("pass the comment's id, or page and index".into()));
         };
-        let (page, index) = ((page.max(1) - 1) as usize, (index.max(1) - 1) as usize);
+        if page < 1 || index < 1 {
+            return Err(ToolError::InvalidArgs("page and index must be positive".into()));
+        }
+        let (page, index) = ((page - 1) as usize, (index - 1) as usize);
         if !all.iter().any(|c| c.page == page && c.index == index) {
             return Err(failed(format!("there is no comment {} on page {} (see comment_list)", index + 1, page + 1)));
         }
@@ -886,7 +889,10 @@ impl Automation {
             "strokes" => Edit::EraseInkStrokes { page, index, path, radius },
             _ => return Err(Args::wrong("mode", "path or strokes")),
         };
-        self.apply(a, edit)
+        let before = self.doc(a)?.edit_generation();
+        let mut result = self.apply(a, edit)?;
+        result["erased"] = json!(self.doc(a)?.edit_generation() != before);
+        Ok(result)
     }
 
     pub(crate) fn comment_delete(&mut self, a: &Args) -> Result<Value> {

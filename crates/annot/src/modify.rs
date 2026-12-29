@@ -1650,6 +1650,21 @@ pub fn erase_ink_strokes(doc: &mut Document, page: usize, index: usize, path: &[
     erase_ink_with_mode(doc, page, index, path, radius, meta, true)
 }
 
+fn near_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2], radius: f64) -> bool {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dy)) <= radius
+}
+
+// Endpoint distances cover parallel and collinear segments. A crossing
+// inside both segments has zero distance even when all endpoints are far.
+fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let side = |u: [f64; 2], v: [f64; 2], p: [f64; 2]| (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0]);
+    let opposite = |x: f64, y: f64| (x < 0.0 && y > 0.0) || (y < 0.0 && x > 0.0);
+    opposite(side(a, b, c), side(a, b, d)) && opposite(side(c, d, a), side(c, d, b))
+}
+
 fn erase_ink_with_mode(
     doc: &mut Document,
     page: usize,
@@ -1669,33 +1684,76 @@ fn erase_ink_with_mode(
         return Err(AnnotError::Invalid("invalid eraser path".into()));
     }
     let strokes = ink_strokes(doc, &d)?;
-    // Every sample can examine the whole gesture's path. Bound their product as well as the
-    // stored sample count so long gestures cannot multiply the distance work without limit.
-    const MAX_DISTANCE_CHECKS: usize = 32_000_000;
-    let max_samples = MAX_ERASE_SAMPLES.min(MAX_DISTANCE_CHECKS / path.len());
-    // Distance from a point to the eraser's path (segments, or a single point).
-    let near = |p: [f64; 2]| -> bool {
-        if path.len() == 1 {
-            return (p[0] - path[0][0]).hypot(p[1] - path[0][1]) <= radius;
+    // Bound actual work. A long gesture often misses all but one small
+    // part of a drawing, so do not bill every sample for every segment.
+    let mut budget = 32_000_000usize;
+    let mut charge = || -> Result<(), AnnotError> {
+        budget = budget.checked_sub(1).ok_or_else(|| AnnotError::Invalid("the eraser path is too complex for this drawing".into()))?;
+        Ok(())
+    };
+    let mut groups = Vec::new();
+    for start in (0..path.len().saturating_sub(1).max(1)).step_by(32) {
+        let group = &path[start..path.len().min(start + 33)];
+        let mut lo = group[0];
+        let mut hi = group[0];
+        for point in group {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(point[axis]);
+                hi[axis] = hi[axis].max(point[axis]);
+            }
         }
-        path.windows(2).any(|w| {
-            let (a, b) = (w[0], w[1]);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-            (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dy)) <= radius
-        })
+        groups.push((lo, hi, group));
+    }
+    let mut touches = |a: [f64; 2], b: [f64; 2]| -> Result<bool, AnnotError> {
+        for &(lo, hi, group) in &groups {
+            charge()?;
+            if (0..2).any(|axis| a[axis].max(b[axis]) < lo[axis] - radius || a[axis].min(b[axis]) > hi[axis] + radius) {
+                continue;
+            }
+            if group.len() == 1 {
+                return Ok(near_segment(group[0], a, b, radius));
+            }
+            for w in group.windows(2) {
+                charge()?;
+                if near_segment(a, w[0], w[1], radius)
+                    || (a != b
+                        && (near_segment(b, w[0], w[1], radius)
+                            || near_segment(w[0], a, b, radius)
+                            || near_segment(w[1], a, b, radius)
+                            || crosses(a, b, w[0], w[1])))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     };
     let mut kept: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut erased = false;
     let mut samples = 0usize;
     for s in &strokes {
+        if whole_strokes {
+            let Some(first) = s.first() else { continue };
+            let mut hit = s.len() == 1 && touches(*first, *first)?;
+            for w in s.windows(2) {
+                if touches(w[0], w[1])? {
+                    hit = true;
+                    break;
+                }
+            }
+            if hit {
+                erased = true;
+            } else {
+                kept.push(s.clone());
+            }
+            continue;
+        }
         // Densify so long segments are cut where the eraser crosses them.
         let mut pts: Vec<[f64; 2]> = Vec::new();
         for w in s.windows(2) {
             let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / (radius / 2.0)).ceil().clamp(1.0, 2000.0) as usize;
             samples = samples.saturating_add(n);
-            if samples > max_samples {
+            if samples > MAX_ERASE_SAMPLES {
                 return Err(AnnotError::Invalid("the drawing or eraser path is too large to erase at this eraser size".into()));
             }
             for k in 0..n {
@@ -1706,22 +1764,14 @@ fn erase_ink_with_mode(
         if let Some(last) = s.last() {
             // The final point is a sample too.
             samples = samples.saturating_add(1);
-            if samples > max_samples {
+            if samples > MAX_ERASE_SAMPLES {
                 return Err(AnnotError::Invalid("the drawing or eraser path is too large to erase at this eraser size".into()));
             }
             pts.push(*last);
         }
-        if whole_strokes {
-            if pts.into_iter().any(near) {
-                erased = true;
-            } else if !s.is_empty() {
-                kept.push(s.clone());
-            }
-            continue;
-        }
         let mut run: Vec<[f64; 2]> = Vec::new();
         for p in pts {
-            if near(p) {
+            if touches(p, p)? {
                 erased = true;
                 if run.len() >= 2 {
                     kept.push(std::mem::take(&mut run));

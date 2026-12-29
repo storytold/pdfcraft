@@ -2942,6 +2942,16 @@ fn whole_stroke_eraser_through_tools_preserves_the_other_stroke_and_undoes() {
     assert!(top(&after) > top(&before) + 35.0, "the upper stroke alone was removed: {after}");
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     assert_eq!(list(&mut a)["comments"][0]["rect"], before["comments"][0]["rect"]);
+    for (page, index) in [(0, 1), (1, 0)] {
+        assert!(a.call("comment_erase_ink", &json!({"doc":doc, "page":page, "index":index, "path":[[90,50]], "radius":4})).is_err());
+    }
+    for mode in ["path", "strokes"] {
+        let miss = ok(&mut a, "comment_erase_ink", json!({"doc":doc, "id":id, "mode":mode, "path":[[90,150]], "radius":4}));
+        assert_eq!(miss["erased"], false);
+    }
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    assert_eq!(list(&mut a)["comments"][0]["rect"], after["comments"][0]["rect"]);
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
     ok(
         &mut a,
         "comment_erase_ink",

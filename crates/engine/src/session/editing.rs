@@ -325,6 +325,10 @@ impl Session {
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         checked?;
+        let erase = |e: &Edit| matches!(e, Edit::EraseInk { .. } | Edit::EraseInkStrokes { .. });
+        if !cx.erased_ink && (erase(&edit) || matches!(&edit, Edit::Batch { edits, .. } if !edits.is_empty() && edits.iter().all(erase))) {
+            return Ok(None);
+        }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.

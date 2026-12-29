@@ -2408,6 +2408,18 @@ fn the_eraser_cuts_strokes_and_removes_empty_drawings() {
 }
 
 #[test]
+fn the_eraser_detects_crossings_between_samples_and_skips_distant_gesture_segments() {
+    let mut doc = fixture();
+    let ink = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [500.0, 500.0]]] };
+    let i = add_annotation(&mut doc, &new(0, ink), &meta("i")).unwrap();
+    assert!(erase_ink_strokes(&mut doc, 0, i, &[[200.1, 499.0], [200.1, 501.0]], 0.05, &meta("e")).unwrap());
+    let strokes = (0..25).map(|i| vec![[100.0, 500.0 + f64::from(i)], [500.0, 500.0 + f64::from(i)]]).collect();
+    let i = add_annotation(&mut doc, &new(0, Shape::Ink { strokes }), &meta("i")).unwrap();
+    let path: Vec<_> = (0..1000).map(|k| [200.0, f64::from(k)]).collect();
+    assert!(erase_ink(&mut doc, 0, i, &path, 0.1, &meta("e")).unwrap());
+}
+
+#[test]
 fn the_whole_stroke_eraser_keeps_untouched_stroke_points() {
     let mut doc = fixture();
     let touched = vec![[100.0, 500.0], [300.0, 500.0]];
