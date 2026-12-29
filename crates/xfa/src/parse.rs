@@ -1408,6 +1408,30 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Complete Gregorian month tables only (XFA 3.3, localeSet, pp. 959–960).
+/// Bound the number of tables and each label, which a picture can repeat.
+fn month_names(root: XmlNode) -> std::collections::BTreeMap<String, [String; 12]> {
+    let mut tables = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return tables;
+    }
+    let Some(set) = child(root, "localeSet") else { return tables };
+    for locale in children(set, "locale").take(128) {
+        let Some(name) = locale.attribute("name").filter(|s| !s.is_empty() && s.len() <= 64) else { continue };
+        let Some(calendar) = children(locale, "calendarSymbols").find(|n| n.attribute("name").unwrap_or("gregorian") == "gregorian") else {
+            continue;
+        };
+        let Some(full) = children(calendar, "monthNames").find(|n| n.attribute("abbr").unwrap_or("0") == "0") else { continue };
+        let months: Vec<_> = children(full, "month").take(13).map(|m| m.text().unwrap_or_default().trim()).collect();
+        if let Ok(months) = <[&str; 12]>::try_from(months)
+            && months.iter().all(|m| !m.is_empty() && m.len() <= 64)
+        {
+            tables.entry(name.to_string()).or_insert_with(|| months.map(str::to_string));
+        }
+    }
+    tables
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1479,6 +1503,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        month_names: month_names(root),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
