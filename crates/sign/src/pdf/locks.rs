@@ -127,6 +127,9 @@ pub fn signature_lock(doc: &Document, field: ObjRef) -> Result<SignatureLock, &'
     let field = object.as_dict().ok_or("Cannot read the signature field.")?;
     let Some(lock) = field.get(b"Lock") else { return Ok(SignatureLock::Unspecified) };
     let lock = doc.resolve(lock);
+    if matches!(&*lock, Object::Null) {
+        return Ok(SignatureLock::Unspecified);
+    }
     let dict = lock.as_dict().ok_or("Cannot read the signature field lock.")?;
     let mut remaining = MAX_NAME_BYTES;
     let rule = read_rule(doc, dict, |o| {
