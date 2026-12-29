@@ -973,7 +973,7 @@ impl Session {
             return Ok(false);
         }
         let doc = self.doc_mut(id)?;
-        let Some(tpl) = doc.xfa_template.clone().filter(|t| pdfcraft_xfa::has_focus_scripts(t)) else {
+        if !doc.xfa_template.as_deref().is_some_and(pdfcraft_xfa::has_focus_scripts) {
             // An AcroForm widget's own On Focus / On Blur JavaScript (#269).
             let trigger = match focus {
                 FieldFocus::Enter => pdfcraft_forms::Trigger::OnFocus,
@@ -991,10 +991,39 @@ impl Session {
         let Some(som) = som_of(name, target, widget) else {
             return Ok(false);
         };
-        let other = other.and_then(|(name, target, widget)| som_of(name, target, widget));
+        let other = match other {
+            Some((name, target, widget)) => {
+                let Some(other) = som_of(name, target, widget) else { return Ok(false) };
+                Some(other)
+            }
+            None => None,
+        };
+        self.xfa_focus_between(id, &som, focus, other.as_deref())
+    }
+
+    /// Keep a widget's identity across the layout changes caused by focus scripts.
+    pub fn xfa_focus_path(&self, id: DocId, name: &str, target: Option<u64>, widget: usize) -> Option<(u64, String)> {
+        let doc = self.get(id)?;
+        if self.js_off || !doc.xfa_template.as_deref().is_some_and(pdfcraft_xfa::has_focus_scripts) {
+            return None;
+        }
+        let field = doc.form.iter().find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))?;
+        let som = crate::xfa::widget_som(&doc.editor.as_ref()?.cos, field, widget)?;
+        Some((doc.xfa_removal_epoch(), som))
+    }
+
+    /// Dispatch the two ends by their current form paths, even when an exit
+    /// changed the layout and retired the previous PDF widget objects.
+    pub fn xfa_focus_between(&mut self, id: DocId, som: &str, focus: FieldFocus, other: Option<&str>) -> Result<bool, EditError> {
+        if self.js_off {
+            return Ok(false);
+        }
+        let doc = self.doc_mut(id)?;
+        let Some(tpl) = &doc.xfa_template else { return Ok(false) };
+        let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Ok(false) };
         // A change can already have run the field's exit, but not its subforms' exits.
-        let skip_field = doc.xfa_exited.remove(&som) && focus == FieldFocus::Exit;
-        let targets = crate::xfa::focus_targets(cos, &tpl, &som, other.as_deref(), focus, skip_field);
+        let skip_field = doc.xfa_exited.remove(som) && focus == FieldFocus::Exit;
+        let targets = crate::xfa::focus_targets(cos, tpl, som, other, focus, skip_field);
         if targets.is_empty() {
             return Ok(false);
         }

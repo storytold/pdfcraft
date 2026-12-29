@@ -1070,21 +1070,52 @@ impl PdfCraftApp {
         let id = view.id;
         let edited = view.session.forms.focus.clone();
         use pdfcraft_engine::js::FieldFocus;
-        for (target, other, focus) in [(left.as_ref(), now.as_ref(), FieldFocus::Exit), (now.as_ref(), left.as_ref(), FieldFocus::Enter)] {
+        let capture = |(name, obj, widget): &(String, Option<pdfcraft_cos::ObjRef>, usize)| {
+            self.session.xfa_focus_path(id, name, obj.map(pdfcraft_engine::js::field_object_id), *widget)
+        };
+        let destination = now.as_ref().and_then(capture);
+        let source = std::mem::replace(&mut view.session.forms.focused_path, destination.clone()).or_else(|| left.as_ref().and_then(capture));
+        for (target, other, path, opposite, focus) in
+            [(&left, &now, &source, &destination, FieldFocus::Exit), (&now, &left, &destination, &source, FieldFocus::Enter)]
+        {
             let Some((name, obj, widget)) = target else { continue };
+            let other = other.as_ref();
             let other = other.map(|(name, obj, widget)| (name.as_str(), obj.map(pdfcraft_engine::js::field_object_id), *widget));
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            match self.session.field_focus_between(id, name, obj.map(pdfcraft_engine::js::field_object_id), *widget, focus, other) {
+            let result = if let Some((epoch, som)) = path {
+                let Some(doc) = self.session.get(id) else { break };
+                let Some(current) = doc.xfa_som_after_removals(*epoch, som) else { continue };
+                let shared = opposite.as_ref().and_then(|(epoch, som)| doc.xfa_som_after_removals(*epoch, som));
+                self.session.xfa_focus_between(id, &current, focus, shared.as_deref())
+            } else {
+                self.session.field_focus_between(id, name, obj.map(pdfcraft_engine::js::field_object_id), *widget, focus, other)
+            };
+            match result {
                 Ok(changed) => {
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                         && let Some(view) = self.views.get_mut(i)
                     {
                         view.document_changed(ctx, &info);
+                        if let Some((epoch, som)) = &destination
+                            && let Some(doc) = self.session.get(id)
+                            && let Some(draft) = view.session.forms.focus.as_mut()
+                        {
+                            let current = doc.xfa_som_after_removals(*epoch, som);
+                            if let Some((name, obj)) = current.as_ref().and_then(|path| doc.xfa_field_objects().remove(path)) {
+                                draft.name.clone_from(&name);
+                                draft.obj = Some(obj);
+                                view.session.forms.focused = Some((name, Some(obj), draft.widget));
+                            } else if current.is_none() {
+                                view.session.forms.focus = None;
+                                view.session.forms.focused = None;
+                                view.session.forms.focused_path = None;
+                            }
+                        }
                         if let Some(before) = &before
                             && let Some(draft) = view.session.forms.focus.as_mut()
                             && let Some(f) = self.session.get(id).and_then(|d| crate::forms_ui::focused_field(draft, &d.form))
@@ -2495,6 +2526,33 @@ mod revert_draft_tests {
         assert_eq!(remap_choice_indices(&before, &after[..1], &[2]), None);
         assert_eq!(remap_choice_indices(&before, &before, &[2, 1]), Some(vec![2, 1]));
         assert_eq!(remap_choice_indices(&before, &before, &[3]), None);
+    }
+
+    #[test]
+    fn subform_focus_survives_enter_and_exit_relayout() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+          <subform name="section" layout="tb">
+            <event activity="enter"><script contentType="application/x-javascript">log.rawValue += 'A'; hint.presence = 'visible';</script></event>
+            <event activity="exit"><script contentType="application/x-javascript">log.rawValue += 'B'; this.presence = 'hidden';</script></event>
+            <field name="first" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+            <field name="second" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+            <field name="hint" presence="hidden" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+          </subform>
+          <field name="next" w="2in" h="0.3in"><ui><textEdit/></ui>
+            <event activity="enter"><script contentType="application/x-javascript">log.rawValue += 'C';</script></event>
+          </field>
+          <field name="log" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>start</text></value></field>
+        </subform></template>"#;
+        app.open_bytes(&ctx, "sections.pdf", None, pdfcraft_xfa::fixtures::shell(xml)).unwrap();
+        let id = app.views[0].id;
+        for (name, expected) in [("first", "startA"), ("second", "startA"), ("next", "startABC")] {
+            let f = app.session.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap();
+            app.views[0].session.forms.focus = Some(crate::forms_ui::open_focus(f, 0));
+            app.run_focus_scripts(&ctx, 0);
+            assert_eq!(value_of(&app, "log"), [expected], "{name}");
+        }
     }
 
     #[test]
