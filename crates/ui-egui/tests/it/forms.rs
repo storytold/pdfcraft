@@ -3024,3 +3024,52 @@ fn menu_undo_redo_and_max_len_refusal_in_a_form_field() {
     assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("abc"));
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_redo(), None);
 }
+
+/// The page's text field being typed in: its text and its selection, as (anchor, caret).
+fn field_draft(h: &Harness<'static, PdfCraftApp>) -> Option<(String, (usize, usize))> {
+    h.state().views[0].session.forms.focus.as_ref().map(|f| (f.text.clone(), (f.selection.anchor, f.selection.caret)))
+}
+
+/// Edit ▸ Undo while an input method is still composing the first text of a field takes the marked text back in the
+/// field. It undid the field filled in before it, and closed the open one with what was being composed.
+#[test]
+fn undo_while_composing_in_a_form_field_leaves_the_earlier_field_alone() {
+    let mut h = harness();
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Alice".into()));
+    h.run_steps(2);
+    click_field(&mut h, "city", 0);
+    h.run_steps(2);
+    assert_eq!(value(&h, "name"), ["Alice"]);
+    let before = field_draft(&h).expect("the city field is open").0;
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "ka".to_owned(), active_range_chars: Some(0..2) }));
+    h.run_steps(2);
+    let composing = field_draft(&h).unwrap().0;
+    assert_ne!(composing, before, "the marked text is in the field");
+    assert!(!h.execute("edit.redo"), "there is nothing to redo");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(value(&h, "name"), ["Alice"], "the earlier field keeps its value");
+    assert_eq!(field_draft(&h).expect("the field stays open").0, before);
+    assert!(h.execute("edit.redo"), "the text taken back can be redone");
+    h.run_steps(3);
+    assert_eq!(field_draft(&h).unwrap().0, composing);
+}
+
+/// Typing after Undo leaves nothing to redo, from its first character on: the menu's Redo is disabled then, where it
+/// stayed enabled and did nothing.
+#[test]
+fn typing_after_undo_in_a_form_field_disables_redo() {
+    let mut h = harness();
+    click_field(&mut h, "city", 0);
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(2);
+    let typed = field_draft(&h);
+    assert!(!h.execute("edit.redo"), "the new typing replaced what Redo would bring back");
+    h.run_steps(2);
+    assert_eq!(field_draft(&h), typed);
+}

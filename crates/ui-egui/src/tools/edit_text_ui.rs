@@ -185,7 +185,7 @@ impl TypingHistory {
         self.remember(&now.text, &now.aligns);
         match kind {
             EditKind::Typed | EditKind::Deleted => {
-                self.composition_before = None;
+                self.settle_composition(&before);
                 if self.run.as_ref().is_none_or(|run| run.kind != kind) {
                     self.end_run(&before);
                     let id = self.next_gesture;
@@ -205,7 +205,7 @@ impl TypingHistory {
                 let before = if kind == EditKind::Committed {
                     self.composition_before.take().unwrap_or(before)
                 } else {
-                    self.composition_before = None;
+                    self.settle_composition(&before);
                     before
                 };
                 self.history.record(&EditEvent::set(Mixed::Same(before), now, Arc::from(""), None));
@@ -218,6 +218,7 @@ impl TypingHistory {
     /// brings back its alignment; a new text follows the edit.
     pub(crate) fn step(&mut self, now: &mut Typed, step: Step) -> bool {
         let last = self.current.clone();
+        self.settle_composition(&last);
         self.end_run(&last);
         let before = now.clone();
         if !self.history.step(now, step) {
@@ -225,7 +226,6 @@ impl TypingHistory {
         }
         self.follow_rows(&before, now);
         self.current = now.clone();
-        self.composition_before = None;
         true
     }
 
@@ -238,7 +238,7 @@ impl TypingHistory {
 
     /// Whether an Undo would change the box.
     pub(crate) fn can_undo(&self) -> bool {
-        self.run.is_some() || self.history.can_undo()
+        self.run.is_some() || self.has_marked_text() || self.history.can_undo()
     }
 
     /// A format was applied: the page has `now`, and the box starts again from it, so a Redo cannot put
@@ -251,9 +251,22 @@ impl TypingHistory {
         self.seen.clear();
     }
 
-    /// Whether a Redo would change the box.
+    /// Whether a Redo would change the box. Typing since the last Undo leaves nothing to redo, though its step is only
+    /// recorded, and the steps after it dropped, when it ends.
     pub(crate) fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.run.is_none() && !self.has_marked_text() && self.history.can_redo()
+    }
+
+    /// Whether the box holds text of a composition with no step of its own yet.
+    fn has_marked_text(&self) -> bool {
+        self.composition_before.as_ref().is_some_and(|before| before.text != self.current.text)
+    }
+
+    /// Text a composition left in the box without a commit, or is still composing, becomes one step ending at `last`.
+    fn settle_composition(&mut self, last: &Typed) {
+        if let Some(before) = self.composition_before.take().filter(|before| before.text != last.text) {
+            self.history.record(&EditEvent::set(Mixed::Same(before), last.clone(), Arc::from(""), None));
+        }
     }
 
     /// Closes the open run as one step ending at `last`.
