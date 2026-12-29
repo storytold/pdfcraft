@@ -23,7 +23,8 @@ fn harness(size: egui::Vec2) -> Harness<'static, PdfCraftApp> {
 fn the_all_tools_heading_aligns_with_its_list_on_home() {
     let h = harness(egui::vec2(1400.0, 900.0));
     let panel = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
-    let title = h.get_by_role_and_label(Role::Label, "All tools").rect();
+    // The panel's title is its tab, as the mode above it is one of the same name.
+    let title = h.get_by_role_and_label(Role::TabPanel, "All tools").get_by_role_and_label(Role::Tab, "All tools").rect();
     let list = h.get_by_role_and_label(Role::List, "All tools").rect();
     assert!(title.left() > panel.left(), "the heading touches the panel edge: {title:?}, {panel:?}");
     assert!((title.left() - list.left()).abs() <= 1.0, "the heading and list have different insets: {title:?}, {list:?}");
