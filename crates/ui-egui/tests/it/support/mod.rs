@@ -90,12 +90,20 @@ pub fn fire_menu(h: &mut Harness<'static, PdfCraftApp>, command: impl Into<Comma
 
 /// The text of the newest notice card the main window shows, if any: what the app said last.
 pub fn shown_notice(h: &Harness<'_, PdfCraftApp>) -> Option<String> {
+    shown_notices(h).pop()
+}
+
+/// The text of every notice card the main window shows, oldest first.
+pub fn shown_notices(h: &Harness<'_, PdfCraftApp>) -> Vec<String> {
     // A posted notice's text is the card's title; a message and bullet lines follow it.
-    toast::cards(&h.ctx, &WindowKey::main()).last().map(|card| {
-        let toast = &card.toast;
-        let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
-        parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
-    })
+    toast::cards(&h.ctx, &WindowKey::main())
+        .iter()
+        .map(|card| {
+            let toast = &card.toast;
+            let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
+            parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+        })
+        .collect()
 }
 
 /// The services the tests give the app: no wake, no autosave folder, the GitHub update source, a fresh
@@ -353,9 +361,17 @@ pub fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     use RightPanel::*;
     let state = pdfcraft_ui_egui::side_panels::state(app);
     let name = state["side_panel"].as_str()?;
-    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare]
+    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare, Properties]
         .into_iter()
         .find(|panel| format!("{panel:?}") == name)
+}
+
+/// Shows the Preferences page `page` by its entry in the window's page list, the first thing in the window that
+/// names it (the shown page's heading names it too).
+pub fn preferences_page(h: &mut Harness<'static, PdfCraftApp>, page: &str) {
+    use egui_kittest::kittest::Queryable as _;
+    h.get_by_role(egui::accesskit::Role::Dialog).query_all_by_label(page).next().unwrap_or_else(|| panic!("the {page:?} page entry")).click();
+    h.run_steps(3);
 }
 
 /// Whether the dialog host holds a dialog.
@@ -416,4 +432,27 @@ impl AppHarness for Harness<'_, PdfCraftApp> {
         let ctx = self.ctx.clone();
         self.state_mut().start_signing(&ctx, page, rect, field, certify);
     }
+}
+
+/// Deliberately pick a page-sized image before exercising Copy or Edit on it. Plain clicks are for reading.
+pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    let modifiers = egui::Modifiers::COMMAND;
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+}
+
+/// Whether the last frame painted anything that lies inside `rect`, such as a button's icon. What is larger, such as
+/// the row behind the button, doesn't count.
+pub fn painted_in<S>(h: &egui_kittest::Harness<'_, S>, rect: egui::Rect) -> bool {
+    h.output().shapes.iter().any(|clipped| {
+        let bounds = clipped.shape.visual_bounding_rect();
+        bounds.is_positive() && rect.expand(1.0).contains_rect(bounds) && clipped.clip_rect.intersects(bounds)
+    })
 }
