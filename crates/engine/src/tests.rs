@@ -14305,6 +14305,27 @@ fn run_javascript_runs_xfa_click_scripts_only_for_buttons() {
     assert!(o.requests.is_empty(), "a text field's click script doesn't run here: {o:?}");
 }
 
+#[test]
+fn xfa_numeric_bind_writes_script_edits_in_the_dataset_locale() {
+    let xml = pdfcraft_xfa::fixtures::fields_template("<form><page1><price>1.234,50</price></page1></form>").replace(
+        r#"<field name="summary""#,
+        r#"<field name="price" w="2in" h="20pt"><ui><numericEdit/></ui><bind><picture>num(de_DE){z,zz9.99}</picture></bind></field>
+        <field name="raise" w="1in" h="20pt"><ui><button/></ui><event activity="click">
+          <script contentType="application/x-javascript">price.rawValue = price.rawValue + 1;</script></event></field>
+        <field name="summary""#,
+    );
+    let mut s = Session::new();
+    let id = s.open("price.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    s.apply(id, Edit::XfaEvent { som: "form[0].page1[0].raise[0]".into(), activity: "click".into() }).unwrap();
+    let price = |s: &Session| {
+        let doc = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        pdfcraft_xfa::data_of(doc).unwrap().value_at(&pdfcraft_xfa::som_to_path("form.page1.price")).unwrap()
+    };
+    assert_eq!(price(&s), "1.235,50");
+    s.undo(id).unwrap();
+    assert_eq!(price(&s), "1.234,50");
+}
+
 /// In an XFA form a button's click script may open an attached file; the same request from a
 /// text field's exit script is noted in the console and not made.
 #[test]

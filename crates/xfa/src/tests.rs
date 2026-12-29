@@ -2470,6 +2470,42 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn numeric_bind_pictures_round_trip_without_changing_the_script_value() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <field name="price" w="2in" h="20pt"><ui><numericEdit/></ui><bind><picture>num(de_DE){z,zz9.99}</picture></bind></field>
+        <field name="total" access="nonInteractive"><ui><numericEdit/></ui><bind><picture>num(en_US){z,zz9.99}</picture></bind></field>
+        <field name="bad" w="2in" h="20pt"><ui><numericEdit/></ui><bind><picture>num(de_DE){z,zz9.99}</picture></bind></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><price>1.234,50</price><total>9,012.34</total><bad>5.67,80</bad></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let live = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert_eq!(live.root.children[0].value, "1234.50");
+    assert_eq!(live.root.children[2].value, "5.67,80");
+    let page = layout(&tpl, Some(&data)).unwrap();
+    assert!(texts(&page.pages[0]).concat().contains("9012.34"));
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let price = fields.iter_mut().find(|f| f.name == "price").unwrap();
+    assert_eq!(price.data, FieldData::Text("1234.50".into()));
+    price.data = FieldData::Text("-4567.8".into());
+    write_datasets(&mut doc, &fields).unwrap();
+    let saved = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(saved.contains("<price>-4.567,80</price>"), "{saved}");
+    assert!(read_values(&doc, &fields).contains(&("price".into(), FieldData::Text("-4567.80".into()))));
+    fields.iter_mut().find(|f| f.name == "price").unwrap().data = FieldData::Text("1.2345".into());
+    write_datasets(&mut doc, &fields).unwrap();
+    assert!(read_packets(&doc).unwrap().unwrap().xdp.contains("<price>1.2345</price>"));
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));

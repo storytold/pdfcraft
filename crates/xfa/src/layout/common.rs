@@ -18,6 +18,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+        } else if let Some(bind) = crate::data::NumericBind::of(f) {
+            Some(EmbedPicture::Numeric(bind))
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
@@ -50,6 +52,7 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
+    Numeric(crate::data::NumericBind),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -188,11 +191,12 @@ impl EmbedSource<'_> {
         match (data, &self.picture) {
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+            (Some(v), Some(EmbedPicture::Numeric(b))) => b.read(&v).unwrap_or(v),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
             (None, Some(EmbedPicture::Date(pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
-            (None, None) => self.default.clone(),
+            (None, None | Some(EmbedPicture::Numeric(_))) => self.default.clone(),
         }
     }
 }

@@ -854,6 +854,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
+        let text = pdfcraft_xfa::data::numeric_data_value(self.tpl, som, &text).unwrap_or(text);
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
             self.value_op(som, path, text);
             changed = true;
@@ -970,7 +971,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
             let path = pdfcraft_xfa::data_path(self.tpl, &som);
-            self.reset_data(path, text);
+            self.reset_data(&som, path, text);
         }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
@@ -989,7 +990,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            self.reset_data(som, path, data_text(info));
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
@@ -997,6 +998,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
+            let default = pdfcraft_xfa::data::numeric_data_value(self.tpl, &som, &default).unwrap_or(default);
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
             let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
@@ -1014,7 +1016,8 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
-    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
+    fn reset_data(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
+        let text = pdfcraft_xfa::data::numeric_data_value(self.tpl, som, &text).unwrap_or(text);
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
             self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
