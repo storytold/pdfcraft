@@ -156,6 +156,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     let root = 0usize;
     let mut cur: Vec<usize> = vec![from];
     let mut rest = expr;
+    let mut path_root = expr;
     let starts =
         [("$form", root), ("xfa.form", root), ("$record", root), ("xfa.datasets.data", root), ("xfa.record", root), ("$", from), ("this", from)];
     for (prefix, at) in starts {
@@ -163,6 +164,10 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
             && (r.is_empty() || r.starts_with('.') || r.starts_with('['))
         {
             cur = vec![at];
+            // Stored SOM paths begin at the form name, without the model prefix.
+            if at == root {
+                path_root = r.strip_prefix('.').unwrap_or(r);
+            }
             rest = r;
             break;
         }
@@ -224,7 +229,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                         Some(i) => {
                             // A fully qualified somExpression counts physical siblings.
                             // Prefer that exact path before applying a transparent index.
-                            let path = expr.strip_suffix(rest).unwrap_or(expr);
+                            let path = path_root.strip_suffix(rest).unwrap_or(path_root);
                             let exact = found.iter().find(|&&k| &*h.nodes[k].som == path);
                             if let Some(k) = exact.or_else(|| i.parse::<usize>().ok().and_then(|i| found.get(i))) {
                                 next.push(*k);

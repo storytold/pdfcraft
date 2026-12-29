@@ -590,6 +590,10 @@ fn named_areas_expose_fields_in_document_order_without_changing_their_parents() 
     "#;
     assert_eq!(eval_on(&root, script, "anchor"), "first|first|3|second|third|box|second");
     assert_eq!(eval_on(&root, "xfa.resolveNode(this.somExpression).rawValue", "total"), "third");
+    for prefix in ["$form", "xfa.form", "$record", "xfa.datasets.data", "xfa.record"] {
+        let script = format!("xfa.resolveNode('{prefix}.form1[0].total[0]').rawValue");
+        assert_eq!(eval_on(&root, &script, "anchor"), "third", "{prefix}");
+    }
     assert_eq!(eval_on(&root, "total.rawValue", "box[0].inner[0].total"), "second");
     let event = XfaEvent { target: "form1[0].anchor[0]".into(), ..Default::default() };
     for expr in ["form1.total[1].rawValue", "total[1].rawValue"] {
