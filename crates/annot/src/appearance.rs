@@ -13,9 +13,10 @@
 //! ([`crate::text_style`]), and draw Thai from the craft-fonts Thai face as Type 3 glyphs
 //! (`pdfcraft_fonts::shaped_text`, the writer Add text uses); lines break at that face's
 //! standard-14 widths and the Thai face's shaped advances (no other font program is bundled).
+//! A stamp's text line draws Latin, Greek and Cyrillic that Helvetica lacks from the Inter face too.
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
-use pdfcraft_fonts::shaped_text;
+use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
 
 /// The width of `text` at `size` as appearances draw it: Helvetica, with Thai shaped in the Thai
@@ -27,6 +28,103 @@ pub fn text_width(text: &str, size: f64) -> f64 {
 /// [`text_width`] in the standard `face` a text box draws its other text in.
 pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
     shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
+}
+
+/// A stamp's text line shrinks to this share of its usual size, or to this size in points if that
+/// is smaller, before it is cut: a line that is still legible is shown whole.
+const SMALLEST_STAMP_LINE: (f64, f64) = (1.0 / 3.0, 2.2);
+
+/// Letters a cut line keeps at least, however narrow the stamp: half of them hold the longest
+/// " at 10:37 pm, Dec 24, 2026" that ends a dynamic stamp's line.
+const SHORTEST_CUT_LINE: usize = 52;
+
+/// Characters of a stamp's cut line kept at most, which bounds the work on an absurdly long one.
+const MAX_CUT_LINE: usize = 1024;
+
+/// Whether a stamp draws the Thai of `line` from the Thai face: it has some, and this build can.
+fn stamp_line_thai(line: &str) -> bool {
+    line.chars().any(shaped_text::is_thai) && shaped_text::thai_refusal(line).is_none()
+}
+
+/// The width of a stamp's text `line` at `size`, as [`stamp_line_pieces`] draws it.
+pub(crate) fn stamp_line_width(line: &str, size: f64) -> f64 {
+    shaped_text::fallback_width(line, size, stamp_line_thai(line), true, pdfcraft_fonts::helvetica_width)
+}
+
+/// A stamp's text `line` as it is drawn: in Helvetica, with what that lacks from the Thai face and
+/// the bundled Inter face, whose fonts go into `fonts`.
+fn stamp_line_pieces(line: &str, fonts: &mut Dict) -> (Vec<Piece>, ShapedFonts) {
+    let (mut lines, shaped) = shaped_text::fallback_appearance_lines(&[line.to_string()], stamp_line_thai(line), true, fonts);
+    (lines.pop().unwrap_or_default(), shaped)
+}
+
+/// The first character drawn as `?` in the text line of a dynamic or custom stamp laid out in
+/// `boxed`, the `/BBox` of its drawing. What a cut leaves out, and a line with no room, don't count.
+pub(crate) fn undrawable_in_stamp(d: &Dict, boxed: [f64; 4]) -> Option<char> {
+    // A typed signature's outlines are drawn without the line.
+    if d.get(b"PCOutline").and_then(Object::as_array).is_some() {
+        return None;
+    }
+    let (line, (ends, usual)) = if d.reference(b"PCPicture").is_some() {
+        (picture_line(d)?, picture_line_place(boxed))
+    } else {
+        let kind = crate::StampKind::from_name(d.name(b"Name")?)?;
+        (by_line(d)?, by_line_place(boxed, is_sign_here(kind)))
+    };
+    let (line, _) = fit_stamp_line(&line, ends, usual)?;
+    let (pieces, _) = stamp_line_pieces(&line, &mut Dict::new());
+    pieces.iter().find_map(|p| match p {
+        Piece::Latin(s) => first_undrawable(s),
+        Piece::Shaped(_) => None,
+    })
+}
+
+/// `line`, or if wider than `room` at `size`, what fits of its start and end around an ellipsis (at
+/// least [`SHORTEST_CUT_LINE`] letters). The end starts at a word, so no time is cut into another.
+fn cut_stamp_line(line: &str, size: f64, room: f64) -> String {
+    if stamp_line_width(line, size) <= room {
+        return line.to_string();
+    }
+    // Where each letter starts (its marks stay on it), and the end of the line.
+    let joins = |c: char| shaped_text::joins_previous(c) || matches!(c, '\u{300}'..='\u{36F}');
+    let starts: Vec<usize> = line.char_indices().filter(|(_, c)| !joins(*c)).map(|(at, _)| at).chain([line.len()]).collect();
+    let letters = starts.len() - 1;
+    if letters <= SHORTEST_CUT_LINE {
+        return line.to_string();
+    }
+    let keeping = |kept: usize| {
+        let (head, end) = (&line[..starts[kept.div_ceil(2)]], &line[starts[letters - kept / 2]..]);
+        format!("{}…{}", head.trim_end(), &end[end.find(' ').unwrap_or(0)..])
+    };
+    let (mut fits, mut too_long) = (SHORTEST_CUT_LINE, letters.min(MAX_CUT_LINE) + 1);
+    while too_long - fits > 1 {
+        let kept = fits.midpoint(too_long);
+        if stamp_line_width(&keeping(kept), size) <= room { fits = kept } else { too_long = kept }
+    }
+    keeping(fits)
+}
+
+/// A stamp's text `line` as it is drawn between `left` and `right`, and its size: `usual`, or smaller
+/// to fit, and cut where it would be too small. `None` when there is no room for a line.
+fn fit_stamp_line(line: &str, [left, right]: [f64; 2], usual: f64) -> Option<(String, f64)> {
+    let room = right - left - 4.0;
+    let smallest = (usual * SMALLEST_STAMP_LINE.0).min(SMALLEST_STAMP_LINE.1);
+    let line = cut_stamp_line(line, smallest, room);
+    let width = stamp_line_width(&line, usual);
+    let size = if width > room && width > 0.0 { usual * (room / width).max(0.0) } else { usual };
+    (n(size) != "0").then_some((line, size))
+}
+
+/// Show a stamp's text `line` inside `BT … ET`, as [`fit_stamp_line`] fits it, centred between its
+/// `ends` on the baseline `y` gives for its size.
+fn show_stamp_line(out: &mut Vec<u8>, fonts: &mut Dict, line: &str, (ends, usual): ([f64; 2], f64), y: impl Fn(f64) -> f64) {
+    let Some((line, size)) = fit_stamp_line(line, ends, usual) else { return };
+    let helvetica = pdfcraft_fonts::helvetica_width;
+    let (pieces, shaped) = stamp_line_pieces(&line, fonts);
+    let [left, right] = ends;
+    let x = left + (right - left - shaped_text::pieces_width(&pieces, size, 0.0, helvetica)) / 2.0;
+    out.extend(format!("/Helv {} Tf\n", n(size)).bytes());
+    shaped.show_line(out, &pieces, x, y(size), size, "Helv", win_ansi, |s| helvetica(s, size), &mut None);
 }
 
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
@@ -54,7 +152,7 @@ use crate::{Document, NOTE_SIZE, Rgb, n};
 mod symbols;
 
 pub(crate) use symbols::display_stamp;
-use symbols::{CAPTION_SIZE, attach_icon, ellipse, line_caption, line_layout, note_icon, stamp};
+use symbols::{CAPTION_SIZE, attach_icon, by_line_place, ellipse, line_caption, line_layout, note_icon, stamp};
 
 /// Length of an arrowhead for a line of width `w`.
 pub fn arrow_size(w: f64) -> f64 {
@@ -188,6 +286,16 @@ fn smooth_curve(pts: &[(f64, f64)]) -> String {
 /// Bumps one cloudy outline draws at most (plus one per edge); past it the bumps grow.
 pub(crate) const MAX_CLOUD_BUMPS: usize = 20_000;
 
+/// Coordinates past this are not drawn as a cloud: every bump writes its coordinates in full, so an
+/// outline 1e300 across would be tens of megabytes of digits. PDF user space is far smaller. A circle
+/// is then drawn as a plain ellipse, any other outline with straight edges.
+pub(crate) const MAX_CLOUD_COORD: f64 = 1e7;
+
+/// Whether every coordinate in `coords` is within [`MAX_CLOUD_COORD`] (NaN is not).
+fn cloud_fits(coords: impl IntoIterator<Item = f64>) -> bool {
+    coords.into_iter().all(|v| v.abs() <= MAX_CLOUD_COORD)
+}
+
 /// A cloudy border's intensity (ISO 32000-2 §12.5.4, Table 169: `/BE /I`, "in the range 0 to 2.
 /// Default value: 0"), or `None` for no cloud: no `/BE`, a style other than `/C`, or intensity 0,
 /// which draws the border plain.
@@ -263,8 +371,11 @@ fn ellipse_points(r: [f64; 4], bump: f64) -> Vec<(f64, f64)> {
 }
 
 /// A closed cloudy outline through `pts` (§12.5.4 `/BE /S /C`): each edge becomes a row of
-/// half-circle bumps of about `r`, bulging outwards.
+/// half-circle bumps of about `r`, bulging outwards. Past [`MAX_CLOUD_COORD`] the edges are straight.
 pub fn cloud_path(pts: &[(f64, f64)], r: f64) -> String {
+    if !cloud_fits(pts.iter().flat_map(|p| [p.0, p.1])) {
+        return straight_outline(pts);
+    }
     let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
     // Outward normal of an edge: to the right of travel for counter-clockwise outlines.
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };
@@ -291,6 +402,16 @@ pub fn cloud_path(pts: &[(f64, f64)], r: f64) -> String {
             let p1 = (a.0 + ux * step * (j + 1) as f64, a.1 + uy * step * (j + 1) as f64);
             c.push_str(&format!("{} {} {} {} {} {} c\n", n(p0.0 + nx * h), n(p0.1 + ny * h), n(p1.0 + nx * h), n(p1.1 + ny * h), n(p1.0), n(p1.1)));
         }
+    }
+    c.push_str("h\n");
+    c
+}
+
+/// The outline of `pts` with straight edges, closed.
+fn straight_outline(pts: &[(f64, f64)]) -> String {
+    let mut c = String::new();
+    for (i, p) in pts.iter().enumerate() {
+        c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
     }
     c.push_str("h\n");
     c
@@ -527,6 +648,38 @@ fn stamp_turn(d: &Dict) -> i64 {
     d.get(b"PCStampRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
 }
 
+/// The box a stamp's label or text line is laid out in: `rect`, or for one turned back upright on a
+/// turned page the box that page displays, at the origin (a half-turned picture stamp keeps `rect`).
+fn stamp_box(d: &Dict, rect: [f64; 4]) -> [f64; 4] {
+    let picture = d.reference(b"PCPicture").is_some();
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+    match if picture { picture_turn(d) } else { stamp_turn(d) } {
+        90 | 270 => [0.0, 0.0, h, w],
+        180 if !picture => [0.0, 0.0, w, h],
+        _ => rect,
+    }
+}
+
+/// A stamp's stated text line (`/PCByLine`).
+fn by_line(d: &Dict) -> Option<String> {
+    d.get(b"PCByLine").and_then(Object::as_string).map(PdfString::to_text)
+}
+
+/// A custom stamp's text line: a blank one is none.
+fn picture_line(d: &Dict) -> Option<String> {
+    by_line(d).filter(|l| !l.trim().is_empty())
+}
+
+/// Between which x the text line of a custom stamp laid out in `boxed` is centred, and its usual size.
+fn picture_line_place([x0, y0, x1, y1]: [f64; 4]) -> ([f64; 2], f64) {
+    ([x0, x1], (y1 - y0) * crate::CUSTOM_LINE_BAND * crate::CUSTOM_LINE_TEXT)
+}
+
+/// Whether a stamp of this `kind` is a tag pointing left.
+fn is_sign_here(kind: crate::StampKind) -> bool {
+    kind.group() == crate::StampGroup::SignHere
+}
+
 /// The page `/Rotate` a text box's or Fill & Sign text's lines are turned back by
 /// (`/PCTextRotate`, written when it is added to a turned page).
 pub(crate) fn text_turn(d: &Dict) -> i64 {
@@ -544,9 +697,9 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 /// The first text [`build`] would draw in the standard fonts (Helvetica, WinAnsiEncoding) that
 /// they can't, which would come out as `?`: what it is (for the message) and the character. The
 /// text of a text box, callout or Fill & Sign text (whose Thai the Thai face draws, where this
-/// build has one), a line's caption, a measurement's label, a
-/// dynamic stamp's "By …" line, and a redaction mark's overlay text (drawn when it is applied). `None` when all of
-/// it can be drawn.
+/// build has one), a line's caption, a measurement's label, a dynamic or custom stamp's text line
+/// (for what is drawn of it and neither the Thai nor the Inter face has), and a redaction mark's overlay text (drawn
+/// when it is applied). `None` when all of it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
@@ -555,7 +708,7 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
-            ("the stamp's \"By\" line", text(b"PCByLine")?)
+            return Some(("the stamp's \"By\" line", undrawable_in_stamp(d, stamp_box(d, normalised_rect(d)?))?));
         }
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
@@ -721,9 +874,18 @@ fn normalised_rect(d: &Dict) -> Option<[f64; 4]> {
 
 /// The subtypes drawn through points of their own rather than within `/Rect`: text markup over
 /// its `/QuadPoints` (ISO 32000-2 §12.5.6.10), lines along `/L` (§12.5.6.7), polygons and
-/// polylines through `/Vertices` (§12.5.6.9) and ink through `/InkList` (§12.5.6.13).
+/// polylines through `/Vertices` (§12.5.6.9), ink through `/InkList` (§12.5.6.13) and a
+/// callout's leader line along `/CL` (§12.5.6.6, [`is_callout`]).
 pub(crate) fn is_drawn_from_points(d: &Dict) -> bool {
     matches!(d.name(b"Subtype"), Some(b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly" | b"Line" | b"PolyLine" | b"Polygon" | b"Ink"))
+        || is_callout(d)
+}
+
+/// A free text annotation whose `/CL` is drawn: ISO 32000-2 Table 177 makes `/CL` "meaningful
+/// only if IT is FreeTextCallout", so a text box or typewriter text that carries one draws no
+/// leader line.
+fn is_callout(d: &Dict) -> bool {
+    d.name(b"Subtype") == Some(b"FreeText") && d.name(b"IT") == Some(b"FreeTextCallout") && d.contains(b"CL")
 }
 
 /// At most this many quadrilaterals widen a text markup's box ([`point_reach`]). Each takes in a
@@ -825,6 +987,12 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             }
             (points, w / 2.0 + if has_ending() { arrow_size(w) } else { 0.0 })
         }
+        // A callout's leader line, at the width and with the ending `draw_free_text` draws it.
+        b"FreeText" if is_callout(d) => {
+            let lw = w.max(0.5);
+            let ending = d.name(b"LE").is_some_and(|e| e != b"None");
+            (nums(d, b"CL").filter(|l| l.len() == 4 || l.len() == 6)?, lw / 2.0 + if ending { arrow_size(lw) } else { 0.0 })
+        }
         _ => return None,
     };
     (points.iter().all(|v| v.is_finite()) && margin.is_finite()).then_some((points, margin))
@@ -878,6 +1046,28 @@ pub(crate) fn widened_rect(d: &Dict, stream: &Stream) -> Option<[f64; 4]> {
     }
     let bbox = <[f64; 4]>::try_from(nums(&stream.dict, b"BBox")?).ok()?;
     (bbox.iter().all(|v| v.is_finite()) && Some(bbox) != normalised_rect(d)).then_some(bbox)
+}
+
+/// A callout's `/RD` once its `/Rect` is widened to `bbox` ([`widened_rect`]): the text box keeps
+/// its place, `/RD` growing by what `/Rect` grew on each side, in the order `draw_free_text`
+/// reads it. `None` for other annotations and when `/RD` or `/Rect` can't be read.
+pub(crate) fn widened_rd(d: &Dict, bbox: [f64; 4]) -> Option<[f64; 4]> {
+    if !is_callout(d) {
+        return None;
+    }
+    let own = normalised_rect(d)?;
+    let rd = callout_rd(d)?;
+    let out = [rd[0] + (own[0] - bbox[0]), rd[1] + (own[1] - bbox[1]), rd[2] + (bbox[2] - own[2]), rd[3] + (bbox[3] - own[3])];
+    out.iter().all(|v| v.is_finite() && *v >= 0.0).then_some(out)
+}
+
+/// A callout's `/RD`: optional (Table 177; null is absent, §7.3.9), so without it the text box
+/// is `/Rect`; `None` when it is there but not four non-negative numbers.
+fn callout_rd(d: &Dict) -> Option<[f64; 4]> {
+    match d.get(b"RD") {
+        None | Some(Object::Null) => Some([0.0; 4]),
+        Some(_) => nums(d, b"RD").filter(|r| r.iter().all(|x| *x >= 0.0))?.try_into().ok(),
+    }
 }
 
 fn draw_body(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -> Option<()> {
@@ -939,12 +1129,25 @@ fn markup_overreach(subtype: &[u8], h: f64) -> f64 {
     }
 }
 
+/// Zigzag vertices one squiggly underline's appearance draws in all: past it the zigzag is coarser
+/// (about 5 MB of content stream at most).
+const MAX_SQUIGGLY_VERTICES: usize = 200_000;
+
 fn draw_markup(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -> Option<()> {
     let subtype = context.subtype;
     let stroke = context.stroke;
     let c = &mut drawing.content;
     let q = quads(context)?;
     let col = stroke?;
+    // Zigzag vertices for all the squiggly quads together: a file can list tens of thousands of
+    // long, thin areas, and each alone is within its own cap.
+    let mut vertices = MAX_SQUIGGLY_VERTICES;
+    let mut remaining = q.len();
+    // Range edits accept at most 50,000 quads: three vertices each need only 150,000.
+    // A larger imported annotation may not fit even that minimum; keep its old appearance.
+    if subtype == b"Squiggly" && remaining > MAX_SQUIGGLY_VERTICES / 3 {
+        return None;
+    }
     for quad in q.iter() {
         let p = |i: usize| (quad[2 * i], quad[2 * i + 1]);
         let (p1, p2, p3, p4) = (p(0), p(1), p(2), p(3));
@@ -967,7 +1170,11 @@ fn draw_markup(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing)
                 let (lw, amp) = squiggle(h);
                 let len = (p4.0 - p3.0).hypot(p4.1 - p3.1);
                 let step = (h / 4.0).max(1.5);
-                let steps = ((len / step).ceil() as usize).clamp(1, 10_000);
+                remaining = remaining.saturating_sub(1);
+                // Reserve m + 2 l for every later quad before granting this one extra detail.
+                let available = vertices.saturating_sub(remaining.saturating_mul(3)).saturating_sub(1).max(2);
+                let steps = ((len / step).ceil() as usize).clamp(2, 10_000).min(available);
+                vertices = vertices.saturating_sub(steps.saturating_add(1));
                 c.push_str(&format!("{}{} w 1 j\n", rg_stroke(col), n(lw)));
                 for i in 0..=steps {
                     let t = i as f64 / steps as f64;
@@ -1052,12 +1259,15 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     if let Some(intensity) = context.cloud {
         let bump = cloud_bump(w, intensity);
         let inner = cloud_inner(d, rect, bump, w)?;
-        let pts = if subtype == b"Square" {
-            vec![(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])]
+        if subtype == b"Square" {
+            let pts = [(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])];
+            c.push_str(&format!("1 j\n{}", cloud_path(&pts, bump)));
+        } else if cloud_fits(inner) {
+            c.push_str(&format!("1 j\n{}", cloud_path(&ellipse_points(inner, bump), bump)));
         } else {
-            ellipse_points(inner, bump)
-        };
-        c.push_str(&format!("1 j\n{}", cloud_path(&pts, bump)));
+            // Checked before `ellipse_points`, whose thousands of points would each be written in full.
+            c.push_str(&ellipse(x0, y0, x1, y1));
+        }
     } else if subtype == b"Square" {
         c.push_str(&format!("{} {} {} {} re\n", n(x0), n(y0), n(x1 - x0), n(y1 - y0)));
     } else {
@@ -1276,13 +1486,13 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         });
         // A text line (#1741) takes the bottom of the rectangle, and the picture keeps its
         // shape, centred above it. Without one the picture fills the rectangle.
-        let line = d.get(b"PCByLine").and_then(Object::as_string).map(PdfString::to_text).filter(|l| !l.trim().is_empty());
+        let line = picture_line(d);
         let turn = picture_turn(d);
         // A lined stamp on a quarter-turned page is laid out in its displayed box (the
         // rectangle with its sides swapped) and turned into `/Rect` by the `/Matrix` below.
         // Laid out in user space, the viewer's fit of the turned box to `/Rect` would scale
         // the two displayed axes differently and squash the picture and its line.
-        let bbox = if line.is_some() && matches!(turn, 90 | 270) { [0.0, 0.0, rect[3] - rect[1], rect[2] - rect[0]] } else { rect };
+        let bbox = if line.is_some() { stamp_box(d, rect) } else { rect };
         let [x0, y0, x1, y1] = bbox;
         let band = if line.is_some() { (y1 - y0) * crate::CUSTOM_LINE_BAND } else { 0.0 };
         let (w, h) = (x1 - x0, y1 - y0 - band);
@@ -1301,27 +1511,14 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             _ => picture_place([x0, y0 + band, x1, y1], image, size)?,
         };
         c.push_str(&format!("q {place} /Pic Do Q\n"));
-        // Bytes from here: the line is WinAnsi, not UTF-8.
+        // Bytes from here: the line's Helvetica is WinAnsi, not UTF-8.
         let mut content = std::mem::take(c).into_bytes();
         if let Some(l) = &line {
             // Centred in the band, at its usual size unless the stamp was made narrower.
-            let mut size = band * crate::CUSTOM_LINE_TEXT;
-            let tw = text_width(l, size);
-            if tw > w - 4.0 && tw > 0.0 {
-                size *= ((w - 4.0) / tw).max(0.0);
-            }
-            let tw = text_width(l, size);
-            let ty = y0 + (band - size * 0.72) / 2.0;
-            content.extend(format!("BT\n0.2 0.2 0.2 rg\n/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (w - tw) / 2.0), n(ty)).bytes());
-            content.extend(literal(&win_ansi(l)));
-            content.extend_from_slice(b" Tj\nET\n");
-            let mut f = Dict::new();
-            f.set(b"Type".to_vec(), Object::name("Font"));
-            f.set(b"Subtype".to_vec(), Object::name("Type1"));
-            f.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
-            f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-            let mut fonts = Dict::new();
-            fonts.set(b"Helv".to_vec(), Object::Dict(f));
+            let mut fonts = font_resources(pdfcraft_fonts::Std14::Helvetica);
+            content.extend_from_slice(b"BT\n0.2 0.2 0.2 rg\n");
+            show_stamp_line(&mut content, &mut fonts, l, picture_line_place(bbox), |size| y0 + (band - size * 0.72) / 2.0);
+            content.extend_from_slice(b"ET\n");
             res.set(b"Font".to_vec(), Object::Dict(fonts));
         }
         let mut xo = Dict::new();
@@ -1343,16 +1540,10 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
     // mapped into `/Rect` the way the page maps display space into user space. Viewers
     // fit that box to `/Rect`; the page rotation then shows it the right way up.
     let turn = stamp_turn(d);
-    let draw = if turn == 0 {
-        rect
-    } else {
-        let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
-        let (dw, dh) = if matches!(turn, 90 | 270) { (rh, rw) } else { (rw, rh) };
-        if dw < 1.0 || dh < 1.0 {
-            return None;
-        }
-        [0.0, 0.0, dw, dh]
-    };
+    let draw = stamp_box(d, rect);
+    if turn != 0 && (draw[2] < 1.0 || draw[3] < 1.0) {
+        return None;
+    }
     let turned = |mut stream: Stream| {
         if turn != 0 {
             let m = pdfcraft_model::view_matrix_for(turn, rect);
@@ -1388,9 +1579,8 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
                 return None;
             }
             let kind = crate::StampKind::from_name(other)?;
-            let by = d.get(b"PCByLine").and_then(|o| o.as_string()).map(PdfString::to_text);
-            let sign_here = kind.group() == crate::StampGroup::SignHere;
-            return Some(turned(stamp(kind.label(), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
+            let by = by_line(d);
+            return Some(turned(stamp(kind.label(), is_sign_here(kind), draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }
     }
     if turn != 0 {
@@ -1444,7 +1634,10 @@ fn shaped_border(
 fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing, dr_face: Option<pdfcraft_fonts::Std14>) -> Option<Stream> {
     let d = context.dict;
     let parts = context.parts;
-    let rect = context.rect;
+    // The appearance's box: `/Rect`, taking in a callout's leader line where it reaches past it
+    // ([`point_reach`]). The text box is laid out in `/Rect` itself.
+    let bbox = context.rect;
+    let rect = normalised_rect(d).unwrap_or(bbox);
     let stroke = context.stroke;
     let mut c = std::mem::take(&mut drawing.content);
     let mut res = std::mem::take(&mut drawing.resources);
@@ -1474,34 +1667,33 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     let mut rect = rect;
     if d.contains(b"CL") {
         let cl = nums(d, b"CL").filter(|l| l.len() == 4 || l.len() == 6)?;
-        // `/RD` is optional (Table 177; null is absent, §7.3.9): without it the text box is `/Rect`.
-        let rd = match d.get(b"RD") {
-            None | Some(Object::Null) => vec![0.0; 4],
-            Some(_) => nums(d, b"RD").filter(|r| r.len() == 4 && r.iter().all(|x| *x >= 0.0))?,
-        };
+        let rd = callout_rd(d)?;
         rect = [full[0] + rd[0], full[1] + rd[1], full[2] - rd[2], full[3] - rd[3]];
         if rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
             return None;
         }
-        let end = match d.get(b"LE") {
-            None => b"None".to_vec(),
-            Some(o) => o.as_name()?.to_vec(),
-        };
-        if !known_ending(&end) {
-            return None;
-        }
-        let lw = bw.max(0.5);
-        let pts: Vec<(f64, f64)> = cl.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
-        if pts.len() < 2 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
-            return None;
-        }
-        c.push_str(&format!("{}{}{} w 1 J 1 j\n", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(lw)));
-        for (i, p) in pts.iter().enumerate() {
-            c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
-        }
-        c.push_str("S\n");
-        if !line_end(&mut c, &end, pts[0], pts[1], lw) {
-            return None;
+        // The leader line, for a callout (Table 177 `/IT`; [`is_callout`]).
+        if is_callout(d) {
+            let end = match d.get(b"LE") {
+                None => b"None".to_vec(),
+                Some(o) => o.as_name()?.to_vec(),
+            };
+            if !known_ending(&end) {
+                return None;
+            }
+            let lw = bw.max(0.5);
+            let pts: Vec<(f64, f64)> = cl.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+            if pts.len() < 2 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+                return None;
+            }
+            c.push_str(&format!("{}{}{} w 1 J 1 j\n", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(lw)));
+            for (i, p) in pts.iter().enumerate() {
+                c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
+            }
+            c.push_str("S\n");
+            if !line_end(&mut c, &end, pts[0], pts[1], lw) {
+                return None;
+            }
         }
     }
     // An oval or a circle (`/PCBorderShape`) around the text box, which is `/Rect` inset by
@@ -1558,7 +1750,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         n(rect[2] - rect[0]),
         n(rect[3] - rect[1]),
         crate::text_style::resource_name(face),
-        n(size),
+        crate::modify::size_n(size),
         rg(text_color)
     ));
     let mut out = c.into_bytes();
@@ -1588,7 +1780,8 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     }
     out.extend_from_slice(b"ET\n");
     res.set(b"Font".to_vec(), Object::Dict(fonts));
-    let mut stream = form(full, &out, res);
+    // A turned text box is drawn in its displayed frame; a callout is never turned.
+    let mut stream = form(if matrix.is_some() { full } else { bbox }, &out, res);
     if let Some(m) = matrix {
         stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().copied().map(Object::Real).collect()));
     }

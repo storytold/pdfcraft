@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 pdfcraft-engine = { workspace = true }
+# The framework, through its facade: `craft::atomic` for crash-safe writes.
+craft = { workspace = true, features = ["atomic"] }
 pdfcraft-cos = { workspace = true }
 pdfcraft-render = { workspace = true }
 pdfcraft-organize = { workspace = true }
@@ -39,6 +41,7 @@ craft-wordmodel = { workspace = true }
 pdfcraft-fonts = { workspace = true }
 flate2.workspace = true
 pdfcraft-model = { workspace = true }
+pdfcraft-testkit = { workspace = true }
 pdfcraft-xfa = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
