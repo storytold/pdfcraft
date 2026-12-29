@@ -379,7 +379,17 @@ impl Layouter<'_> {
                 self.draw_value_text(&cap.value, strip, &label.font, &label.para, &label.som)?;
             }
             inner = inner.inset(&margin);
-            if inner.w <= 0.0 || inner.h <= 0.0 {
+            // Horizontal and vertical rules need only their length. Other
+            // values require room in both dimensions.
+            let fits = match &d.value {
+                Value::Line { .. } if d.common.w.is_none() => inner.h > 0.0,
+                Value::Line { .. } if d.common.h.is_none() => inner.w > 0.0,
+                _ => inner.w > 0.0 && inner.h > 0.0,
+            };
+            if !fits {
+                if !d.value.is_empty() {
+                    self.warn_once("a draw caption takes all the space available for its value, which is left out");
+                }
                 return Ok(());
             }
         }

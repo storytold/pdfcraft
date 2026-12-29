@@ -9160,3 +9160,31 @@ fn draw_captions_reserve_space_for_the_label_and_the_value() {
     assert!(span("offset").x > span("flush").x);
     assert!(!spans.iter().any(|s| matches!(s.text.as_str(), "blank" | "gone")));
 }
+
+#[test]
+fn draw_captions_keep_rules_and_leave_room_for_the_value() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform layout="tb">
+        <draw w="72pt"><caption placement="top"><value><text>above</text></value></caption><value><line/></value></draw>
+        <draw h="72pt"><caption reserve="30pt"><value><text>left</text></value></caption><value><line/></value></draw>
+        <draw w="72pt"><caption><value><text>A long label that has to wrap</text></value></caption><value><text>42</text></value></draw>
+        <draw w="72pt"><caption reserve="18pt"/><value><text>inset</text></value></draw>
+        <draw w="72pt"><caption><value><text/></value></caption><value><text>flush</text></value></draw>
+        <draw w="72pt"><caption reserve="80pt"/><value><text>no room</text></value></draw>
+    </subform></template>"#;
+    let form = layout_xml(xml).unwrap();
+    let items = &form.pages[0].items;
+    let x = |label: &str| {
+        items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == label => Some(s.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    assert!(items.iter().any(|i| matches!(i, Item::Line {from, to, ..} if from.0 < to.0 && from.1 == to.1)));
+    assert!(items.iter().any(|i| matches!(i, Item::Line {from, to, ..} if from.1 < to.1 && from.0 == to.0 && from.0 > x("left"))));
+    assert!(x("42") > x("flush"));
+    assert!(x("inset") > x("flush"));
+    assert!(form.warnings.iter().any(|w| w.contains("draw caption")));
+}

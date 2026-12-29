@@ -1103,7 +1103,12 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
         "draw" => Node::Draw(Box::new(Draw {
             caption: parse_caption(child(c, "caption"), warnings)
-                .filter(|cap| cap.presence.occupies() && cap.placement != Placement::Inline && matches!(cap.value, Value::Text(_) | Value::Rich(_)))
+                .filter(|cap| {
+                    cap.presence.occupies()
+                        && cap.placement != Placement::Inline
+                        && (cap.reserve.is_some() || !cap.value.is_empty())
+                        && matches!(cap.value, Value::Empty | Value::Text(_) | Value::Rich(_))
+                })
                 .map(Box::new),
             common: parse_common(c, warnings),
             value: parse_value(child(c, "value"), warnings),

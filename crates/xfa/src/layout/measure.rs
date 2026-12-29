@@ -72,27 +72,28 @@ impl Layouter<'_> {
                     let inner = (avail_w - c.margin.horizontal()).max(1.0);
                     (self.content_width(node, inner, ctx, depth) + c.margin.horizontal()).min(avail_w)
                 }
-                Node::Draw(d) => match &d.value {
-                    Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
-                    _ => {
-                        let mut width = self.natural_width(&d.value, &ctx.font, &ctx.para).unwrap_or(avail_w);
-                        if let Some(cap) = &d.caption {
-                            let label = self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)).unwrap_or_default();
-                            width = match cap.placement {
-                                Placement::Top | Placement::Bottom => width.max(label),
-                                _ => width + cap.reserve.unwrap_or(label + 2.0),
-                            };
-                        }
-                        (width + c.margin.horizontal()).min(avail_w)
+                Node::Draw(d) => {
+                    let mut width = match &d.value {
+                        Value::Line { edge, .. } => edge.thickness.clamp(0.1, 20.0),
+                        _ => self.natural_width(&d.value, &ctx.font, &ctx.para, &ctx.som).unwrap_or(avail_w),
+                    };
+                    if let Some(cap) = &d.caption {
+                        let label =
+                            self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para), &ctx.som).unwrap_or_default();
+                        width = match cap.placement {
+                            Placement::Top | Placement::Bottom => width.max(label),
+                            _ => width + cap.reserve.unwrap_or(label + 2.0),
+                        };
                     }
-                },
+                    (width + c.margin.horizontal()).min(avail_w)
+                }
                 // A button keeps its caption's width even where less is available (a table
                 // column narrower than the cell holding it), as other viewers draw it: squeezed,
                 // its caption would wrap letter by letter and the button run down the page (#5436).
                 Node::Field(f) if f.ui == Ui::Button => f
                     .caption
                     .as_ref()
-                    .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)))
+                    .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para), &ctx.som))
                     .map_or(avail_w, |t| t + c.margin.horizontal() + f.ui_margin.horizontal()),
                 Node::Field(f) if f.ui == Ui::CheckButton => (self.check_width(f, ctx) + c.margin.horizontal()).min(avail_w),
                 Node::Field(_) => avail_w,
@@ -226,7 +227,7 @@ impl Layouter<'_> {
             return check;
         };
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
-        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
+        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para), &ctx.som).map_or(0.0, |t| t + 2.0);
         match cap.placement {
             Placement::Top | Placement::Bottom => check.max(text()),
             _ => check + cap.reserve.unwrap_or_else(text),
@@ -236,14 +237,14 @@ impl Layouter<'_> {
     /// How wide text `v` is unwrapped, in `font` and `para`, with a hair to spare so that laying
     /// it out at that width keeps it on its lines; `None` for what isn't text, or text that draws
     /// nothing.
-    fn natural_width(&self, v: &Value, font: &Font, para: &Para) -> Option<f64> {
+    fn natural_width(&self, v: &Value, font: &Font, para: &Para, scope: &str) -> Option<f64> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
             _ => return None,
         };
         // No text (a bordered spacer or rule): nothing to size to, so it keeps what it has room for.
-        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed(id, max));
+        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed_in(id, max, scope));
         (w > 0.0).then_some(w + 0.01)
     }
 
@@ -251,8 +252,8 @@ impl Layouter<'_> {
     /// an image at its aspect ratio, and nothing for lines, rectangles and empty values.
     fn value_height(&self, v: &Value, w: f64, ctx: &Ctx) -> f64 {
         match v {
-            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
-            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
+            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, &ctx.som)),
+            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, &ctx.som)),
             Value::Image { data, .. } => crate::image::size(data).map_or(w, |(iw, ih)| if iw > 0 { w * ih as f64 / iw as f64 } else { w }),
             Value::Line { .. } | Value::Rectangle(_) | Value::Empty => 0.0,
         }
@@ -263,7 +264,14 @@ impl Layouter<'_> {
         let label = Ctx { font: ctx.font.apply(&cap.font), para: outer.apply(&cap.para), som: ctx.som.clone() };
         let reserve = match cap.placement {
             Placement::Top | Placement::Bottom => cap.reserve.unwrap_or_else(|| self.value_height(&cap.value, w, &label)),
-            _ => cap.reserve.unwrap_or_else(|| self.natural_width(&cap.value, &label.font, &label.para).unwrap_or_default() + 2.0).min(w),
+            _ => cap.reserve.map_or_else(
+                || {
+                    let natural = self.natural_width(&cap.value, &label.font, &label.para, &label.som).unwrap_or_default() + 2.0;
+                    // When the label would fill the box, share it as for a field caption.
+                    if natural >= w { w * 0.6 } else { natural }
+                },
+                |reserve| reserve.min(w),
+            ),
         };
         (label, reserve)
     }
