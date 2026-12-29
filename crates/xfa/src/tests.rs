@@ -2150,6 +2150,30 @@ fn non_interactive_date_defaults_follow_the_display_picture() {
     assert_eq!(shown("pending", display, bind), "pending");
 }
 
+#[test]
+fn code_128_c_flags_incomplete_pairs_in_the_displayed_value_only() {
+    // A synthetic XDP with independent template and dataset values.
+    let drawn = |kind, template, data, bind| {
+        let field = format!(
+            r#"<field name="ticket" w="4in" h="0.5in"><ui><barcode type="{kind}"/></ui><value><text>{template}</text></value>{bind}</field>"#
+        );
+        let xdp = one_area_form(r#"layout="tb""#, &field).replace("</xdp:xdp>", &format!(
+            r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><ticket>{data}</ticket></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        ));
+        let form = layout_xml(&xdp).unwrap();
+        let warnings: Vec<_> = form.warnings.iter().filter(|w| w.contains("128")).collect();
+        assert!(warnings.iter().all(|w| !w.contains(data)));
+        (texts(&form.pages[0]).concat(), !warnings.is_empty())
+    };
+    for bad in ["12345", "12AB"] {
+        let (shown, warned) = drawn("code128C", "0012", bad, "");
+        assert!(warned && shown.contains(bad) && shown != bad, "{shown}");
+    }
+    assert_eq!(drawn("code128C", "123", "0012", ""), ("0012".into(), false));
+    assert_eq!(drawn("code128C", "0012", "123", r#"<bind match="none"/>"#), ("0012".into(), false));
+    assert_eq!(drawn("code128", "0012", "12AB", ""), ("12AB".into(), false));
+}
+
 /// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
 /// the template's default, and a date in its display pattern. It used to draw the default.
 #[test]

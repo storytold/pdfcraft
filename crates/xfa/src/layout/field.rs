@@ -5,6 +5,18 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
+/// A fixed Code 128 C symbol uses decimal digit pairs. The automatic Code 128
+/// type can switch sets, so this restriction does not apply to it (XFA 3.3, p. 617).
+fn invalid_code128c(f: &Field, value: &str) -> bool {
+    let Some(barcode) = f.common.props.elements.iter().find(|p| p.tag == "ui").and_then(|ui| ui.children.iter().find(|p| p.tag == "barcode")) else {
+        return false;
+    };
+    let attr = |name| barcode.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("code128C"))
+        && attr("dataPrep").is_none_or(|prep| prep == "none")
+        && (!value.len().is_multiple_of(2) || !value.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
@@ -108,13 +120,18 @@ impl Layouter<'_> {
             Ui::Barcode => {
                 // The value as text, where the bars would be.
                 self.warn_once("barcode fields show their value as text, not as bars");
-                let value = self
+                let mut value = self
                     .data
+                    .filter(|_| f.binds_data())
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
+                    if invalid_code128c(f, &value) {
+                        self.warn_once("a Code 128 C barcode needs pairs of digits from 0 to 9");
+                        value.insert_str(0, "[!] ");
+                    }
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
                     self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;
