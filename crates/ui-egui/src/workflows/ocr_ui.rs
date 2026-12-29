@@ -1557,9 +1557,8 @@ mod tests {
         assert_eq!((app.views.len(), app.active), (2, Some(1)), "the second view is the active one");
         assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
     }
-}
 
-/// Opening Recognize Text while an automatic Edit run is going succeeds, and confirming cancels
+    /// Opening Recognize Text while an automatic Edit run is going succeeds, and confirming cancels
     /// and discards the automatic run before starting the requested one. A manual run still refuses
     /// opening the dialog.
     #[test]
