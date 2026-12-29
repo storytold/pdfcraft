@@ -3,7 +3,7 @@
 
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_render::ReadingColors;
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -72,6 +72,7 @@ fn pending_pages_use_document_reading_background() {
 
 /// Picks `option` in the Appearance page's Reading colours row, a select whose options show once it is opened.
 fn pick_reading_colours(h: &mut Harness<'static, PdfCraftApp>, option: &str) {
+    crate::support::preferences_page(h, "Appearance");
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").scroll_to_me();
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").click();
@@ -84,6 +85,12 @@ fn pick_reading_colours(h: &mut Harness<'static, PdfCraftApp>, option: &str) {
 fn png() -> Vec<u8> {
     let img = craft_image_codecs::Image::from_u8(8, 4, craft_image_codecs::ChannelLayout::Rgb, vec![120u8; 8 * 4 * 3]).unwrap();
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+}
+
+/// Whether the box called `label` shows as ticked. Preferences holds a pick until OK, so the app's own colours do not
+/// tell.
+fn ticked(h: &Harness<'_, PdfCraftApp>, label: &str) -> bool {
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]
@@ -106,12 +113,14 @@ fn reading_colours_preference_round_trips() {
         let label = "Only change the colour of black text or line art";
         h.get_by_label(label).scroll_to_me();
         h.run_steps(2);
+        let before = ticked(&h, label);
         h.get_by_label(label).click();
         h.run_steps(3);
-        assert!(h.state().reading_colors.params.unwrap().only_black, "custom controls are editable starting from {preset}");
+        assert_ne!(ticked(&h, label), before, "custom controls are editable starting from {preset}");
+        assert_eq!(h.state().reading_colors, ReadingColors::default(), "custom edits remain staged until OK");
     }
     pick_reading_colours(&mut h, "White on black");
-    assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK, "the row applies immediately");
+    assert_eq!(h.state().reading_colors, ReadingColors::default(), "the row waits for OK");
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK);
@@ -150,6 +159,7 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         }
     });
     h.run_steps(6);
+    crate::support::preferences_page(&mut h, "Appearance");
     // The document's own colours: the row starts on Off.
     let row = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours");
     assert_eq!(row.value().as_deref(), Some("Off"));
