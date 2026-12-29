@@ -66,10 +66,10 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
     }
 
     let base_table: Option<&'static [Option<&'static [u8]>; 256]> = match base_name.as_deref() {
-        Some(b"StandardEncoding") => Some(&crate::type3_tables::STANDARD),
-        Some(b"WinAnsiEncoding") => Some(&crate::type3_tables::WIN_ANSI),
-        Some(b"MacRomanEncoding") => Some(&crate::type3_tables::MAC_ROMAN),
-        Some(b"MacExpertEncoding") => Some(&crate::type3_tables::MAC_EXPERT),
+        Some(b"StandardEncoding") => Some(&pdfcraft_model::encodings::STANDARD),
+        Some(b"WinAnsiEncoding") => Some(&pdfcraft_model::encodings::WIN_ANSI),
+        Some(b"MacRomanEncoding") => Some(&pdfcraft_model::encodings::MAC_ROMAN),
+        Some(b"MacExpertEncoding") => Some(&pdfcraft_model::encodings::MAC_EXPERT),
         Some(other) => {
             return Err(RedactError::Refused(format!(
                 "a Type 3 font's base encoding /{} isn't one whose glyph names are known",
@@ -475,7 +475,7 @@ fn chain_end(doc: &Document, mut r: ObjRef) -> ObjRef {
 /// §12.5.5), each one stream or a dictionary of streams by appearance state. Readers draw no
 /// other `/AP` entry, so one can't keep a glyph the page no longer shows. An entry naming an
 /// object that holds only a reference stands for the stream at the end of that chain.
-fn appearance_streams(doc: &Document, annot: &Object) -> Vec<ObjRef> {
+pub(crate) fn appearance_streams(doc: &Document, annot: &Object) -> Vec<ObjRef> {
     let Some(ap) = doc.resolve(annot).as_dict().and_then(|a| a.get(b"AP").cloned()) else { return Vec::new() };
     let Some(ap) = doc.resolve(&ap).as_dict().cloned() else { return Vec::new() };
     let mut streams = Vec::new();
@@ -596,7 +596,7 @@ fn scan_stream_object(
 }
 
 /// The font object an ExtGState's `/Font` entry names (its first element), if any.
-fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
+pub(crate) fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
     let state = doc.resolve(state_obj).as_dict()?.clone();
     let font_entry = doc.resolve(state.get(b"Font")?).as_array()?.clone();
     font_entry.into_iter().next()
