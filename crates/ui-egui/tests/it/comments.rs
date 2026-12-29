@@ -128,6 +128,14 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
     pos2(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height())
 }
 
+/// Releases the button at `p` with the modifiers held now, as a real release carries them, and takes the
+/// cursor away. `Harness::drop_at` always sends none.
+fn release_at(h: &Harness<'static, PdfCraftApp>, p: Pos2) {
+    let modifiers = h.ctx.input(|i| i.modifiers);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.event(egui::Event::PointerGone);
+}
+
 fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
@@ -137,7 +145,7 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
         h.hover_at(from + (to - from) * (k as f32 / 4.0));
         h.run_steps(1);
     }
-    h.drop_at(to);
+    release_at(h, to);
     h.run_steps(3);
 }
 
@@ -798,6 +806,56 @@ fn selected_text_shows_actions_and_underlines_without_changing_tools() {
     assert_eq!(c[0].subtype, "Underline");
     assert!(h.state().views[0].selected_text().is_none());
     assert_eq!(h.state().quick_tool, QuickTool::Select);
+}
+
+/// A right click (or the Menu key) on the toolbar's Highlight button opens its flyout and leaves the selected text and
+/// the Comments panel alone; the tool then chosen marks that text, once.
+#[test]
+fn the_highlight_buttons_flyout_marks_the_selected_text_only_with_the_tool_chosen() {
+    // The slot's flyout mark carries the same name, inside the slot, so the slot is the first of them.
+    fn slot<'h>(h: &'h Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'h> {
+        h.query_all_by_role_and_label(Role::Button, "Highlight text").next().expect("the toolbar's Highlight button")
+    }
+    let row = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_all_by_label("Underline text")
+            .find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox))
+            .map(|n| n.rect().center())
+    };
+    for menu_key in [false, true] {
+        let mut h = harness(|_| {});
+        h.state_mut().views[0].select_text(0, 4, 8);
+        h.run_steps(3);
+        let selected = h.state().views[0].selected_text();
+        assert!(selected.is_some());
+        assert_eq!(crate::ui::right(h.state()), None);
+        if menu_key {
+            slot(&h).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Menu);
+        } else {
+            let at = slot(&h).rect().center();
+            h.hover_at(at);
+            h.run_steps(1);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+        }
+        h.run_steps(3);
+        assert!(comments(&h).is_empty(), "menu key {menu_key}: opening the flyout marks nothing");
+        assert_eq!(h.state().views[0].selected_text(), selected, "menu key {menu_key}: the selection stays");
+        assert_eq!(crate::ui::right(h.state()), None, "menu key {menu_key}: the Comments panel stays closed");
+        let at = row(&h).unwrap_or_else(|| panic!("menu key {menu_key}: the flyout is open"));
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(4);
+        let marks = comments(&h);
+        assert_eq!(marks.iter().map(|c| c.subtype.as_str()).collect::<Vec<_>>(), ["Underline"], "menu key {menu_key}");
+        assert!(h.state().views[0].selected_text().is_none(), "menu key {menu_key}: marking takes the selection");
+    }
 }
 
 #[test]
@@ -1556,7 +1614,7 @@ fn line_ends_are_dragged_to_change_length_and_angle() {
         h.hover_at(a + (b - a) * (k as f32 / 4.0));
         h.run_steps(1);
     }
-    h.drop_at(b);
+    release_at(&h, b);
     h.run_steps(3);
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(1);
@@ -1923,6 +1981,42 @@ fn text_box_properties_choose_the_border_shape() {
     assert_eq!(doc.comment_props(0, 0).unwrap().border_shape, Some(BorderShape::Oval));
     assert_eq!(doc.can_undo(), Some("Change comment properties"));
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Oval, "the default for new text boxes");
+}
+
+/// On a page with a `/UserUnit`, a text size under 1 user unit (2 pt is 0.8 units at 2.5) is a
+/// valid size: Comment Properties leaves it alone when another setting changes (#7277).
+#[test]
+fn a_text_size_under_one_unit_survives_comment_properties() {
+    use pdfcraft_engine::BorderShape;
+    let fixture = std::str::from_utf8(TEXT_FIXTURE).unwrap();
+    let bytes = fixture.replacen("/Type /Page ", "/Type /Page /UserUnit 2.5 ", 1);
+    assert_ne!(bytes, fixture, "the page takes the unit");
+    let mut h = harness_with_bytes(bytes.into_bytes(), |_| {});
+    let shape = pdfcraft_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 0.8 };
+    let mut style = pdfcraft_engine::Style::default_for(&shape);
+    style.width = 1.0;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: "Pos. 3".into(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    let props = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap()
+    };
+    assert_eq!(props(&h).font_size, Some(0.8), "stored as asked");
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    set_prop(&mut h, "border_shape", FieldValue::Text(BorderShape::Oval.name().into()));
+    accept_props(&mut h);
+    assert_eq!((props(&h).border_shape, props(&h).font_size), (Some(BorderShape::Oval), Some(0.8)));
 }
 
 /// Thickness 0 in Comment Properties takes a circle away with the line, as Border ▸ None does on
@@ -2489,6 +2583,17 @@ fn undo_and_redo_close_a_reply_editor_left_open() {
     assert_eq!(note(&h), None, "the editor closes on redo");
     assert_eq!(edit_fields(&h), 0, "no draft is left to save over C");
     assert_eq!(h.query_all_by_label("Cancel").count(), 0, "the inline edit controls closed");
+
+    // Deleting a reply after the edited one moves nothing under the editor, so the draft stays.
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    draft_reply(&mut h, "Reply B", "B's draft");
+    reply_options(&h, "Reply C").click();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["The comment", "Reply B"]);
+    assert_eq!(note(&h).as_deref(), Some("B's draft"), "the draft on the earlier reply is kept");
 }
 
 // Contributor-original PDF. Page 1: an unnamed comment with a reply and a reply to that reply,
