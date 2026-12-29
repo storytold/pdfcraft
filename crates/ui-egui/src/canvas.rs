@@ -1126,7 +1126,7 @@ fn finish_sign_requests(
         && let Some((page, area)) = app.views[index].session.area_pick
     {
         match choice {
-            crate::zoom_snap::AreaChoice::Print => app.open_print_area(page, area),
+            crate::zoom_snap::AreaChoice::Print => app.open_print_area(ctx, page, area),
             crate::zoom_snap::AreaChoice::Save => app.save_snapshot_image(ctx, index, page, area),
         }
     }
@@ -1188,6 +1188,8 @@ struct PageBodyCx<'a> {
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
     sizes: &'a [(f32, f32)],
+    /// The pages' paper: white, or the reading colours' background.
+    paper: Color32,
     /// The view's key ([`DocView::view_key`]), which keys what is drawn over the pages.
     view_key: u64,
     /// What the page tool reads besides the session; its `pages` is filled from the body each run.
@@ -1736,6 +1738,22 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     tool_view
 }
 
+/// Where the reader points at the pages, for a 3D model's title and notice: the pointer inside `view`, with no dialog,
+/// menu or other layer over the pages there, and not a pointer full screen has hidden for keeping still.
+fn model_pointer(ui: &egui::Ui, session: &PageSession, cx: &PageBodyCx<'_>, view: Rect) -> Option<Pos2> {
+    let (now, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
+    let pointer = pointer.filter(|_| cx.unobstructed)?;
+    if cx.present_at.is_some() && session.presenter.hides_pointer(pointer, now) {
+        return None;
+    }
+    let layer = ui.layer_id();
+    if ui.ctx().layer_id_at(pointer) != Some(layer) {
+        return None;
+    }
+    let local = ui.ctx().layer_transform_from_global(layer).map_or(pointer, |transform| transform * pointer);
+    view.contains(local).then_some(local)
+}
+
 #[allow(clippy::cognitive_complexity)]
 fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbacks<'_, '_>) {
     let PageCallbacks { session, cx, out, parts, field_arrived, .. } = callbacks;
@@ -1770,10 +1788,17 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     .show_at(ui, body.rect);
     let view_picked = session.picked_image;
     let kept = session.area_pick.filter(|_| !session.box_drag.is_active());
+    let view = body.rect.intersect(ui.clip_rect());
+    let pointer = model_pointer(ui, session, cx, view);
     for (page, xf, page_tabs) in &tabs {
         let mut overlays = PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash)
             .highlight_fields(session.highlight_fields)
+            .paper(cx.paper)
+            .view(view)
             .signature_badges(cx.signature_badges);
+        if let Some(pointer) = pointer {
+            overlays = overlays.pointer(pointer);
+        }
         if let Some(picked) = view_picked.filter(|p| p.page == *page) {
             overlays = overlays.picked(picked.rect);
         }
@@ -2196,6 +2221,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         current: state.current,
         render_scale: scale,
         sizes: &page_sizes[..],
+        paper,
         view_key,
         tools,
         animates: !app.animation_effects.reduced(None),
@@ -2671,7 +2697,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             view.rotation = (view.rotation % 360 + 90) % 360;
         }
         Some(PageMenuAction::Print) => {
-            app.open_print();
+            app.commit_and_open_print(ctx);
         }
         Some(PageMenuAction::SelectTool) => {
             app.quick_tool = QuickTool::Select;
