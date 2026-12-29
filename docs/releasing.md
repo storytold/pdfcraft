@@ -201,6 +201,15 @@ install), a **.deb** and an **.rpm** (built with [nfpm](https://nfpm.goreleaser.
 **`pdfcraft-cli-<v>-linux-<arch>.tar.gz`** (the stripped `pdfcraft-cli` plus the licences and
 README, for servers, CI and agent sandboxes). `--formats` picks a subset (`appimage deb rpm tar cli`).
 
+The tree also carries the file managers' own entries that add "Combine files in PdfCraft" to the right-click menu of
+selected PDFs and pictures (#585): a KDE service menu for Dolphin (`kio-servicemenus/`, `usr/share/kio/servicemenus/`),
+a Nemo action (`nemo-actions/`, `usr/share/nemo/actions/`) and a libfm action for PCManFM (`file-manager-actions/`,
+`usr/share/file-manager/actions/`), each running `pdfcraft --combine %F`. The `.desktop` file's `Combine` action is only a
+launcher quicklist entry (it has no selection). GNOME Files has no declarative menu format: `nautilus-scripts/` holds a
+script the .deb and .rpm put in `usr/share/pdfcraft/nautilus-scripts/`, to copy to `~/.local/share/nautilus/scripts/`.
+The .deb and .rpm install all of these; the Nightly .deb and .rpm leave them out, since Nightly installs no `pdfcraft` command and the stable package owns those paths. The AppImage and the .tar.gz carry the files but do not install them (copy them
+to the file manager's user folder by hand, for example `~/.local/share/kio/servicemenus/`), and the Flatpak exports none.
+
 The binaries are built on Ubuntu 22.04, the oldest GitHub-hosted image, so they need only
 **glibc ≥ 2.35**: Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10. Windowing (X11, Wayland,
 xkbcommon) and the GPU (Vulkan, EGL) are loaded at runtime from the system; the .deb and .rpm declare
@@ -224,6 +233,59 @@ freedesktop runtime comes from Flathub.
 
 Locally (on Linux, with nfpm): `packaging/linux/package.sh` or `--formats "deb tar"`; then
 `packaging/linux/flatpak-bundle.sh` for the Flatpak.
+
+#### Local CLI container
+
+The [CLI Dockerfile](../packaging/linux/cli.Dockerfile) packages the existing Linux CLI
+and its notices on a non-root, glibc-based runtime. It does not publish an image.
+Use Docker Buildx with a clean build context containing one unpacked CLI release per
+target architecture. For example, from the repository root with the verified x86_64
+archive in `dist/`, run the following on an amd64 host.
+
+```sh
+(
+  set -eu
+  version=0.23.2
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  mkdir "$context/cli-amd64"
+  tar -xzf "dist/pdfcraft-cli-$version-linux-x86_64.tar.gz" --strip-components=1 -C "$context/cli-amd64"
+  docker buildx build --platform linux/amd64 --load -t "pdfcraft-cli:$version" \
+    -f packaging/linux/cli.Dockerfile "$context"
+  docker run --rm --network none "pdfcraft-cli:$version" --version
+)
+```
+
+Check the reported version against the archive. For arm64 use the `aarch64` tarball,
+`$context/cli-arm64` and `linux/arm64`. To produce a two-platform archive with a Buildx
+builder that supports OCI export, extract both tarballs of the same version into
+their respective subdirectories and run a separate build with
+`--platform linux/amd64,linux/arm64 --output type=oci,dest=pdfcraft-cli.oci.tar`
+in place of `--platform linux/amd64 --load -t ...`. That export only writes the
+archive. It loads no image into the local Docker image store, so do not run
+`docker run` with the version tag after it: Docker would use an older local image
+with that tag or try to pull it. Run the version check and the examples below on
+the `--load` build of each architecture, and treat the archive as an unverified
+export of the same context.
+
+The default command shows help. To inspect a file or start the [MCP server](mcp.md)
+over stdio, put the input files in `input/` and create an empty `output/` first.
+The example passes the calling Linux user's numeric IDs, which gives the container the
+same access to the mounts only on a Docker daemon without user-namespace remapping.
+With rootless Docker or a remapped daemon, `--user` IDs are container IDs that map to
+other host IDs, so the container may be unable to read an owner-only PDF or write
+`output/`. Then map the caller explicitly (in rootless Docker, `--user 0:0` is the
+calling host user) or make the two directories accessible to the mapped ID, and check
+that the container can read `input/` and write `output/`. These commands use the locally loaded `pdfcraft-cli:0.23.2` image
+from the `--load` build above. Keep stdin open with `-i` and omit a terminal for MCP.
+
+```sh
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" pdfcraft-cli:0.23.2 info /input/document.pdf
+docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" -v "$PWD/output:/output:rw" pdfcraft-cli:0.23.2 \
+  mcp --automation-read-root /input --automation-write-root /output
+```
 
 ### FreeBSD
 
@@ -315,3 +377,36 @@ as yourself: a release published with the workflow's `GITHUB_TOKEN` fires no `re
 the job fails, rerun it, or run the Release workflow by hand on `release` with `flatpak-oci-tag`
 set to the tag (`v1.2.3`). The staged images expire with the run's artifacts (90 days by default),
 so publish before then, or push to `release` again to rebuild the draft.
+
+### Check that Flatpak sees the published update
+
+For a stable release, keep a test installation from the distribution remote on the
+previous version. Before publishing, run the following in a terminal on that machine.
+Use `scope=--system` for a system installation. Set `arch` to the installed architecture
+if it differs from the host default. Repeat for both x86_64 and aarch64.
+
+```sh
+scope=--user
+arch=$(flatpak --default-arch)
+ref="app/ai.storyteller.pdfcraft/$arch/stable"
+origin=$(flatpak info "$scope" --show-origin "$ref") &&
+    flatpak remote-info "$scope" --show-commit -- "$origin" "$ref"
+```
+
+Record the commit. After the publication job finishes, run the same check again **before
+updating the test installation**. Both readings must come from the same remote and ref.
+A missing origin, an unavailable remote or a failed lookup is inconclusive. A standalone
+bundle without an update remote cannot exercise this path.
+
+If the commit is unchanged, check the versioned and stable tags for that architecture
+and the index served to Flatpak. A successful registry push can leave clients seeing
+the previous release (#6117). Report the architecture, branch, both readings and the
+time of the check. Registry digests and Flatpak commits can use different identifiers.
+
+If the commit changed, confirm which version reached the client. The following updates
+the test copy and runs its bundled CLI. Check the version against the published release.
+
+```sh
+flatpak update "$scope" "$ref" &&
+    flatpak run "$scope" --arch="$arch" --branch=stable --command=pdfcraft-cli ai.storyteller.pdfcraft --version
+```

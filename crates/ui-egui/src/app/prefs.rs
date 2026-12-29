@@ -86,12 +86,13 @@ impl PdfCraftApp {
     }
 
     /// The suite as Preferences ▸ Appearance shows it: the app's own mode and motion over the
-    /// in-memory suite's themes.
-    pub(crate) fn suite_view(&self) -> craft::theme_store::SuiteView {
-        let mut view = self.suite.view();
+    /// in-memory suite's themes. `None` only if PdfCraft's id did not have the form of an app id.
+    pub(crate) fn suite_view(&self) -> Option<craft::theme_store::SuiteView> {
+        let app = craft::theme::AppId::parse(crate::APP_INFO.id).ok()?;
+        let mut view = self.suite.app_view(&app);
         view.shown.mode = Some(self.theme_preference);
         view.shown.motion = Some(self.animation_effects);
-        view
+        Some(view)
     }
 
     /// Applies what the Appearance page changed to the app's own settings.
@@ -214,6 +215,7 @@ impl PdfCraftApp {
         };
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
+            custom_reading_colors: self.custom_reading_colors,
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
@@ -308,6 +310,8 @@ impl PdfCraftApp {
             let dock = std::sync::Arc::make_mut(&mut self.dock);
             dock.replace(workspace);
             crate::side_panels::fit_restored(dock, self.rail_side);
+            // Restoring an existing layout is not an open/close action that should translate its saved toolbar.
+            self.toolbar_tools_open = dock.layout().contains(&crate::side_panels::PanelId::Tools);
             self.toolbar_restored = true;
         }
         if let Some(top) = s.rail_controls_top {
@@ -578,6 +582,9 @@ impl PdfCraftApp {
     fn apply_view(&mut self, v: &settings::View) {
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
+        }
+        if let Some(palette) = v.custom_reading_colors {
+            self.custom_reading_colors = Some(palette);
         }
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
