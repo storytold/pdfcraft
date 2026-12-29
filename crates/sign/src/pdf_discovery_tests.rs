@@ -441,3 +441,25 @@ fn dss_evidence_decodes_each_stream_once_within_its_caps() {
     assert!(ocsps.cut);
     assert!(DssEvidence::new(&doc, &dss, b"OCSPs").count() <= MAX_DSS_ENTRIES);
 }
+
+/// `doc` saved with `count` more revisions, each changing the page tree only.
+fn with_revisions(doc: &Document, count: usize) -> Document {
+    let mut doc = doc.clone();
+    for i in 0..count {
+        doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"Unknown".to_vec(), Object::Int(i as i64))).unwrap();
+        doc = Document::open(Arc::new(write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap())).unwrap();
+    }
+    doc
+}
+
+/// A document timestamp outside the form is found in an earlier revision by its object alone: that revision's form is
+/// not walked for it.
+#[test]
+fn a_standalone_timestamp_does_not_walk_earlier_forms() {
+    let doc = with_revisions(&fixture(&[STAMP]), 3);
+    assert!(doc.revision_ends().len() > 1);
+    let before = FORM_WALKS.with(std::cell::Cell::get);
+    let listed = list_cached(&doc, doc.bytes(), &TrustStore::default(), &DigestCache::default());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(FORM_WALKS.with(std::cell::Cell::get) - before, 1, "only the current form is walked");
+}

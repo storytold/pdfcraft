@@ -4,6 +4,13 @@ use super::types::{Detail, Modification, Status, TrustStore};
 use super::validate::{SignatureValidation, ValidationCache, is_doc_timestamp, validate_doc_timestamp, validate_into};
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo};
 
+#[cfg(test)]
+thread_local! {
+    /// Forms walked and field values read on this thread, for the tests that bound a listing's work.
+    pub(crate) static FORM_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static VALUES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Digests of signed byte ranges (and parsed signed revisions), kept across revalidations of
 /// one document: incremental edits only append to the file, so the signed bytes and their
 /// digest don't change, and rehashing a large file on every edit was the expensive part of
@@ -207,6 +214,8 @@ impl Field {
     /// The signature dictionary in /V. A field without one is unsigned, whether /V is missing,
     /// null or not a dictionary.
     pub(super) fn signature(&self, doc: &Document) -> Option<Dict> {
+        #[cfg(test)]
+        VALUES_READ.with(|n| n.set(n.get() + 1));
         self.dict.get(b"V").map(|v| doc.resolve(v)).and_then(|v| v.as_dict().cloned())
     }
 
@@ -297,6 +306,8 @@ pub(super) fn sig_fields(doc: &Document) -> Vec<Field> {
 /// by reference is taken where the walk first reaches it; one written in place in an indirect
 /// array is queued once, however many fields list that array.
 pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
+    #[cfg(test)]
+    FORM_WALKS.with(|n| n.set(n.get() + 1));
     let mut out = Vec::new();
     let Some(root) = doc.root() else { return (out, true) };
     // A form that isn't there holds no fields; one that is there but isn't a dictionary may hold any.

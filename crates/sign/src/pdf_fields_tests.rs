@@ -469,3 +469,44 @@ fn widgets_placed_by_their_p_share_one_page_walk() {
     assert!(listed.iter().all(|s| s.page == Some(1)), "each widget is on the page its /P names");
     assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
 }
+
+/// How many signature values a listing reads for `count` fields that share the value of the signed field `s`, all of
+/// them in the revision it signs, with a later edit.
+fn values_read_for_shared_fields(count: usize) -> usize {
+    let (id, opts) = signer();
+    let opts = SignOptions { field: Some("s".into()), ..opts };
+    let form = |value: u32| {
+        let first = 5;
+        let fields: String = (0..count).map(|i| format!("{} 0 R ", first + i)).collect();
+        let shared = (0..count).map(|i| format!("<< /T (shared{i}) /FT /Sig /V {value} 0 R >>"));
+        let pdf = Pdf::new()
+            .obj(format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R {fields}] >> >>"))
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>")
+            .obj("<< /Type /Annot /Subtype /Widget /FT /Sig /T (s) /Rect [10 10 110 60] /P 3 0 R >>")
+            .objs(&shared.collect::<Vec<_>>());
+        Document::open(Arc::new(sign(&Document::open(Arc::new(pdf.build())).unwrap(), &id, &opts).unwrap())).unwrap()
+    };
+    // The number the signature's value gets does not depend on the number the other fields name.
+    let value = |doc: &Document| doc.get(ObjRef::new(4, 0)).as_dict().and_then(|d| d.reference(b"V")).unwrap();
+    let number = value(&form(9999)).num;
+    let mut doc = form(number);
+    assert_eq!(value(&doc).num, number);
+    let signed = doc.bytes().len();
+    doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"Unknown".to_vec(), Object::Int(1))).unwrap();
+    let doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let before = VALUES_READ.with(std::cell::Cell::get);
+    let listed = list(&doc, doc.bytes(), &TrustStore::default());
+    let read = VALUES_READ.with(std::cell::Cell::get) - before;
+    assert_eq!(listed.len(), count + 1);
+    assert!(listed.iter().all(|s| s.signed_len == signed), "every field is bound to the signed revision");
+    read
+}
+
+/// Fields that share one signature value each have their own locks checked, but each looks up its own value only: the
+/// values read grow with the fields, not with their square.
+#[test]
+fn fields_sharing_a_signature_value_do_not_reread_each_others() {
+    let (few, many) = (values_read_for_shared_fields(20), values_read_for_shared_fields(40));
+    assert!(many < 3 * few, "{few} values read for 20 fields, {many} for 40");
+}

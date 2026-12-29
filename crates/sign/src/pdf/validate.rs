@@ -28,17 +28,64 @@ struct RevisionFields {
     fields: Vec<Field>,
 }
 
+impl RevisionFields {
+    /// `f` with its signature value, when that signature ends the revision at `covered`.
+    fn ending<'a>(&self, f: &'a Field, covered: usize) -> Option<(&'a Field, Dict)> {
+        let v = f.signature(&self.doc)?;
+        nums(&self.doc, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64).then_some((f, v))
+    }
+}
+
+/// Compact signature-field lookup entry kept for revisions past [`MAX_KEPT_REVISIONS`], so
+/// repeated lookups for fields sharing a revision do not walk the whole form again.
+struct FieldSummary {
+    r: Option<ObjRef>,
+    name: String,
+    v_ref: Option<ObjRef>,
+    direct_v: Option<Dict>,
+}
+
 /// Per-listing cache shared across signature fields: verified value outcomes keyed by the matched
-/// signature dict's `(ObjRef, covered)`, and walked signature fields keyed by revision end offset.
+/// signature dict's `(ObjRef, covered)`, bounded opened revision snapshots, and compact field
+/// summaries keyed by revision end offset.
 #[derive(Default)]
 pub(super) struct ValidationCache {
     values: HashMap<(ObjRef, usize), ValueCheck>,
     revisions: HashMap<usize, Option<Rc<RevisionFields>>>,
+    revision_summaries: HashMap<usize, Option<Rc<Vec<FieldSummary>>>>,
 }
 
 /// Most opened revisions one listing keeps, each a copy of the file up to its end. The first ones are kept, since each
-/// field's search starts there; the others are opened again when needed.
+/// field's search starts there; the others are opened again when needed, reusing their compact field summaries.
 const MAX_KEPT_REVISIONS: usize = 8;
+
+fn summarize_fields(doc: &Document, fields: &[Field]) -> Vec<FieldSummary> {
+    fields
+        .iter()
+        .map(|f| {
+            let v_ref = f.dict.get(b"V").and_then(Object::as_ref);
+            let direct_v = if v_ref.is_none() { f.signature(doc) } else { None };
+            FieldSummary { r: f.r, name: f.name.clone(), v_ref, direct_v }
+        })
+        .collect()
+}
+
+fn find_sig_in_summary(rev: &Document, summaries: &[FieldSummary], field: &Field) -> Option<MatchedSig> {
+    let mut matched = summaries.iter().filter(|of| match field.r {
+        Some(want) => of.r == Some(want),
+        None => of.r.is_none() && of.name == field.name,
+    });
+    let found = matched.next()?;
+    if matched.next().is_some() {
+        return None;
+    }
+    let dict = match (found.v_ref, &found.direct_v) {
+        (Some(r), _) => rev.try_get(r.num).ok().and_then(|o| o.as_dict().cloned())?,
+        (None, Some(d)) => d.clone(),
+        (None, None) => return None,
+    };
+    Some(MatchedSig { field_ref: found.r, v_ref: found.v_ref, dict })
+}
 
 impl ValidationCache {
     fn revision_fields(&mut self, doc: &Document, bytes: &[u8], cache: &DigestCache, end: usize) -> Option<Rc<RevisionFields>> {
@@ -49,25 +96,75 @@ impl ValidationCache {
             let fields = sig_fields(&rev);
             Rc::new(RevisionFields { doc: rev, fields })
         });
+        if !self.revision_summaries.contains_key(&end) {
+            let summary = loaded.as_ref().map(|r| Rc::new(summarize_fields(&r.doc, &r.fields)));
+            self.revision_summaries.insert(end, summary);
+        }
         if self.revisions.len() < MAX_KEPT_REVISIONS {
             self.revisions.insert(end, loaded.clone());
         }
         loaded
     }
+
+    /// Match `field` or `stamp_ref` in the revision ending at `end`, reusing a cached full
+    /// revision snapshot or its compact field summary so revisions past [`MAX_KEPT_REVISIONS`] do
+    /// not re-walk the form for every field.
+    fn match_in_revision(
+        &mut self,
+        doc: &Document,
+        bytes: &[u8],
+        cache: &DigestCache,
+        field: Option<&Field>,
+        stamp_ref: Option<ObjRef>,
+        end: usize,
+    ) -> Option<(Document, MatchedSig)> {
+        if let Some(entry) = self.revisions.get(&end) {
+            let rev = entry.as_ref()?;
+            let matched = find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref)?;
+            return Some((rev.doc.clone(), matched));
+        }
+        if let Some(f) = field {
+            if let Some(entry) = self.revision_summaries.get(&end) {
+                let summaries = entry.as_ref()?;
+                let has_match = {
+                    let mut matched = summaries.iter().filter(|of| match f.r {
+                        Some(want) => of.r == Some(want),
+                        None => of.r.is_none() && of.name == f.name,
+                    });
+                    matched.next().is_some() && matched.next().is_none()
+                };
+                if !has_match {
+                    return None;
+                }
+                let rev_doc = cache.revision(doc, bytes, end)?;
+                let matched = find_sig_in_summary(&rev_doc, summaries, f)?;
+                return Some((rev_doc, matched));
+            }
+            let rev = self.revision_fields(doc, bytes, cache, end)?;
+            let matched = find_sig_in_revision(&rev.doc, &rev.fields, Some(f), stamp_ref)?;
+            return Some((rev.doc.clone(), matched));
+        }
+        let rev_doc = cache.revision(doc, bytes, end)?;
+        let matched = find_sig_in_revision(&rev_doc, &[], None, stamp_ref)?;
+        Some((rev_doc, matched))
+    }
 }
 
+/// The revision ending at `end`, with its signature fields when `field` is to be found among them: a standalone
+/// timestamp is looked up by its object, so its revision's form is not walked.
 fn load_revision_fields(
     doc: &Document,
     bytes: &[u8],
     cache: &DigestCache,
     vc: &mut Option<&mut ValidationCache>,
+    field: Option<&Field>,
     end: usize,
 ) -> Option<Rc<RevisionFields>> {
     if let Some(vc) = vc.as_deref_mut() {
         vc.revision_fields(doc, bytes, cache, end)
     } else {
         cache.revision(doc, bytes, end).map(|rev| {
-            let fields = sig_fields(&rev);
+            let fields = if field.is_some() { sig_fields(&rev) } else { Vec::new() };
             Rc::new(RevisionFields { doc: rev, fields })
         })
     }
@@ -243,12 +340,16 @@ fn earliest_signed_dict(context: &mut SignatureValidation<'_>, v: &Dict) -> (Doc
     let ends = context.doc.revision_ends();
     if ends.len() > 1 {
         for &end in &ends[..ends.len() - 1] {
-            if end < context.bytes.len()
-                && !whole_file(context.bytes, end)
-                && let Some(rev) = load_revision_fields(context.doc, context.bytes, context.cache, &mut context.value_cache, end)
-                && let Some(matched) = find_sig_in_revision(&rev.doc, &rev.fields, context.field, context.stamp_ref)
-            {
-                return (rev.doc.clone(), matched.field_ref, matched.v_ref, matched.dict);
+            if end < context.bytes.len() && !whole_file(context.bytes, end) {
+                let found = if let Some(vc) = context.value_cache.as_deref_mut() {
+                    vc.match_in_revision(context.doc, context.bytes, context.cache, context.field, context.stamp_ref, end)
+                } else {
+                    load_revision_fields(context.doc, context.bytes, context.cache, &mut context.value_cache, context.field, end)
+                        .and_then(|rev| find_sig_in_revision(&rev.doc, &rev.fields, context.field, context.stamp_ref).map(|m| (rev.doc.clone(), m)))
+                };
+                if let Some((rev_doc, matched)) = found {
+                    return (rev_doc, matched.field_ref, matched.v_ref, matched.dict);
+                }
             }
         }
     }
@@ -299,7 +400,7 @@ pub(super) fn validate_into(mut context: SignatureValidation<'_>, v: &Dict) {
     let covered = o1 + l1;
     let mut rev_fields = None;
     if !whole_file(bytes, covered) {
-        let Some(rev) = load_revision_fields(doc, bytes, cache, &mut value_cache, covered) else {
+        let Some(rev) = load_revision_fields(doc, bytes, cache, &mut value_cache, field, covered) else {
             return invalid(info, Detail::plain("The signature's byte range does not match the file."));
         };
         let Some(matched) = find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref) else {
@@ -595,11 +696,7 @@ fn finish_validation(context: SignatureValidation<'_>, rev_fields: Option<&Revis
         // which permissions apply, so what came after it is judged as when the revision cannot be
         // read: not permitted. When it does, certification comes from this signature's own
         // matched dictionary `signed_v`, never from another field that happens to end there.
-        let has_ending = rev_fields.is_some_and(|rev| {
-            rev.fields.iter().any(|f| {
-                f.signature(&rev.doc).is_some_and(|v| nums(&rev.doc, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64))
-            })
-        });
+        let has_ending = rev_fields.is_some_and(|rev| rev.fields.iter().any(|f| rev.ending(f, covered).is_some()));
         match rev_fields {
             Some(rev) if has_ending => {
                 set_certification(&rev.doc, signed_v, info);
@@ -614,14 +711,20 @@ fn finish_validation(context: SignatureValidation<'_>, rev_fields: Option<&Revis
     ValueCheck::Finished(finished)
 }
 
-/// Index of the unique field in `ending` matching `matched_field_ref`, or matching `field_name`
-/// only when neither side has an object reference. Ambiguous matches return `None`.
-fn bound_field_index(ending: &[(&Field, Dict)], matched_field_ref: Option<ObjRef>, field_name: &str) -> Option<usize> {
-    let mut matches = ending.iter().enumerate().filter(|(_, (f, _))| match matched_field_ref {
-        Some(want) => f.r == Some(want),
-        None => f.r.is_none() && f.name == field_name,
-    });
-    let first = matches.next().map(|(i, _)| i);
+/// The unique field whose signature ends `rev` at `covered` and that matches `matched_field_ref`, or
+/// matches `field_name` only when neither side has an object reference, with its signature value.
+/// Ambiguous matches return `None`. Only matching fields have their value read: this runs for every
+/// field sharing one value.
+fn bound_field<'a>(rev: &'a RevisionFields, covered: usize, matched_field_ref: Option<ObjRef>, field_name: &str) -> Option<(&'a Field, Dict)> {
+    let mut matches = rev
+        .fields
+        .iter()
+        .filter(|f| match matched_field_ref {
+            Some(want) => f.r == Some(want),
+            None => f.r.is_none() && f.name == field_name,
+        })
+        .filter_map(|f| rev.ending(f, covered));
+    let first = matches.next();
     if matches.next().is_some() { None } else { first }
 }
 
@@ -640,23 +743,14 @@ fn apply_locks_and_verdict(
     info.modification = if whole_file(bytes, covered) {
         Modification::None
     } else {
-        // Every field of the signed revision whose signature ends it; match by the owning field's
-        // object reference when available, and by name only for direct fields without a reference.
-        let mut ending: Vec<_> = rev_fields
-            .map(|rev| {
-                rev.fields
-                    .iter()
-                    .filter_map(|f| {
-                        let v = f.signature(&rev.doc)?;
-                        nums(&rev.doc, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64).then_some((f, v))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let bound = bound_field_index(&ending, matched_field_ref, &info.field);
-        let candidates = match bound {
-            Some(i) => vec![ending.swap_remove(i)],
-            None => std::mem::take(&mut ending),
+        // The signature's own field, matched by the owning field's object reference when available,
+        // and by name only for direct fields without a reference; else every field of the signed
+        // revision whose signature ends it.
+        let own = rev_fields.and_then(|rev| bound_field(rev, covered, matched_field_ref, &info.field));
+        let bound = own.is_some();
+        let candidates: Vec<_> = match own {
+            Some(own) => vec![own],
+            None => rev_fields.into_iter().flat_map(|rev| rev.fields.iter().filter_map(|f| rev.ending(f, covered))).collect(),
         };
         match (rev_fields, candidates.first()) {
             (Some(rev), Some((field, v))) => {
@@ -666,10 +760,10 @@ fn apply_locks_and_verdict(
                 // them leaves the check undecided rather than borrowing another field's. Each
                 // candidate costs a walk of the form, so past a few the check is undecided too.
                 locks = match bound {
-                    Some(_) => locked_fields(doc, &rev.doc, field, v),
-                    None if candidates.len() > MAX_UNBOUND_CANDIDATES => Locked::Unchecked,
-                    None if candidates.iter().any(|(f, v)| locked_fields(doc, &rev.doc, f, v) != Locked::Kept) => Locked::Unchecked,
-                    None => Locked::Kept,
+                    true => locked_fields(doc, &rev.doc, field, v),
+                    false if candidates.len() > MAX_UNBOUND_CANDIDATES => Locked::Unchecked,
+                    false if candidates.iter().any(|(f, v)| locked_fields(doc, &rev.doc, f, v) != Locked::Kept) => Locked::Unchecked,
+                    false => Locked::Kept,
                 };
                 match finished.base_modification.clone() {
                     Modification::Allowed(_) if locks == Locked::Changed => Modification::Disallowed(vec![kind::LOCKED_FIELD]),
@@ -964,7 +1058,7 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
 /// Validate a standalone or field document timestamp dictionary (`/ETSI.RFC3161`): the token must
 /// be cryptographically valid and its message imprint must cover the file's signed bytes.
 pub(super) fn validate_doc_timestamp(mut context: SignatureValidation<'_>, v: &Dict) {
-    let (mut sig_doc, _, _, mut sig_v) = earliest_signed_dict(&mut context, v);
+    let (mut sig_doc, _, mut matched_v_ref, mut sig_v) = earliest_signed_dict(&mut context, v);
     let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, mut value_cache, .. } = context;
     info.date = text(&sig_doc, &sig_v, b"M");
     let invalid = |info: &mut SignatureInfo, why: Detail| {
@@ -986,19 +1080,25 @@ pub(super) fn validate_doc_timestamp(mut context: SignatureValidation<'_>, v: &D
         return invalid(info, Detail::plain("The timestamp contents are not hexadecimal."));
     };
     let covered = o1 + l1;
+    let mut matched_rev = None;
     if !whole_file(bytes, covered) {
-        let Some(rev) = load_revision_fields(doc, bytes, cache, &mut value_cache, covered) else {
+        let found = if let Some(vc) = value_cache.as_deref_mut() {
+            vc.match_in_revision(doc, bytes, cache, field, stamp_ref, covered)
+        } else {
+            load_revision_fields(doc, bytes, cache, &mut value_cache, field, covered)
+                .and_then(|rev| find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref).map(|m| (rev.doc.clone(), m)))
+        };
+        let Some((rev_doc, matched)) = found else {
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
         };
-        let Some(matched) = find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref) else {
-            return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
-        };
-        if nums(&rev.doc, &matched.dict, b"ByteRange") != Some(br) {
+        if nums(&rev_doc, &matched.dict, b"ByteRange") != Some(br) {
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
         }
-        info.date = text(&rev.doc, &matched.dict, b"M");
-        sig_doc = rev.doc.clone();
+        info.date = text(&rev_doc, &matched.dict, b"M");
+        sig_doc = rev_doc.clone();
         sig_v = matched.dict;
+        matched_v_ref = matched.v_ref;
+        matched_rev = Some(rev_doc);
     }
     let expected_contents =
         sig_doc.bytes().get(l0..o1).filter(|g| g.first() == Some(&b'<') && g.last() == Some(&b'>')).and_then(|g| unhex(&g[1..g.len() - 1]));
@@ -1006,17 +1106,38 @@ pub(super) fn validate_doc_timestamp(mut context: SignatureValidation<'_>, v: &D
         return invalid(info, Detail::plain("The timestamp's byte range does not exclude exactly its contents."));
     }
     info.signed_len = covered;
-    info.revision = cache.revision(doc, bytes, covered).map_or(1, |d| d.revisions().len().max(1));
+    info.revision = match &matched_rev {
+        Some(r) => r.revisions().len().max(1),
+        None => cache.revision(doc, bytes, covered).map_or(1, |d| d.revisions().len().max(1)),
+    };
+    let cache_key = matched_v_ref.map(|r| (r, covered));
+    if let (Some(key), Some(vc)) = (cache_key, value_cache.as_deref())
+        && let Some(ValueCheck::Early(src)) = vc.values.get(&key)
+    {
+        copy_value_fields(info, src);
+        return;
+    }
+    let cache_early = |vc: &mut Option<&mut ValidationCache>, info: &SignatureInfo| {
+        if let (Some(key), Some(vc)) = (cache_key, vc.as_deref_mut()) {
+            vc.values.insert(key, ValueCheck::Early(Box::new(info.clone())));
+        }
+    };
     let token = match crate::timestamp::parse_token(&contents) {
         Ok(t) => t,
-        Err(e) => return invalid(info, Detail::of("The timestamp token could not be read ({}).", Fill::Reason(e.to_string()))),
+        Err(e) => {
+            invalid(info, Detail::of("The timestamp token could not be read ({}).", Fill::Reason(e.to_string())));
+            cache_early(&mut value_cache, info);
+            return;
+        }
     };
     info.digest = Some(token.digest);
     info.timestamp_time = Some(token.gen_time);
     info.algorithm = Some(format!("RFC 3161 timestamp ({})", token.digest.name()));
     let doc_digest = token.digest.digest(&[&bytes[..l0], &bytes[o1..covered]]);
     if doc_digest != token.imprint {
-        return invalid(info, Detail::plain("The document has been altered or corrupted since the timestamp was applied."));
+        invalid(info, Detail::plain("The document has been altered or corrupted since the timestamp was applied."));
+        cache_early(&mut value_cache, info);
+        return;
     }
     if let Some(cert) = token.signer_certificate() {
         info.signer = Some(cert.display_name());
@@ -1030,10 +1151,10 @@ pub(super) fn validate_doc_timestamp(mut context: SignatureValidation<'_>, v: &D
             info.details.push(Detail::plain("The timestamp authority's certificate is not issued for time stamping."));
         }
     }
-    info.modification = if covered == bytes.len() || bytes[covered..].iter().all(|b| b.is_ascii_whitespace() || *b == 0) {
+    info.modification = if whole_file(bytes, covered) {
         Modification::None
     } else {
-        classify_changes(doc, cache.revision(doc, bytes, covered), None)
+        classify_changes(doc, matched_rev.or_else(|| cache.revision(doc, bytes, covered)), None)
     };
     match &info.modification {
         Modification::None => info.details.push(Detail::plain("This document has not been modified since this timestamp was applied.")),
@@ -1070,6 +1191,7 @@ pub(super) fn validate_doc_timestamp(mut context: SignatureValidation<'_>, v: &D
                 .push(Detail::plain("The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates."));
         }
     }
+    cache_early(&mut value_cache, info);
 }
 
 /// The DER `/Contents` of every signature dictionary in the file (field signatures and
@@ -1217,5 +1339,93 @@ mod cache_tests {
             assert!(kept.revision_fields(&doc, doc.bytes(), &digests, end).is_some(), "the revision ending at {end} opens");
         }
         assert!(kept.revisions.len() <= MAX_KEPT_REVISIONS, "{} kept", kept.revisions.len());
+        assert_eq!(kept.revision_summaries.len(), ends.len(), "every revision keeps its compact field summary");
+    }
+
+    #[test]
+    fn shared_doc_timestamp_value_is_cached() {
+        let mut doc = Document::new_empty();
+        let mut ts = Dict::new();
+        ts.set(b"Type".to_vec(), Object::Name(b"DocTimeStamp".to_vec()));
+        ts.set(b"SubFilter".to_vec(), Object::Name(b"ETSI.RFC3161".to_vec()));
+        ts.set(b"ByteRange".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(1), Object::Int(3), Object::Int(1)]));
+        ts.set(b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString { bytes: b"00".to_vec(), hex: true }));
+        let ts_ref = doc.add(Object::Dict(ts.clone()));
+        let bytes = b"0<00>0".to_vec();
+        let trust = TrustStore::default();
+        let digests = DigestCache::default();
+        let mut kept = ValidationCache::default();
+
+        let make_info = || SignatureInfo {
+            field: "ts".into(),
+            signed: true,
+            read_only: false,
+            page: None,
+            rect: None,
+            visible: false,
+            signer: None,
+            certificate: None,
+            chain: Vec::new(),
+            date: None,
+            signing_time: None,
+            reason: None,
+            location: None,
+            contact: None,
+            sub_filter: Some("ETSI.RFC3161".into()),
+            doc_timestamp: true,
+            certify: None,
+            revision: 0,
+            signed_len: 0,
+            digest: None,
+            algorithm: None,
+            timestamp: true,
+            timestamp_time: None,
+            status: Status::Unknown,
+            modification: Modification::None,
+            verdict_shown: false,
+            details: Vec::new(),
+        };
+
+        let mut first = make_info();
+        validate_doc_timestamp(
+            SignatureValidation {
+                doc: &doc,
+                bytes: &bytes,
+                trust: &trust,
+                field: None,
+                stamp_ref: Some(ts_ref),
+                info: &mut first,
+                cache: &digests,
+                value_ref: Some(ts_ref),
+                value_cache: Some(&mut kept),
+            },
+            &ts,
+        );
+        assert_eq!(first.status, Status::Invalid);
+        assert!(kept.values.contains_key(&(ts_ref, 4)), "timestamp outcome is cached by (v_ref, covered)");
+
+        // Replace cached entry with a sentinel to prove the second call hits the cache.
+        let mut sentinel = make_info();
+        sentinel.status = Status::Valid;
+        sentinel.details.push(Detail::plain("cached"));
+        kept.values.insert((ts_ref, 4), ValueCheck::Early(Box::new(sentinel)));
+
+        let mut second = make_info();
+        validate_doc_timestamp(
+            SignatureValidation {
+                doc: &doc,
+                bytes: &bytes,
+                trust: &trust,
+                field: None,
+                stamp_ref: Some(ts_ref),
+                info: &mut second,
+                cache: &digests,
+                value_ref: Some(ts_ref),
+                value_cache: Some(&mut kept),
+            },
+            &ts,
+        );
+        assert_eq!(second.status, Status::Valid);
+        assert_eq!(second.details, vec![Detail::plain("cached")]);
     }
 }
