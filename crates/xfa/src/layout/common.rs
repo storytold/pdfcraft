@@ -21,7 +21,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
-            (f.ui == Ui::NumericEdit && f.data_picture.is_none() && f.display_picture.is_none()).then_some(EmbedPicture::Decimal)
+            (f.ui == Ui::NumericEdit && f.data_picture.is_none() && f.display_picture.is_none())
+                .then_some(EmbedPicture::Decimal { plain_default: matches!(f.value, super::Value::Text(_)) })
         };
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
         let mut src =
@@ -89,7 +90,9 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
-    Decimal,
+    Decimal {
+        plain_default: bool,
+    },
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -226,7 +229,9 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
-            (value, Some(EmbedPicture::Decimal)) => {
+            // The page keeps rich defaults as authored, including any exponent.
+            (None, Some(EmbedPicture::Decimal { plain_default: false })) => self.default.clone(),
+            (value, Some(EmbedPicture::Decimal { .. })) => {
                 let v = value.unwrap_or_else(|| self.default.clone());
                 expand_exponent(&v).unwrap_or(v)
             }

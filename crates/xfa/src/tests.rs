@@ -9670,6 +9670,13 @@ fn numeric_draws_and_floating_fields_expand_canonical_exponents_exactly() {
     let field = r##"<field name="amount" id="price" access="nonInteractive" w="5in" h="0.4in"><ui><numericEdit/></ui></field>
     <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
     <p><span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#price"/></p></body></exData></value></draw>"##;
+    let rich = field.replace(
+        "</field>",
+        r#"<value><exData contentType="text/html">
+        <body xmlns="http://www.w3.org/1999/xhtml"><p>1.25E3</p></body></exData></value></field>"#,
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &rich)).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["1.25E3", "1.25E3"]);
     for (raw, expected) in [
         ("1.25E3", "1250"),
         ("-123e-5", "-0.00123"),
