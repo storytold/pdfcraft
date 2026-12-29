@@ -72,7 +72,7 @@ pub(crate) fn query<const ONE: bool>(_: &JsValue, args: &[JsValue], ctx: &mut Co
     let name = if ONE {
         let value = param(1, "cName")?;
         let name = value.as_string().filter(|n| n.len() <= 1 << 20).ok_or_else(|| error("invalid 3D annotation name"))?;
-        Some(name.to_std_string_escaped())
+        Some(name.clone())
     } else {
         None
     };
@@ -87,10 +87,11 @@ pub(crate) fn query<const ONE: bool>(_: &JsValue, args: &[JsValue], ctx: &mut Co
         h.model_budget = h.model_budget.checked_sub(bytes).ok_or_else(|| error("too much 3D annotation data requested"))?;
         Ok(())
     };
-    spend(models.len() + name.as_ref().map_or(0, String::len))?;
+    spend(models.len() + name.as_ref().map_or(0, JsString::len))?;
+    let name = name.map(|n| n.to_std_string_escaped());
     for model in models.iter().filter(|m| m.page == page) {
         spend(model.name.as_ref().map_or(0, String::len))?;
-        if ONE && name != model.name {
+        if ONE && name.as_deref() != Some(model.name.as_deref().unwrap_or_default()) {
             continue;
         }
         spend(1024)?;

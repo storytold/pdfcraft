@@ -383,11 +383,12 @@ fn javascript_inspects_inactive_3d_annotations_by_page_and_name() {
     let source = pdf_of(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] /Rotate 90 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R] /Rotate 90 >>".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
         "<< /Type /Annot /Subtype /3D /NM (engine) /Rect [20 50 120 90] /3DB [2 3 98 37] >>".into(),
         "<< /Type /Annot /Subtype /Text /NM (note) /Rect [0 0 20 20] >>".into(),
         "<< /Type /Annot /Subtype /3D /NM (wing) /Rect [30 10 70 60] >>".into(),
+        "<< /Type /Annot /Subtype /3D /Rect [1 2 3 4] >>".into(),
     ]);
     let mut s = Session::new();
     let id = s.open("models.pdf", None, Arc::new(source), None).unwrap();
@@ -405,12 +406,19 @@ fn javascript_inspects_inactive_3d_annotations_by_page_and_name() {
         .unwrap();
     assert_eq!(
         out.result.as_deref(),
-        Some("2|engine|0|20,50,120,90|2,3,98,37|0,0,40,50|false|undefined|undefined|undefined|undefined"),
+        Some("3|engine|0|20,50,120,90|2,3,98,37|0,0,40,50|false|undefined|undefined|undefined|undefined"),
         "{:?}",
         out.error
     );
-    for code in ["getAnnots3D(-1)", "getAnnot3D(0)", "getAnnots3D(0)[0].activated = true"] {
-        assert!(s.run_javascript(id, code, None).unwrap().error.is_some(), "{code}");
+    let unnamed = s.run_javascript(id, "getAnnot3D(0, getAnnots3D(0)[2].name).rect.join(',')", None).unwrap();
+    assert_eq!(unnamed.result.as_deref(), Some("1,2,3,4"));
+    for (code, expected) in [
+        ("getAnnots3D(-1)", "invalid 3D annotation page"),
+        ("getAnnot3D(0)", "invalid 3D annotation name"),
+        ("getAnnots3D(0)[0].activated = true", "3D activation is not supported"),
+    ] {
+        let out = s.run_javascript(id, code, None).unwrap();
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{code}: {out:?}");
     }
     assert!(!s.get(id).unwrap().dirty);
 }

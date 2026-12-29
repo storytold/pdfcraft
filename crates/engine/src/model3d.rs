@@ -46,14 +46,14 @@ pub(crate) fn script_models(doc: &pdfcraft_cos::Document) -> Option<std::sync::A
             let mut held = None;
             let item = resolve(doc, item, &mut held);
             let Some(d) = item.as_dict().filter(|d| d.name(b"Subtype") == Some(b"3D")) else { continue };
-            if result.len() >= 1024 {
-                return None;
-            }
             let Some(bounds) = d.get(b"Rect").and_then(rect) else { continue };
             let [x, y, u, v] = bounds;
             let inner = d.get(b"3DB").and_then(rect).unwrap_or([0., 0., u - x, v - y]);
             if !inner.iter().all(|n| n.is_finite()) {
                 continue;
+            }
+            if result.len() >= 1024 {
+                return None;
             }
             let mut held = None;
             let name = d.get(b"NM").and_then(|o| resolve(doc, o, &mut held).as_string());

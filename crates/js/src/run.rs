@@ -152,6 +152,7 @@ pub(crate) fn run_shared_here(
             calculation_limit_exceeded: false,
             call: None,
             ocg_filter_noticed: false,
+            model_budget: MODEL_QUERY_BUDGET,
         },
         limits,
     )
@@ -194,6 +195,8 @@ fn doc_error(index: usize, error: &dyn std::fmt::Display) -> String {
     format!("document script {}: {error}", index.saturating_add(1))
 }
 
+pub(crate) const MODEL_QUERY_BUDGET: usize = 8 << 20;
+
 /// `doc_scripts` are the document scripts to run with their places among all of them;
 /// `skipped` the ones refused before running, with the reason.
 pub(crate) struct ScriptSetup<'a> {
@@ -208,6 +211,7 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) call: Option<JsObject>,
     /// Whether an earlier phase of this run already tried to report the ignored `getOCGs` page filter.
     pub(crate) ocg_filter_noticed: bool,
+    pub(crate) model_budget: usize,
 }
 
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
@@ -282,7 +286,7 @@ pub(crate) fn run_in_context(
         calculate_depth: 0,
         calculation_evaluations: setup.calculation_evaluations,
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
-        model_budget: 8 << 20,
+        model_budget: setup.model_budget,
         calculation_work: 0,
         current_event: JsValue::undefined(),
         reset_calls: setup.reset_calls,
