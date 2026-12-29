@@ -7,6 +7,7 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
     match r {
         R::Reset(n) => json!({ "reset": n }),
         R::Print => json!({ "print": true }),
+        R::Find => json!({ "find": true }),
         R::GoToPage(p) => json!({ "page": p + 1 }),
         R::LaunchUrl(u) => json!({ "url": u }),
         R::Submit(u) => json!({ "submit": u }),

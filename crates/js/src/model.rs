@@ -354,6 +354,8 @@ pub enum Request {
     Beep,
     Zoom(f64),
     Highlight(bool),
+    /// Open Find in the document that owns the script.
+    Find,
     /// `app.execMenuItem("SaveAs")` (XFA forms' Save buttons).
     SaveAs,
     /// `app.openDoc(cPath)`: the path as the script gave it (relative to this document's

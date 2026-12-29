@@ -2540,6 +2540,22 @@ fn a_combo_box_without_edit_takes_no_typing() {
     assert_eq!(value(&h, "veg"), ["Apple"], "its list still picks");
 }
 
+#[test]
+fn a_form_button_opens_find_with_keyboard_focus() {
+    let mut h = harness();
+    let id = h.state().views[0].id;
+    run_button_script(&mut h, id, "size", "app.execMenuItem('Find');");
+    crate::support::wait_until(&mut h, "Find to open", |app| app.views[0].find.is_some());
+    h.run_steps(3);
+    assert!(h.query_by(|node| node.is_focused() && node.role() == egui::accesskit::Role::TextInput).is_some());
+    h.event(egui::Event::Text("needle".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("needle"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none());
+}
+
 /// A button script's `ShowHideFileAttachment` opens the attachments panel, and running it again
 /// closes it.
 #[test]

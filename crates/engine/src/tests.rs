@@ -14921,6 +14921,36 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("show a side panel")), "{:?}", out.console);
 }
 
+#[test]
+fn find_menu_requests_are_reserved_for_deliberate_actions() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let find = "app.execMenuItem('Find');";
+    let button = s.run_javascript(id, find, Some("go")).unwrap();
+    assert_eq!(button.requests, [js::Request::Find]);
+    s.apply(id, Edit::SetFieldScript { name: "qty".into(), event: "validate".into(), script: Some(find.into()) }).unwrap();
+    s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.requests.is_empty() && out.console.iter().any(|line| line.contains("Find")), "{out:?}");
+
+    let xml = pdfcraft_xfa::fixtures::fields_template("").replace(
+        r#"<field name="summary""#,
+        r#"<field name="search" w="2in" h="20pt"><ui><button/></ui>
+        <event activity="click"><script contentType="application/x-javascript">app.execMenuItem("Find");</script></event>
+        <event activity="exit"><script contentType="application/x-javascript">app.execMenuItem("Find");</script></event></field>
+        <field name="summary""#,
+    );
+    let form = s.open("find.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    s.take_js_output(form);
+    let event = |activity: &str| Edit::XfaEvent { som: "form[0].page1[0].search[0]".into(), activity: activity.into() };
+    s.apply(form, event("click")).unwrap();
+    assert_eq!(s.take_js_output(form).requests, button.requests);
+    s.apply(form, event("exit")).unwrap();
+    let out = s.take_js_output(form);
+    assert!(out.requests.is_empty() && out.console.iter().any(|line| line.contains("Find")), "{out:?}");
+}
+
 /// A validate script that asks for Save As and a side panel gets neither, with a console note
 /// for each; a button's script may still open Save As.
 #[test]
