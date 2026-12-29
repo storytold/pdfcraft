@@ -22,6 +22,9 @@ zbus = { version = "=5.19.1", default-features = false, features = ["async-io"] 
 async-channel = "2"
 futures-lite = "2"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft = { workspace = true, features = ["update"] }
+
 [dev-dependencies]
 # Exercise the actual portal wire decoder and cancellable worker on every native test host.
 zbus = { version = "=5.19.1", default-features = false, features = ["async-io"] }

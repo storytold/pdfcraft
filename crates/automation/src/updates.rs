@@ -1,14 +1,13 @@
 //! Evaluate supplied release metadata without a network, installation or filesystem probe.
 use crate::error::{Result, ToolError};
 use crate::json::Args;
-use craft::update::{
-    Arch, Os, PackageKind,
-    platform::{Platform, pick_asset},
-    release::parse_github_release,
-    suite::PDFCRAFT,
-    version,
-};
+use craft::update::{Arch, Os, PackageKind, platform::Platform, release::parse_github_release, suite::PDFCRAFT, version};
 use serde_json::{Value, json};
+
+pub(crate) const PLATFORMS: &[&str] = &["windows", "macos", "linux", "freebsd", "unsupported"];
+pub(crate) const ARCHITECTURES: &[&str] = &["x86", "x64", "arm64", "riscv64", "unknown"];
+pub(crate) const INSTALLATIONS: &[&str] =
+    &["windows_msi", "windows_portable", "mac_app", "appimage", "deb", "rpm", "arch", "tar_gz", "flatpak", "unknown", "development"];
 
 pub(super) fn update_release_info(args: &Args<'_>) -> Result<Value> {
     let metadata = args.str("metadata_json")?;
@@ -22,15 +21,20 @@ pub(super) fn update_release_info(args: &Args<'_>) -> Result<Value> {
     let draft = parsed["draft"].as_bool().unwrap_or(false);
     let stable = !draft && !release.prerelease && release.version.as_ref().is_some_and(version::is_stable);
     let newer = stable && release.version.as_ref().is_some_and(|v| version::is_newer(v, &installed));
-    let installation = args.str("installation")?;
+    let choice = |field: &str, values: &[&str]| {
+        let value = args.str(field)?;
+        if values.contains(&value) { Ok(value) } else { Err(Args::wrong(field, "a supported value")) }
+    };
+    let os = choice("platform", PLATFORMS)?;
+    let arch = choice("architecture", ARCHITECTURES)?;
+    let installation = choice("installation", INSTALLATIONS)?;
     let (selection, package) = if !stable {
         ("non_stable", None)
     } else if installation == "flatpak" {
         ("managed", None)
-    } else if let Some((platform, kind)) = target(args.str("platform")?, args.str("architecture")?, installation) {
-        let stems: Vec<_> = PDFCRAFT.stems().collect();
-        match pick_asset(&release, &stems, platform, &[kind]) {
-            Some((asset, _)) => ("package", Some(asset)),
+    } else if let Some((platform, kind)) = target(os, arch, installation) {
+        match pdfcraft_platform::updates::manual_package(&release, platform, kind) {
+            Some(asset) => ("package", Some(asset)),
             None => ("missing", None),
         }
     } else {
@@ -82,9 +86,30 @@ fn offline_metadata_checks_use_the_release_asset_and_ignore_drafts() {
     assert_eq!(offered["package"]["url"], url);
     assert_eq!(offered["notes"], "Offline notes");
     assert_eq!(offered["newer"], true);
+    metadata["tag_name"] = json!("v100.0.0");
+    metadata["assets"][0]["browser_download_url"] = json!(url.replace("v99.0.0", "v100.0.0"));
+    assert_eq!(evaluate(&metadata)["selection"], "missing");
+    metadata["tag_name"] = json!("v99.0.0");
+    metadata["assets"][0]["browser_download_url"] = json!(url);
     metadata["draft"] = json!(true);
     assert!(evaluate(&metadata)["package"].is_null());
     metadata["draft"] = json!(false);
     metadata["assets"][0]["browser_download_url"] = json!("https://unrelated.invalid/file.msi");
     assert_eq!(evaluate(&metadata)["selection"], "missing");
+}
+
+#[test]
+fn invalid_context_is_rejected_even_for_managed_and_draft_releases() {
+    for draft in [false, true] {
+        let release = json!({"tag_name":"v99.0.0", "draft":draft});
+        let args = json!({"metadata_json":release.to_string(), "installed_version":"1.0.0", "platform":"linux","architecture":"x64","installation":"flatpak"});
+        assert!(update_release_info(&Args(&args)).is_ok());
+        for field in ["platform", "architecture", "installation"] {
+            for value in [json!({}), json!([]), json!("invalid")] {
+                let mut invalid = args.clone();
+                invalid[field] = value;
+                assert!(update_release_info(&Args(&invalid)).is_err());
+            }
+        }
+    }
 }

@@ -151,7 +151,7 @@ fn manual_download_shows_bounded_plain_release_notes_before_opening_the_release_
     assert!(h.execute("help.check_updates"));
     settle(&mut h);
     h.get_by_label("Download").click();
-    h.run_steps(3);
+    assert!(step_collecting_urls(&mut h, 3).is_empty(), "Download must wait for confirmation");
 
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Release notes");
     h.get_by_label("First release note.\nSecond release note.");

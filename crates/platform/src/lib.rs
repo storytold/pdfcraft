@@ -7,3 +7,5 @@
 pub mod crypto_env;
 pub mod desktop_theme;
 pub mod zone;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod updates;
