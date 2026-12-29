@@ -129,6 +129,13 @@ impl Typed {
     }
 }
 
+/// The selection Undo of an edit of `range` goes back to, in a box that `had` that selection: the same one when the
+/// edit replaced it or started at its caret (Backspace and Delete take the text beside it), else the range edited.
+pub(crate) fn selection_before(had: TextSelection, range: &std::ops::Range<usize>) -> TextSelection {
+    let at_caret = had.is_empty() && (range.start == had.caret || range.end == had.caret);
+    if at_caret || had.range() == *range { had } else { TextSelection::new(range.start, range.end) }
+}
+
 /// A run of typing or deleting that is one undo step so far.
 #[derive(Clone, Debug)]
 struct OpenRun {

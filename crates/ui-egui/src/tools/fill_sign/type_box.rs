@@ -16,7 +16,7 @@ use pdfcraft_render::DocInfo;
 use super::submit_text;
 
 use crate::canvas::PageSession;
-use crate::edit_text_ui::{Typed, TypingHistory};
+use crate::edit_text_ui::{Typed, TypingHistory, selection_before};
 
 /// Line height over font size, as the typewriter annotation lays its text out.
 const LINE: f32 = 1.2;
@@ -129,8 +129,7 @@ impl TextEditorHost for TypeBoxHost<'_> {
         let kept = text.chars().count();
         let caret = start + kept;
         if *self.text != before || kind == EditKind::Committed {
-            let before_sel = if self.pre_selection.range() == (start..end) { self.pre_selection } else { TextSelection::new(start, end) };
-            self.history.set_selection(Some(before_sel));
+            self.history.set_selection(Some(selection_before(self.pre_selection, &(start..end))));
             self.history.record(kind, Typed::of(self.text.clone(), Some(TextSelection::caret_at(caret)), Vec::new()));
         }
         self.pre_selection = TextSelection::caret_at(caret);

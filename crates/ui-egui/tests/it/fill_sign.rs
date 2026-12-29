@@ -3231,3 +3231,25 @@ fn undo_and_redo_while_typing_in_fill_sign_box_act_on_the_box_first() {
     h.run_steps(3);
     assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))], "Redo restores the placed item");
 }
+
+/// Undo of a Backspace with no selection in the type box puts the caret back where it was, with nothing selected.
+#[test]
+fn undoing_a_backspace_in_the_type_box_selects_nothing() {
+    let mut h = harness();
+    let draft = |h: &Harness<'static, PdfCraftApp>| {
+        let session = &h.state().views[0].session;
+        let selection = session.fill_selection;
+        (session.fill_text.as_ref().map(|t| t.text.clone()), selection.anchor, selection.caret)
+    };
+    h.execute("sign.fill.text");
+    click(&mut h, 50.0, 250.0);
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    let typed = draft(&h);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_ne!(draft(&h), typed);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(draft(&h), typed, "the text and the caret are as before Backspace");
+}

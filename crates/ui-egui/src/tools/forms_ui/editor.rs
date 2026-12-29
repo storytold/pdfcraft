@@ -23,7 +23,7 @@ use pdfcraft_render::DocInfo;
 
 use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
 use crate::canvas::{PageGeometry, PageSession};
-use crate::edit_text_ui::{Typed, TypingHistory};
+use crate::edit_text_ui::{Typed, TypingHistory, selection_before};
 use crate::tools::caret_rows;
 
 /// Where a field's text is laid out: its frame on the page and the screen points per page point.
@@ -263,8 +263,7 @@ impl TextEditorHost for FieldHost<'_> {
         *self.text = after;
         let caret = range.start + kept;
         if changed || kind == EditKind::Committed {
-            let before_sel = if self.pre_selection.range() == range { self.pre_selection } else { TextSelection::new(range.start, range.end) };
-            self.history.set_selection(Some(before_sel));
+            self.history.set_selection(Some(selection_before(self.pre_selection, &range)));
             self.history.record(kind, Typed::of(self.text.clone(), Some(TextSelection::caret_at(caret)), Vec::new()));
         }
         self.pre_selection = TextSelection::caret_at(caret);

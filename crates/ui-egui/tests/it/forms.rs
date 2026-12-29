@@ -3073,3 +3073,20 @@ fn typing_after_undo_in_a_form_field_disables_redo() {
     h.run_steps(2);
     assert_eq!(field_draft(&h), typed);
 }
+
+/// Undo of a Backspace with no selection puts the caret back where it was, with nothing selected: typing on would
+/// otherwise replace the character just restored.
+#[test]
+fn undoing_a_backspace_in_a_form_field_selects_nothing() {
+    let mut h = harness();
+    click_field(&mut h, "city", 0);
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    let typed = field_draft(&h);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_ne!(field_draft(&h), typed);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(field_draft(&h), typed, "the text and the caret are as before Backspace");
+}
