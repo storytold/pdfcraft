@@ -12,7 +12,7 @@
 //! there is worse than no character.
 
 use std::borrow::Cow;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, Object, Stream};
 
@@ -1067,23 +1067,11 @@ fn style_from_name(name: &str) -> (bool, bool) {
 /// The next entry of a `begin… end…` section: `N` tokens, or `None` at its `end` operator or
 /// the end of the stream.
 fn entry<'a, const N: usize>(toks: &mut Lexer<'a>, end: &[u8]) -> Option<[Tok<'a>; N]> {
-    entry_of(toks, end, &mut true)
-}
-
-/// [`entry`], which also clears `whole` when the section stops inside an entry or without its `end` operator.
-fn entry_of<'a, const N: usize>(toks: &mut Lexer<'a>, end: &[u8], whole: &mut bool) -> Option<[Tok<'a>; N]> {
     let mut out = Vec::with_capacity(N);
     for _ in 0..N {
-        match toks.next() {
-            Some(Tok::Word(w)) if w == end => {
-                *whole &= out.is_empty();
-                return None;
-            }
-            Some(t) => out.push(t),
-            None => {
-                *whole = false;
-                return None;
-            }
+        match toks.next()? {
+            Tok::Word(w) if w == end => return None,
+            t => out.push(t),
         }
     }
     out.try_into().ok()
@@ -1781,45 +1769,29 @@ fn owners_below_64k(cover: &[(u64, Option<usize>)]) -> Vec<u32> {
 }
 
 /// `bfchar`/`bfrange` entries of a ToUnicode CMap, at most [`MAX_CMAP_ENTRIES`] mappings of them.
-/// Whether all of them were read, and as they are. A damaged one is skipped or patched up, a text that is too long is
-/// cut, and codes of different lengths can become the same number.
-fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
-    parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES)
+fn parse_to_unicode(data: &[u8], out: &mut Unicode) {
+    parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES);
 }
 
 /// [`parse_to_unicode`] with `budget` explicit entries, so tests can use a small one.
-fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) -> bool {
+fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
     let mut seq = 0u32;
-    let mut whole = true;
-    let fits = |text: &[u8]| {
-        let characters = char::decode_utf16(code_units(text)).all(|c| c.is_ok());
-        characters && text.len().is_multiple_of(2) && text.len() <= MAX_DESTINATION_UNITS * 2
-    };
-    let mut length = None;
-    let mut same_length = |code: &[u8]| code.len() <= 4 && *length.get_or_insert(code.len()) == code.len();
     let mut toks = Lexer::new(data);
     'scan: while let Some(t) = toks.next() {
         match t {
             Tok::Word(b"beginbfchar") => {
-                while let Some([c, u]) = entry_of(&mut toks, b"endbfchar", &mut whole) {
+                while let Some([c, u]) = entry(&mut toks, b"endbfchar") {
                     if let (Tok::Hex(Some(c)), Tok::Hex(Some(u))) = (c, u) {
                         let added = add_explicit(out, &mut budget, &mut seq, be(&c), utf16(&u));
-                        whole &= added && fits(&u) && same_length(&c);
                         if !added {
                             break 'scan;
                         }
-                    } else {
-                        whole = false;
                     }
                 }
             }
             Tok::Word(b"beginbfrange") => {
-                while let Some([lo, hi, dst]) = entry_of(&mut toks, b"endbfrange", &mut whole) {
-                    let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) else {
-                        whole = false;
-                        break;
-                    };
-                    whole &= same_length(&lo) && same_length(&hi);
+                while let Some([lo, hi, dst]) = entry(&mut toks, b"endbfrange") {
+                    let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) else { break };
                     let (lo, hi) = (be(&lo), be(&hi));
                     match dst {
                         // One destination per code, from `lo` up to `hi`.
@@ -1830,24 +1802,18 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                                     if t == Tok::Close {
                                         break;
                                     }
-                                    // A text for a code past the last one.
-                                    whole = false;
                                     continue;
                                 };
                                 match t {
-                                    Tok::Close => {
-                                        whole = false;
-                                        break;
-                                    }
+                                    Tok::Close => break,
                                     Tok::Hex(Some(u)) => {
                                         let added = add_explicit(out, &mut budget, &mut seq, c, utf16(&u));
-                                        whole &= added && fits(&u);
                                         if !added {
                                             break 'scan;
                                         }
                                     }
                                     // A bad entry still stands for its code.
-                                    _ => whole = false,
+                                    _ => {}
                                 }
                                 code = c.checked_add(1).filter(|c| *c <= hi);
                             }
@@ -1858,12 +1824,11 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                             } else {
                                 add_range(out, &mut budget, &mut seq, lo, hi, code_units(&u).into_boxed_slice())
                             };
-                            whole &= added && fits(&u);
                             if !added {
                                 break 'scan;
                             }
                         }
-                        _ => whole = false,
+                        _ => {}
                     }
                 }
             }
@@ -1873,39 +1838,94 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
     out.cover = cover_index(&out.ranges);
     out.low = owners_below_64k(&out.cover);
     out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
-    whole
+}
+
+/// The entries of a ToUnicode CMap whose codes end at `last`, to write it again: the texts in UTF-16 by
+/// their codes, at most `left` of them. [`parse_to_unicode`] makes the best of a damaged map, and writing
+/// that would make it final for every other reader. So this is `None` at anything in a section that isn't a
+/// complete entry: codes of different lengths, a range that runs backwards or doesn't fit its list, a text
+/// with a broken character or of more than [`MAX_DESTINATION_UNITS`], and a code with two texts.
+fn exact_entries(data: &[u8], last: u32, mut left: usize) -> Option<BTreeMap<u32, Vec<u16>>> {
+    let mut entries = BTreeMap::new();
+    let mut add = |code: u32, text: Vec<u16>| {
+        left = left.checked_sub(1)?;
+        let whole = code <= last && String::from_utf16(&text).is_ok();
+        (whole && entries.insert(code, text.clone()).is_none_or(|other| other == text)).then_some(())
+    };
+    let mut length = None;
+    let mut code = |t: Tok<'_>| {
+        let Tok::Hex(Some(code)) = t else { return None };
+        (code.len() <= 4 && *length.get_or_insert(code.len()) == code.len()).then(|| be(&code))
+    };
+    let text = |t: Tok<'_>| {
+        let Tok::Hex(Some(text)) = t else { return None };
+        (text.len().is_multiple_of(2) && text.len() <= MAX_DESTINATION_UNITS * 2).then(|| code_units(&text))
+    };
+    let mut toks = Lexer::new(data);
+    while let Some(t) = toks.next() {
+        match t {
+            Tok::Word(b"beginbfchar") => loop {
+                match toks.next()? {
+                    Tok::Word(b"endbfchar") => break,
+                    t => add(code(t)?, text(toks.next()?)?)?,
+                }
+            },
+            Tok::Word(b"beginbfrange") => loop {
+                let (lo, hi) = match toks.next()? {
+                    Tok::Word(b"endbfrange") => break,
+                    t => (code(t)?, code(toks.next()?)?),
+                };
+                match toks.next()? {
+                    _ if hi < lo => return None,
+                    Tok::Open => {
+                        for code in lo..=hi {
+                            add(code, text(toks.next()?)?)?;
+                        }
+                        if toks.next()? != Tok::Close {
+                            return None;
+                        }
+                    }
+                    t => {
+                        // The last unit counts up with the codes.
+                        let first = text(t)?;
+                        for code in lo..=hi {
+                            let mut text = first.clone();
+                            let unit = text.last_mut()?;
+                            *unit = unit.checked_add(u16::try_from(code - lo).ok()?)?;
+                            add(code, text)?;
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    Some(entries)
 }
 
 /// A simple font's ToUnicode CMap `data`, written again without the codes in `drop`; `None` when
-/// it maps none of them, maps a code that isn't in `shown`, one past 255 included (a gap in it would
-/// then point the dropped ones out), has an entry that is damaged or more of them than are read, or builds on another map
-/// (`usecmap`) that this one couldn't carry over, so the caller keeps the map as it is.
+/// it maps none of them, maps a code that isn't in `shown` (a gap in it would then point the dropped ones
+/// out) or past 255, isn't well formed ([`exact_entries`]), or builds on another map (`usecmap`) that this
+/// one couldn't carry over, so the caller keeps the map as it is.
 pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
         return None;
     }
-    let mut map = Unicode::default();
-    if !parse_to_unicode(data, &mut map) {
-        return None;
-    }
-    if !drop.iter().any(|&code| code <= 0xFF && map.text(code).is_some()) {
-        return None;
-    }
-    if map.explicit.keys().chain(map.ranges.iter().map(|range| &range.hi)).any(|&code| code > 0xFF) {
-        return None;
-    }
-    let kept: Vec<(u32, String)> = (0..=0xFF).filter(|c| !drop.contains(c)).filter_map(|c| map.text(c).map(|t| (c, t.into_owned()))).collect();
-    if kept.iter().any(|(c, _)| !shown.contains(c)) {
+    let mut kept = exact_entries(data, 0xFF, MAX_CMAP_ENTRIES)?;
+    let all = kept.len();
+    kept.retain(|code, _| !drop.contains(code));
+    if kept.len() == all || kept.keys().any(|code| !shown.contains(code)) {
         return None;
     }
     let mut cmap = String::from(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n",
     );
     // At most 100 entries per section, as for any CMap file.
+    let kept: Vec<_> = kept.iter().collect();
     for chunk in kept.chunks(100) {
         cmap.push_str(&format!("{} beginbfchar\n", chunk.len()));
         for (code, text) in chunk {
-            let units: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            let units: String = text.iter().map(|u| format!("{u:04X}")).collect();
             cmap.push_str(&format!("<{code:02X}> <{units}>\n"));
         }
         cmap.push_str("endbfchar\n");
