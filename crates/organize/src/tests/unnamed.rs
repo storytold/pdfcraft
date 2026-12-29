@@ -112,7 +112,7 @@ fn a_part_keeps_what_something_else_in_it_may_name() {
 }
 
 /// In a damaged file a category of the resources can be an object the page's comment uses, here the comment
-/// itself and its appearances: the comment keeps its keys.
+/// itself and its appearances: the comment keeps its keys and its looks.
 #[test]
 fn a_comment_that_shares_a_category_keeps_its_keys() {
     use pdfcraft_cos::ObjRef;
@@ -120,7 +120,7 @@ fn a_comment_that_shares_a_category_keeps_its_keys() {
     let more = [
         "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP 18 0 R /Popup << /Subtype /Popup >> >>",
         "<< /N 19 0 R /D 19 0 R >>",
-        "<< /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
+        "<< /Subtype /Form /BBox [0 0 9 9] /Length 12 >>\nstream\n0 0 9 9 re f\nendstream",
     ];
     let mut src = doc_shared("/Annots [17 0 R]", &more.map(String::from));
     src.update_dict(ObjRef::new(7, 0), |res| {
@@ -136,4 +136,12 @@ fn a_comment_that_shares_a_category_keeps_its_keys() {
         dicts.iter().flatten().flat_map(|d| d.iter().map(|(k, _)| k.clone())).filter(|k| k != b"P").collect()
     };
     assert_eq!(keys(&part, &notes[0]), keys(&src, &object(17)));
+    let looks = |doc: &Document, of: &Object| {
+        let ap = doc.resolve(of).as_dict().and_then(|d| doc.resolve(d.get(b"AP")?).as_dict().cloned()).unwrap();
+        [&b"N"[..], b"D"].map(|state| match &*doc.resolve(ap.get(state).unwrap()) {
+            Object::Stream(s) => doc.with_direct_parms(s).decoded().unwrap(),
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(looks(&part, &notes[0]), looks(&src, &object(17)));
 }
