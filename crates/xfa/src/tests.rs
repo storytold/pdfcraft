@@ -9146,7 +9146,8 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
 #[test]
 fn a_named_root_binds_to_the_single_record_without_renaming_the_form() {
     let record = DATA.replace("<form>", r#"<r:Return xmlns:r="urn:record">"#).replace("</form>", "</r:Return>").replace("<agree>1</agree>", "");
-    let xml = template_with_data(1, &record);
+    let xml =
+        template_with_data(1, &record).replacen("</pageArea>", r#"<field name="stamp" w="1in" h="0.2in"><ui><textEdit/></ui></field></pageArea>"#, 1);
     let form = layout_xml(&xml).unwrap();
     let row = form.pages.iter().flat_map(widgets).find(|w| w.som == "form[0].table[0].row[2].where0[0]").unwrap();
     assert_eq!(row.value.as_deref(), Some("Ottawa"));
@@ -9157,12 +9158,14 @@ fn a_named_root_binds_to_the_single_record_without_renaming_the_form() {
     let family = fields.iter_mut().find(|f| f.name == "familyName").unwrap();
     assert_eq!(family.data, FieldData::Text("Singh".into()));
     family.data = FieldData::Text("Patel".into());
+    fields.iter_mut().find(|f| f.name == "stamp").unwrap().data = FieldData::Text("draft".into());
     fields.iter_mut().find(|f| f.name == "agree").unwrap().data = FieldData::Check(true);
     assert!(write_datasets(&mut doc, &fields).unwrap().written);
     let saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
     let packet = read_packets(&saved).unwrap().unwrap();
     let data = parse_datasets(&packet.xdp).unwrap();
     assert_eq!(data.children.len(), 1);
+    assert_eq!(data.text_at(&som_to_path("Return.front.stamp")), Some("draft"));
     assert_eq!(data.text_at(&som_to_path("Return.head.familyName")), Some("Patel"));
     assert_eq!(data.text_at(&som_to_path("Return.head.agree")), Some("1"));
     assert_eq!(data.text_at(&som_to_path("Return.table.row[2].where0")), Some("Ottawa"));

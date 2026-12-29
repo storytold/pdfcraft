@@ -927,9 +927,10 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
         Some(())
     }
     let mut changed = false;
-    // The root subform is the path's first segment.
+    // A named root keeps its template name in the live form, even when
+    // the first data segment is the imported record's name.
     let (first, rest) = path.split_first()?;
-    if live.name != first.0 || live.index != first.1 {
+    if tpl.record_name.as_deref().unwrap_or(&live.name) != first.0 || live.index != first.1 {
         return Some(false);
     }
     if rest.is_empty() {

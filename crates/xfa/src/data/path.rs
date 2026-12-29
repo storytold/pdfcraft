@@ -106,6 +106,13 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     let mut level: Option<&[Node]> = None;
     let segments = som_to_path(som);
     let page_area_index = page_area_index(tpl, &segments);
+    // Keep master-page values inside the selected record. Creating a second
+    // top-level group would make the record ambiguous on reopening.
+    if page_area_index.is_some()
+        && let Some(record) = &tpl.record_name
+    {
+        out.push((record.clone(), 0));
+    }
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
         let index = if i == 0 { page_area_index.unwrap_or(index) } else { index };

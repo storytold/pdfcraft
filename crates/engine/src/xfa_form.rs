@@ -234,6 +234,11 @@ pub(crate) fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
 /// laid out again from the data (then, when `calculate`, its calculations run), and the
 /// fields take the data's values.
 pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
+    // An import replaces the record that determines the binding and the paths
+    // of embedded fields. Refresh them before layout or calculations.
+    if calculate && cx.xfa.is_some() {
+        cx.xfa = Some(std::sync::Arc::new(pdfcraft_xfa::template_of(doc).map_err(|e| EditError::Write(e.to_string()))?));
+    }
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {

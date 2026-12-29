@@ -562,6 +562,10 @@ impl Session {
         if let Some(js) = cx.js {
             doc.js_output.append(js.output);
         }
+        // Publish the imported binding only once the edit has been accepted.
+        if doc.xfa_template.is_some() && imports_data(&edit) && cx.xfa.is_some() {
+            doc.xfa_template = cx.xfa;
+        }
         doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
@@ -669,7 +673,14 @@ impl Session {
     fn refresh_restored(doc: &mut Document, scope: Scope) -> Result<(), EditError> {
         let renumbered =
             !doc.info.layers.is_empty() && doc.editor.as_ref().is_some_and(|e| layer_ids(&e.cos).iter().ne(doc.info.layers.iter().map(|l| &l.id)));
-        if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
+        if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }?;
+        // Undo and redo can restore a different data record under the same template.
+        if doc.xfa_template.is_some()
+            && let Some(editor) = &doc.editor
+        {
+            doc.xfa_template = xfa::template(&editor.cos);
+        }
+        Ok(())
     }
 
     /// Rebuild the working bytes and the view data that `scope` may have changed. Metadata edits

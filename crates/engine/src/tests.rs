@@ -9926,6 +9926,22 @@ fn xfa_check_box_and_radio_button_clicks_run_their_click_scripts() {
     assert_eq!(after.get(seen.len()..).unwrap_or_default().matches("click 0;").count(), 1, "{after}");
 }
 
+#[test]
+fn xfa_data_import_rebinds_scripted_rows_and_restores_the_binding_with_undo() {
+    let mut s = Session::new().with_xfa_time_scale(100);
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+    let id = s.open("rows.pdf", None, bytes, None).unwrap();
+    let file = r#"<xfa:data xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><Return><page1><table><row><amount>1</amount></row><row><amount>3</amount></row></table></page1></Return></xfa:data>"#;
+    s.apply(id, Edit::ImportData { name: "rows.xml".into(), bytes: Arc::new(file.as_bytes().to_vec()) }).unwrap();
+    let total = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "grand").unwrap().value.clone();
+    assert_eq!(total(&s), ["4"]);
+    s.undo(id).unwrap();
+    assert!(!s.get(id).unwrap().form.iter().any(|f| f.name == "amount_2"));
+    s.redo(id).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "amount".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    assert_eq!(total(&s), ["10"]);
+}
+
 /// Importing data into a dynamic form adds and removes the rows of its repeating subform to
 /// match, and the calculations over them run again.
 #[test]
