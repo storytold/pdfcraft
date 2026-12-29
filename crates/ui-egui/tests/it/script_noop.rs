@@ -107,6 +107,8 @@ fn open_editor(body: &str) -> (Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, 
         app.open_bytes(&egui::Context::default(), "page.pdf", None, bytes.clone()).unwrap();
         app
     });
+    // Format text in the Edit panel: Superscript is the panel's, and on the format bar only through All text formatting.
+    h.set_option("format-bar", "false").unwrap();
     h.run_steps(4);
     assert!(h.execute("edit.edit_text"));
     h.run_steps(3);
