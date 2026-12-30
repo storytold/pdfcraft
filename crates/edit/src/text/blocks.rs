@@ -646,7 +646,12 @@ mod wrap_budget_tests {
         let lines = wrap_within(&text, 1e9, advance, budget);
         assert_eq!(lines.len(), 1);
         assert!(measured.get() <= budget, "{} bytes measured", measured.get());
-        let all: String = wrap_within(&text, 10.0, advance, budget).into_iter().map(|(l, ..)| l).collect::<Vec<_>>().join(" ");
+        assert_eq!(lines[0].0.split_whitespace().count(), 2000, "no word is dropped past the budget");
+        // Narrow enough to wrap (24 bytes measured per line), with a budget the wrapping spends on
+        // the way: the rest of the row is laid out unwrapped, and every word is still there.
+        let lines = wrap_within(&text, 10.0, advance, 5_000);
+        assert!(lines.len() > 1 && lines.len() < 600, "{} lines: the budget should run out while wrapping", lines.len());
+        let all: String = lines.into_iter().map(|(l, ..)| l).collect::<Vec<_>>().join(" ");
         assert_eq!(all.split_whitespace().count(), 2000, "no word is dropped");
     }
 }

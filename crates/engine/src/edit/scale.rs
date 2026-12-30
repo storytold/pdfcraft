@@ -6,6 +6,13 @@ use super::EditError;
 /// Scale `pages`, saying in the repair log which geospatial measures and fill patterns were left
 /// as they were: they no longer match the scaled content.
 pub(super) fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], request: crate::ScaleRequest) -> Result<(), EditError> {
+    // The added items' markers are stripped from a list of them after scaling. A list cut short
+    // would strip them from an item an unscaled page still draws, or leave them on a scaled page,
+    // so such a document is refused before anything is written.
+    if pdfcraft_edit::scan_markers(doc).truncated {
+        let why = "the document holds more added items than can be listed, so its pages were not scaled";
+        return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(why.into())));
+    }
     let before = measures_read(doc, pages);
     let report = pdfcraft_organize::scale_pages(doc, pages, request)?;
     let unreadable = before.iter().zip(measures_read(doc, pages)).any(|(was, is)| *was && !is);

@@ -53,9 +53,9 @@ impl TextState {
             scale: ts.scale,
             leading: ts.leading,
             rise: ts.rise,
-            fill: ts.fill.clone(),
+            fill: (*ts.fill).clone(),
             render_mode: ts.render_mode,
-            stroke: ts.stroke.clone(),
+            stroke: (*ts.stroke).clone(),
             line_width: ts.line_width,
             ext_gstate: ts.ext_gstate.clone(),
             dash: ts.dash.clone(),
@@ -414,7 +414,9 @@ pub(super) struct Ts {
     /// restore it along with the rest of `Ts`.
     pub(super) clip: Option<Clip>,
     /// The operators that set the current fill colour (`g`, `rg`, `k`, or `cs` + `sc`/`scn`).
-    pub(super) fill: Vec<Op>,
+    /// Shared with the states `q` saves and `BT` records, so a save copies a pointer, not the
+    /// operands (which the content can make as large as the stream).
+    pub(super) fill: Rc<Vec<Op>>,
     pub(super) font: Option<(Vec<u8>, Rc<Metrics>)>,
     /// Which font object `font` is (see [`FontId`]).
     pub(super) font_id: Option<FontId>,
@@ -435,8 +437,9 @@ pub(super) struct Ts {
     /// Why the font's writing mode couldn't be read (a broken or cyclic CMap). Its text is then
     /// listed as horizontal, but the lines in it are refused for editing.
     pub(super) unreadable: Option<Rc<str>>,
-    /// The operators that set the current stroke colour (`G`, `RG`, `K`, or `CS` + `SC`/`SCN`).
-    pub(super) stroke: Vec<Op>,
+    /// The operators that set the current stroke colour (`G`, `RG`, `K`, or `CS` + `SC`/`SCN`),
+    /// shared like `fill`.
+    pub(super) stroke: Rc<Vec<Op>>,
     /// The line width a `w` or an ExtGState's `/LW` set (`None`: the initial 1.0).
     pub(super) line_width: Option<f64>,
     /// The ExtGState resources selected with `gs`, oldest first (see [`select_gs`]).
@@ -735,7 +738,7 @@ impl Carry {
             ctm: Matrix::IDENTITY,
             clip: None,
             shape: Rc::default(),
-            fill: Vec::new(),
+            fill: Rc::default(),
             font: None,
             font_id: None,
             face: None,
@@ -749,7 +752,7 @@ impl Carry {
             gs: Gs::default(),
             vertical: None,
             unreadable: None,
-            stroke: Vec::new(),
+            stroke: Rc::default(),
             line_width: None,
             ext_gstate: Vec::new(),
             dash: (Vec::new(), 0.0),
@@ -838,14 +841,22 @@ impl MarkedContent {
         self.layers
             .push(layer.then(|| op.operands.get(1).and_then(Object::as_name).map_or_else(|| format!("@{index}").into_bytes(), <[u8]>::to_vec)));
         self.edited.push(if op.name(0) == Some(b"PCEdLine") { Some(index) } else { self.edited.last().copied().flatten() });
-        // The property list is inline or named in the resources' /Properties (§14.6.2).
-        let list = logical_text.and_then(|properties| match op.operands.get(1) {
-            Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
-            other => other.and_then(Object::as_dict).cloned(),
-        });
+        // The property list is inline or named in the resources' /Properties (§14.6.2). It is
+        // borrowed, not copied: a named list can be used by any number of `BDC`s, and the
+        // content decides how large it is.
+        let named = match (logical_text, op.operands.get(1)) {
+            (Some(properties), Some(Object::Name(name))) => properties.get(name),
+            _ => None,
+        };
+        let resolved = named.filter(|object| matches!(object, Object::Ref(_))).map(|object| doc.resolve(object));
+        let list: Option<&Dict> = match (named, resolved.as_deref(), op.operands.get(1)) {
+            (_, Some(object), _) => object.as_dict(),
+            (Some(object), None, _) => object.as_dict(),
+            (None, None, inline) => logical_text.and(inline).and_then(Object::as_dict),
+        };
         // The text is untrusted and a named list can be used by any number of `BDC`s, so each
         // copy is charged to the page-wide text budget, like glyph text.
-        let logical = match list.as_ref().and_then(|dict| dict.get(b"ActualText")) {
+        let logical = match list.and_then(|dict| dict.get(b"ActualText")) {
             Some(Object::String(value)) if value.bytes.len() <= 4_000_000 => {
                 *text_left =
                     text_left.checked_sub(value.bytes.len()).ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
@@ -853,7 +864,7 @@ impl MarkedContent {
             }
             _ => None,
         };
-        let marked = list.as_ref().is_some_and(|dict| matches!(dict.get(super::fallback::VISUAL_ORDER_MARK), Some(Object::Bool(true))));
+        let marked = list.is_some_and(|dict| matches!(dict.get(super::fallback::VISUAL_ORDER_MARK), Some(Object::Bool(true))));
         self.actual_text.push(logical.map(|text| (shown_count, index, text, marked)));
         Ok(())
     }
@@ -1339,15 +1350,17 @@ pub(super) fn interpret(
                 bt += 1;
                 at_bt = (i, ts.clone());
             }
-            b"g" | b"rg" | b"k" | b"cs" => ts.fill = vec![op.clone()],
+            b"g" | b"rg" | b"k" | b"cs" => ts.fill = Rc::new(vec![op.clone()]),
             b"sc" | b"scn" => {
-                ts.fill.retain(|o| o.is("cs"));
-                ts.fill.push(op.clone());
+                let fill = Rc::make_mut(&mut ts.fill);
+                fill.retain(|o| o.is("cs"));
+                fill.push(op.clone());
             }
-            b"G" | b"RG" | b"K" | b"CS" => ts.stroke = vec![op.clone()],
+            b"G" | b"RG" | b"K" | b"CS" => ts.stroke = Rc::new(vec![op.clone()]),
             b"SC" | b"SCN" => {
-                ts.stroke.retain(|o| o.is("CS"));
-                ts.stroke.push(op.clone());
+                let stroke = Rc::make_mut(&mut ts.stroke);
+                stroke.retain(|o| o.is("CS"));
+                stroke.push(op.clone());
             }
             b"w" => ts.line_width = op.num(0).filter(|w| w.is_finite()).or(ts.line_width),
             b"d" => ts.dash = dash_pattern(doc, op.operands.first(), op.operands.get(1)).unwrap_or_else(|| ts.dash.clone()),
