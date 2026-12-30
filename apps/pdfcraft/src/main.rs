@@ -756,26 +756,11 @@ fn app_creator<'a>(
             app.notify(warning.clone());
         }
         startup_stage(startup_time, "restoring session and opening requested documents");
-        let defer_layout = two_paged && !files.is_empty() && !create_images;
-        if create_images {
-            if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
-                app.notify(e);
-            }
-        } else if combine {
-            app.reopen_last_files(&[]);
-            app.combine_paths(&cc.egui_ctx, &files);
-        } else {
-            // With the preference on, last session's files come back first; files named on
-            // the command line open after them, in front (#442).
-            app.reopen_last_files(&files);
-            startup::open_files(&mut app, &files, two_paged);
-        }
-        for (k, v) in options {
-            let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
-            if let Err(e) = result {
-                log::warn!("--{k} {v}: {e}");
-            }
-        }
+        startup::open_requested(
+            &mut app,
+            &cc.egui_ctx,
+            startup::Arguments { files, options, create_images, combine, two_paged, ..Default::default() },
+        );
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
         Ok(Box::new(app))

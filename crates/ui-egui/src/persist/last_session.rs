@@ -45,7 +45,11 @@ impl PdfCraftApp {
         if self.reopen_last_session {
             let skip: Vec<String> = skip
                 .iter()
-                .cloned()
+                .map(|path| {
+                    pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file())
+                        .map(|(file, _)| file)
+                        .unwrap_or_else(|| path.clone())
+                })
                 .chain(self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())))
                 .collect();
             let is_open = |path: &str| {
