@@ -1282,21 +1282,17 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Exit scripts can remove their own instance or an earlier sibling.
-    /// Record focus loss only for a surviving instance, at its current path.
-    fn exit_of(&mut self, original: &str, since: usize, value: &str, exited: &mut Vec<String>) -> Result<(), String> {
-        let Some(at) = self.current_target(original, since) else { return Ok(()) };
+    /// A failed script keeps its writes. Only one skipped by the budget
+    /// or never reached still needs to run when the field loses focus.
+    fn exit_of(&mut self, original: &str, since: usize, value: &str) -> Result<bool, String> {
+        let Some(at) = self.current_target(original, since) else { return Ok(false) };
         let mut ran = false;
         for mut ev in self.events_of(&at, "exit") {
-            let Some(current) = self.current_target(original, since) else { return Ok(()) };
+            let Some(current) = self.current_target(original, since) else { break };
             ev.som = current;
             ran |= self.run(&ev, value)?.is_some();
         }
-        // A failed script keeps its writes. Only one skipped by the budget
-        // or never reached still needs to run when the field loses focus.
-        if ran && let Some(current) = self.current_target(original, since) {
-            exited.push(current);
-        }
-        Ok(())
+        Ok(ran)
     }
 
     /// Every script of `activity`, in document order (parents before their children).
@@ -1631,6 +1627,7 @@ pub(crate) fn on_changes(
     exited: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    let mut ran_exits = Vec::new();
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
     for name in names {
@@ -1651,7 +1648,9 @@ pub(crate) fn on_changes(
             }
         }
         for original in [button, Some(som.as_str())].into_iter().flatten() {
-            r.exit_of(original, since, &value, exited)?;
+            if r.exit_of(original, since, &value)? {
+                ran_exits.push((original.to_owned(), since));
+            }
         }
         let Some(at) = r.current_target(&som, since) else { continue };
         for mut ev in r.events_of(&at, "validate") {
@@ -1667,7 +1666,11 @@ pub(crate) fn on_changes(
         }
     }
     r.calculates()?;
-    r.finish().map(|_| ())
+    r.finish()?;
+    // Validation, calculations and layout:ready can still renumber or remove
+    // an exited field. Suppress focus loss only for the surviving occurrence.
+    exited.extend(ran_exits.into_iter().filter_map(|(som, since)| som_after_removals(&som, run.instances_removed.iter().skip(since))));
+    Ok(())
 }
 
 /// The form was laid out again outside its scripts (a field's text grew or shrank): its

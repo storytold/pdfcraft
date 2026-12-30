@@ -14378,6 +14378,46 @@ fn xfa_change_listeners_follow_the_edited_row_or_stop_when_it_is_removed() {
 }
 
 #[test]
+fn xfa_exit_follows_a_row_renumbered_by_change_and_validation() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"<subform name="table" layout="table" columnWidths="3in 2in">"#,
+            r#"<subform name="table" layout="table" columnWidths="3in 2in">
+        <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+            this._row.removeInstance(0);
+        </script></event>"#,
+        )
+        .replace(
+            r#"<field name="item" h="0.3in"><ui><textEdit/></ui></field>"#,
+            r#"<field name="item" h="0.3in"><ui><textEdit/></ui>
+        <event activity="exit"><script contentType="application/x-javascript">console.println("exit");</script></event>
+        <validate><script contentType="application/x-javascript">
+            if (this.parent.index === 1) this.parent.instanceManager.removeInstance(0);
+            true
+        </script></validate></field>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    for _ in 0..2 {
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+    }
+    let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+    let name = pdfcraft_xfa::field_objects_by_som(cos)["form[0].page1[0].table[0].row[2].item[0]"].0.clone();
+    s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("bolt".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(out.console, ["exit"]);
+    assert_eq!(field_text(&s, id, "item"), "bolt");
+    s.field_focus(id, "item", 0, Exit).unwrap();
+    assert!(s.take_js_output(id).console.is_empty());
+    s.field_focus(id, "item", 0, Enter).unwrap();
+    s.field_focus(id, "item", 0, Exit).unwrap();
+    assert_eq!(s.take_js_output(id).console, ["exit"]);
+}
+
+#[test]
 fn xfa_change_listeners_see_the_changed_descendant_in_document_order() {
     let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
