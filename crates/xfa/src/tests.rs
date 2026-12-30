@@ -2369,6 +2369,35 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn french_numbers_without_pictures_are_saved_as_canonical_decimals() {
+    let save = |ui: &str, locale: &str, picture: &str, value: &str| {
+        let field = format!(
+            r#"<field name="amount" locale="{locale}" w="3in" h="0.4in">
+            <ui><{ui}/></ui>{picture}</field>"#
+        );
+        let mut doc = Document::open(Arc::new(shell(&one_area_form("", &field)))).unwrap();
+        render_into(&mut doc).unwrap();
+        let mut fields = field_data(&doc);
+        fields.iter_mut().find(|f| f.name == "amount").unwrap().data = FieldData::Text(value.into());
+        assert!(write_datasets(&mut doc, &fields).unwrap().written);
+        let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+        let reopened = Document::open(Arc::new(bytes)).unwrap();
+        crate::script::data_of(&reopened).unwrap().value_at(&som_to_path("form.amount")).unwrap()
+    };
+    let number = |value| save("numericEdit", "fr_FR", "", value);
+    assert_eq!(number("1 234,50"), "1234.50");
+    assert_eq!(number("-9 007 199 254 740 993,01"), "-9007199254740993.01");
+    assert_eq!(number("2 000"), "2000");
+    assert_eq!(number("0,25"), "0.25");
+    for unchanged in ["12 34,50", "1.25", "2,3,4", "1 000 000,00", "1 234,"] {
+        assert_eq!(number(unchanged), unchanged);
+    }
+    assert_eq!(save("textEdit", "fr_FR", "", "1 234,50"), "1 234,50");
+    assert_eq!(save("numericEdit", "en_US", "", "1 234,50"), "1 234,50");
+    assert_eq!(save("numericEdit", "fr_FR", "<bind><picture>num{99.99}</picture></bind>", "12,50"), "12,50");
+}
+
+#[test]
 fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     let mut doc = Document::open(Arc::new(shell(&template_with_data(1, DATA)))).unwrap();
     render_into(&mut doc).unwrap();
