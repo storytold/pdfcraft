@@ -331,7 +331,7 @@ impl Automation {
                 if !a.opt_bool("all")?.unwrap_or(false) {
                     hits.truncate(1);
                 }
-                hits.into_iter().flat_map(|r| text.line_rects(r)).map(|r| info.view_rect_to_quad(r)).collect()
+                text.markup_quads(info, hits.into_iter().flat_map(|r| text.line_rects(r)))
             }
             (None, Some(q)) => {
                 let wrong = || ToolError::InvalidArgs("quads must be arrays of 8 numbers".into());

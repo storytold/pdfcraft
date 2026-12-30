@@ -6000,3 +6000,21 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
     }
     attachment_page_menu_row();
 }
+
+/// Underline and strikethrough follow text that runs up the page (a title block's margin text):
+/// the line goes along the text, on the side of the next line, not across its middle.
+#[test]
+fn a_markup_on_text_running_up_the_page_goes_along_it() {
+    let up = std::str::from_utf8(TEXT_FIXTURE).unwrap().replace("20 150 Td (The", "0 1 -1 0 150 30 Tm (The").replace("/Length 55", "/Length 60");
+    for (tool, subtype) in [("underline", "Underline"), ("strikeout", "StrikeOut")] {
+        let mut h = harness_with_bytes(up.clone().into_bytes(), move |app| app.set_option(&egui::Context::default(), "quick", tool).unwrap());
+        drag_pt(&mut h, (146.0, 33.0), (146.0, 120.0));
+        let made = comments(&h);
+        let [mark] = made.as_slice() else { panic!("one {subtype}: {made:?}") };
+        assert_eq!((mark.subtype.as_str(), mark.quads.len()), (subtype, 1));
+        let q = mark.quads[0];
+        let ([x0, _], [x2, y2], [x3, y3]) = ([q[0], q[1]], [q[4], q[5]], [q[6], q[7]]);
+        assert!((x3 - x2).abs() < 0.1 && y3 - y2 > 50.0, "the bottom edge runs up the page: {q:?}");
+        assert!(x2 > x0, "the next line is to the right: {q:?}");
+    }
+}

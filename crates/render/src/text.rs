@@ -17,6 +17,8 @@ use craft_pdf::syntax::Pdf;
 use kurbo::{Affine, BezPath, Rect, Shape};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::PageInfo;
+
 /// Semantic exclusions for statistics. Untagged text is retained; no layout guess is made.
 #[derive(Clone, Debug, Default)]
 pub struct TextFilter {
@@ -360,6 +362,45 @@ impl PageText {
     /// the rectangle never covers text that is not selected.
     pub fn glyph_rects(&self, glyphs: &[usize]) -> Vec<[f32; 4]> {
         self.merged_rects(glyphs.iter().copied())
+    }
+
+    /// `rects` of this text (view space, as [`Self::line_rects`] gives them) as text-markup quads in
+    /// `page`'s user space: top-left, top-right, bottom-left, bottom-right as the text in each one
+    /// reads. An underline runs along the last two corners and a strikeout beside them, so on text
+    /// turned a quarter or upside down the corners turn with it. Slanted text takes the nearest
+    /// quarter turn, as its rectangle does.
+    pub fn markup_quads(&self, page: &PageInfo, rects: impl IntoIterator<Item = [f32; 4]>) -> Vec<[f64; 8]> {
+        // Towards the next line: down the page for upright text, whichever way its letters run.
+        let down = |g: &TextGlyph| [g.quad[0][0] - g.quad[3][0], g.quad[0][1] - g.quad[3][1]];
+        let upright = |[x, y]: [f32; 2]| y >= x.abs();
+        // Most pages hold only upright text: their glyphs are read once, not once a rectangle.
+        let turned = self.glyphs.iter().any(|g| !upright(down(g)));
+        rects
+            .into_iter()
+            .map(|r| {
+                let quad = page.view_rect_to_quad(r);
+                if !turned {
+                    return quad;
+                }
+                // The glyphs in the rectangle, within what mapping it to a turned view and back rounds.
+                let slack = 0.05;
+                let inside =
+                    |g: &&TextGlyph| g.rect[0] >= r[0] - slack && g.rect[1] >= r[1] - slack && g.rect[2] <= r[2] + slack && g.rect[3] <= r[3] + slack;
+                let to = self.glyphs.iter().filter(inside).map(down).fold([0.0, 0.0], |sum, d| [sum[0] + d[0], sum[1] + d[1]]);
+                let [tl, tr, bl, br] = [[quad[0], quad[1]], [quad[2], quad[3]], [quad[4], quad[5]], [quad[6], quad[7]]];
+                let corners = if upright(to) {
+                    return quad;
+                } else if to[0].abs() <= to[1].abs() {
+                    [br, bl, tr, tl] // Upside down.
+                } else if to[0] < 0.0 {
+                    [tr, br, tl, bl] // Reads down the page.
+                } else {
+                    [bl, tl, br, tr] // Reads up the page.
+                };
+                let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = corners;
+                [x0, y0, x1, y1, x2, y2, x3, y3]
+            })
+            .collect()
     }
 
     fn merged_rects(&self, glyphs: impl IntoIterator<Item = usize>) -> Vec<[f32; 4]> {

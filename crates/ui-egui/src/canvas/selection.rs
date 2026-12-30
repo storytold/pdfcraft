@@ -252,7 +252,7 @@ impl PageSession {
             .filter_map(|p| {
                 let page = info.pages.get(p)?;
                 let app = texts.app(p)?;
-                let quads: Vec<[f64; 8]> = s.rects_on(p, app).into_iter().map(|r| page.view_rect_to_quad(app.view_rect(r))).collect();
+                let quads = app.text.markup_quads(page, s.rects_on(p, app).into_iter().map(|r| app.view_rect(r)));
                 (!quads.is_empty()).then_some((p, quads))
             })
             .collect()
