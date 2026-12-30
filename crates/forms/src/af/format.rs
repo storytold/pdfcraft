@@ -713,7 +713,9 @@ pub fn keystroke(f: &Format, field: &str, value: &str) -> Result<String, String>
             let m = SPECIAL_MASKS[(*n).min(3) as usize];
             apply_mask(m, value).filter(|s| mask_fits(m, s)).map(|_| value.trim().to_string()).ok_or_else(bad)
         }
-        Format::Mask(m) => apply_mask(m, value).map(|_| if m.contains('X') { value.to_string() } else { value.trim().to_string() }).ok_or_else(bad),
+        Format::Mask(m) => apply_mask(m, value)
+            .map(|_| if m.contains('X') || mask_fits(m, value) { value.to_string() } else { value.trim().to_string() })
+            .ok_or_else(bad),
     }
 }
 

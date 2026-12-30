@@ -624,3 +624,18 @@ fn any_character_mask_preserves_punctuation_and_spaces() {
     assert_eq!(keystroke(&Format::Mask("XX".into()), "Code", "é!"), Ok("é!".into()));
     assert_eq!(format_value(&Format::Special(2), "5551234567"), "(555) 123-4567");
 }
+
+#[test]
+fn exact_non_x_masks_keep_required_boundary_spaces() {
+    for (mask, value) in [(" 99kg", " 12kg"), ("99kg ", "12kg "), (" 99kg ", " 12kg ")] {
+        let mask = Format::Mask(mask.into());
+        let stored = keystroke(&mask, "Weight", value).unwrap();
+        assert_eq!(stored, value);
+        assert_eq!(format_value(&mask, &stored), value);
+    }
+    let mask = Format::Mask("999-99".into());
+    assert_eq!(keystroke(&mask, "Code", " 12345 ").unwrap(), "12345");
+    assert_eq!(format_value(&mask, "12345"), "123-45");
+    assert_eq!(keystroke(&mask, "Code", "  ").unwrap(), "");
+    assert!(keystroke(&mask, "Code", "12ABC").is_err());
+}
