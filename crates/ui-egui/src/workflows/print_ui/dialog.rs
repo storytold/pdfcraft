@@ -127,8 +127,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
-            self.print_draft.change_printer_papers();
-            self.print_draft.apply_setup();
+            self.print_draft.reset_for_new_destination();
         } else {
             // The pages' order is the printer's (it stacks them face up or down), so it comes
             // back with the printer even when the other choices are this session's.
@@ -254,16 +253,7 @@ impl PdfCraftApp {
         body::draft_from_fields(d, &fields, &edited);
         let printer_changed = d.printer != before;
         if printer_changed {
-            d.driver_settings = None;
-            d.driver_settings_error = None;
-            d.show_driver_options = false;
-            d.driver_error = None;
-            // A profile describes one printer's colour: the next printer, or a saved PDF, keeps
-            // none of it.
-            d.choose_colour_profile(None);
-            // What this printer was last printed with (#2001).
-            d.change_printer_papers();
-            d.apply_setup();
+            d.reset_for_new_destination();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {

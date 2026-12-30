@@ -591,12 +591,34 @@ impl PrintDraft {
     /// and white when colours print as black, converted into the Color Handling profile when there
     /// is one (colours as black and a profile both print as image by themselves).
     fn raster(&self) -> Option<print::Raster> {
-        (self.as_image || self.black_only || self.colour.is_some()).then(|| print::Raster {
+        let colour = self.printer_colour();
+        (self.as_image || self.black_only || colour.is_some()).then(|| print::Raster {
             dpi: self.dpi,
             grayscale: self.grayscale,
             black_only: self.black_only,
-            colour: self.colour.clone(),
+            colour,
         })
+    }
+
+    /// The Color Handling profile as a job may use it: a profile describes one printer, so Save
+    /// as PDF (no printer) never converts into it, whatever the draft still holds.
+    fn printer_colour(&self) -> Option<print::colour::ManagedColour> {
+        self.printer.as_ref().and(self.colour.clone())
+    }
+
+    /// Everything that belongs to one destination starts over when the destination changes, from
+    /// whichever path changed it (the dialog's pick, a reopened dialog, a late printer list, a
+    /// fallback to Save as PDF): the driver's settings, the colour profile (a printer's profile
+    /// is never carried to another printer or to a saved PDF), and the printer's own paper and
+    /// last-used setup (#2001). The same destination is not a change and keeps all of it.
+    pub fn reset_for_new_destination(&mut self) {
+        self.driver_settings = None;
+        self.driver_settings_error = None;
+        self.driver_error = None;
+        self.show_driver_options = false;
+        self.choose_colour_profile(None);
+        self.change_printer_papers();
+        self.apply_setup();
     }
 
     /// Color Handling: print into the profile in the file at `path`, or leave colour to the
