@@ -981,11 +981,12 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     }
     // The width the appearance draws with (`/BS`, else `/Border`), so the room is the drawn stroke's.
     let style = Style { width: appearance::border_width(&d), ..Style::default() };
-    let ends = line_endings_of(&d).unwrap_or_default();
+    let subtype = subtype_of(doc, &d).unwrap_or_default();
+    let ends = line_endings_of(&d, &subtype).unwrap_or_default();
     let (start, end) = (ends.first().copied().unwrap_or(LineEnding::None), ends.get(1).copied().unwrap_or(LineEnding::None));
-    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(&subtype);
     // Each checks the points too: finite, and far enough apart to draw.
-    let (rect, key): ([f64; 4], &[u8]) = match (subtype.as_str(), points) {
+    let (rect, key): ([f64; 4], &[u8]) = match (subtype.as_ref(), points) {
         ("Line", [from, to]) => (rect_for(&Shape::Line { from: *from, to: *to, start, end }, &style)?, b"L"),
         ("Line", _) => return Err(AnnotError::Invalid("a line has two ends".into())),
         ("PolyLine", _) => (rect_for(&Shape::PolyLine { vertices: points.to_vec(), start, end }, &style)?, b"Vertices"),
@@ -1676,7 +1677,7 @@ fn ensure_ending_room(d: &mut Dict, subtype: &[u8]) {
     if !matches!(subtype, b"Line" | b"PolyLine") {
         return;
     }
-    if !line_endings_of(d).is_some_and(|ends| ends.iter().any(|e| ending_draws(*e))) {
+    if !line_endings_of(d, subtype).is_some_and(|ends| ends.iter().any(|e| ending_draws(*e))) {
         return;
     }
     let key: &[u8] = if subtype == b"Line" { b"L" } else { b"Vertices" };

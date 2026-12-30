@@ -378,7 +378,7 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
         fill_opacity: fillable(&subtype).then(|| appearance::part_opacity(d).fill),
         text_opacity: (subtype == "FreeText").then(|| appearance::part_opacity(d).text),
         subtype,
-        endings: line_endings_of(d),
+        endings: line_endings_of(d, d.name(b"Subtype")?),
     })
 }
 
@@ -412,9 +412,9 @@ fn drawn_color(d: &Dict, key: &[u8]) -> Option<Rgb> {
 }
 
 /// `/LE` for a line, polyline or callout. Unknown names yield `None` so the control stays hidden.
-pub(crate) fn line_endings_of(d: &Dict) -> Option<Vec<LineEnding>> {
+pub(crate) fn line_endings_of(d: &Dict, subtype: &[u8]) -> Option<Vec<LineEnding>> {
     let parse = |name: &[u8]| std::str::from_utf8(name).ok().and_then(LineEnding::parse);
-    match d.name(b"Subtype")? {
+    match subtype {
         b"Line" | b"PolyLine" => match d.get(b"LE") {
             None => Some(vec![LineEnding::None, LineEnding::None]),
             Some(o) => o.as_array().filter(|a| a.len() == 2)?.iter().map(|e| parse(e.as_name()?)).collect(),

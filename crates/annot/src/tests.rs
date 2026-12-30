@@ -6855,3 +6855,38 @@ fn indirect_foreign_freetext_restyle_preserves_undrawable_appearance() {
     set_contents(&mut doc, 0, idx, "Hello", &meta("")).unwrap();
     assert!(ap_content(&doc, &list(&doc, 0)[idx]).contains("Hello"));
 }
+
+#[test]
+fn indirect_line_and_polyline_endings_keep_the_same_room_as_direct() {
+    for (shape, subtype, points) in [
+        (
+            Shape::Line { from: [50.0, 60.0], to: [150.0, 60.0], start: LineEnding::None, end: LineEnding::None },
+            "Line",
+            vec![[75.0, 80.0], [175.0, 80.0]],
+        ),
+        (
+            Shape::PolyLine { vertices: vec![[50.0, 60.0], [100.0, 75.0], [150.0, 60.0]], start: LineEnding::None, end: LineEnding::None },
+            "PolyLine",
+            vec![[75.0, 80.0], [125.0, 95.0], [175.0, 80.0]],
+        ),
+    ] {
+        let mut results = Vec::new();
+        for indirect in [false, true] {
+            let mut d = fixture();
+            let n = add_annotation(&mut d, &new(0, shape.clone()), &meta("line")).unwrap();
+            if indirect {
+                let a = annots(&d, page_ref(&d, 0).unwrap())[n].as_ref().unwrap();
+                let s = d.add(Object::name(subtype));
+                d.update_dict(a, |d| d.set(b"Subtype".to_vec(), Object::Ref(s))).unwrap();
+            }
+            set_style(&mut d, 0, n, StyleChange::new(None, None, None, Some(vec![LineEnding::None, LineEnding::OpenArrow])), &meta("style")).unwrap();
+            let grown = rect(&list(&d, 0)[n]);
+            set_points(&mut d, 0, n, &points, &meta("reshape")).unwrap();
+            let back = reopen(&d);
+            let after = &list(&back, 0)[n];
+            assert_eq!(after.get(b"Subtype").unwrap().as_ref().is_some(), indirect);
+            results.push((grown, rect(after), ap_content(&back, after)));
+        }
+        assert_eq!(results[0], results[1], "{subtype}");
+    }
+}
