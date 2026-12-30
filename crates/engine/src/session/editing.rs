@@ -353,6 +353,7 @@ impl Session {
                     .map_err(EditError::Write)?;
                 cx.xfa_datasets = update.stream;
                 cx.xfa_update_notes = update.warnings;
+                cx.xfa_bindings = Some(tpl);
             }
         }
         if !js_off && uses_scripts(&edit) {

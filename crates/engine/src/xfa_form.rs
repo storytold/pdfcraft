@@ -524,6 +524,64 @@ fn field_som(doc: &pdfcraft_cos::Document, obj: pdfcraft_cos::ObjRef, name: &str
         .unwrap_or_else(|| name.to_string())
 }
 
+/// A picture chosen for an image field: its file, and the image and size its icon draws.
+pub(crate) struct XfaPicture<'a> {
+    pub(crate) content_type: &'a str,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) icon: pdfcraft_cos::ObjRef,
+    pub(crate) size: (u32, u32),
+}
+
+/// Keep the picture of the image field `name` in the data, and show it in the fields that share it.
+pub(crate) fn share_xfa_picture(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, name: &str, picture: &XfaPicture<'_>) -> Result<(), EditError> {
+    let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map_or_else(|| name.to_string(), |(som, _)| som);
+    let tpl = cx.xfa.clone().or_else(|| cx.xfa_bindings.clone());
+    let path = match tpl.as_deref() {
+        Some(tpl) => pdfcraft_xfa::bound_path(tpl, pdfcraft_xfa::datasets_of(doc).as_ref(), &som),
+        None => pdfcraft_xfa::som_to_path(&som),
+    };
+    write_xfa_picture(doc, cx, name, &path, picture)?;
+    for (copy, object) in tpl.map(|tpl| shared_image_fields(doc, &tpl, &som, &path)).unwrap_or_default() {
+        pdfcraft_forms::set_button_icon_target(doc, &copy, Some(object), picture.icon, picture.size)?;
+    }
+    Ok(())
+}
+
+/// Write the picture of the image field `name` into its data node at `path`.
+fn write_xfa_picture(
+    doc: &mut pdfcraft_cos::Document,
+    cx: &mut EditCtx,
+    name: &str,
+    path: &pdfcraft_xfa::DataPath,
+    picture: &XfaPicture<'_>,
+) -> Result<(), EditError> {
+    let report = pdfcraft_xfa::write_data_image(doc, path, picture.content_type, picture.bytes, cx.xfa_datasets)
+        .map_err(|e| EditError::Write(e.to_string()))?;
+    if !report.written && report.warnings.is_empty() {
+        return Err(EditError::Write(format!("{name}: the picture could not be written into the form's data")));
+    }
+    cx.xfa_datasets = report.stream.or(cx.xfa_datasets);
+    cx.xfa_out.errors.extend(report.warnings);
+    Ok(())
+}
+
+/// The image fields that show the picture at `path`, which the one at `som` shares with them.
+fn shared_image_fields(
+    doc: &pdfcraft_cos::Document,
+    tpl: &pdfcraft_xfa::model::Template,
+    som: &str,
+    path: &pdfcraft_xfa::DataPath,
+) -> Vec<(String, pdfcraft_cos::ObjRef)> {
+    let Some(bind) = pdfcraft_xfa::shared_bind_at(tpl, som, path) else { return Vec::new() };
+    let data = pdfcraft_xfa::datasets_of(doc);
+    let shares = |field: &pdfcraft_forms::Field| {
+        let som = field_som(doc, field.obj, &field.name);
+        pdfcraft_xfa::bound_path(tpl, data.as_ref(), &som) == *path && pdfcraft_xfa::shared_bind_at(tpl, &som, path).as_ref() == Some(&bind)
+    };
+    let is_image = |field: &pdfcraft_forms::Field| field.button == Some(pdfcraft_forms::af::ButtonAction::ImportIcon);
+    pdfcraft_forms::fields(doc).into_iter().filter(|field| is_image(field) && shares(field)).map(|field| (field.name, field.obj)).collect()
+}
+
 /// The data that says which node each global field binds to ([`pdfcraft_xfa::bound_path`]);
 /// not read for a form without one.
 pub(crate) fn global_data(doc: &pdfcraft_cos::Document, tpl: &pdfcraft_xfa::model::Template) -> Option<pdfcraft_xfa::DataNode> {

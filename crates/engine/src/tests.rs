@@ -10432,6 +10432,49 @@ fn an_xfa_picture_lays_the_form_out_again_and_rebuilds_the_view() {
     saves_and_reopens(&mut s, id, 1);
 }
 
+/// The copies of a global image field share the picture chosen for one, whether the form has
+/// scripts, runs them or not; a field of another name keeps its own.
+#[test]
+fn xfa_global_image_fields_share_a_chosen_picture() {
+    let photo = |name: &str, more: &str| format!(r#"<field name="{name}" w="1in" h="1in"{more}><bind match="global"/><ui><imageEdit/></ui></field>"#);
+    let script = r#"<field name="n" w="1in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">1</script></calculate></field>"#;
+    let datasets =
+        |photo: &str| format!(r#"<datasets xmlns="http://www.xfa.org/schema/xfa-data/1.0/"><data xmlns=""><form>{photo}</form></data></datasets>"#);
+    let saved = datasets("<photo>iVBORw0KGgo=</photo>");
+    let has_icon = |cos: &pdfcraft_cos::Document, obj| {
+        let mk = cos.get(obj).as_dict().and_then(|d| d.get(b"MK").map(|mk| cos.resolve(mk)));
+        mk.is_some_and(|mk| mk.as_dict().is_some_and(|mk| mk.contains(b"I")))
+    };
+    for (scripts, js_off) in [("", false), (script, true), (script, false)] {
+        for data in ["", &saved] {
+            let subforms = [
+                format!(r#"<subform name="one" layout="tb">{}</subform>"#, photo("photo", "")),
+                format!(r#"<subform name="two" layout="tb">{}{}</subform>"#, photo("photo", r#" access="readOnly""#), photo("other", "")),
+            ];
+            let xdp = format!(
+                r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>{}{scripts}</subform></template>{data}</xdp:xdp>"#,
+                subforms.concat()
+            );
+            let mut s = Session::new().with_clock(|| 1_700_000_000);
+            s.set_javascript(!js_off);
+            let id = s.open("photos.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+            let chosen = s.get(id).unwrap().form.iter().find(|f| f.name.contains("photo")).unwrap().name.clone();
+            s.apply(id, Edit::SetFieldImage { name: chosen, image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) }).unwrap();
+            let case = format!("scripts {:?}, off {js_off}, data {data:?}", !scripts.is_empty());
+            let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+            // Drawn on the page when the form was laid out again, else as the icon of the widget.
+            let icons = pdfcraft_forms::fields(&cos).iter().filter(|f| has_icon(&cos, f.obj)).count();
+            assert_eq!(s.get(id).unwrap().page_images(0).len() + icons, 2, "{case}");
+            let kept = pdfcraft_xfa::data_of(&cos).unwrap();
+            let text = |som: &str| kept.text_at(&pdfcraft_xfa::som_to_path(som)).unwrap_or_default().to_string();
+            let nodes: Vec<&str> =
+                ["form.photo", "form.one.photo", "form.two.photo"].into_iter().filter(|som| text(som).starts_with("R0lGODlh")).collect();
+            assert_eq!(nodes.len(), 1, "{case}: {nodes:?}");
+            assert!(data.is_empty() || nodes == ["form.photo"], "{case}: {nodes:?}");
+        }
+    }
+}
+
 /// Text growth, then a script: each lays the form out onto one more page, and it saves.
 #[test]
 fn xfa_text_growth_then_a_script_relayout_both_add_pages() {

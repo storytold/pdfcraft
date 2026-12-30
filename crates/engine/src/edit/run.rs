@@ -5,6 +5,7 @@ use super::{
 };
 use crate::SourceProblem;
 use crate::sources::{comment_source, import_pdf_comments};
+use crate::xfa_form::{XfaPicture, share_xfa_picture};
 use pdfcraft_content::Matrix;
 
 /// Whether the opening password allows an edit (§7.6.4.2, Table 22).
@@ -348,6 +349,8 @@ pub(crate) struct EditCtx {
     /// A laid-out XFA form's template (`None`: not an XFA form, or JavaScript is off) and what
     /// its scripts produced.
     pub(crate) xfa: Option<Arc<pdfcraft_xfa::model::Template>>,
+    /// The template that says which fields share a value, scripts or not (`None`: none do).
+    pub(crate) xfa_bindings: Option<Arc<pdfcraft_xfa::model::Template>>,
     pub(crate) xfa_out: js::JsOutput,
     /// The datasets stream this edit wrote (later writes in the edit replace it in place).
     pub(crate) xfa_datasets: Option<pdfcraft_cos::ObjRef>,
@@ -436,6 +439,7 @@ impl EditCtx {
             js: None,
             defer_reset_callbacks: false,
             xfa: None,
+            xfa_bindings: None,
             xfa_out: Default::default(),
             xfa_datasets: None,
             xfa_ran_away: false,
@@ -1035,18 +1039,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     return Err(EditError::Invalid(format!("{name}: an XFA form keeps a PNG, JPEG, GIF, BMP or TIFF picture; choose one of those")));
                 };
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
-                let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map(|(s, _)| s).unwrap_or_else(|| name.clone());
-                let path = match cx.xfa.as_deref() {
-                    Some(tpl) => pdfcraft_xfa::bound_path(tpl, pdfcraft_xfa::datasets_of(doc).as_ref(), &som),
-                    None => pdfcraft_xfa::som_to_path(&som),
-                };
-                let r =
-                    pdfcraft_xfa::write_data_image(doc, &path, content_type, image, cx.xfa_datasets).map_err(|e| EditError::Write(e.to_string()))?;
-                if !r.written && r.warnings.is_empty() {
-                    return Err(EditError::Write(format!("{name}: the picture could not be written into the form's data")));
-                }
-                cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
-                cx.xfa_out.errors.extend(r.warnings);
+                share_xfa_picture(doc, cx, name, &XfaPicture { content_type, bytes: image, icon: img, size: px })?;
                 xfa_after_data_change(doc, cx, false)?;
             } else {
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
