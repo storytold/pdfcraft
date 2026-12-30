@@ -5,6 +5,18 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
+/// Code 2 of 5 encodes decimal digits. Inspect the declared type, never infer
+/// a symbology from the value itself.
+fn two_of_five(f: &Field) -> bool {
+    let Some(barcode) = f.common.props.elements.iter().find(|p| p.tag == "ui").and_then(|ui| ui.children.iter().find(|p| p.tag == "barcode")) else {
+        return false;
+    };
+    barcode.attrs.iter().any(|(name, kind)| {
+        name == "type"
+            && ["code2of5Industrial", "code2of5Interleaved", "code2of5Matrix", "code2of5Standard"].iter().any(|t| kind.trim().eq_ignore_ascii_case(t))
+    })
+}
+
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
@@ -115,6 +127,12 @@ impl Layouter<'_> {
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
+                    let value = if two_of_five(f) && !value.bytes().all(|b| b.is_ascii_digit()) {
+                        self.warn_once("Code 2 of 5 barcode values must contain only digits 0 to 9");
+                        format!("! {value}")
+                    } else {
+                        value
+                    };
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
                     self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;

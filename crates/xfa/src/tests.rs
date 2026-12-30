@@ -2911,6 +2911,25 @@ fn top_fields(doc: &Document) -> Vec<(String, pdfcraft_cos::Dict)> {
         .collect()
 }
 
+#[test]
+fn two_of_five_barcodes_flag_invalid_data_on_the_page() {
+    let show = |kind: &str, value: &str| {
+        let xml = fields_template(&format!("<form><page1><code>{value}</code></page1></form>")).replace("code128A", kind);
+        let form = layout_xml(&xml).unwrap();
+        let text = texts(&form.pages[0]).join("");
+        (text, form.warnings.iter().any(|w| w.contains("2 of 5")))
+    };
+    for kind in ["code2of5Industrial", "Code2Of5INTERLEAVED", "code2of5Matrix", "code2of5Standard"] {
+        let (invalid, warned) = show(kind, "2A38");
+        assert!(warned && invalid.contains('!') && invalid.contains("2A38"), "{kind} {invalid}");
+        let (valid, warned) = show(kind, "0038");
+        assert!(!warned && valid.contains("0038") && !valid.contains("! 0038"), "{kind} {valid}");
+    }
+    assert!(show("code2of5Matrix", "1０").1);
+    assert!(!show("code128A", "2A38").1);
+    assert!(!show("code2of5Standard", "").1);
+}
+
 /// Choice lists, a password, a signature and pictures in the template become their kinds of
 /// widget, and their AcroForm fields and image XObjects once written.
 #[test]
