@@ -352,7 +352,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         .and_then(|v| v.as_string().map(|v| v.to_text()))
         .unwrap_or_default();
     if f.kind == FieldKind::Text {
-        s.text_font = pdfcraft_forms::appearance::field_font_name(doc, f);
+        (s.text_font, s.text_font_mixed) = pdfcraft_forms::appearance::field_fonts(doc, f);
     }
     s.text_size =
         f.da.split_whitespace()
@@ -422,7 +422,7 @@ fn changes(
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
                 // A widget can have a local DA even when the field already names this font.
-                text_font: a.text_font.clone().filter(|_| a.text_font_written),
+                text_font: a.text_font.clone().filter(|_| a.text_font_written && (a.text_font != b.text_font || b.text_font_mixed)),
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),

@@ -343,6 +343,19 @@ fn document(objs: &[String]) -> Document {
     Document::open(Arc::new(out)).expect("opens")
 }
 
+#[test]
+fn script_fonts_read_the_widget_and_reject_a_broken_resource() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /AcroForm << /Fields [2 0 R] /DA (/Helv 12 Tf) /DR << /Font << /Helv << /BaseFont /Helvetica >> /Alt << /BaseFont /Courier >> /Cour << >> >> >> >> >>".into(),
+        "<< /FT /Tx /T (name) /Kids [3 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 2 0 R /Rect [0 0 100 20] /DA (/Alt 12 Tf) >>".into(),
+    ]);
+    let field = &fields(&doc)[0];
+    assert_eq!(appearance::field_fonts(&doc, field), (Some("Courier".into()), true));
+    let change = FieldChange { name: field.name.clone(), text_font: Some("Courier".into()), ..Default::default() };
+    assert!(matches!(apply_script_changes(&mut doc, &[change], &mut NoScripts), Err(FormError::Invalid(message)) if message.contains("textFont")));
+}
+
 fn reopen(doc: &Document) -> Document {
     let bytes = write_incremental(doc, &SaveOptions::default()).expect("writes");
     hayro_syntax::Pdf::new(bytes.clone()).expect("hayro-syntax parses the output");

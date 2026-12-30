@@ -315,6 +315,7 @@ fn apply_one_change(
     for (trigger, script) in &c.actions {
         set_action(doc, f, trigger, script)?;
     }
+    let format_after_style = c.text_font.is_some() && (f.actions.scripts.format.is_some() || !c.actions.is_empty());
     if let Some(v) = &c.value
         && !except_object.map_or(c.name == except_name, |obj| f.obj == obj)
         && *v != f.value
@@ -328,7 +329,7 @@ fn apply_one_change(
         };
         if let Some(value) = value {
             write_changed_value(doc, f, c, &value)?;
-            if c.formatted {
+            if c.formatted && !format_after_style {
                 crate::redraw_calculated_value(doc, f, v, scripts)?;
             }
         }
@@ -372,7 +373,7 @@ fn apply_one_change(
                 "Courier" => crate::FieldFont::Courier,
                 _ => return Err(FormError::Invalid("unsupported textFont".into())),
             };
-            if f.kind != FieldKind::Text || crate::appearance::resource_font_name(doc, face.resource().as_bytes()).is_some_and(|base| base != name) {
+            if f.kind != FieldKind::Text || crate::appearance::resource_font_name(doc, face.resource().as_bytes())?.is_some_and(|base| base != name) {
                 return Err(FormError::Invalid("textFont cannot be applied to this field".into()));
             }
             Some(face)
@@ -417,6 +418,11 @@ fn apply_one_change(
         let widget = f.widgets.first().ok_or_else(|| FormError::Invalid("field has no widget rectangle".into()))?;
         doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
         crate::author::redraw_field_object(doc, &c.name, f.obj)?;
+    }
+    // Both the property patch and the rectangle can redraw the raw value. Run
+    // Format once, after those writes, with the current value and widget geometry.
+    if format_after_style && let Some(current) = fields(doc).into_iter().find(|field| field.obj == f.obj) {
+        crate::redraw_calculated_value(doc, &current, &current.value, scripts)?;
     }
     if let Some(icon) = c.icon {
         if f.kind != FieldKind::PushButton {

@@ -7973,11 +7973,27 @@ fn calculation_order_cache_refreshes_after_inserting_pages() {
 }
 
 #[test]
+fn javascript_font_updates_keep_the_current_formatted_value() {
+    let mut s = Session::new();
+    let id = s.open("font.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = Some("event.value = 'USD ' + event.value;".into());
+    s.apply(id, Edit::SetFieldScript { name: "price".into(), event: "format".into(), script }).unwrap();
+    for (code, shown) in [("f.textFont = 'Courier';", "USD 2.5"), ("f.value = 12; f.textFont = 'Helvetica'; f.rect = [20,270,190,250];", "USD 12")] {
+        let out = s.run_javascript(id, &format!("var f = getField('price'); {code}"), None).unwrap();
+        assert_eq!(out.error, None);
+        assert!(page_texts(&s, id)[0].contains(shown), "{:?}", page_texts(&s, id));
+    }
+}
+
+#[test]
 fn javascript_text_font_redraws_and_survives_save() {
     let mut s = Session::new();
     let id = s.open("font.pdf", None, Arc::new(scripted_form()), None).unwrap();
     let read = "getField('price').textFont";
     assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("Helvetica"));
+    let same = s.run_javascript(id, "getField('price').textFont = 'Helvetica';", None).unwrap();
+    assert_eq!(same.error, None);
+    assert!(s.get(id).unwrap().can_undo().is_none());
     let change = "var f = getField('price'); f.textFont = 'Courier'; f.textSize = 12; f.textFont";
     let out = s.run_javascript(id, change, None).unwrap();
     assert_eq!((out.error, out.result.as_deref()), (None, Some("Courier")));

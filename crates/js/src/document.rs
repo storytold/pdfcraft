@@ -138,6 +138,9 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let text_font_get = getter!(ctx, n, |f, _c| f.text_font.as_deref().map_or_else(JsValue::undefined, s));
     let text_font_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if host(c)?.borrow().event_name == "Format" {
+                return Err(error("textFont is not writable in a Format event"));
+            }
             if kind_of(c, name)? != FieldType::Text {
                 return Err(error("textFont requires a text field"));
             }

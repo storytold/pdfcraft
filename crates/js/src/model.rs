@@ -69,6 +69,7 @@ pub struct FieldState {
     /// PostScript name selected by a text field's default appearance.
     pub text_font: Option<String>,
     pub text_font_written: bool,
+    pub text_font_mixed: bool,
     pub text_size: f64,
     pub line_width: f64,
     pub border_style: String,
@@ -110,6 +111,7 @@ impl FieldState {
             stroke_color: None,
             text_font: None,
             text_font_written: false,
+            text_font_mixed: false,
             text_size: 0.0,
             line_width: 1.0,
             border_style: "solid".into(),

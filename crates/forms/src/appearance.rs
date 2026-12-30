@@ -397,26 +397,35 @@ impl FontText {
 }
 
 /// Look up a font without cloning the form's entire Fields array for each field.
-pub(crate) fn resource_font_name(doc: &Document, resource: &[u8]) -> Option<String> {
-    fn lookup(doc: &Document, object: &Object, path: &[&[u8]]) -> Option<String> {
-        let (key, rest) = path.split_first()?;
-        let entry = object.as_dict()?.get(key)?;
-        if rest.is_empty() {
-            return doc.resolve(entry).as_name().map(crate::name_text);
-        }
+pub(crate) fn resource_font_name(doc: &Document, resource: &[u8]) -> Result<Option<String>, crate::FormError> {
+    fn lookup(doc: &Document, object: &Object, path: &[&[u8]]) -> Result<Option<String>, crate::FormError> {
+        let Some((key, rest)) = path.split_first() else {
+            // ensure_form can add a missing key, but it preserves an existing resource.
+            let name = object.as_dict().and_then(|d| d.get(b"BaseFont")).and_then(|base| doc.resolve(base).as_name().map(crate::name_text));
+            return name.map(Some).ok_or_else(|| crate::FormError::Invalid("unusable textFont resource".into()));
+        };
+        let Some(entry) = object.as_dict().and_then(|d| d.get(key)) else { return Ok(None) };
         match entry {
             Object::Ref(r) => lookup(doc, &doc.get(*r), rest),
             _ => lookup(doc, entry, rest),
         }
     }
-    lookup(doc, &doc.get(doc.root()?), &[b"AcroForm", b"DR", b"Font", resource, b"BaseFont"])
+    lookup(doc, &doc.get(doc.root().ok_or(crate::FormError::NoForm)?), &[b"AcroForm", b"DR", b"Font", resource])
 }
 
-/// The PostScript name of a field's default font. A resource key such as F1 is local
-/// to the document and is not itself a font name.
-pub fn field_font_name(doc: &Document, field: &Field) -> Option<String> {
-    let resource = parse_da_raw(&field.da).font;
-    resource_font_name(doc, &resource)
+/// The first widget's PostScript font name and whether the field and its widgets
+/// disagree. Writing the same name can still need to update the other appearances.
+pub fn field_fonts(doc: &Document, field: &Field) -> (Option<String>, bool) {
+    let name = |da: &str| resource_font_name(doc, &parse_da_raw(da).font).ok().flatten();
+    let default = name(&field.da);
+    let mut fonts = field.widgets.iter().map(|w| {
+        let local = doc.get(w.obj);
+        let da = local.as_dict().and_then(|d| d.get(b"DA")).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text()));
+        da.as_deref().map_or_else(|| default.clone(), name)
+    });
+    let first = fonts.next().unwrap_or_else(|| default.clone());
+    let mixed = first != default || fonts.any(|font| font != first);
+    (first, mixed)
 }
 
 /// The font resource for `name` from the form's `/DR`, if it is a font we can encode for.
