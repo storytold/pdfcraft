@@ -351,6 +351,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa: Option<Arc<pdfcraft_xfa::model::Template>>,
     /// The template that says which fields share a value, scripts or not (`None`: none do).
     pub(crate) xfa_bindings: Option<Arc<pdfcraft_xfa::model::Template>>,
+    /// The data took a picture chosen for an image field: the pages draw it from there.
+    pub(crate) xfa_picture_chosen: bool,
     pub(crate) xfa_out: js::JsOutput,
     /// The datasets stream this edit wrote (later writes in the edit replace it in place).
     pub(crate) xfa_datasets: Option<pdfcraft_cos::ObjRef>,
@@ -440,6 +442,7 @@ impl EditCtx {
             defer_reset_callbacks: false,
             xfa: None,
             xfa_bindings: None,
+            xfa_picture_chosen: false,
             xfa_out: Default::default(),
             xfa_datasets: None,
             xfa_ran_away: false,
@@ -1039,7 +1042,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     return Err(EditError::Invalid(format!("{name}: an XFA form keeps a PNG, JPEG, GIF, BMP or TIFF picture; choose one of those")));
                 };
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
-                share_xfa_picture(doc, cx, name, &XfaPicture { content_type, bytes: image, icon: img, size: px })?;
+                share_xfa_picture(doc, cx, name, object, &XfaPicture { content_type, bytes: image, icon: img, size: px })?;
                 xfa_after_data_change(doc, cx, false)?;
             } else {
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;

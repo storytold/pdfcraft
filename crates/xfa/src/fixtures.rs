@@ -225,6 +225,33 @@ pub fn static_global_shell(data: &str, sex: &str, items: [&str; 2], on: Option<u
     assemble(objs)
 }
 
+/// A static XFA form of image fields, in the subforms `one` and `two` a global `photo` each and
+/// in `two` a field `other`, all push buttons that ask for a picture. Its datasets hold `data`.
+pub fn static_global_images_shell(data: &str) -> Vec<u8> {
+    let image = |name: &str| format!(r#"<field name="{name}"><bind match="global"/><ui><imageEdit/></ui></field>"#);
+    let xdp = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1"><subform name="one">{0}</subform><subform name="two">{0}{1}</subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>{data}</xfa:data></xfa:datasets></xdp:xdp>"#,
+        image("photo"),
+        image("other")
+    );
+    let button = |name: &str, parent: u32, y: u32| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T ({name}[0]) /Parent {parent} 0 R /Rect [72 {y} 172 {}] /P 3 0 R /A << /S /JavaScript /JS (event.target.buttonImportIcon\\(\\);) >> >>", y + 80).into_bytes()
+    };
+    assemble(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 5 0 R /Fields [6 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [9 0 R 10 0 R 11 0 R] >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+        b"<< /T (form1[0]) /Kids [7 0 R 8 0 R] >>".to_vec(),
+        b"<< /T (one[0]) /Parent 6 0 R /Kids [9 0 R] >>".to_vec(),
+        b"<< /T (two[0]) /Parent 6 0 R /Kids [10 0 R 11 0 R] >>".to_vec(),
+        button("photo", 7, 600),
+        button("photo", 8, 500),
+        button("other", 8, 400),
+    ])
+}
+
 /// A static XFA form with one exclusion group `form1[0].page1[0].lang[0]` (items `1` English,
 /// `2` French) bound to the data by name, laid out as an AcroForm radio group whose `/Opt` holds
 /// the items and whose on states are the buttons' positions `/0` and `/1` (ISO 32000-2 Table 230),

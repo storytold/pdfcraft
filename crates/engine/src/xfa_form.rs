@@ -532,9 +532,17 @@ pub(crate) struct XfaPicture<'a> {
     pub(crate) size: (u32, u32),
 }
 
-/// Keep the picture of the image field `name` in the data, and show it in the fields that share it.
-pub(crate) fn share_xfa_picture(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, name: &str, picture: &XfaPicture<'_>) -> Result<(), EditError> {
-    let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map_or_else(|| name.to_string(), |(som, _)| som);
+/// Keep the picture of the image field `name` (`object`: that one, else the first so named) in
+/// the data, and show it in the fields that share it.
+pub(crate) fn share_xfa_picture(
+    doc: &mut pdfcraft_cos::Document,
+    cx: &mut EditCtx,
+    name: &str,
+    object: Option<pdfcraft_cos::ObjRef>,
+    picture: &XfaPicture<'_>,
+) -> Result<(), EditError> {
+    let chosen = object.or_else(|| pdfcraft_forms::fields(doc).into_iter().find(|f| f.name == name).map(|f| f.obj));
+    let som = chosen.map_or_else(|| name.to_string(), |object| field_som(doc, object, name));
     let tpl = cx.xfa.clone().or_else(|| cx.xfa_bindings.clone());
     let path = match tpl.as_deref() {
         Some(tpl) => pdfcraft_xfa::bound_path(tpl, pdfcraft_xfa::datasets_of(doc).as_ref(), &som),
@@ -560,6 +568,7 @@ fn write_xfa_picture(
     if !report.written && report.warnings.is_empty() {
         return Err(EditError::Write(format!("{name}: the picture could not be written into the form's data")));
     }
+    cx.xfa_picture_chosen |= report.written;
     cx.xfa_datasets = report.stream.or(cx.xfa_datasets);
     cx.xfa_out.errors.extend(report.warnings);
     Ok(())

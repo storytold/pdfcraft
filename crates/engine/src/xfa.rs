@@ -1416,57 +1416,62 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
     }
 }
 
-/// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list, check box or radio group is embedded in rich text (a floating field, whose value
-/// that text shows) or shares its data with a field drawn as text. The datasets must
-/// already hold the final values, including calculation results. Fixed-height fields keep
-/// their existing geometry; forms without scripts parse their template only when needed.
+/// Lay a laid-out XFA form out again when a picture was chosen (`picture`: its pages draw it),
+/// an edited multiline field can grow, or an edited text field, choice list, check box or radio
+/// group is embedded in rich text (a floating field, whose value that text shows) or shares its
+/// data with a field drawn as text. The datasets must already hold the final values, including
+/// calculation results. Fixed-height fields keep their existing geometry; forms without scripts
+/// parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
-pub(crate) fn relayout_changed_text(
+pub(crate) fn relayout_changed(
     doc: &mut pdfcraft_cos::Document,
     cached: Option<&Template>,
     before: &[pdfcraft_forms::Field],
+    picture: bool,
 ) -> Result<Option<Vec<String>>, String> {
     if pdfcraft_xfa::existing_layout(doc).is_none() {
         return Ok(None);
     }
-    let current = &*doc;
-    let mut changed = before
-        .iter()
-        .filter(|f| {
-            use pdfcraft_forms::FieldKind as K;
-            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio)
-        })
-        .filter_map(|f| {
-            let object = current.get(f.obj);
-            let dict = object.as_dict()?;
-            if value_unchanged(current, f, dict.get(b"V")) {
-                return None;
-            }
-            dict.get(pdfcraft_xfa::SOM_KEY).and_then(|s| current.resolve(s).as_string().map(|s| s.to_text()))
-        })
-        .peekable();
-    if changed.peek().is_none() {
+    let changed = changed_soms(doc, before);
+    if changed.is_empty() && !picture {
         return Ok(None);
     }
     let template = match cached {
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
-        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
+        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
     };
-    let data = crate::xfa_form::global_data(current, &template);
-    let reflow = changed.any(|som| {
-        let path = pdfcraft_xfa::bound_path(&template, data.as_ref(), &som);
-        pdfcraft_xfa::field_grows_with_text(&template, &som)
-            || pdfcraft_xfa::path_is_embedded(&template, &path)
-            || pdfcraft_xfa::path_is_drawn(&template, &path)
-    });
-    drop(changed);
-    if !reflow {
+    if !picture && !values_change_layout(doc, &template, &changed) {
         return Ok(None);
     }
     let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
+}
+
+/// The SOM paths of the generated fields whose value isn't what it was in `before`.
+fn changed_soms(doc: &pdfcraft_cos::Document, before: &[pdfcraft_forms::Field]) -> Vec<String> {
+    use pdfcraft_forms::FieldKind as K;
+    before
+        .iter()
+        .filter(|f| matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio))
+        .filter_map(|f| {
+            let object = doc.get(f.obj);
+            let dict = object.as_dict()?;
+            if value_unchanged(doc, f, dict.get(b"V")) {
+                return None;
+            }
+            dict.get(pdfcraft_xfa::SOM_KEY).and_then(|s| doc.resolve(s).as_string().map(|s| s.to_text()))
+        })
+        .collect()
+}
+
+/// Whether a new value of one of the fields at `soms` changes more than its widget.
+fn values_change_layout(doc: &pdfcraft_cos::Document, tpl: &Template, soms: &[String]) -> bool {
+    let data = crate::xfa_form::global_data(doc, tpl);
+    soms.iter().any(|som| {
+        let path = pdfcraft_xfa::bound_path(tpl, data.as_ref(), som);
+        pdfcraft_xfa::field_grows_with_text(tpl, som) || pdfcraft_xfa::path_is_embedded(tpl, &path) || pdfcraft_xfa::path_is_drawn(tpl, &path)
+    })
 }
 
 /// Whether field `f` still holds the value it had (`f.value`), its `/V` being `v`: a list box's
@@ -2199,9 +2204,9 @@ mod tests {
         let list = field_dict(&mut doc, Some(O::Array(vec![O::String(PdfString::text("a")), O::String(PdfString::text("b"))])));
         let check = field_dict(&mut doc, Some(O::name("Yes")));
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["a", "b"]), field(check, K::CheckBox, &["Yes"])];
-        assert_eq!(relayout_changed_text(&mut doc, None, &before), Ok(None));
+        assert_eq!(relayout_changed(&mut doc, None, &before, false), Ok(None));
         // A changed pick reaches the template, which this document doesn't have.
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
-        assert!(relayout_changed_text(&mut doc, None, &before).is_err());
+        assert!(relayout_changed(&mut doc, None, &before, false).is_err());
     }
 }

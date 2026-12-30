@@ -10432,46 +10432,112 @@ fn an_xfa_picture_lays_the_form_out_again_and_rebuilds_the_view() {
     saves_and_reopens(&mut s, id, 1);
 }
 
-/// The copies of a global image field share the picture chosen for one, whether the form has
-/// scripts, runs them or not; a field of another name keeps its own.
-#[test]
-fn xfa_global_image_fields_share_a_chosen_picture() {
-    let photo = |name: &str, more: &str| format!(r#"<field name="{name}" w="1in" h="1in"{more}><bind match="global"/><ui><imageEdit/></ui></field>"#);
-    let script = r#"<field name="n" w="1in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">1</script></calculate></field>"#;
-    let datasets =
-        |photo: &str| format!(r#"<datasets xmlns="http://www.xfa.org/schema/xfa-data/1.0/"><data xmlns=""><form>{photo}</form></data></datasets>"#);
-    let saved = datasets("<photo>iVBORw0KGgo=</photo>");
-    let has_icon = |cos: &pdfcraft_cos::Document, obj| {
+/// A laid-out form of the image fields `one.photo`, `two.photo` (read-only) and `two.other`, with
+/// this `bind`, `scripts` and `data` under the form.
+fn image_fields_shell(bind: &str, scripts: &str, data: &str) -> Vec<u8> {
+    let image = |name: &str, more: &str| format!(r#"<field name="{name}" w="1in" h="1in"{more}>{bind}<ui><imageEdit/></ui></field>"#);
+    let xdp = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><subform name="one" layout="tb">{}</subform><subform name="two" layout="tb">{}{}</subform>{scripts}</subform></template><datasets xmlns="http://www.xfa.org/schema/xfa-data/1.0/"><data xmlns=""><form>{data}</form></data></datasets></xdp:xdp>"#,
+        image("photo", ""),
+        image("photo", r#" access="readOnly""#),
+        image("other", "")
+    );
+    pdfcraft_xfa::fixtures::shell(&xdp)
+}
+
+/// Which of the data nodes at `soms` hold a GIF.
+fn gif_nodes<'a>(cos: &pdfcraft_cos::Document, soms: &[&'a str]) -> Vec<&'a str> {
+    let data = pdfcraft_xfa::data_of(cos).unwrap();
+    let is_gif = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).is_some_and(|text| text.starts_with("R0lGODlh"));
+    soms.iter().copied().filter(|som| is_gif(som)).collect()
+}
+
+/// The names of the fields that show a picture as the icon of their widget.
+fn fields_with_icon(cos: &pdfcraft_cos::Document) -> Vec<String> {
+    let has_icon = |obj| {
         let mk = cos.get(obj).as_dict().and_then(|d| d.get(b"MK").map(|mk| cos.resolve(mk)));
         mk.is_some_and(|mk| mk.as_dict().is_some_and(|mk| mk.contains(b"I")))
     };
+    pdfcraft_forms::fields(cos).into_iter().filter(|f| has_icon(f.obj)).map(|f| f.name).collect()
+}
+
+/// The copies of a global image field share the picture chosen for one, whether the form has
+/// scripts, runs them or not; a field of another name keeps its own. Its pages draw only the
+/// last picture chosen, with no icon over an earlier one.
+#[test]
+fn xfa_global_image_fields_share_a_chosen_picture() {
+    let script = r#"<field name="n" w="1in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">1</script></calculate></field>"#;
+    let gif = || Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec());
     for (scripts, js_off) in [("", false), (script, true), (script, false)] {
-        for data in ["", &saved] {
-            let subforms = [
-                format!(r#"<subform name="one" layout="tb">{}</subform>"#, photo("photo", "")),
-                format!(r#"<subform name="two" layout="tb">{}{}</subform>"#, photo("photo", r#" access="readOnly""#), photo("other", "")),
-            ];
-            let xdp = format!(
-                r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>{}{scripts}</subform></template>{data}</xdp:xdp>"#,
-                subforms.concat()
-            );
+        for data in ["", "<photo>iVBORw0KGgo=</photo>"] {
             let mut s = Session::new().with_clock(|| 1_700_000_000);
             s.set_javascript(!js_off);
-            let id = s.open("photos.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
-            let chosen = s.get(id).unwrap().form.iter().find(|f| f.name.contains("photo")).unwrap().name.clone();
-            s.apply(id, Edit::SetFieldImage { name: chosen, image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) }).unwrap();
-            let case = format!("scripts {:?}, off {js_off}, data {data:?}", !scripts.is_empty());
+            let id = s.open("photos.pdf", None, Arc::new(image_fields_shell(r#"<bind match="global"/>"#, scripts, data)), None).unwrap();
+            for image in [Arc::new(pdfcraft_xfa::fixtures::tiny_png()), gif()] {
+                s.apply(id, Edit::SetFieldImage { name: "photo".into(), image }).unwrap();
+                let case = format!("scripts {:?}, off {js_off}, data {data:?}", !scripts.is_empty());
+                let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+                assert_eq!(s.get(id).unwrap().page_images(0).len(), 2, "{case}");
+                assert_eq!(fields_with_icon(&cos), Vec::<String>::new(), "{case}");
+                assert_eq!(last_scope(&s, id), crate::history::Scope::Full, "{case}");
+            }
             let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
-            // Drawn on the page when the form was laid out again, else as the icon of the widget.
-            let icons = pdfcraft_forms::fields(&cos).iter().filter(|f| has_icon(&cos, f.obj)).count();
-            assert_eq!(s.get(id).unwrap().page_images(0).len() + icons, 2, "{case}");
-            let kept = pdfcraft_xfa::data_of(&cos).unwrap();
-            let text = |som: &str| kept.text_at(&pdfcraft_xfa::som_to_path(som)).unwrap_or_default().to_string();
-            let nodes: Vec<&str> =
-                ["form.photo", "form.one.photo", "form.two.photo"].into_iter().filter(|som| text(som).starts_with("R0lGODlh")).collect();
-            assert_eq!(nodes.len(), 1, "{case}: {nodes:?}");
-            assert!(data.is_empty() || nodes == ["form.photo"], "{case}: {nodes:?}");
+            let nodes = gif_nodes(&cos, &["form.photo", "form.one.photo", "form.two.photo", "form.two.other"]);
+            assert_eq!(nodes.len(), 1, "{nodes:?}");
+            assert!(data.is_empty() || nodes == ["form.photo"], "{nodes:?}");
         }
+    }
+}
+
+/// Laying a form without scripts out for a picture keeps the values other edits of its step set.
+#[test]
+fn xfa_picture_in_a_form_without_scripts_keeps_values_of_its_batch() {
+    let note = r#"<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("batch.pdf", None, Arc::new(image_fields_shell("", note, "")), None).unwrap();
+    let edits = vec![
+        Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("kept".into()) },
+        Edit::SetFieldImage { name: "photo".into(), image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) },
+    ];
+    s.apply(id, Edit::Batch { label: "both".into(), edits }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.form.iter().find(|f| f.name == "note").unwrap().value, ["kept"]);
+    assert_eq!(doc.page_images(0).len(), 1);
+}
+
+/// A static form isn't laid out: there the copies take the picture as their icon.
+#[test]
+fn xfa_static_global_image_fields_share_a_chosen_picture() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let shell = pdfcraft_xfa::fixtures::static_global_images_shell("<form1><photo/></form1>");
+    let id = s.open("static.pdf", None, Arc::new(shell), None).unwrap();
+    let name = "form1[0].two[0].photo[0]".to_string();
+    s.apply(id, Edit::SetFieldImage { name, image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) }).unwrap();
+    let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    assert_eq!(fields_with_icon(&cos), ["form1[0].one[0].photo[0]", "form1[0].two[0].photo[0]"]);
+    assert_eq!(gif_nodes(&cos, &["form1.photo", "form1.one.photo", "form1.two.photo", "form1.two.other"]), ["form1.photo"]);
+}
+
+/// A picture chosen for one of two image fields with the same name goes into the data of that one.
+#[test]
+fn xfa_picture_goes_to_the_chosen_field_of_two_with_its_name() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("laid-out.pdf", None, Arc::new(image_fields_shell("", "", "")), None).unwrap();
+    let field = |s: &Session, id, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().obj;
+    let other = field(&s, id, "other");
+    let mut cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    cos.update_dict(other, |d| d.set(b"T".to_vec(), pdfcraft_cos::Object::String(pdfcraft_cos::PdfString::text("photo")))).unwrap();
+    let bytes = pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    for (object, node) in [(None, "form.one.photo"), (Some(other), "form.two.other")] {
+        let id = s.open("same-name.pdf", None, Arc::new(bytes.clone()), None).unwrap();
+        let (name, image) = ("photo".to_string(), Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()));
+        let edit = match object {
+            Some(object) => Edit::SetFieldImageTarget { name, object, image },
+            None => Edit::SetFieldImage { name, image },
+        };
+        s.apply(id, edit).unwrap();
+        let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        assert_eq!(gif_nodes(&cos, &["form.photo", "form.one.photo", "form.two.photo", "form.two.other"]), [node]);
     }
 }
 
