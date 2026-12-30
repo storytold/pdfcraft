@@ -322,30 +322,19 @@ fn text_value(text: &str) -> Option<String> {
 fn list_items(inner: &str) -> Vec<(Option<String>, &str)> {
     let mut items = Vec::new();
     let mut rest = inner;
-    while let Some(i) = rest.find("<rdf:li") {
-        let Some(after) = rest.get(i + "<rdf:li".len()..) else { break };
-        // `<rdf:li` must end there: not `<rdf:link`.
-        if !after.starts_with(|c: char| c == '>' || c == '/' || c.is_whitespace()) {
-            rest = after;
-            continue;
-        }
-        let Some(tag_end) = after.find('>') else { break };
-        let tag = after.get(..tag_end).unwrap_or_default();
-        let lang = tag.find("xml:lang=").and_then(|at| {
-            let v = tag.get(at + "xml:lang=".len()..)?;
-            let quote = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-            let v = v.get(1..)?;
-            Some(v.get(..v.find(quote)?)?.to_string())
-        });
-        let Some(body) = after.get(tag_end + 1..) else { break };
-        if tag.ends_with('/') {
-            items.push((lang, ""));
-            rest = body;
-            continue;
-        }
-        let Some(close) = body.find("</rdf:li>") else { break };
-        items.push((lang, body.get(..close).unwrap_or_default()));
-        rest = body.get(close..).unwrap_or_default();
+    while let Some((start, end)) = element_span(rest, "rdf:li") {
+        let Some(element) = rest.get(start..end) else { break };
+        let Some(tag_end) = element.find('>') else { break };
+        let Some(tag) = element.get(..=tag_end) else { break };
+        let lang = attribute_span(tag, "xml:lang").and_then(|(_, from, to, _)| tag.get(from..to).map(str::to_string));
+        let text = if tag.ends_with("/>") {
+            ""
+        } else {
+            let Some(close) = element.rfind("</rdf:li") else { break };
+            element.get(tag_end + 1..close).unwrap_or_default()
+        };
+        items.push((lang, text));
+        rest = rest.get(end..).unwrap_or_default();
     }
     items
 }
