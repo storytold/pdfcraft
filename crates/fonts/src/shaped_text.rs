@@ -553,14 +553,12 @@ pub fn appearance_first_undrawable(s: &str) -> Option<char> {
 }
 
 fn appearance_first_undrawable_in_line(line: &str) -> Option<char> {
-    let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
     let cjk_shape = |c: char| shape_cjk_char(c, true, Some(&appearance_cjk_gate));
-    let cjk_fails = line.chars().any(cjk_shape) && fallback_pieces(line, true, false, true, Some(&appearance_cjk_gate)).is_err();
+    let fallback_fails = line.chars().any(|c| is_thai(c) || cjk_shape(c))
+        && fallback_pieces(line, true, false, true, Some(&appearance_cjk_gate)).is_err();
     line.chars().find(|&c| {
-        if is_thai(c) {
-            thai_fails
-        } else if cjk_shape(c) {
-            cjk_fails
+        if is_thai(c) || cjk_shape(c) {
+            fallback_fails
         } else {
             !crate::win_ansi_encodable(c)
         }

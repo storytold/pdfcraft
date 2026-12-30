@@ -3344,6 +3344,22 @@ fn a_text_box_draws_han_from_the_document_cjk_face() {
     assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[i]), None);
 }
 
+/// Fill & Sign typewriter text uses the same FreeText appearance path as a comment text box.
+#[test]
+fn fill_sign_typewriter_draws_han_from_the_document_cjk_face() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let mut doc = fixture();
+    let mut tw = new(0, Shape::Typewriter { rect: [100.0, 600.0, 220.0, 640.0], font_size: 12.0 });
+    tw.contents = "签名".into();
+    let i = add_annotation(&mut doc, &tw, &meta("fillsign")).unwrap();
+    let ap = ap_content(&doc, &list(&doc, 0)[i]);
+    assert!(!ap.contains('?'), "{ap}");
+    assert!(ap.contains("/PCCj"), "{ap}");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[i]), None);
+}
+
 /// Content edits rebuild the display copy on every commit but leave annotations alone: the
 /// cached appearance is drawn once and reused after that, byte-identical.
 #[test]
