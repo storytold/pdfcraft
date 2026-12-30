@@ -1,6 +1,6 @@
 use super::create::finite;
 use super::draw::set_appearance;
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs, subtype_of};
 use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
 use super::text_style;
 use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
@@ -271,7 +271,7 @@ pub fn set_info(
 ) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
-    let is_note = annot_dict(doc, r).name(b"Subtype") == Some(b"Text");
+    let is_note = subtype_of(doc, &annot_dict(doc, r)).as_deref() == Some(b"Text");
     if icon.is_some() && !is_note {
         return Err(AnnotError::Invalid("only sticky notes have an icon".into()));
     }

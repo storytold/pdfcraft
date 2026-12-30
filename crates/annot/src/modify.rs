@@ -30,9 +30,14 @@ fn stamp_drawing_leaves_them_out(doc: &Document, d: &Dict) -> bool {
 pub(crate) fn refuse_foreign_text(doc: &Document, d: &Dict) -> Result<(), AnnotError> {
     let drawn_elsewhere =
         d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N"))) && pdfcraft_fonts::undrawn_mark(d).is_none();
-    if drawn_elsewhere
-        && !stamp_drawing_leaves_them_out(doc, d)
-        && let Some((what, c)) = appearance::undrawable_text(d)
+    if !drawn_elsewhere {
+        return Ok(());
+    }
+    // The drawing code resolves indirect values. Its refusal must inspect the same dictionary
+    // view, or a foreign appearance could be overwritten by undrawable text.
+    let direct = crate::draw::with_direct_values(doc, d);
+    if !stamp_drawing_leaves_them_out(doc, &direct)
+        && let Some((what, c)) = appearance::undrawable_text(&direct)
     {
         return Err(AnnotError::Undrawable(format!(
             "PdfCraft can't redraw this comment: the standard fonts can't draw \"{}\" (U+{:04X}) in {what}, which would then show as ? (the comment was left as it is)",
