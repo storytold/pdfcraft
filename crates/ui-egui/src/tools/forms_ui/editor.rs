@@ -21,9 +21,15 @@ use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
 use pdfcraft_engine::{Document, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
 use pdfcraft_render::DocInfo;
 
-use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
+use super::{
+    FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, takes_dates, widget_rect,
+};
 use crate::canvas::{PageGeometry, PageSession};
 use crate::tools::caret_rows;
+
+/// How long a date field's draft may get, whatever the field's own limit: a date written out in full, with its weekday
+/// and time, is shorter in every language.
+const DATE_DRAFT: usize = 64;
 
 /// Where a field's text is laid out: its frame on the page and the screen points per page point.
 #[derive(Clone, Copy)]
@@ -110,7 +116,9 @@ impl FieldLayout {
         let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| upright.width() / n as f32);
         let mut origin = upright.min + vec2(3.0, 1.0);
         if cell.is_some() {
-            origin.x = upright.min.x;
+            // A date can be typed past the last cell, so the cells scroll to keep the caret in view.
+            let past = caret.min(count).saturating_sub(f.max_len.unwrap_or(count));
+            origin.x = upright.min.x - past as f32 * cell.unwrap_or(0.0);
         } else {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
@@ -239,12 +247,17 @@ impl TextEditorHost for FieldHost<'_> {
         }
         let byte = |s: &str, at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
         // The framework drops a refused replace whole, so a paste keeps the part that fits here.
-        let room = self.field.max_len.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
+        // A date is never cut, since what is left can be another date ("12/29/2026" cut to 8 is "12/29/20"): its
+        // commit writes it in the field's format, or says it is too long.
+        let date = takes_dates(self.field);
+        let most = self.field.max_len.map(|max| if date { max.max(DATE_DRAFT) } else { max });
+        let room = most.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
         let insert: String = text.chars().take(room).collect();
         let before = self.text.clone();
         let mut after = before.clone();
         after.replace_range(byte(&before, range.start)..byte(&before, range.end), &insert);
         if after != before
+            && !date
             && let Some(room) = &self.room
         {
             after = room.fitted_edit(&before, &after).0;
@@ -398,7 +411,7 @@ pub(crate) fn show(
     if types {
         let room = (f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL)).then(|| doc.field_text_box(&focus.name, widget)).flatten();
         let focus = session.forms.focus.as_mut()?;
-        let Focus { text, selection, .. } = focus;
+        let Focus { text, selection, narrowed, .. } = focus;
         let mut host = FieldHost { ctx: ui.ctx().clone(), view: body.view, field: f, widget: w, geo, room, text, caret: selection.caret, laid: None };
         // PLAN: paints through an egui `Painter` with black text, as pdf-forms-w7's `paint_page` does; both move to the `Draw` tokens and the field's `/DA` colour together.
         let painter = ui.painter_at(rect.intersect(body.rect));
@@ -416,6 +429,11 @@ pub(crate) fn show(
             .returns_focus(false);
         let editor = if f.has(field_flags::PASSWORD) { editor.masked() } else { editor };
         let out = ui.push_id((&f.name, f.obj, widget), |ui| editor.show_at(ui, rect)).inner;
+        // A date too wide for a box that doesn't scroll is committed in the field's format, when that fits.
+        *narrowed = host.room.as_ref().filter(|room| takes_dates(f) && !room.fits(host.text)).and_then(|room| {
+            let date = f.actions.date_in_format(host.text)?;
+            room.fits(&date).then(|| (host.text.clone(), date))
+        });
         ended = out.ended;
         shown = Some(out.response.id);
     }

@@ -358,11 +358,14 @@ fn order(fmt: &str) -> Vec<Part> {
     out
 }
 
+/// The century split of a two-digit year in Acrobat's formats: `00` to `49` are 2000 to 2049.
+pub(super) const CENTURY_SPLIT: i32 = 50;
+
 /// Parse typed text against a date/time format (AFDate_KeystrokeEx's leniency: any
 /// separators, month names, two-digit years, read as 1950 to 2049). `None` when it isn't a
 /// valid date.
 pub fn parse_date(text: &str, fmt: &str) -> Option<DateTime> {
-    parse_date_split(text, fmt, 50)
+    parse_date_split(text, fmt, CENTURY_SPLIT)
 }
 
 /// [`parse_date`] with a two-digit year below `century_split` read as 20xx and the rest as 19xx.

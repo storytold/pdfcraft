@@ -319,11 +319,18 @@ pub(crate) fn write_value(doc: &mut Document, f: &Field, value: &FieldValue, scr
 fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: &mut dyn Scripts, resetting: bool) -> Result<(), FormError> {
     match (f.kind, value) {
         (FieldKind::Text, FieldValue::Text(t)) => {
+            // A date too long for the field goes in as the field's format writes it, when that is short enough: cut
+            // to the limit it would be another date ("12/29/2026" in 8 characters is "12/29/20").
+            let mut written = None;
             if let Some(max) = f.max_len
                 && t.chars().count() > max
             {
-                return invalid(format!("{:?} takes at most {max} characters", f.name));
+                written = f.actions.date_in_format(t).filter(|date| !resetting && date.chars().count() <= max);
+                if written.is_none() {
+                    return invalid(format!("{:?} takes at most {max} characters", f.name));
+                }
             }
+            let t = written.as_ref().unwrap_or(t);
             // Thai this build can't draw is refused (before any script runs), rather than stored
             // and drawn as `?`.
             if let Some(why) = appearance::thai_refusal(doc, f, t) {

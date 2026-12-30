@@ -3033,3 +3033,66 @@ fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
     assert!(card_count(&h) <= 1, "no second notice: {:?}", notice(&h));
     assert_eq!(focused(&h), Some(("due".into(), 0)), "the draft is still open");
 }
+
+/// Leaving a date field after typing or pasting `12/29/2026` into it: what the field holds, the draft left open, if any,
+/// and how many notices that gave.
+fn enter_29_december_2026(
+    format: &str,
+    max_len: Option<usize>,
+    flags: Vec<(u32, bool)>,
+    width: f64,
+    paste: bool,
+) -> (Vec<String>, Option<String>, usize) {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let rect = [50.0, 40.0, 50.0 + width, 60.0];
+    h.state_mut()
+        .apply_edit(&ctx, pdfcraft_engine::Edit::AddField { page: 0, rect, kind: pdfcraft_engine::NewField::Date, name: Some("due".into()) });
+    let props = pdfcraft_engine::FieldProps {
+        format: Some(pdfcraft_engine::form_scripts::Format::Date(format.into())),
+        max_len: Some(max_len),
+        font_size: Some(12.0),
+        flags,
+        ..Default::default()
+    };
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::SetFieldProps { name: "due".into(), props: Box::new(props) }));
+    h.run_steps(4);
+    let before = card_count(&h);
+    click_field(&mut h, "due", 0);
+    if paste {
+        h.event(egui::Event::Paste("12/29/2026".into()));
+    } else {
+        for c in "12/29/2026".chars() {
+            h.event(egui::Event::Text(c.to_string()));
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    let draft = h.state().views[0].session.forms.focus.as_ref().filter(|f| f.name == "due").map(|f| f.text.clone());
+    (value(&h, "due"), draft, card_count(&h) - before)
+}
+
+/// A date typed with its whole year into a field with room for a short one was cut to "12/29/20" and saved as 2020.
+#[test]
+fn a_date_too_long_for_its_field_is_written_in_the_fields_format() {
+    use pdfcraft_engine::field_flags::{COMB, DO_NOT_SCROLL};
+    for paste in [false, true] {
+        let (limited, _, notices) = enter_29_december_2026("mm/dd/yy", Some(8), vec![], 150.0, paste);
+        assert_eq!((limited, notices), (vec!["12/29/26".to_string()], 0), "8 characters, pasted: {paste}");
+        let (narrow, _, _) = enter_29_december_2026("mm/dd/yy", None, vec![(DO_NOT_SCROLL, true)], 54.0, paste);
+        assert_eq!(narrow, ["12/29/26"], "a box that doesn't scroll, pasted: {paste}");
+    }
+    let (comb, _, _) = enter_29_december_2026("mmddyyyy", Some(8), vec![(COMB, true)], 150.0, false);
+    assert_eq!(comb, ["12292026"], "8 cells");
+}
+
+/// When no way to write the date fits, the field keeps its value, says why, and leaves the whole date open to edit.
+#[test]
+fn a_date_that_cannot_fit_its_field_is_refused_whole() {
+    let (stored, draft, notices) = enter_29_december_2026("mm/dd/yyyy", Some(8), vec![], 150.0, false);
+    assert!(stored.is_empty(), "{stored:?}");
+    assert_eq!(draft.as_deref(), Some("12/29/2026"));
+    assert!(notices > 0);
+}
