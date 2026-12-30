@@ -94,7 +94,7 @@ pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Ite
     })
 }
 
-/// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
+/// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$event.target`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     let expr = expr.trim();
@@ -104,8 +104,18 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     let root = 0usize;
     let mut cur: Vec<usize> = vec![from];
     let mut rest = expr;
-    let starts =
-        [("$form", root), ("xfa.form", root), ("$record", root), ("xfa.datasets.data", root), ("xfa.record", root), ("$", from), ("this", from)];
+    // The event target belongs to the running script even when another node resolves the path.
+    let starts = [
+        ("$event.target", h.current),
+        ("xfa.event.target", h.current),
+        ("$form", root),
+        ("xfa.form", root),
+        ("$record", root),
+        ("xfa.datasets.data", root),
+        ("xfa.record", root),
+        ("$", from),
+        ("this", from),
+    ];
     for (prefix, at) in starts {
         if let Some(r) = rest.strip_prefix(prefix)
             && (r.is_empty() || r.starts_with('.') || r.starts_with('['))
