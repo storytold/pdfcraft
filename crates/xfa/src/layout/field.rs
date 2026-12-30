@@ -98,7 +98,8 @@ impl Layouter<'_> {
                     }
                 };
                 let box_ = ui.inset(&f.ui_margin);
-                match (&from_data, &f.value) {
+                let picture = self.tpl.saved_images.get(&som_path()).map_or(&f.value, |image| image.value.as_ref());
+                match (&from_data, picture) {
                     (Some(d), _) => self.draw_image(d, "", box_)?,
                     (None, Value::Image { data, href: Some(_), .. }) if data.is_empty() => {
                         self.warn_once("a linked field picture is unavailable in the PDF and is left out");

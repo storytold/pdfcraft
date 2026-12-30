@@ -306,7 +306,7 @@ impl<'a> Walker<'a> {
             index,
             children: Vec::new(),
             display_picture: None,
-            props: Arc::clone(&f.common.props),
+            props: Arc::clone(self.tpl.saved_images.get(&som).map_or(&f.common.props, |image| &image.props)),
         }
     }
 

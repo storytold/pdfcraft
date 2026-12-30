@@ -7380,6 +7380,60 @@ fn a_flowed_cell_taller_than_the_page_huge_margins_and_deep_nesting_stay_bounded
 }
 
 #[test]
+fn restored_image_links_follow_the_saved_row_and_yield_to_row_data() {
+    use base64::Engine;
+    use pdfcraft_cos::{ObjRef, PdfString, Stream};
+    let mut doc = Document::open(Arc::new(crate::fixtures::linked_image_shell())).unwrap();
+    let gif = doc.add(Object::Stream(Stream::flate(Dict::new(), TINY_GIF)));
+    doc.update_dict(ObjRef::new(7, 0), |d| {
+        d.set(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("a.png")),
+                Object::Ref(ObjRef::new(8, 0)),
+                Object::String(PdfString::text("b.gif")),
+                Object::Ref(gif),
+            ]),
+        );
+    })
+    .unwrap();
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <subform name="row" layout="tb"><occur min="1" max="-1"/>
+          <field name="logo" w="2in" h="1in"><ui><imageEdit/></ui></field>
+        </subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"
+        <form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+          <subform name="row"><field name="logo"><value><image href="a.png"/></value></field></subform>
+          <subform name="row"><field name="logo"><value><image href="b.gif"/></value></field></subform>
+          <subform name="row"><field name="logo"><value><image href="a.png"/></value></field></subform>
+          <subform name="row"><field name="logo"/></subform>
+        </subform></form></xdp:xdp>"#,
+    );
+    let data = parse_datasets(&template_with_data(
+        1,
+        &format!("<form><row/><row/><row><logo>{}</logo></row><row/></form>", base64::engine::general_purpose::STANDARD.encode(TINY_GIF)),
+    ))
+    .unwrap();
+    let (mut tpl, _) = parse(&xml).unwrap();
+    crate::linked_images::resolve(&mut tpl, &doc);
+    let form = layout(&tpl, Some(&data)).unwrap();
+    let images: Vec<_> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Image { data, .. } => Some(data.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [tiny_png().as_slice(), TINY_GIF, TINY_GIF]);
+}
+
+#[test]
 fn saved_linked_image_replaces_the_template_picture_on_automatic_restore() {
     use base64::Engine;
     let doc = Document::open(Arc::new(crate::fixtures::linked_image_shell())).unwrap();

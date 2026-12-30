@@ -925,9 +925,17 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
+/// Restored link and matching script properties for one generated field.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedImage {
+    pub value: std::sync::Arc<Value>,
+    pub props: std::sync::Arc<Props>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
+    pub(crate) saved_images: std::collections::BTreeMap<String, SavedImage>,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,

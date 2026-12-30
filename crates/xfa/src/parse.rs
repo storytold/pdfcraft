@@ -1480,12 +1480,22 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        saved_images: Default::default(),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
         cache: Default::default(),
     };
+    if sf.attribute("restoreState") == Some("auto")
+        && let Some(saved_root) = saved.and_then(|f| children(f, "subform").next())
+    {
+        let mut path = tpl.root.common.name.as_ref().map(|name| format!("{name}[0]")).unwrap_or_default();
+        let mut budget = SavedImageBudget { bytes: 16 << 20, lookups: 4096 };
+        if !saved_images(&mut tpl, saved_root, &mut path, 0, &mut budget) {
+            warnings.push("the saved image links exceed the form limit; the rest are left out".into());
+        }
+    }
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
@@ -1541,13 +1551,20 @@ fn props_cost(props: &Props) -> (usize, usize) {
     total
 }
 
+// Charge unsuccessful lookups too. A saved packet can name fields absent from
+// the template or repeat an unresolved link many times.
+struct SavedImageBudget {
+    bytes: usize,
+    lookups: usize,
+}
+
 /// In link mode the saved URI replaces any old picture (XFA 3.3 p. 753).
 /// Leave resolution to the bounded XFAImages lookup inside the PDF.
-fn saved_image_link(saved: XmlNode, f: &mut Field) {
+fn saved_image_link(tpl: &mut Template, som: &str, image: XmlNode, remaining: &mut usize) {
+    let Some(f) = crate::data::template_field(tpl, som) else { return };
     if !f.image_link {
         return;
     }
-    let Some(image) = child(saved, "value").and_then(|v| child(v, "image")) else { return };
     let Some(href) = image.attribute("href").map(str::trim).filter(|s| !s.is_empty()) else { return };
     let content_type = image.attribute("contentType").unwrap_or("");
     if href.len().saturating_add(content_type.len()) > MAX_OBJECT_PROP_BYTES {
@@ -1568,8 +1585,55 @@ fn saved_image_link(saved: XmlNode, f: &mut Field) {
     if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
         return;
     }
-    f.common.props = std::sync::Arc::new(props);
-    f.value = Value::Image { content_type: content_type.into(), data: Vec::new(), href: Some(href.into()) };
+    let cost = bytes.saturating_add(href.len() + content_type.len()).saturating_add(elements * std::mem::size_of::<Prop>());
+    if cost > *remaining {
+        *remaining = 0;
+        return;
+    }
+    *remaining -= cost;
+    let value = Value::Image { content_type: content_type.into(), data: Vec::new(), href: Some(href.into()) };
+    tpl.saved_images.insert(som.to_owned(), crate::model::SavedImage { props: props.into(), value: value.into() });
+}
+
+/// Unlike template state, links belong to individual occurrences. Count saved
+/// siblings even when their image is absent, so later links keep their index.
+fn saved_images(tpl: &mut Template, saved: XmlNode, path: &mut String, depth: usize, budget: &mut SavedImageBudget) -> bool {
+    use std::fmt::Write;
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    for c in saved.children().filter(|c| c.is_element()) {
+        let kind = c.tag_name().name();
+        if !matches!(kind, "subform" | "subformSet" | "area" | "field" | "draw" | "exclGroup") {
+            continue;
+        }
+        let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) else { continue };
+        let index = seen.entry(name).or_default();
+        let before = path.len();
+        if before > 0 {
+            path.push('.');
+        }
+        let _ = write!(path, "{name}[{index}]");
+        *index += 1;
+        if kind == "field" {
+            if let Some(image) = child(c, "value").and_then(|v| child(v, "image")) {
+                if budget.lookups == 0 || path.len() > budget.bytes {
+                    return false;
+                }
+                budget.lookups -= 1;
+                budget.bytes -= path.len();
+                saved_image_link(tpl, path, image, &mut budget.bytes);
+                if budget.bytes == 0 {
+                    return false;
+                }
+            }
+        } else if matches!(kind, "subform" | "subformSet" | "area") && !saved_images(tpl, c, path, depth + 1, budget) {
+            return false;
+        }
+        path.truncate(before);
+    }
+    true
 }
 
 /// A saved plain tooltip replaces the template text for the widget and for
@@ -1676,7 +1740,6 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                     f.access = a;
                 }
                 if auto && c.tag_name().name() == "field" {
-                    saved_image_link(c, f);
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
