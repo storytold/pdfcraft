@@ -550,6 +550,8 @@ fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<Rend
                 ExtendedWarning::ColorFallback => RenderWarning::ColourFallback,
                 ExtendedWarning::MalformedIndexedImage => RenderWarning::MalformedIndexedImage,
                 ExtendedWarning::Type3WidthsMissing => RenderWarning::Type3WidthsMissing,
+                // Not shown to the user: the page is drawn, in the colours the space falls back to.
+                ExtendedWarning::IccProfileFallback(_) => return,
             };
             let mut warnings = lock(&extended_target);
             if !warnings.contains(&warning) {

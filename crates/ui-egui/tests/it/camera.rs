@@ -92,6 +92,34 @@ fn dragging_a_corner_then_enhance_page_straightens_the_page() {
     assert_eq!(h.state().views[0].session.camera_done, None);
 }
 
+/// Corners dragged onto the page's edges keep their whole handles, which reach past the page.
+#[test]
+fn handles_on_the_page_edge_are_painted_whole() {
+    let mut h = harness();
+    assert!(h.execute("ocr.enhance_camera"));
+    h.run_steps(3);
+    let mut quad = h.state().views[0].session.camera.expect("the corners start on the current page");
+    quad.corners = quad.corners.map(|[x, y]| [if x < 150.0 { 0.0 } else { 300.0 }, if y < 200.0 { 0.0 } else { 400.0 }]);
+    h.state_mut().views[0].session.camera = Some(quad);
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    for corner in [page.left_top(), page.right_top(), page.right_bottom(), page.left_bottom(), page.center_top(), page.left_center()] {
+        let handles: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.rect.center().distance(corner) < 0.5 && r.rect.width() < 40.0 => Some((r.rect, c.clip_rect)),
+                _ => None,
+            })
+            .collect();
+        assert!(!handles.is_empty(), "a handle at {corner:?}");
+        for (handle, clip) in handles {
+            assert!(clip.contains_rect(handle), "the handle {handle:?} is cut off by {clip:?}");
+        }
+    }
+}
+
 #[test]
 fn the_clean_up_level_enhances_again_from_the_photo_and_keeps_the_turn() {
     let mut h = harness();
