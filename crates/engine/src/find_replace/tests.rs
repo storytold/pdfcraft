@@ -185,6 +185,61 @@ fn a_character_the_font_cannot_draw_is_skipped_in_a_paragraph_of_several_runs() 
     assert!(plan.edit.is_none());
 }
 
+/// A page showing "ab 12" in a Type 0 subset whose `/W` and ToUnicode list every ASCII character,
+/// while only the glyphs of `a`, `b`, `1` and `2` are left (Inter's glyph ids); the others
+/// have its empty glyph, 1777.
+fn pdf_with_emptied_glyphs() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document as Cos, ObjRef, Object, SaveOptions, Stream, write_incremental};
+    let inter = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    let gids: Vec<u8> = (0..=126u8)
+        .map(|code| match code {
+            b'a' => 507,
+            b'b' => 578,
+            b'1' => 1342,
+            b'2' => 1343,
+            _ => 1777,
+        })
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let mut cos = Cos::open(Arc::new(pdf("BT /F3 12 Tf 72 700 Td <00610062002000310032> Tj ET"))).unwrap();
+    let mut stream = |data: &[u8]| Object::Ref(cos.add(Object::Stream(Stream::flate(Dict::new(), data))));
+    let descriptor = Dict::from_iter([(b"Type".to_vec(), Object::name("FontDescriptor")), (b"FontFile2".to_vec(), stream(inter))]);
+    let descendant = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+NoSuchFace")),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+        (b"CIDToGIDMap".to_vec(), stream(&gids)),
+        (b"W".to_vec(), Object::Array([32, 126, 600].map(Object::Int).to_vec())),
+    ]);
+    let to_unicode = stream(b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0020> <007E> <0020> endbfrange");
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("Type0")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+NoSuchFace")),
+        (b"Encoding".to_vec(), Object::name("Identity-H")),
+        (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(descendant)])),
+        (b"ToUnicode".to_vec(), to_unicode),
+    ]);
+    cos.set(ObjRef::new(7, 0), Object::Dict(font));
+    write_incremental(&cos, &SaveOptions::default()).unwrap()
+}
+
+/// A subset can keep a character's width and lose its glyph. Such a match is left alone and counted
+/// as one the font can't draw: written, it would be a blank reported as a replacement.
+#[test]
+fn a_glyph_the_subset_emptied_is_skipped_and_counted() {
+    let (mut s, id) = open(pdf_with_emptied_glyphs());
+    assert_eq!(texts(&s, id, 0), ["ab 12"]);
+    let plan = replace_all(&mut s, id, &query("12", "73"));
+    assert_eq!((plan.replaced, plan.skipped), (0, BTreeMap::from([(Skip::MissingGlyphs, 1)])));
+    assert!(plan.edit.is_none());
+    // The space has an empty glyph too, and that is what a space looks like.
+    let plan = replace_all(&mut s, id, &query("12", "2 1"));
+    assert_eq!((plan.replaced, plan.skipped_total()), (1, 0), "{plan:?}");
+    assert_eq!(texts(&s, id, 0), ["ab 2 1"]);
+}
+
 /// A character Helvetica has no code for is never written as a box or a `?`: whether another font
 /// has it or none does, the match is left alone and reported.
 #[test]

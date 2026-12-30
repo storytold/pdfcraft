@@ -109,6 +109,33 @@ fn dict(doc: &Document, o: Option<&Object>) -> Option<Dict> {
     o.and_then(|o| doc.resolve(o).as_dict().cloned())
 }
 
+/// Whether `text` shows nothing in any font, so that an empty glyph is the right one for it: white
+/// space, controls, and characters that only act on their neighbours or hold a place (soft hyphen,
+/// joiners, direction marks, variation selectors, fillers).
+fn draws_nothing(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                u32::from(c),
+                0xAD | 0x34F
+                    | 0x61C
+                    | 0x115F..=0x1160
+                    | 0x17B4..=0x17B5
+                    | 0x180B..=0x180F
+                    | 0x200B..=0x200F
+                    | 0x202A..=0x202E
+                    | 0x2060..=0x206F
+                    | 0x2800
+                    | 0x3164
+                    | 0xFE00..=0xFE0F
+                    | 0xFEFF
+                    | 0xFFA0
+                    | 0xE0000..=0xE0FFF
+            )
+    })
+}
+
 /// Strip a six-letter uppercase `ABCDEF+` subset prefix, if present.
 fn strip_subset_prefix(name: &str) -> &str {
     name.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())).map_or(name, |(_, rest)| rest)
@@ -1508,15 +1535,17 @@ impl Metrics {
             if cid == 0 {
                 return false;
             }
+            let outlined = self.cid_outlined(cid);
+            if self.cid_widths.contains_key(&cid) || self.cid_ranges.find(cid).is_some() {
+                // A subsetter can empty a glyph and keep its width and its ToUnicode entry: written
+                // with it, the character would not show. White space has an empty glyph in any font.
+                return outlined != Some(false) || self.text_of(code).is_some_and(|t| draws_nothing(&t));
+            }
             // A CID /W leaves out takes /DW, and Skia (Chrome) leaves out every CID of that width: for
-            // those, only the subset's program says whether the glyph is there.
-            return self.cid_widths.contains_key(&cid)
-                || self.cid_ranges.find(cid).is_some()
-                || !self.subset
-                || self.outlined_cids.get(cid as usize / 64).is_some_and(|w| (*w >> (cid % 64)) & 1 == 1)
-                // No readable TrueType program to ask (e.g. CFF or missing): an explicit /DW
-                // still says /W may leave out glyphs of that width (#1443).
-                || (self.outlined_cids.is_empty() && self.explicit_default);
+            // those, only the subset's program says whether the glyph is there. With no readable
+            // TrueType program to ask (e.g. CFF or missing), an explicit /DW still says /W may leave
+            // out glyphs of that width (#1443).
+            return !self.subset || outlined.unwrap_or(self.explicit_default);
         }
         // A subset's `/Widths` can give every code a width, the dropped glyphs' too: only its
         // program says which glyphs it kept (#4038).
@@ -1535,15 +1564,16 @@ impl Metrics {
 
     /// Whether the embedded program draws an outline for `code`. Known (`Some`) only for a subset
     /// Type 0 font over a readable TrueType program, where a dropped glyph is left empty; `None`
-    /// when the program can't tell, for example a simple or CFF font. [`Metrics::encode`] accepts
-    /// any code with a `/W` entry (#1443), so a caller that would rather use another subset of the
-    /// same face than draw nothing asks this too. An empty space glyph is normal.
+    /// when the program can't tell, for example a simple or CFF font. An empty space glyph is
+    /// normal, and [`Metrics::encode`] accepts it when `/W` gives it a width.
     pub fn has_outline(&self, code: u32) -> Option<bool> {
-        if !self.composite || self.outlined_cids.is_empty() {
-            return None;
-        }
-        let cid = self.cid(code);
-        Some(self.outlined_cids.get(cid as usize / 64).is_some_and(|w| (*w >> (cid % 64)) & 1 == 1))
+        if self.composite { self.cid_outlined(self.cid(code)) } else { None }
+    }
+
+    /// [`Metrics::has_outline`] of a composite font's CID.
+    fn cid_outlined(&self, cid: u32) -> Option<bool> {
+        let word = self.outlined_cids.get(cid as usize / 64);
+        (!self.outlined_cids.is_empty()).then(|| word.is_some_and(|w| (*w >> (cid % 64)) & 1 == 1))
     }
 
     /// Whether `code` shows exactly `c` and has a glyph for it.
