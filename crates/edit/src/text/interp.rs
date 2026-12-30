@@ -19,7 +19,7 @@ pub(super) struct TextState {
     pub(super) stroke: Vec<Op>,
     pub(super) line_width: Option<f64>,
     ext_gstate: Vec<GsSelection>,
-    /// The dash pattern and line cap in force (see [`Ts`]): compared, not restated.
+    /// The dash pattern and line cap in force (see [`Ts`]), restored on carried rows.
     pub(super) dash: Dash,
     pub(super) line_cap: i64,
 }

@@ -2277,6 +2277,42 @@ fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
     [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
+/// Replay an unchanged row in its own graphics state at the splice point.
+fn carry_show(
+    block_ops: &mut Vec<Op>,
+    source: &super::super::Origin,
+    show: &Op,
+    origin_ctm: [f64; 6],
+    drawn_from: &TextState,
+    run_ctm: [f64; 6],
+) -> Result<(), EditError> {
+    let n = pdfcraft_content::num;
+    let inverse = Matrix(origin_ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
+    // Stroke width and dashes are in user space. Restore the source
+    // CTM under the rewrite's translation, leaving the text matrix alone.
+    let relative = Matrix(source.ctm).then(&inverse);
+    block_ops.push(Op::new("q", vec![]));
+    if source.ctm != origin_ctm {
+        block_ops.push(Op::new("cm", relative.0.iter().map(|v| n(*v)).collect()));
+    }
+    block_ops.extend(source.state.paint_ops(drawn_from, relative.then(&Matrix(run_ctm)).0));
+    if matches!(source.state.render_mode, 1 | 2) {
+        let (dash, phase) = &source.state.dash;
+        block_ops.push(Op::new("d", vec![Object::Array(dash.iter().map(|v| n(*v)).collect()), n(*phase)]));
+        block_ops.push(Op::new("J", vec![Object::Int(source.state.line_cap)]));
+    }
+    block_ops.push(Op::new("BT", vec![]));
+    block_ops.extend(source.state.ops());
+    if source.state.fill.is_empty() && !drawn_from.fill.is_empty() {
+        block_ops.push(Op::new("g", vec![n(0.0)]));
+    }
+    block_ops.push(Op::new("Tm", source.tm.iter().map(|v| n(*v)).collect()));
+    block_ops.push(show.clone());
+    block_ops.push(Op::new("ET", vec![]));
+    block_ops.push(Op::new("Q", vec![]));
+    Ok(())
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
 pub(crate) fn rewrite_styled_block(
@@ -2538,19 +2574,7 @@ pub(crate) fn rewrite_styled_block(
             push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
         }
         if let Some(&(source, show)) = carried.get(&row_index) {
-            let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
-            let tm = Matrix(source.tm).then(&Matrix(source.ctm)).then(&inverse).0;
-            block_ops.push(Op::new("q", vec![]));
-            block_ops.extend(source.state.paint_ops(drawn_from, run_ctm));
-            block_ops.push(Op::new("BT", vec![]));
-            block_ops.extend(source.state.ops());
-            if source.state.fill.is_empty() && !drawn_from.fill.is_empty() {
-                block_ops.push(Op::new("g", vec![n(0.0)]));
-            }
-            block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
-            block_ops.push(show.clone());
-            block_ops.push(Op::new("ET", vec![]));
-            block_ops.push(Op::new("Q", vec![]));
+            carry_show(&mut block_ops, source, show, o.ctm, drawn_from, run_ctm)?;
             baseline -= source_leading;
             continue;
         }
