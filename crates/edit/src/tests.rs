@@ -19488,9 +19488,35 @@ fn an_empty_glyph_for_the_letter_is_never_written() {
                 continue;
             }
             let font = format!("F{}", emptied - 4);
-            let shown = shown_codes(&reopen(&doc));
+            let saved = reopen(&doc);
+            let shown = shown_codes(&saved);
             assert!(!shown.contains(&(font, vec![0, 0x29])), "{case}: {shown:?}");
+            let text: String = text::text_lines(&saved, 0).unwrap().iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(pdfcraft_fonts::composed(&text), "Café", "{case}");
         }
+    }
+}
+
+/// An empty glyph the page already shows in another line says nothing about the line that is edited.
+#[test]
+fn an_empty_glyph_elsewhere_on_the_page_does_not_change_how_a_line_is_written() {
+    let unicode = "5 beginbfchar <0024> <0043> <0025> <0061> <0026> <0066> <0027> <0065> <0029> <00e9> endbfchar";
+    let mut empty = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty, 41);
+    for paragraph in [false, true] {
+        let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET BT /F2 16 Tf 50 400 Td <0024002500260029> Tj ET");
+        for (object, name, program) in [(5, "ABCDEF+Sans", legacy_thai_program()), (6, "GHIJKL+Other", empty.clone())] {
+            let font = legacy_thai_font(&mut doc, name, &program, unicode.as_bytes());
+            doc.set(pdfcraft_cos::ObjRef::new(object, 0), Object::Dict(font));
+        }
+        let edit = if paragraph {
+            text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), &BlockStyle::default())
+        } else {
+            text::replace_line(&mut doc, 0, 0, "Cafe\u{301}")
+        };
+        assert_eq!(edit.unwrap().substituted, None, "paragraph: {paragraph}");
+        let shown = shown_codes(&reopen(&doc));
+        assert!(shown.contains(&("F1".into(), vec![0, 0x29])), "paragraph: {paragraph}, {shown:?}");
     }
 }
 

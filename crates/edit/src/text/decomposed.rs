@@ -52,11 +52,18 @@ impl ComposedDraft {
         style
     }
 
-    /// Whether the page shows one of the letters in a font that has no outline for it: a subset may
-    /// list the widths of glyphs it emptied, and draws nothing there.
-    fn is_blank_on(&self, doc: &Document, page: usize) -> bool {
+    /// Whether the edit wrote one of the letters in a font that has no outline for it: a subset may
+    /// list the widths of glyphs it emptied, and draws nothing there. `others` are the lines the page
+    /// had beside the edited ones, which may show such a glyph already.
+    fn is_blank_on(&self, doc: &Document, page: usize, others: &[TextLine]) -> bool {
         let lines = text_lines(doc, page).unwrap_or_default();
-        lines.iter().flat_map(font_runs).any(|(text, font)| {
+        let mut blank = lines.iter().filter(|line| self.is_blank_in(doc, page, line));
+        blank.any(|line| !others.iter().any(|other| shows_the_same(other, line)))
+    }
+
+    /// Whether `line` shows one of the letters as an empty glyph.
+    fn is_blank_in(&self, doc: &Document, page: usize, line: &TextLine) -> bool {
+        font_runs(line).any(|(text, font)| {
             let mut letters = self.letters.iter().map(|(_, letter)| letter.as_str()).filter(|letter| text.contains(letter)).peekable();
             letters.peek().is_some() && page_font(doc, page, font).is_some_and(|font| letters.any(|letter| has_empty_glyph(&font, letter)))
         })
@@ -95,20 +102,26 @@ fn font_runs(line: &TextLine) -> impl Iterator<Item = (&str, &str)> {
     line.runs.iter().map(|(text, _, _, font)| (text.as_str(), font.as_str())).chain(whole)
 }
 
+/// Whether two lines, before and after an edit, show the same text in the same fonts and place.
+fn shows_the_same(before: &TextLine, after: &TextLine) -> bool {
+    font_runs(before).eq(font_runs(after)) && before.rect.iter().zip(after.rect).all(|(a, b)| (a - b).abs() < 0.01)
+}
+
 /// Writes `draft` with `composed`, or with `as_typed` when only that spelling is drawn in the text's own
 /// font, which may have the accent apart and not the letter, or have it empty. Each works on a copy,
-/// and `doc` is only changed by the one that is kept.
+/// and `doc` is only changed by the one that is kept. `others` are the page's lines that are not edited.
 pub(super) fn write_composed_or_typed(
     doc: &mut Document,
     page: usize,
     draft: &ComposedDraft,
+    others: &[TextLine],
     composed: impl FnOnce(&mut Document) -> Result<LineEdit, EditError>,
     as_typed: impl FnOnce(&mut Document) -> Result<LineEdit, EditError>,
 ) -> Result<LineEdit, EditError> {
     let keeps_font = |edit: &Result<LineEdit, EditError>| edit.as_ref().is_ok_and(|edit| edit.substituted.is_none());
     let mut composed_doc = doc.clone();
     let composed = composed(&mut composed_doc);
-    let shown = composed.is_ok() && !draft.is_blank_on(&composed_doc, page);
+    let shown = composed.is_ok() && !draft.is_blank_on(&composed_doc, page, others);
     if !shown || !keeps_font(&composed) {
         let mut typed_doc = doc.clone();
         let typed = as_typed(&mut typed_doc);

@@ -49,13 +49,20 @@ fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collections::HashSet<
 pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usize, text: &str, max_glyphs: usize) -> Result<LineEdit, EditError> {
     let source = || text_lines(doc, page).ok().and_then(|lines| lines.get(line).map(|l| l.text.clone())).unwrap_or_default();
     let Some(composed) = ComposedDraft::of(text, source) else { return write_line_text(doc, page, line, text, max_glyphs) };
+    let others = lines_except(text_lines(doc, page).unwrap_or_default(), &[line]);
     write_composed_or_typed(
         doc,
         page,
         &composed,
+        &others,
         |doc| write_line_text(doc, page, line, &composed.text, max_glyphs),
         |doc| write_line_text(doc, page, line, text, max_glyphs),
     )
+}
+
+/// `lines` without those at `edited`.
+fn lines_except(lines: Vec<TextLine>, edited: &[usize]) -> Vec<TextLine> {
+    lines.into_iter().enumerate().filter(|(index, _)| !edited.contains(index)).map(|(_, line)| line).collect()
 }
 
 /// The metrics of the font the page's resources name `name`.
@@ -1167,10 +1174,13 @@ pub(crate) fn rewrite_block_from(
             return Ok(edit);
         }
     }
+    let edited = group_blocks(&lines).get(block).map(|b| b.lines.clone()).unwrap_or_default();
+    let others = lines_except(lines.clone(), &edited);
     write_composed_or_typed(
         doc,
         page,
         &composed,
+        &others,
         |doc| write_block(doc, page, lines.clone(), block, Some(&composed.text), &composed.style(style), max_glyphs),
         |doc| write_block(doc, page, lines.clone(), block, text, style, max_glyphs),
     )
