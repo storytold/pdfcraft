@@ -380,6 +380,35 @@ fn a_cut_whose_original_was_deleted_before_the_paste_pastes_quietly() {
     assert!(!notice.contains("could not be"), "nothing is said about the gone original: {notice}");
 }
 
+/// The file `notes.txt` stands for stops being an embedded file (its `/EF` entry is renamed, the
+/// same length so no offset moves): the engine refuses to copy a file that is not embedded.
+#[test]
+fn a_cut_whose_original_can_no_longer_be_copied_pastes_and_says_the_original_stays() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    show_tab(&mut h, "doc.pdf");
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    let mut replaced = attachments_pdf();
+    let at = replaced.windows(14).position(|w| w == b"/Desc (Origina").unwrap();
+    let ef = at + replaced[at..].windows(3).position(|w| w == b"/EF").unwrap();
+    replaced[ef..ef + 3].copy_from_slice(b"/XX");
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let id = app.views[0].id;
+    app.session.reload(id, std::sync::Arc::new(replaced)).unwrap();
+    let info = &app.session.get(id).unwrap().info;
+    app.views[0].document_replaced(&ctx, info);
+    assert!(app.session.attachment_clip(id, "notes.txt").is_some_and(|c| c.is_err()), "the replacement cannot be copied");
+    show_tab(&mut h, "other.pdf");
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"], "the cut file was pasted");
+    assert!(h.state().session.attachment_keys(h.state().views[0].id).is_some_and(|k| k.iter().any(|k| k == "notes.txt")), "the original stays");
+    assert!(!h.state().has_attachment_clip(), "a cut is pasted once");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("could not be read"), "the user is told the original stays: {notice}");
+}
+
 #[test]
 fn a_cut_whose_source_tab_was_closed_pastes_and_says_the_original_stays() {
     let mut h = harness_with_pdf(attachments_pdf());

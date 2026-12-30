@@ -183,7 +183,12 @@ impl PdfCraftApp {
                 self.notify_tr("The original attachment changed since it was cut, so it was left in its document.");
                 return;
             }
-            // Deleted since the cut, or unreadable: there is nothing to remove, and nothing to say.
+            // Gone since the cut: there is nothing to remove, and nothing to say. A key still listed
+            // whose file can no longer be copied (not embedded, too large, locked) stays, and says so.
+            Some(Err(_)) if self.session.attachment_keys(from).is_some_and(|keys| keys.iter().any(|k| k == key)) => {
+                self.notify_tr("The original attachment could not be read, so it was left in its document.");
+                return;
+            }
             Some(Err(_)) | None => return,
         }
         if self.try_apply_edit_at(ctx, i, Edit::DeleteAttachment { key: key.to_owned() }).is_err() {
