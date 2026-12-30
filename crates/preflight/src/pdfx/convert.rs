@@ -90,7 +90,8 @@ pub fn convert_x4(source: &Document, profile: Option<(&[u8], &str)>, fallback_ti
     let findings = verify(&reopened, Level::X4);
     if let Some(first) = findings.first() {
         let where_ = first.page.map_or_else(String::new, |p| format!(" on page {}", p + 1));
-        return Err(format!("PDF/X-4 export stopped ({} findings). {}{}: {}", findings.len(), first.rule, where_, first.message));
+        let (count, noun) = (findings.len(), if findings.len() == 1 { "finding" } else { "findings" });
+        return Err(format!("PDF/X-4 export stopped ({count} {noun}). {}{}: {}", first.rule, where_, first.message));
     }
     check_embedded_profile(&reopened)?;
     Ok(bytes)

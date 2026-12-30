@@ -1227,6 +1227,16 @@ fn export_x4_upgrades_an_older_header_without_touching_the_artwork_or_source() {
     let contents = copy.resolve(page.get(b"Contents").unwrap());
     let Object::Stream(stream) = &*contents else { panic!("no page stream") };
     assert_eq!(stream.decoded().unwrap(), f.content.as_bytes());
+    // The embedded font program is the source's, byte for byte.
+    let font_program = |d: &Document| {
+        let font = d.resolve(pdfcraft_model::pages(d)[0].dict.get(b"Resources")?.as_dict()?.get(b"Font")?.as_dict()?.get(b"F1")?);
+        let descriptor = d.resolve(font.as_dict()?.get(b"FontDescriptor")?);
+        match &*d.resolve(descriptor.as_dict()?.get(b"FontFile2")?) {
+            Object::Stream(program) => program.decoded().ok(),
+            _ => None,
+        }
+    };
+    assert!(font_program(&copy).is_some_and(|program| Some(&program) == font_program(&doc).as_ref()));
     assert_eq!(doc.version(), "1.4");
     assert_eq!(declared(&doc), None);
     assert!(pdfcraft_model::pages(&doc)[0].dict.get(b"TrimBox").is_none());
