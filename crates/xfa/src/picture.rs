@@ -30,7 +30,7 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the
 /// date it gives, written in that pattern, is the text again, and only date clauses count. `None`
-/// when the field isn't a date field with alternatives, the first pattern reads the text, no
+/// when the field isn't a date field, the first pattern reads the text unchanged, no
 /// other does, or the first pattern can't hold the date (a two-digit year for 1901).
 pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     let f = template_field(tpl, som)?;
@@ -52,19 +52,20 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
         let iso = pattern_to_iso(&input, pattern)?;
         (iso_to_pattern(&iso, pattern).eq_ignore_ascii_case(&input)
             && (predefined_date(clause).is_none() || iso.parse::<chrono::NaiveDate>().is_ok()))
-        .then_some(iso)
+        .then_some((iso, input))
     };
     let mut alts = alternatives(picture).into_iter();
     let clause = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some())?;
     let first = date_pattern(Some(clause));
-    if reads(clause, &first).is_some() {
-        return None;
+    if let Some((_, input)) = reads(clause, &first) {
+        // Keep the accepted spelling for the shared parser used when saving.
+        return (input != text.trim()).then(|| input.into_owned());
     }
     // The first later date pattern that reads the text and gives a date the first pattern keeps:
     // written in the first, it must read back as the same date (a two-digit year can't hold 1901
     // or 1203), else the next pattern is tried.
     alts.filter(|a| is_date_clause(a)).find_map(|a| {
-        let iso = reads(a, &date_letters(a)?)?;
+        let (iso, _) = reads(a, &date_letters(a)?)?;
         if predefined_date(clause).is_some() && iso.parse::<chrono::NaiveDate>().is_err() {
             return None;
         }
@@ -144,7 +145,11 @@ mod tests {
             assert_eq!(typed_date(&tpl, "form[0].out[0]", "20060701").as_deref(), Some(expected));
         }
         for style in ["medium", "default"] {
-            let tpl = tpl_with_pictures(&[("in", &format!("date{{YYYYMMDD}}|date.{style}(en_GB){{}}"))]);
+            let picture = format!("date.{style}(en_GB){{}}");
+            let tpl = tpl_with_pictures(&[("in", &format!("date{{YYYYMMDD}}|{picture}")), ("out", &format!("{picture}|date{{YYYYMMDD}}"))]);
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "1 Sept 2006").as_deref(), Some("1 Sep 2006"));
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "1 Sep 2006"), None);
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "31 Sept 2006"), None);
             for input in ["1 Sep 2006", "1 Sept 2006"] {
                 assert_eq!(typed_date(&tpl, "form[0].in[0]", input).as_deref(), Some("20060901"));
             }
