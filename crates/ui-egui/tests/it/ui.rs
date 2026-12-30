@@ -276,6 +276,23 @@ fn side(h: &mut Harness<'static, PdfCraftApp>, key: &str) -> String {
     pdfcraft_ui_egui::side_panels::state(h.state())[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// The edge whose dock holds the Comments column, read from the layout itself: `rail_side` is only the recorded choice.
+fn comments_edge(h: &Harness<'static, PdfCraftApp>) -> Option<craft::behavior::dock::DockEdge> {
+    use craft::behavior::dock::Node;
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut pending: Vec<&Node<PanelId>> = h.state().dock.layout().root.iter().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Split { first, second, .. } => pending.extend([&**first, &**second]),
+            Node::Dock { side, columns, .. } if columns.iter().any(|column| column.panels().any(|p| *p == PanelId::Comments)) => {
+                return Some(*side);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[test]
 fn page_controls_full_screen_button_enters_full_screen() {
     let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
@@ -339,8 +356,9 @@ fn posted_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 /// list's.
 fn pick_preference(h: &mut Harness<'static, PdfCraftApp>, page: Option<&str>, row: &str, option: &str) {
     use egui::accesskit::Role;
-    // Preferences is one scrolling page: `page` needs no opening.
-    let _ = page;
+    if let Some(page) = page {
+        crate::support::preferences_page(h, page);
+    }
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();
         h.run_steps(4);
@@ -444,9 +462,42 @@ fn tools_and_rail_sides_swap_in_one_preferences_ok_while_tools_is_closed() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(side(&mut h, "tools_side"), "right", "a closed pane reports the side it opens on");
+    assert_eq!(comments_edge(&h), Some(craft::behavior::dock::DockEdge::Start), "the Comments column moved with the rail");
     command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
     h.run_steps(3);
     assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+}
+
+/// The same swap the other way, taken by one Apply: the window stays open, Cancel after it keeps what Apply took,
+/// and the closed Tools pane opens on the side picked.
+#[test]
+fn tools_and_rail_sides_swap_back_in_one_preferences_apply_while_tools_is_closed() {
+    use pdfcraft_ui_egui::side_panels::command;
+    use serde_json::json;
+    let mut h = harness(|_| {});
+    command(h.state_mut(), false, &json!({"rail_side": "left", "panel": "tools", "edge": "right"})).expect("the sides are set");
+    command(h.state_mut(), false, &json!({"panel": "comments", "open": true})).expect("Comments opens");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Left");
+    pick_preference(&mut h, None, "Navigation rail side", "Right");
+    assert_eq!(side(&mut h, "rail_side"), "left", "the picks wait for Apply");
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some();
+    assert!(shown(&h), "Apply keeps the window open");
+    assert_eq!(comments_edge(&h), Some(craft::behavior::dock::DockEdge::End), "the Comments column moved with the rail");
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!shown(&h), "Cancel closes the window");
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()), "Cancel keeps what Apply took");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
 }
 
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
@@ -477,9 +528,12 @@ fn home_removes_one_recent_file_or_clears_them_all() {
         }
     });
     h.run_steps(4);
-    assert!(h.query_by_label("Remove second.pdf from Recent").is_none(), "the remove button shows only over its row");
+    // The button is always in the accessibility tree, and drawn only over its row.
+    let remove = h.get_by_label("Remove second.pdf from Recent").rect();
+    assert!(!support::painted_in(&h, remove), "the remove button shows only over its row");
     h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with("second.pdf,"))).hover();
     h.run_steps(2);
+    assert!(support::painted_in(&h, remove), "the remove button shows over its row");
     h.get_by_label("Remove second.pdf from Recent").click();
     h.run_steps(2);
     let names: Vec<String> = h.state().recent.iter().map(|r| r.name.clone()).collect();
@@ -882,6 +936,69 @@ fn expanding_all_tools_from_edit_puts_edit_text_down() {
     assert!(h.state().all_tools_full);
     assert_eq!((h.state().mode, h.state().quick_tool), (Mode::AllTools, QuickTool::Select));
     assert_eq!(h.state().left, LeftPanel::AllTools, "collapsing goes back to the All tools list");
+}
+
+#[test]
+fn closing_a_moved_panel_leaves_it_available_from_the_menu_and_rail() {
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::dock_method;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.choose_right_panel(None);
+    });
+    for from_menu in [true, false] {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(h.state_mut(), "ui.dock.apply", &params).unwrap().unwrap();
+        h.run_steps(4);
+        h.get_by_label("Close Bookmarks").click();
+        h.run_steps(4);
+        assert_eq!(right(h.state()), None, "the moved panel should close");
+        if from_menu {
+            support::open_menu(&mut h, "View");
+            support::menu_row(&h, "Side panels").hover();
+            h.run_steps(4);
+            h.get_by_role_and_label(Role::MenuItemRadio, "Bookmarks").click();
+        } else {
+            h.get_by_role_and_label(Role::Button, "Bookmarks").click();
+        }
+        h.run_steps(4);
+        assert_eq!(right(h.state()), Some(RightPanel::Bookmarks));
+        h.get_by_label("Alpha section");
+        h.state_mut().choose_right_panel(None);
+        h.run_steps(3);
+    }
+}
+
+#[test]
+fn opening_a_pdf_with_bookmarks_in_a_split_avoids_a_dock_warning() {
+    use craft::behavior::dock::{PanelPlace, PanelState};
+    use pdfcraft_ui_egui::side_panels::{PanelId, dock_method};
+
+    let mut h = harness(|app| {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(app, "ui.dock.apply", &params).unwrap().unwrap();
+        assert!(matches!(app.dock.layout().place(&PanelId::Bookmarks), Some(PanelPlace::Node(_))));
+        let pdf = String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageMode /UseOutlines");
+        app.open_bytes(&egui::Context::default(), "outline.pdf", None, pdf.into_bytes()).unwrap();
+    });
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let check_notices = |h: &Harness<'_, PdfCraftApp>| {
+        let notices = support::shown_notices(h);
+        assert!(!notices.iter().any(|n| n.contains("The dock does not allow")), "{notices:?}");
+    };
+    check_notices(&h);
+    let before = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks is docked");
+    assert!(matches!(before, PanelPlace::Node(_)));
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(3);
+    assert_ne!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    h.state_mut().choose_right_panel(Some(RightPanel::Bookmarks));
+    h.run_steps(3);
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let after = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks reopened");
+    assert_eq!(after, before);
+    check_notices(&h);
 }
 
 #[test]
@@ -1340,6 +1457,9 @@ fn edit_a_pdf_from_all_tools_turns_on_editing() {
     h.get_by_label("Edit a PDF").click();
     h.run_steps(3);
     assert_eq!(h.state().mode, Mode::AllTools, "the workspace stays All tools, with its way back");
+    assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+    assert_eq!(h.query_all_by_label("Close Edit a PDF").count(), 1);
+    assert!(h.query_by_label("Close panel").is_none(), "only the dock header offers Close");
     assert_eq!(h.state().quick_tool, QuickTool::EditText, "Edit text & images is on at once");
     h.set_option("tool", "organize").unwrap();
     h.run_steps(3);
@@ -1834,6 +1954,8 @@ fn dropping_a_pdf_on_the_window_opens_it() {
     let file: egui::DroppedFileHandle = std::sync::Arc::new(Dropped { path: "dropped.pdf".into(), bytes: FIXTURE.to_vec() });
     support::input::drop_files(&mut h, [file]);
     support::wait_until(&mut h, "dropped document", |app| app.views.len() == 1 && app.password_prompt.is_none());
+    // The tab shows from the pass after the one that opened it.
+    h.step();
     assert_eq!(h.state().views.len(), 1, "the dropped PDF opens in a tab");
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "dropped.pdf");
     let (_, id) = h.state().active_ids().unwrap();
@@ -2867,6 +2989,51 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.run_steps(3);
     // The watermark question is open on the dialog host: its Cancel is on screen.
     h.get_by_label("Cancel");
+}
+
+/// A menu row takes `&` as the mark of its shortcut letter, so a label or a name that holds one is escaped.
+#[test]
+fn menus_keep_the_ampersand_of_labels_and_names() {
+    let mut h = harness(|app| {
+        for name in ["Q&A.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).expect("fixture opens");
+        }
+        let group = app.create_tab_group("R&D & more".into(), pdfcraft_ui_egui::TabGroupColor::Blue);
+        app.add_tab_to_group(0, group);
+    });
+    let menu_row = |h: &Harness<'static, PdfCraftApp>, label: &str| h.query_by_role_and_label(egui::accesskit::Role::MenuItem, label).is_some();
+    support::outside_menus(&h, "Edit").click();
+    h.run_steps(3);
+    h.get_by_label("Header and footer").click();
+    h.run_steps(3);
+    for label in ["Add header & footer…", "Update header & footer…", "Remove header & footer"] {
+        assert!(menu_row(&h, label), "{label}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Add tab to group").click();
+    h.run_steps(3);
+    assert!(menu_row(&h, "● R&D & more"));
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+
+    assert!(h.execute("page.combine"));
+    h.run_steps(3);
+    h.get_by_label("Add open documents").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Q&A.pdf").click();
+    h.run_steps(3);
+    h.get_by_label("Grid view").click();
+    h.run_steps(3);
+    // The document's tab has the same name.
+    h.get_by(|n| n.role() != egui::accesskit::Role::Tab && n.label().as_deref() == Some("Q&A.pdf")).click_secondary();
+    h.run_steps(3);
+    assert!(menu_row(&h, "Remove Q&A.pdf"));
 }
 
 /// #8989: the editable page label is centred in its rail field without changing navigation,

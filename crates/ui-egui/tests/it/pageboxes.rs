@@ -275,6 +275,20 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
 }
 
 #[test]
+fn set_page_boxes_margin_inputs_align() {
+    for scale in [None, Some("150")] {
+        let h = open_page_boxes(FULL_HD, scale);
+        let field = |side| h.get_by_role_and_label(Role::SpinButton, side).rect();
+        let top = field("Top");
+        for side in ["Bottom", "Left", "Right"] {
+            let rect = field(side);
+            let aligned = (rect.left() - top.left()).abs() <= 1.0 && (rect.right() - top.right()).abs() <= 1.0;
+            assert!(aligned, "{side} {rect:?} vs Top {top:?} at scale {scale:?}");
+        }
+    }
+}
+
+#[test]
 fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     let mut h = harness();
     assert!(h.execute("page.boxes"));
@@ -508,9 +522,7 @@ trailer << /Root 1 0 R >>
     .into_bytes()
 }
 
-/// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
-fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
-    let bytes = boxed_fixture(crop, trim);
+fn boxed_page(bytes: Vec<u8>, which: PageBox) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let ctx = egui::Context::default();
@@ -518,10 +530,126 @@ fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
         app.set_option(&ctx, "language", "en").unwrap();
         app.open_bytes(&ctx, "doc.pdf", None, bytes).unwrap();
         app.set_option(&ctx, "left", "closed").unwrap();
-        app.boxes_draft.which = PageBox::Media;
+        app.boxes_draft.which = which;
         app
     });
     h.run_steps(6);
+    h
+}
+
+#[test]
+fn switching_to_trim_uses_the_trim_margins_not_the_crop_margins() {
+    use craft::ui::dialog::dialog_id;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+
+    // With the crop at the media edge the stale margins remove TrimBox. With an inset crop they move it.
+    for (rotation, crop, edit_left) in [(0, "[0 0 300 400]", false), (90, "[8 10 292 390]", false), (90, "[8 10 292 390]", true)] {
+        let mut cos = Document::open(std::sync::Arc::new(boxed_fixture(crop, "[18 24 264 352]"))).unwrap();
+        let page = pdfcraft_model::pages(&cos)[0].obj;
+        cos.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(rotation))).unwrap();
+        let mut h = boxed_page(write_full(&cos, &SaveOptions::default()).unwrap(), PageBox::Crop);
+        let id = h.state().views[0].id;
+        let before = h.state().session.get(id).unwrap().page_boxes()[0];
+        assert_ne!(before[1], before[3], "the crop and trim boxes must be distinct");
+        assert!(h.execute("page.boxes"));
+        h.run_steps(3);
+        h.get_by_label("Box").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, "TrimBox").click();
+        h.run_steps(2);
+        let dialog = h.state().dialogs.get_by_id::<HostedParamDialog>(dialog_id("page.boxes")).unwrap();
+        let left = dialog.fields().number("left");
+        assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "choosing a box alone is not an edit");
+        let mut expected = before;
+        if edit_left {
+            type_margin(&mut h, "Left", "1");
+            expected[3][0] = expected[0][0] + 72.0; // one inch on the unrotated page
+        }
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        assert!(!boxes_open(&h));
+        let session = &h.state().session;
+        assert_eq!(session.get(id).unwrap().page_boxes()[0], expected, "after OK at {rotation} degrees");
+        assert_eq!(left, Some(before[3][0] - before[0][0]), "the field starts at the trim edge");
+        let mut saved = pdfcraft_engine::Session::new();
+        let reopened = saved.open_new("boxes.pdf", session.save_bytes(id).unwrap()).unwrap();
+        assert_eq!(saved.get(reopened).unwrap().page_boxes()[0], expected, "after reopening");
+        if edit_left {
+            h.undo();
+            h.run_steps(3);
+            assert_eq!(h.state().session.get(id).unwrap().page_boxes()[0], before);
+            assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "one edit, one undo");
+        }
+    }
+}
+
+/// The margin the open Set Page Boxes dialog holds in the row `key`.
+fn pending_margin(h: &Harness<'static, PdfCraftApp>, key: &str) -> Option<f64> {
+    use craft::ui::dialog::dialog_id;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    h.state().dialogs.get_by_id::<HostedParamDialog>(dialog_id("page.boxes")).unwrap().fields().number(key)
+}
+
+/// Chooses `name` in the dialog's choice row `row`.
+fn choose(h: &mut Harness<'static, PdfCraftApp>, row: &str, name: &str) {
+    h.get_by_label(row).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, name).click();
+    h.run_steps(2);
+}
+
+#[test]
+fn switching_away_from_a_drawn_crop_and_back_restores_the_rectangle() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    let drawn = h.state().boxes_draft.margins;
+    assert!((pending_margin(&h, "left").unwrap() - drawn[0]).abs() < 1e-6, "the dialog opens with the drawn left margin");
+    choose(&mut h, "Box", "TrimBox");
+    for key in ["left", "bottom", "right", "top"] {
+        assert_eq!(pending_margin(&h, key), Some(0.0), "the page has no trim box, so {key} is zero");
+    }
+    choose(&mut h, "Box", "CropBox");
+    for (key, want) in ["left", "bottom", "right", "top"].into_iter().zip(drawn) {
+        assert!((pending_margin(&h, key).unwrap() - want).abs() < 1e-6, "{key} is the drawn rectangle again, not the page's stored crop");
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "the drawn crop is applied: {w}×{hh}");
+    assert_eq!(size(&h, 1), (300.0, 400.0));
+}
+
+#[test]
+fn switching_to_trim_under_millimetres_stores_the_trim_in_points() {
+    let mut h = boxed_page(boxed_fixture("[8 10 292 390]", "[18 24 264 352]"), PageBox::Crop);
+    let id = h.state().views[0].id;
+    let before = h.state().session.get(id).unwrap().page_boxes()[0];
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    choose(&mut h, "Units", "mm");
+    choose(&mut h, "Box", "TrimBox");
+    // The trim sits 18, 24, 36 and 48 points in from the media box; the fields hold points whatever the unit shown.
+    for (key, want) in ["left", "bottom", "right", "top"].into_iter().zip([18.0, 24.0, 36.0, 48.0]) {
+        assert!((pending_margin(&h, key).unwrap() - want).abs() < 1e-6, "{key} starts at the trim edge");
+    }
+    // 25.4 mm is one inch: 72 points off the left edge.
+    type_margin(&mut h, "Left", "25.4");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(!boxes_open(&h));
+    let after = h.state().session.get(id).unwrap().page_boxes()[0];
+    for (got, want) in after[3].into_iter().zip([72.0, 24.0, 264.0, 352.0]) {
+        assert!((got - want).abs() < 0.05, "the trim box after OK: {:?}", after[3]);
+    }
+    assert_eq!(after[1], before[1], "the crop box is not touched");
+}
+
+/// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
+fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
+    let mut h = boxed_page(boxed_fixture(crop, trim), PageBox::Media);
     assert!(h.execute("page.boxes"));
     h.run_steps(3);
     for side in ["Top", "Bottom", "Left", "Right"] {
