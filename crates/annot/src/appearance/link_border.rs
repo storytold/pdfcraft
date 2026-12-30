@@ -19,7 +19,7 @@ pub(crate) fn border_entries(link: &Dict) -> Dict {
 /// bottom edge for an underlined one, just inside `/Rect`. `None` for any other annotation, a link
 /// that states no border or a transparent one, and a `/Rect` with no area.
 ///
-/// `layer`, the link's `/OC` as written, goes on the drawing too: the renderer reads it there, and
+/// `layer`, the link's `/OC`, goes on the drawing too: the renderer reads it there, and
 /// so does a printed page that can't name the layer itself.
 /// For display only ([`crate::with_missing_appearances`]): [`super::build`] declines links, so no
 /// edit writes this drawing into the file.

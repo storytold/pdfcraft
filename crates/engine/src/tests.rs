@@ -2235,6 +2235,8 @@ fn a_link_border_prints_with_its_layer_and_never_stops_the_page() {
             ("/OC << /Type /OCMD /OCGs 6 0 R >>", false),
             // The layer's `/Type` is given by reference.
             ("/OC 8 0 R", false),
+            // The layer is reached through another reference.
+            ("/OC 11 0 R", false),
             ("/OC 7", true),
             ("/OC 99 0 R", true),
             ("/OC 10 0 R", true),
@@ -2250,6 +2252,8 @@ fn a_link_border_prints_with_its_layer_and_never_stops_the_page() {
                  8 0 obj << /Type 9 0 R /Name (Off too) >> endobj
                  9 0 obj /OCG endobj
                  10 0 obj 10 0 R endobj
+                 11 0 obj 12 0 R endobj
+                 12 0 obj 6 0 R endobj
                  trailer << /Root 1 0 R >>
 %%EOF"
             );
