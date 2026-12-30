@@ -622,6 +622,8 @@ pub struct ChoiceList {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
     pub activity: String,
+    /// Listen to changes on descendants of the owning subform.
+    pub descendant_changes: bool,
     pub text: String,
     /// FormCalc (the default language), not JavaScript.
     pub formcalc: bool,

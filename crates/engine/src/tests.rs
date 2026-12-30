@@ -14334,6 +14334,36 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+#[test]
+fn xfa_change_listeners_see_the_changed_descendant_in_document_order() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="page"><contentArea w="7in" h="9in"/></pageArea></pageSet>
+ <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+   console.println(this.name + "/" + xfa.event.target.name);
+ </script></event>
+ <subform name="row" layout="tb">
+  <event activity="change" listen="refOnly"><script contentType="application/x-javascript">console.println("unwanted")</script></event>
+  <event activity="change" ref="$" listen="refAndDescendents"><script contentType="application/x-javascript">
+    console.println(this.name + "/" + xfa.event.target.rawValue);
+  </script></event>
+  <field name="part" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="change"><script contentType="application/x-javascript">console.println(this.name)</script></event>
+  </field>
+ </subform>
+ <field name="other" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("changes.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    s.take_js_output(id);
+    for name in ["part", "other"] {
+        s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("bolt".into()) }).unwrap();
+    }
+    let out = s.take_js_output(id);
+    assert_eq!(out.console, ["form/part", "row/bolt", "part", "form/other"], "{out:?}");
+}
+
 /// In a two-page XFA form a button's click script sees the bare `event` as another viewer
 /// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
 /// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`

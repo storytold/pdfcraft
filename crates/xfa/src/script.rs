@@ -65,12 +65,23 @@ pub struct FormNode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptEvent {
     pub som: String,
+    pub descendant_changes: bool,
     /// `initialize`, `calculate`, `validate`, `click`, `change`, `exit`, …
     pub activity: String,
     pub script: String,
     pub formcalc: bool,
     /// Validate scripts: the message shown when they fail.
     pub message: Option<String>,
+}
+
+impl ScriptEvent {
+    /// Compare complete indexed paths so a handler in one row cannot
+    /// receive an event from a different instance of the same subform.
+    pub fn listens_to(&self, som: &str, activity: &str) -> bool {
+        self.activity == activity
+            && (self.som == som
+                || self.descendant_changes && activity == "change" && som.strip_prefix(&self.som).is_some_and(|rest| rest.starts_with('.')))
+    }
 }
 
 /// The live form as [`form_tree`] builds it.
@@ -256,6 +267,7 @@ impl<'a> Walker<'a> {
             self.events.push(ScriptEvent {
                 som: som.to_string(),
                 activity: activity.to_string(),
+                descendant_changes: s.descendant_changes,
                 script: s.text.clone(),
                 formcalc: s.formcalc,
                 message: message.map(str::to_string),

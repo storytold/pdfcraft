@@ -293,7 +293,18 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         }
         o.build()
     };
-    let ev = event_object(ctx, event.script_name(), None, this_node.clone());
+    let event_target = if let Some(source) = &event.source {
+        let i = host(ctx)?
+            .borrow()
+            .nodes
+            .iter()
+            .position(|n| n.som.as_ref() == source.as_str())
+            .ok_or_else(|| super::error("the XFA event source is no longer available"))?;
+        node_object(ctx, i)?
+    } else {
+        this_node.clone()
+    };
+    let ev = event_object(ctx, event.script_name(), None, event_target);
     let (name, kind) = field_event(event.script_name());
     let acrobat_ev = event_object(ctx, name, kind, acrobat_doc.into());
     let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();
