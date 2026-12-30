@@ -2024,6 +2024,37 @@ fn formatted_values_follow_time_display_pictures() {
     assert_eq!(shown("time{HH:MM Z}|time{HH:MM}", "14:05:29"), None, "only the first picture is for display");
 }
 
+#[test]
+fn accounting_suffixes_use_the_bound_amount_or_the_default() {
+    let show = |marker: &str, data: &str| {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+            <field name="balance" w="4in" h="1in" access="nonInteractive"><ui><numericEdit/></ui>
+            <format><picture>num(en_US){{zzz9.99{marker}}}</picture></format>
+            <value><decimal>-15</decimal></value></field>"#
+            ),
+        )
+        .replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+                <xfa:data><form>{data}</form></xfa:data></xfa:datasets></xdp:xdp>"#
+            ),
+        );
+        let form = layout_xml(&xml).unwrap();
+        texts(&form.pages[0]).concat()
+    };
+    assert_eq!(show("cr", "<balance>-12.3</balance>"), "12.30CR");
+    assert_eq!(show("DB", ""), "15.00DB");
+    assert_eq!(show("db", "<balance>7</balance>"), "7.00");
+    assert_eq!(show("CR", "<balance>-0.00</balance>").trim_end(), "0.00");
+    for raw in ["-3.007", "-12345", "pending"] {
+        assert_eq!(show("db", &format!("<balance>{raw}</balance>")), raw);
+    }
+}
+
 /// Only a supported date display picture changes the ISO date scripts see.
 #[test]
 fn formatted_values_follow_date_display_pictures() {

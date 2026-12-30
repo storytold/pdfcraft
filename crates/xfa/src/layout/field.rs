@@ -168,7 +168,11 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
-            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            let amount = match (&f.ui, f.display_picture.as_deref(), value) {
+                (Ui::NumericEdit, Some(picture), Value::Text(raw)) => crate::picture::accounting_amount(picture, raw).map(Value::Text),
+                _ => None,
+            };
+            return self.draw_value_text(amount.as_ref().unwrap_or(value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
