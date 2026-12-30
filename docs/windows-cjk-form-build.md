@@ -23,11 +23,9 @@ missing from that face still fail as before.
 
 This guide only changes **AcroForm text-field `/AP` streams** on save. Everything else is unchanged:
 
-- **Comb** text fields and **password** fields (masked `*`; no `/PCCj` in comb layout).
-- Fill & Sign (`fill_sign_add` type `text`) and comment text boxes (`comment_add` type `textbox`)
-  — FreeText appearances via `shaped_text::appearance_lines`, which passes **`cjk: false`**
-  (`fallback_appearance_lines(..., true, false, false, …)`); Han is stored but `/AP` stays
-  Helvetica / WinAnsi with `?`.
+- **Comb** text fields and **password** fields (masked `*`; no PCCj in comb layout).
+- Fill & Sign (`fill_sign_add` type `text`) — standard-font / `?` appearances and undrawn notices.
+- Comment text boxes (`comment_add` type `textbox`) — same.
 - Page **Add text** (`page_add_text`) — still refused for characters outside the standard Latin faces.
 - Live GUI typing before save — the window paints with UI/system fonts; acceptance is a **saved**
   PDF (`form_fill` or Save) whose field `/AP` contains `/PCCj`, not what you see while editing.
@@ -120,6 +118,12 @@ Outputs appear under `dist\release\`.
 ```powershell
 $work = Join-Path $env:TEMP "pdfcraft-cjk-form"
 $cli = (Resolve-Path .\target\release\pdfcraft-cli.exe).Path
+New-Item -ItemType Directory -Force $work | Out-Null
+Copy-Item crates\ui-egui\tests\data\form.pdf (Join-Path $work form.pdf)
+Push-Location $work
+
+try {
+
 $script = @'
 [
   {"tool":"doc_open","args":{"path":"form.pdf"}},
@@ -127,12 +131,9 @@ $script = @'
   {"tool":"doc_save","args":{"doc":1,"path":"filled.pdf"}}
 ]
 '@
-New-Item -ItemType Directory -Force $work | Out-Null
-Copy-Item crates\ui-egui\tests\data\form.pdf (Join-Path $work form.pdf)
-Push-Location $work
-try {
-    [System.IO.File]::WriteAllText((Join-Path $work "fill.json"), $script, [System.Text.UTF8Encoding]::new($false))
-    & $cli run --script fill.json --root . --report
+[System.IO.File]::WriteAllText((Join-Path $work "fill.json"), $script, [System.Text.UTF8Encoding]::new($false))
+
+& $cli run --script fill.json --root . --report
 } finally {
     Pop-Location
 }
