@@ -338,9 +338,9 @@ impl Parts<'_> {
 fn procedure(data: &[u8]) -> Option<Vec<u8>> {
     let mut kept = Vec::with_capacity(data.len());
     let (mut depth, mut comment) = (0_usize, false);
-    for &b in data.trim_ascii_start() {
+    for &b in data {
         comment = (comment || b == b'%') && !matches!(b, b'\r' | b'\n');
-        if comment {
+        if comment || (depth == 0 && b.is_ascii_whitespace()) {
             continue;
         }
         if !b.is_ascii() || (depth == 0 && b != b'{') {

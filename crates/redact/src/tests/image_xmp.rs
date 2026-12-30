@@ -395,6 +395,8 @@ fn a_cleared_images_colour_space_does_not_hold_the_original() {
         ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples(b"{ 1 exch sub { } if } "))),
         ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples_in_hex(b"{ 1 exch sub } % "))),
         ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, [&with_samples_in_hex(b"{ 1 % "), b"\n exch sub }".as_slice()].concat())),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, [&with_samples_in_hex(b"% "), b"\n{ 1 exch sub }".as_slice()].concat())),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, [&with_samples_in_hex(b" % "), b"\r\n{ 1 exch sub }".as_slice()].concat())),
         ("[/Indexed /DeviceGray 255 8 0 R]", stream("/Filter /ASCIIHexDecode", with_samples(ascii_hex(&table).as_slice()))),
         ("[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /Functions [9 0 R] >>]", b"null".to_vec()),
     ];
