@@ -758,6 +758,11 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
             {
                 slot.session.content.draft = Some(next);
             }
+            if changes.iter().any(|c| matches!(c, FormatTextChange::Paragraph(ParagraphChange::Align(_))))
+                && let Some(d) = app.views.get_mut(view).and_then(|v| v.session.content.draft.as_mut())
+            {
+                d.alignment_explicit = true;
+            }
             if style != draft.style {
                 app.restyle_draft(ctx, view, style);
             }

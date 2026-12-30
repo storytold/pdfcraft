@@ -343,14 +343,26 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
     Ok(())
 }
 
-/// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
-fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
+pub(super) fn check_redraw(f: &Field) -> Result<(), FormError> {
     // Keep the existing artwork intact when this host cannot reproduce its Dhivehi.
-    if matches!(f.kind, FieldKind::Text | FieldKind::Combo)
-        && let Some(why) = appearance::thaana_refusal(f, &appearance::display_value(f, &f.value))
-    {
+    let label;
+    let text = match f.kind {
+        FieldKind::Combo => {
+            label = appearance::combo_text(f, &f.value);
+            &label
+        }
+        FieldKind::Text => f.value.first().map_or("", String::as_str),
+        _ => return Ok(()),
+    };
+    if let Some(why) = appearance::thaana_refusal(f, text) {
         return Err(FormError::Invalid(why));
     }
+    Ok(())
+}
+
+/// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
+fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
+    check_redraw(f)?;
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
         if only.is_some_and(|only| only != index) {

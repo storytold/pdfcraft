@@ -100,6 +100,8 @@ pub struct TextDraft {
     pub selection: Option<TextSelection>,
     /// The box's own Undo history, from the text the box opened with.
     pub(crate) history: TypingHistory,
+    /// A manual choice, even Left, takes priority over automatic direction.
+    pub(crate) alignment_explicit: bool,
 }
 
 /// Two drafts are equal when everything the user sees and commits is: the history is how the box got
@@ -111,6 +113,7 @@ impl PartialEq for TextDraft {
             && self.rect == other.rect
             && self.text == other.text
             && self.style == other.style
+            && self.alignment_explicit == other.alignment_explicit
             && self.focus == other.focus
             && self.selection == other.selection
     }
@@ -121,7 +124,7 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed { base_align: Some(style.align), ..Typed::of(text.clone(), None, style.aligns.clone()) });
-        TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
+        TextDraft { page, index, rect, text, style, focus: false, selection: None, history, alignment_explicit: false }
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
@@ -894,6 +897,7 @@ impl TextEditorHost for AddedTextHost<'_> {
         self.draft.text.replace_range(start..end, text);
         // On a new box, start Dhivehi at the click. Keep existing boxes and paragraph overrides.
         if self.draft.index.is_none()
+            && !self.draft.alignment_explicit
             && self.draft.style.align == pdfcraft_engine::TextAlign::Left
             && self.draft.style.aligns.is_empty()
             && !pdfcraft_fonts::has_thaana(&before)

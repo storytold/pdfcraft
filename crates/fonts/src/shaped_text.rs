@@ -66,8 +66,8 @@ fn thaana_char(c: char) -> bool {
     crate::is_thaana(c) || matches!(c, '،' | '؛' | '؟')
 }
 
-fn directional_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
-    let info = unicode_bidi::ParagraphBidiInfo::new(line, None);
+fn directional_pieces(line: &str, thai: bool, latin: bool, level: Option<unicode_bidi::Level>) -> Result<Vec<Piece>, GlyphError> {
+    let info = unicode_bidi::ParagraphBidiInfo::new(line, level);
     let (levels, runs) = info.visual_runs(0..line.len());
     let mut pieces = Vec::new();
     for run in runs {
@@ -148,7 +148,7 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
 
 fn row_pieces(line: &str, thai: bool, latin: bool, dhivehi: bool) -> Result<Vec<Piece>, GlyphError> {
     if crate::has_thaana(line) || (dhivehi && line.chars().any(thaana_char)) {
-        return directional_pieces(line, thai, latin);
+        return directional_pieces(line, thai, latin, None);
     }
     plain_pieces(line, thai, latin)
 }
@@ -226,21 +226,25 @@ pub fn row_width(text: &str, size: f64, thai: bool, latin: bool, dhivehi: bool, 
     }
 }
 
-/// Soft wraps can separate a shared punctuation mark from the Thaana that chose its font.
-/// Keep the choice per row so it never leaks across a hard paragraph break.
+/// Preserve a Thaana paragraph's base direction and punctuation font through soft wraps.
+/// A hard line break starts a new paragraph with its own direction.
 #[derive(Default)]
-pub struct ThaanaRows(Vec<bool>);
+pub struct ThaanaRows(Vec<Option<unicode_bidi::Level>>);
 
 impl ThaanaRows {
-    /// Whether this row needs the Thaana face for punctuation even though it has no Thaana letters.
+    fn level(&self, row: usize) -> Option<unicode_bidi::Level> {
+        self.0.get(row).copied().flatten()
+    }
+
+    /// Whether the row belongs to a paragraph containing Thaana.
     pub fn uses_thaana(&self, row: usize) -> bool {
-        self.0.get(row).copied().unwrap_or(false)
+        self.level(row).is_some()
     }
 }
 
 /// Wrap and measure with the same paragraph font choice used for drawing.
 pub fn wrap_appearance(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64, bool) -> f64) -> (Vec<String>, ThaanaRows) {
-    if !text.contains(['،', '؛', '؟']) || !crate::has_thaana(text) {
+    if !crate::has_thaana(text) {
         return (crate::wrap_with(text, size, width, |s, z| measure(s, z, false)), ThaanaRows::default());
     }
     let mut lines = Vec::new();
@@ -248,7 +252,8 @@ pub fn wrap_appearance(text: &str, size: f64, width: f64, measure: impl Fn(&str,
     for para in text.replace("\r\n", "\n").split(['\r', '\n']) {
         let dhivehi = crate::has_thaana(para);
         let wrapped = crate::wrap_with(para, size, width, |s, z| measure(s, z, dhivehi));
-        rows.0.extend(wrapped.iter().map(|s| dhivehi && !crate::has_thaana(s) && s.chars().any(thaana_char)));
+        let level = dhivehi.then(|| unicode_bidi::ParagraphBidiInfo::new(para, None).paragraph_level);
+        rows.0.extend(std::iter::repeat_n(level, wrapped.len()));
         lines.extend(wrapped);
     }
     (lines, rows)
@@ -436,20 +441,6 @@ impl ShapedFonts {
         }
     }
 
-    /// Keep the logical string around the entire visual line, including mixed Latin and digits.
-    /// Marked content must surround complete text objects when artwork interrupts the text.
-    pub fn logical_line(out: &mut Vec<u8>, line: &str, draw: impl FnOnce(&mut Vec<u8>)) {
-        let marked = crate::has_thaana(line);
-        if marked {
-            let hex: String = line.encode_utf16().map(|u| format!("{u:04X}")).collect();
-            out.extend(format!("ET\n/Span <</ActualText <FEFF{hex}>>> BDC\nBT\n").bytes());
-        }
-        draw(out);
-        if marked {
-            out.extend_from_slice(b"ET\nEMC\nBT\n");
-        }
-    }
-
     /// Show `clusters` inside `BT … ET` from `pen` on baseline `y` at `size`, each placed with its
     /// own `Tm`, `spacing` after each and `word_spacing` more after a space. `current` is the
     /// shaped font the text state has selected (`None` after another font); returns the pen
@@ -496,7 +487,7 @@ impl ShapedFonts {
     pub fn show_line(
         &self,
         out: &mut Vec<u8>,
-        pieces: &[Piece],
+        line: &(impl TextLine + ?Sized),
         x: f64,
         y: f64,
         size: f64,
@@ -505,6 +496,13 @@ impl ShapedFonts {
         measure: impl Fn(&str) -> f64,
         current: &mut Option<usize>,
     ) {
+        let (pieces, logical) = line.parts();
+        // Mark the entire visual row, including numbers and isolated punctuation. The
+        // marked content must surround complete text objects when outlines interrupt text.
+        if let Some(text) = logical {
+            let hex: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            out.extend(format!("ET\n/Span <</ActualText <FEFF{hex}>>> BDC\nBT\n").bytes());
+        }
         let mut pen = x;
         for p in pieces {
             match p {
@@ -520,6 +518,39 @@ impl ShapedFonts {
                 Piece::Shaped(clusters) => pen = self.show(out, clusters, pen, y, size, 0.0, 0.0, current),
             }
         }
+        if logical.is_some() {
+            out.extend_from_slice(b"ET\nEMC\nBT\n");
+        }
+    }
+}
+
+/// Drawing order and optional logical text for a generated appearance.
+pub trait TextLine {
+    fn parts(&self) -> (&[Piece], Option<&str>);
+}
+
+impl<T: AsRef<[Piece]> + ?Sized> TextLine for T {
+    fn parts(&self) -> (&[Piece], Option<&str>) {
+        (self.as_ref(), None)
+    }
+}
+
+/// Keep the original row alongside its visually reordered pieces.
+pub struct AppearanceLine<'a> {
+    pub pieces: Vec<Piece>,
+    logical: Option<&'a str>,
+}
+
+impl AppearanceLine<'_> {
+    /// A standard-font row needs neither visual reordering nor replacement text.
+    pub fn plain(text: String) -> Self {
+        Self { pieces: vec![Piece::Latin(text)], logical: None }
+    }
+}
+
+impl TextLine for AppearanceLine<'_> {
+    fn parts(&self) -> (&[Piece], Option<&str>) {
+        (&self.pieces, self.logical)
     }
 }
 
@@ -538,19 +569,46 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
 /// to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
-    wrapped_appearance_lines(lines, &ThaanaRows::default(), thai, latin, fonts)
+    prepare_lines(lines, &ThaanaRows::default(), thai, latin, fonts)
 }
 
 /// Draw the rows returned by [`wrap_appearance`] with their paragraph's choice of face.
-pub fn wrapped_appearance_lines(lines: &[String], rows: &ThaanaRows, thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
+pub fn wrapped_appearance_lines<'a>(
+    lines: &'a [String],
+    rows: &ThaanaRows,
+    thai: bool,
+    latin: bool,
+    fonts: &mut Dict,
+) -> (Vec<AppearanceLine<'a>>, ShapedFonts) {
+    let (pieces, shaped) = prepare_lines(lines, rows, thai, latin, fonts);
+    let lines = lines
+        .iter()
+        .zip(pieces)
+        .enumerate()
+        .map(|(i, (text, pieces))| {
+            let logical = (rows.uses_thaana(i) || crate::has_thaana(text)).then_some(text.as_str());
+            AppearanceLine { pieces, logical }
+        })
+        .collect();
+    (lines, shaped)
+}
+
+fn prepare_lines(lines: &[String], rows: &ThaanaRows, thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
     let needs = |c: char| crate::is_thaana(c) || (thai && is_thai(c)) || (latin && latin_fallback(c));
     let pieces: Vec<Vec<Piece>> = lines
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            let dhivehi = rows.uses_thaana(i);
-            if dhivehi || l.chars().any(needs) { row_pieces(l, thai, latin, dhivehi).unwrap_or_else(|_| plain(l)) } else { plain(l) }
+            if let Some(level) = rows.level(i)
+                && !l.is_empty()
+            {
+                directional_pieces(l, thai, latin, Some(level)).unwrap_or_else(|_| plain(l))
+            } else if l.chars().any(needs) {
+                fallback_pieces(l, thai, latin).unwrap_or_else(|_| plain(l))
+            } else {
+                plain(l)
+            }
         })
         .collect();
     let prefix = if thai { "PCTh" } else { "PCLa" };
@@ -594,20 +652,29 @@ fn reach(pieces: &[Piece]) -> Option<[f64; 2]> {
 /// The first character a FreeText appearance cannot draw with its standard face,
 /// Thai shaping and Thaana. Line breaks do not count.
 pub fn first_undrawable(s: &str) -> Option<char> {
-    s.split(['\n', '\r']).find_map(first_undrawable_in_line)
+    let mut artwork = Artwork::default();
+    s.split(['\n', '\r']).find_map(|line| check_line(line, &mut artwork))
 }
 
 /// [`first_undrawable`] for one line drawn as it is: a line break in it counts.
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
+    check_line(line, &mut Artwork::default())
+}
+
+fn check_line(line: &str, artwork: &mut Artwork) -> Option<char> {
     if crate::has_thaana(line) {
         // FreeText enables Thai and Thaana, but does not embed the Inter fallback.
-        return match fallback_pieces(line, true, false) {
-            Ok(pieces) => pieces.iter().find_map(|p| match p {
-                Piece::Latin(s) => s.chars().find(|c| !crate::win_ansi_encodable(*c)),
-                Piece::Shaped(_) => None,
-            }),
-            Err(_) => line.chars().find(|c| crate::is_thaana(*c)),
-        };
+        let first = || line.chars().find(|c| crate::is_thaana(*c));
+        let Ok(pieces) = fallback_pieces(line, true, false) else { return first() };
+        for c in clusters([pieces.as_slice()]).filter(|c| c.script == ShapedScript::Thaana) {
+            if artwork.prepare(c, shaped_glyph).is_err() {
+                return first();
+            }
+        }
+        return pieces.iter().find_map(|p| match p {
+            Piece::Latin(s) => s.chars().find(|c| !crate::win_ansi_encodable(*c)),
+            Piece::Shaped(_) => None,
+        });
     }
     first_undrawable_in_mark(line)
 }
@@ -797,9 +864,33 @@ mod tests {
         assert!(rows.uses_thaana(1));
         assert!(!rows.uses_thaana(2));
         if crate::thaana_has('،') {
-            let (drawn, _) = wrapped_appearance_lines(&lines, &rows, true, false, &mut Dict::new());
-            assert!(matches!(drawn[1].as_slice(), [Piece::Shaped(_)]));
-            assert!(matches!(drawn[2].as_slice(), [Piece::Latin(_)]));
+            let (drawn, fonts) = wrapped_appearance_lines(&lines, &rows, true, false, &mut Dict::new());
+            assert!(matches!(drawn[1].pieces.as_slice(), [Piece::Shaped(_)]));
+            let mut out = Vec::new();
+            fonts.show_line(&mut out, &drawn[1], 0.0, 0.0, 10.0, "Helv", |_| vec![], |_| 0.0, &mut None);
+            assert!(String::from_utf8_lossy(&out).contains("/ActualText <FEFF060C>"));
+            assert!(drawn[2].logical.is_none());
+            assert!(matches!(drawn[2].pieces.as_slice(), [Piece::Latin(_)]));
+        }
+    }
+
+    #[test]
+    fn dhivehi_wrap_inherits_direction_until_a_hard_break() {
+        if !crate::thaana_available() {
+            return;
+        }
+        let (lines, rows) = wrap_appearance("prefix ދި ABC\nދި ABC", 1.0, 6.0, |s, _, _| s.chars().count() as f64);
+        assert_eq!(lines, ["prefix", "ދި ABC", "ދި ABC"]);
+        let (drawn, _) = wrapped_appearance_lines(&lines, &rows, true, false, &mut Dict::new());
+        assert!(matches!(drawn[1].pieces.first(), Some(Piece::Shaped(_))));
+        assert!(matches!(drawn[2].pieces.first(), Some(Piece::Latin(_))));
+    }
+
+    #[test]
+    fn dhivehi_preservation_checks_the_remaining_outline_budget() {
+        if crate::thaana_available() {
+            let mut artwork = Artwork { points: 1_000_000, ..Default::default() };
+            assert_eq!(check_line("ދ", &mut artwork), Some('ދ'));
         }
     }
 

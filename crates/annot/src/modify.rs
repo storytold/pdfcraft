@@ -30,10 +30,18 @@ pub(crate) fn refuse_foreign_text(doc: &Document, d: &Dict) -> Result<(), AnnotE
     Ok(())
 }
 
-/// Refuse text needing an unavailable shaping face before changing the annotation.
-pub(crate) fn refuse_undrawable_shaped_text(free_text: bool, text: &str) -> Result<(), AnnotError> {
-    use pdfcraft_fonts::shaped_text::{thaana_refusal, thai_refusal};
-    if free_text && let Some(why) = thai_refusal(text).or_else(|| thaana_refusal(text)) {
+/// Thai typed into a text box (`free_text`) that this build can't draw (it has no Thai face): refused
+/// with what to do, rather than drawn as `?`.
+pub(crate) fn refuse_undrawable_thai(free_text: bool, text: &str) -> Result<(), AnnotError> {
+    match free_text.then(|| pdfcraft_fonts::shaped_text::thai_refusal(text)).flatten() {
+        Some(why) => Err(AnnotError::Undrawable(why)),
+        None => Ok(()),
+    }
+}
+
+/// Check the entire annotation against the outline budget before any mutation.
+pub(crate) fn refuse_undrawable_thaana(free_text: bool, text: &str) -> Result<(), AnnotError> {
+    if free_text && let Some(why) = pdfcraft_fonts::shaped_text::thaana_refusal(text) {
         return Err(AnnotError::Undrawable(why));
     }
     Ok(())
@@ -118,13 +126,15 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
             format!("<p dir=\"{dir}\">{}</p>", esc(line.trim_end_matches('\r')))
         })
         .collect();
-    let fallback = if pdfcraft_fonts::has_thaana(&text) {
-        pdfcraft_fonts::thaana_family().map(|name| format!(", {name}")).unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let mut family = family.to_owned();
+    if pdfcraft_fonts::has_thaana(&text)
+        && let Some(name) = pdfcraft_fonts::thaana_family()
+    {
+        family.push_str(", ");
+        family.push_str(name);
+    }
     let style = format!(
-        "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family}{fallback};font-stretch:normal",
+        "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family};font-stretch:normal",
         n(size)
     );
     let rc = format!(
@@ -132,7 +142,7 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
     );
     // "font: Helvetica 12pt" for PdfCraft's own boxes; other faces add their slant and weight.
     let keywords = format!("{}{}", if slant == "normal" { "" } else { "italic " }, if weight == "normal" { "" } else { "bold " });
-    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family}{fallback} {}pt; text-align:{align}; color:{hex}", n(size))));
+    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", n(size))));
     d.set(b"RC".to_vec(), PdfString::text(&rc));
 }
 
@@ -332,8 +342,11 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
 /// new text: the wrap width and top edge stay, the height fits the wrapped lines. A circle snug
 /// around its text stays snug around the new text, centred where it was.
 pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, meta: &Meta) -> Result<(), AnnotError> {
-    let (_, r) =
-        super::lookup::annot_ref_checked(doc, page, index, |d| refuse_undrawable_shaped_text(d.name(b"Subtype") == Some(b"FreeText"), text))?;
+    let (_, r) = super::lookup::annot_ref_checked(doc, page, index, |d| {
+        let free_text = d.name(b"Subtype") == Some(b"FreeText");
+        refuse_undrawable_thai(free_text, text)?;
+        refuse_undrawable_thaana(free_text, text)
+    })?;
     let before = annot_dict(doc, r);
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
     let snug = free_text && is_snug(doc, &before);

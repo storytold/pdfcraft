@@ -843,13 +843,9 @@ fn multiline_metrics(ink: Option<[f64; 2]>) -> [f64; 3] {
     [ascent, descent, (ascent + descent + 0.05).max(1.15)]
 }
 
-/// The text printed in a text field or combo, including an option's display label.
-pub(crate) fn display_value(f: &Field, values: &[String]) -> String {
-    if f.kind == FieldKind::Combo {
-        values.iter().map(|v| f.options.iter().find(|(e, _)| e == v).map_or(v.clone(), |(_, d)| d.clone())).collect::<Vec<_>>().join(", ")
-    } else {
-        values.first().cloned().unwrap_or_default()
-    }
+/// The combo's printed label can differ from its exported value.
+pub(crate) fn combo_text(f: &Field, values: &[String]) -> String {
+    values.iter().map(|v| f.options.iter().find(|(e, _)| e == v).map_or(v.clone(), |(_, d)| d.clone())).collect::<Vec<_>>().join(", ")
 }
 
 /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
@@ -877,7 +873,12 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
     let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
-    let text = display_value(f, values);
+    let text: String = if f.kind == FieldKind::Combo {
+        // Use the same label when checking a proposed change and drawing the widget.
+        combo_text(f, values)
+    } else {
+        values.first().cloned().unwrap_or_default()
+    };
     let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { text };
     // Whether `enc` holds what is shown; with `skip_latin`, leaving out what the bundled face draws.
     let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
@@ -966,7 +967,13 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
             if f.kind == FieldKind::Text && f.has(flags::MULTILINE) {
                 let [_, _, leading] = multiline_metrics(thaana);
                 if size == 0.0 {
-                    size = auto_text_size(&text, inner_w, (height - 2.0 * pad) * (1.15 / leading), true, width_of);
+                    size = auto_text_size_by(
+                        inner_w,
+                        height - 2.0 * pad,
+                        true,
+                        |sz| width_of(&text, sz),
+                        |sz| shaped_text::wrap_appearance(&text, sz, inner_w, row_width).0.len() as f64 * sz * leading,
+                    );
                 }
                 let (lines, rows) = shaped_text::wrap_appearance(&text, size, inner_w, row_width);
                 thaana_rows = rows;
@@ -1084,16 +1091,14 @@ fn draw_lines(
     let (pieces, shaped) = if thai || latin || lines.iter().any(|line| has_thaana(line)) {
         shaped_text::wrapped_appearance_lines(&lines, rows, thai, latin, &mut fonts)
     } else {
-        (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
+        (lines.into_iter().map(shaped_text::AppearanceLine::plain).collect(), ShapedFonts::default())
     };
     let mut body = Vec::new();
     let mut current = None;
-    for ((x, y, line), pieces) in shown.iter().zip(&pieces) {
-        shaped_text::ShapedFonts::logical_line(&mut body, line, |out| {
-            shaped.show_line(out, pieces, *x, *y, size, font_name, |s| enc.encode(s), |s| enc.width(s, size), &mut current);
-        });
+    for ((x, y, _), pieces) in shown.iter().zip(&pieces) {
+        shaped.show_line(&mut body, pieces, *x, *y, size, font_name, |s| enc.encode(s), |s| enc.width(s, size), &mut current);
     }
-    let unencodable = pieces.iter().flatten().find_map(|p| match p {
+    let unencodable = pieces.iter().flat_map(|line| &line.pieces).find_map(|p| match p {
         Piece::Latin(s) => enc.first_unencodable(s),
         Piece::Shaped(_) => None,
     });

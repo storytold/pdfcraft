@@ -8,17 +8,21 @@
 //! itself; for the other values, callers that hold the document follow references first
 //! (`draw::with_direct_values`).
 //!
+//! Dhivehi text boxes draw shaped outlines from a local Thaana face, measuring each
+//! row in its paragraph direction and reserving space for the vowel marks.
+//!
 //! The note icons are PdfCraft's own drawings (clean-room.md and licences.md). Text boxes use a standard text
 //! font with WinAnsi encoding: Helvetica, or the face their `/DA` or `/DS` asks for
-//! ([`crate::text_style`]). Thai and Thaana use shaped outlines from the craft-fonts Thai
-//! face and the local Thaana face respectively (`pdfcraft_fonts::shaped_text`, as in Add text).
-//! Lines break at the standard-14 widths and the shaped advances.
+//! ([`crate::text_style`]), and draw Thai from the craft-fonts Thai face as Type 3 glyphs
+//! (`pdfcraft_fonts::shaped_text`, the writer Add text uses); lines break at that face's
+//! standard-14 widths and the Thai face's shaped advances (no other font program is bundled).
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text;
-use pdfcraft_fonts::{first_undrawable, literal, win_ansi};
+use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
 
-/// The width of `text` at `size` as appearances draw it: Helvetica with Thai and Thaana shaped.
+/// The width of `text` at `size` as appearances draw it: Helvetica, with Thai shaped in the Thai
+/// face that text boxes draw it with.
 pub fn text_width(text: &str, size: f64) -> f64 {
     text_width_in(pdfcraft_fonts::Std14::Helvetica, text, size)
 }
@@ -28,8 +32,11 @@ pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 
     shaped_text::fallback_width(text, size, true, false, |s, size| face.text_width(s, size))
 }
 
-/// `text` wrapped `width` wide as [`text_width`] measures it; a Thai or Thaana mark stays on its letter.
+/// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
 pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
+    if !pdfcraft_fonts::has_thaana(text) {
+        return wrap_with(text, size, width, text_width);
+    }
     wrap_in(pdfcraft_fonts::Std14::Helvetica, text, size, width).0
 }
 
@@ -546,8 +553,8 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 
 /// The first text [`build`] would draw in the standard fonts (Helvetica, WinAnsiEncoding) that
 /// they can't, which would come out as `?`: what it is (for the message) and the character. The
-/// text of a text box, callout or Fill & Sign text (including shaped Thai and Thaana),
-/// a line's caption, a measurement's label, a
+/// text of a text box, callout or Fill & Sign text (whose Thai the Thai face draws, where this
+/// build has one), a line's caption, a measurement's label, a
 /// dynamic stamp's "By …" line, and a redaction mark's overlay text (drawn when it is applied). `None` when all of
 /// it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
@@ -1630,19 +1637,17 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     let mut fonts = font_resources(face);
     let (pieces, shaped) = shaped_text::wrapped_appearance_lines(&lines, &rows, true, false, &mut fonts);
     let mut current = None;
-    for (line, pieces) in lines.iter().zip(&pieces) {
+    for line in &pieces {
         if y < rect[1] - size {
             break;
         }
-        let lw = shaped_text::pieces_width(pieces, size, 0.0, |s, size| face.text_width(s, size));
+        let lw = shaped_text::pieces_width(&line.pieces, size, 0.0, |s, size| face.text_width(s, size));
         let x = match q {
             1 => rect[0] + pad + (width - lw) / 2.0,
             2 => rect[2] - pad - lw,
             _ => rect[0] + pad,
         };
-        shaped_text::ShapedFonts::logical_line(&mut out, line, |out| {
-            shaped.show_line(out, pieces, x, y, size, crate::text_style::resource_name(face), win_ansi, |s| face.text_width(s, size), &mut current);
-        });
+        shaped.show_line(&mut out, line, x, y, size, crate::text_style::resource_name(face), win_ansi, |s| face.text_width(s, size), &mut current);
         y -= size * 1.2;
     }
     out.extend_from_slice(b"ET\n");

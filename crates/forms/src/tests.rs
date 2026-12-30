@@ -1879,10 +1879,13 @@ fn dhivehi_refusal_leaves_other_defaults_and_existing_artwork_untouched() {
     assert!(matches!(reset(&mut doc, None), Err(FormError::Invalid(_))));
     assert_eq!(field(&fields(&doc), "name").value, ["Grace"]);
     assert_eq!(reset(&mut doc, Some(&["name".into()])).unwrap(), 1);
+    let name = field(&fields(&doc), "name").obj;
+    doc.update_dict(name, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
+    let before = doc.get(name);
+    let props = author::FieldProps { quadding: Some(2), flags: vec![(flags::COMB, true)], max_len: Some(Some(8)), ..Default::default() };
+    assert!(matches!(author::set_props(&mut doc, "name", &props), Err(FormError::Invalid(_))));
+    assert_eq!(doc.get(name), before);
     if !pdfcraft_fonts::thaana_available() {
-        let name = field(&fields(&doc), "name").obj;
-        doc.update_dict(name, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
-        let before = doc.get(name);
         assert!(matches!(author::redraw_field(&mut doc, "name"), Err(FormError::Invalid(_))));
         assert_eq!(doc.get(name), before);
     }
