@@ -651,8 +651,8 @@ pub struct PdfCraftApp {
     /// Scan & OCR: the Recognize Text choices and the running job.
     pub ocr_draft: ocr_ui::OcrDraft,
     pub ocr_run: Option<ocr_ui::OcrRun>,
-    /// True after the user confirmed Recognize Text while an automatic Edit run was still finishing.
-    pub(crate) ocr_pending_start: bool,
+    /// The document the user confirmed Recognize Text for while an automatic Edit run was still finishing.
+    pub(crate) ocr_pending_start: Option<DocId>,
     pub ocr_batch: Option<std::sync::Arc<JobCount>>,
     /// Pages being recognized, by document.
     pub(crate) ocr_runs: Queue<DocId, Result<Vec<pdfcraft_engine::ocr::OcrPage>, String>>,

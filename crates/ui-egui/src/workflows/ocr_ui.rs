@@ -480,6 +480,9 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     dialog
 }
 
+/// How often a confirmed Recognize Text looks whether the automatic run it waits for has finished.
+const PENDING_START_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
 impl PdfCraftApp {
     /// Why Recognize Text cannot start on document `id` now: a run is going, or the document is
     /// read-only.
@@ -542,15 +545,20 @@ impl PdfCraftApp {
             });
         }
         if self.dialogs.get_by_id::<HostedParamDialog>(dialog_id).is_none() {
-            self.ocr_pending_start = false;
+            self.ocr_pending_start = None;
         }
-        if self.ocr_pending_start {
+        if let Some(id) = self.ocr_pending_start {
             if self.ocr_run.is_some() {
-                ctx.request_repaint();
+                ctx.request_repaint_after(PENDING_START_POLL);
                 return;
             }
-            self.ocr_pending_start = false;
-            let answer = self.start_ocr(ctx);
+            self.ocr_pending_start = None;
+            // A file dropped meanwhile may have become the active document.
+            let answer = if self.active_ids().is_some_and(|(_, active)| active == id) {
+                self.start_ocr(ctx)
+            } else {
+                Err(tl!("Another document is active now, so no text was recognized.").to_string())
+            };
             if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
                 dialog.answer_ok(answer.map_err(Into::into));
             }
@@ -563,8 +571,8 @@ impl PdfCraftApp {
             run.count.cancel();
             self.poll_ocr_run(ctx);
             if self.ocr_run.is_some() {
-                self.ocr_pending_start = true;
-                ctx.request_repaint();
+                self.ocr_pending_start = self.active_ids().map(|(_, id)| id);
+                ctx.request_repaint_after(PENDING_START_POLL);
                 return;
             }
         }
@@ -1583,11 +1591,15 @@ mod tests {
 
         app.open_recognize_text(&ctx);
         assert!(app.dialogs.get_by_id::<HostedParamDialog>(dialog_id).is_some(), "dialog opens during automatic OCR");
+        if !pdfcraft_engine::ocr::available() {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        }
 
         assert!(app.dialogs.confirm::<HostedParamDialog>(&ctx), "OK is enabled");
         app.recognize_text_pass(&ctx);
         assert!(auto_count.cancelled(), "confirming cancels the automatic run");
-        assert!(app.ocr_pending_start, "waits for the automatic run to drain before starting the requested one");
+        assert!(app.ocr_pending_start.is_some(), "waits for the automatic run to drain before starting the requested one");
 
         // Once the automatic run finishes, it is dropped without editing the document, and the user's run starts.
         deliver(&app, &jobs, doc, Ok(vec![one_word_page(None, Vec::new())]));
@@ -1597,10 +1609,36 @@ mod tests {
         assert!(!app.views[0].auto_ocr_tried.contains(&0), "the cancelled page may be recognized again later");
 
         app.recognize_text_pass(&ctx);
-        assert!(!app.ocr_pending_start, "pending start is cleared");
+        assert!(app.ocr_pending_start.is_none(), "pending start is cleared");
         let run = app.ocr_run.as_ref().expect("the user's OCR run started");
         assert!(run.automatic.is_none(), "the replacement run is manual");
     }
+
+    /// A file dropped while the cancelled automatic run finishes becomes the active document: the
+    /// text recognition confirmed for the first document does not start on it.
+    #[test]
+    fn a_waiting_recognize_text_does_not_start_on_a_document_opened_meanwhile() {
+        let ctx = egui::Context::default();
+        let dialog_id = craft::ui::dialog::dialog_id("ocr.recognize");
+        let (mut app, jobs) = app_on_manual_jobs();
+        let doc = app.active_ids().unwrap().1;
+        let auto_run = run_of(&app, true, false);
+        auto_run.count.cancel();
+        app.ocr_run = Some(auto_run);
+        app.open_recognize_text(&ctx);
+        // As confirming the dialog leaves it, which needs an engine.
+        app.ocr_pending_start = Some(doc);
+
+        app.open_bytes(&ctx, "dropped.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        assert_ne!(app.active_ids().unwrap().1, doc, "the dropped file is the active document");
+        deliver(&app, &jobs, doc, Ok(vec![one_word_page(None, Vec::new())]));
+        app.poll_ocr(&ctx);
+        app.recognize_text_pass(&ctx);
+        assert!(app.ocr_run.is_none(), "nothing is recognized in the dropped file");
+        assert!(app.ocr_pending_start.is_none());
+        assert!(app.dialogs.get_by_id::<HostedParamDialog>(dialog_id).is_some(), "the dialog stays open and says why");
+    }
+
     /// A run's result is for the document as it was when the run started. Once the document has
     /// changed, a result of Edit's is dropped, not applied to whatever page now has its index, and
     /// the page may be judged again.
