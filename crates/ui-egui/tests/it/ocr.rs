@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
+use craft::ui::dialog::{dialog_id, HeldOk};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
@@ -25,11 +26,38 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog.
+/// Presses OK of the open Recognize Text dialog (held OK: confirm files, the app answers, then a
+/// second confirm closes).
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
     let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
-    h.run_steps(3);
+    let id = dialog_id("ocr.recognize");
+    for _ in 0..120 {
+        h.run_steps(2);
+        if pdfcraft_engine::ocr::engine_unavailable_reason(h.state().ocr_draft.engine).is_none() {
+            break;
+        }
+    }
+    assert!(
+        pdfcraft_engine::ocr::engine_unavailable_reason(h.state().ocr_draft.engine).is_none(),
+        "an engine must be available for this test"
+    );
+    h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx);
+    for _ in 0..80 {
+        h.run_steps(3);
+        if h.state().ocr_run.is_some() {
+            return;
+        }
+        if h.state().dialogs.held_state(id) == Some(HeldOk::Accepted) {
+            assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx));
+            h.run_steps(3);
+            return;
+        }
+        if !h.state().dialogs.is_open::<craft::ui::patterns::form_dialogs::HostedParamDialog>() {
+            // Inline jobs can finish the run before the next step, so a closed dialog is success here.
+            return;
+        }
+    }
+    panic!("Recognize Text did not start");
 }
 
 /// The text of the notice on screen.
