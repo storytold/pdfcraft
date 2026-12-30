@@ -15,6 +15,44 @@ enum Office {
     Refuse,
 }
 
+/// The most of the next `left` pages (at least one) that make a file of at most `max_bytes`, and
+/// that file; one page stands alone however large it is. `build` makes the file of the first so
+/// many pages. Each call can be slow, so few are made: the search starts from `guess` pages (what
+/// the part before took), moves away from it in doubling steps, then halves the gap.
+fn largest_part<E>(
+    left: usize,
+    guess: usize,
+    max_bytes: usize,
+    mut build: impl FnMut(usize) -> Result<Arc<Vec<u8>>, E>,
+) -> Result<(usize, Arc<Vec<u8>>), E> {
+    let mut best = (0, Arc::default());
+    // The fewest pages known not to fit; one more than there are until then.
+    let mut too_many = left.saturating_add(1);
+    let mut step = 1;
+    let mut count = guess.min(left).max(1);
+    loop {
+        let bytes = build(count)?;
+        let fits = bytes.len() <= max_bytes;
+        if !fits {
+            too_many = count.max(2);
+        }
+        if fits || count == 1 {
+            best = (count, bytes);
+        }
+        if best.0 + 1 >= too_many {
+            return Ok(best);
+        }
+        count = if best.0 == 0 {
+            too_many.saturating_sub(step).max(1)
+        } else if too_many > left {
+            best.0.saturating_add(step).min(left)
+        } else {
+            best.0.midpoint(too_many)
+        };
+        step = step.saturating_mul(2);
+    }
+}
+
 impl Session {
     /// The page count of another PDF (Replace Pages, Insert Pages dialogs).
     pub fn page_count_of(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<usize, EditError> {
@@ -670,26 +708,28 @@ impl Session {
             .collect()
     }
 
-    /// Split into parts of at most `max_bytes` each (Acrobat's "File size"): pages are taken in
-    /// order while their size (as single-page files, an over-estimate because shared fonts and
-    /// images count once per part) fits; a page larger than the limit is a part of its own.
+    /// Split into parts of at most `max_bytes` each (Acrobat's "File size"): each part takes the
+    /// next pages in order for as long as the file they make fits, so what they share (a font, a
+    /// logo) counts once per part, and a document that already fits stays whole. A page larger
+    /// than the limit is a part of its own.
     pub fn split_by_size(&self, id: DocId, max_bytes: usize) -> Result<Vec<SplitPart>, EditError> {
         let src = self.cos(id)?;
         if src.permissions().is_some_and(|p| !p.extract_pages()) {
             return Err(EditError::NotPermitted("splitting the document"));
         }
         let n = pdfcraft_organize::page_count(src)?;
-        let mut cuts = Vec::new();
-        let mut used = 0usize;
-        for p in 0..n {
-            let size = self.write_unchecked(&pdfcraft_organize::extract_pages(src, &[p])?)?.len();
-            if used > 0 && used + size > max_bytes {
-                cuts.push(p);
-                used = 0;
-            }
-            used += size;
+        let mut parts = Vec::new();
+        let (mut start, mut guess) = (0, 1);
+        while start < n {
+            let (count, bytes) = largest_part(n - start, guess, max_bytes, |count| {
+                self.write_unchecked(&pdfcraft_organize::extract_pages(src, &(start..start + count).collect::<Vec<_>>())?)
+            })?;
+            check_reopens(&bytes, None, None, Some(count))?;
+            parts.push((start + 1, start + count, bytes));
+            start += count;
+            guess = count;
         }
-        self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
+        Ok(parts)
     }
 
     /// The document's object model, for copying its pages out: refused when its page tree is not
@@ -716,5 +756,54 @@ impl Session {
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
         let doc = writable(doc)?;
         write_full(&doc, &opts).map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parts of a document whose pages take `pages` bytes each on top of `shared` bytes a part
+    /// stores once, and how many files were made to find them.
+    fn parts(shared: usize, pages: &[usize], max_bytes: usize) -> (Vec<usize>, usize) {
+        let (mut parts, mut built, mut start, mut guess) = (Vec::new(), 0, 0, 1);
+        while start < pages.len() {
+            let left = &pages[start..];
+            let (count, bytes) = largest_part(left.len(), guess, max_bytes, |count| {
+                built += 1;
+                Ok::<_, ()>(Arc::new(vec![0; shared + left[..count].iter().sum::<usize>()]))
+            })
+            .unwrap();
+            assert_eq!(bytes.len(), shared + left[..count].iter().sum::<usize>(), "the bytes are those of the pages taken");
+            assert!(bytes.len() <= max_bytes || count == 1);
+            assert!(count == left.len() || bytes.len() + left[count] > max_bytes, "one more page would have fitted");
+            parts.push(count);
+            start += count;
+            guess = count;
+        }
+        (parts, built)
+    }
+
+    #[test]
+    fn each_part_takes_every_page_that_fits_in_few_attempts() {
+        // What the pages share counts once: at the limit the document stays whole, one byte less cuts it.
+        assert_eq!(parts(1000, &[10; 12], 1120).0, [12]);
+        assert_eq!(parts(1000, &[10; 12], 1119).0, [11, 1]);
+        // A page over the limit stands alone, first, last or between others.
+        assert_eq!(parts(0, &[50, 10, 10, 10, 50, 10, 50], 30).0, [1, 3, 1, 1, 1]);
+        assert_eq!(parts(100, &[1; 5], 0).0, [1; 5]);
+        // Page sizes that go up and down.
+        let uneven: Vec<usize> = (0..200).map(|i| [3, 40, 7, 90, 1][i % 5] * (1 + i / 60)).collect();
+        for max in [100, 300, 1000, 5000] {
+            parts(20, &uneven, max);
+        }
+        // Alike pages: about two files a part, however many pages it takes, and a document that
+        // fits is found to in a few doublings.
+        let (many, built) = parts(500, &[10; 5000], 1500);
+        assert_eq!(many, [100; 50]);
+        assert!(built <= 2 * 50 + 14, "{built} files made for 50 parts");
+        let (whole, built) = parts(500, &[1; 5000], 1_000_000);
+        assert_eq!(whole, [5000]);
+        assert!(built <= 14, "{built} files made for one part");
     }
 }

@@ -6006,11 +6006,11 @@ fn revert_goes_back_to_the_saved_version() {
 #[test]
 fn split_by_size_and_bookmarks_and_page_filters() {
     let (mut s, id) = session_with(6);
-    // Every page alone is a few hundred bytes: a limit of about two pages gives three parts.
-    let one = s.split(id, &pdfcraft_organize::SplitBy::PageCount(1)).unwrap()[0].2.len();
-    let parts = s.split_by_size(id, one * 2 + one / 2).unwrap();
-    assert!(parts.len() >= 2 && parts.len() <= 6, "{}", parts.len());
-    assert_eq!(parts.last().unwrap().1, 6, "every page is in a part");
+    // The size of a file of two pages gives three parts of two.
+    let two = s.split(id, &pdfcraft_organize::SplitBy::PageCount(2)).unwrap().iter().map(|p| p.2.len()).max().unwrap();
+    let parts = s.split_by_size(id, two).unwrap();
+    assert_eq!(parts.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [(1, 2), (3, 4), (5, 6)]);
+    assert!(parts.iter().all(|p| p.2.len() <= two));
     assert_eq!(s.split_by_size(id, 1).unwrap().len(), 6, "pages larger than the limit stand alone");
     // Top-level bookmarks name the parts.
     s.apply(id, Edit::AddBookmark { parent: vec![], index: 0, title: "Intro".into(), page: 0, left: None, top: None }).unwrap();
@@ -6022,6 +6022,39 @@ fn split_by_size_and_bookmarks_and_page_filters() {
     assert_eq!(filter_pages(info, &all, PageParity::Even, PageOrientation::Both), [1, 3, 5]);
     assert_eq!(filter_pages(info, &all, PageParity::Odd, PageOrientation::Landscape), Vec::<usize>::new());
     assert_eq!(filter_pages(info, &all, PageParity::Odd, PageOrientation::Portrait), [0, 2, 4]);
+}
+
+/// Pages that share a picture: a document under the limit is not split, though its pages alone,
+/// each with a copy of the picture, add up to far more. No part of more than one page is over it.
+#[test]
+fn split_by_size_counts_what_the_pages_share_once() {
+    let picture: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R 12 0 R] /Count 5 /MediaBox [0 0 200 300] >>")
+        .stream("/Type /XObject /Subtype /Image /Width 100 /Height 200 /ColorSpace /DeviceGray /BitsPerComponent 8", &picture);
+    for i in 0..5 {
+        pdf = pdf
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /XObject << /Im 3 0 R >> >> >>", 5 + 2 * i))
+            .stream("", format!("q {} 0 0 100 0 0 cm /Im Do Q", 100 + i));
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("letterhead.pdf", None, Arc::new(pdf.build()), None).unwrap();
+    let whole = s.extract(id, &[0, 1, 2, 3, 4]).unwrap().len();
+    let alone = s.extract(id, &[0]).unwrap().len();
+    assert!(whole < 2 * alone, "the picture is most of the file: {whole} bytes, {alone} for a page");
+
+    let ranges = |max: usize| -> Vec<(usize, usize)> {
+        let parts = s.split_by_size(id, max).unwrap();
+        for (first, last, bytes) in &parts {
+            assert!(bytes.len() <= max || first == last, "pages {first} to {last} take {} bytes of {max}", bytes.len());
+            assert_eq!(pdfcraft_organize::page_count(&pdfcraft_cos::Document::open(bytes.clone()).unwrap()).unwrap(), last - first + 1);
+        }
+        parts.iter().map(|p| (p.0, p.1)).collect()
+    };
+    assert_eq!(ranges(whole), [(1, 5)]);
+    assert_eq!(ranges(whole - 1), [(1, 4), (5, 5)]);
+    assert_eq!(ranges(alone / 2), [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]);
 }
 
 /// A zoomed link follows its target page, not its number: deleting a page before the target keeps
