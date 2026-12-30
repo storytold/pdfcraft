@@ -372,6 +372,58 @@ fn every_attachment_that_keeps_the_embedded_file_is_reported() {
     assert_eq!((two_keys, in_the_tree), (vec![attachment("b1.txt"), attachment("b2.txt")], vec![attachment("direct.txt")]));
 }
 
+/// An `/EF` dictionary that is an object of its own belongs to its specification: it is not
+/// itself reported as an owner. A kept attachment that reaches the file through one is reported
+/// by its name, written in the name tree too, and the removed specification's own is not listed
+/// beside the page that still names that specification.
+#[test]
+fn an_embedded_file_dictionary_of_its_own_is_not_reported_as_an_owner() {
+    let attached = || {
+        let mut doc = open(fixture());
+        let key = attach(&mut doc, &associated("a.txt", b"shared bytes", AfRelationship::Data)).unwrap().key;
+        (doc, key)
+    };
+    // The same file through a second specification whose `/EF` is an object of its own.
+    let twin_of = |doc: &mut Document, key: &str| {
+        let mut twin = doc.get(spec_of(doc, key)).as_dict().cloned().expect("a specification");
+        twin.remove(b"AFRelationship");
+        let files = twin.get(b"EF").cloned().expect("/EF");
+        let files = doc.add(files);
+        twin.set(b"EF".to_vec(), Object::Ref(files));
+        twin
+    };
+    let kept_by = |value: fn(&mut Document, Dict) -> Object| {
+        let (mut doc, key) = attached();
+        let twin = twin_of(&mut doc, &key);
+        let value = value(&mut doc, twin);
+        let mut all = crate::attachments::entries(&doc);
+        all.push((b"b.txt".to_vec(), value));
+        crate::import::set_attachments(&mut doc, all).unwrap();
+        let mut doc = save_and_reopen(&doc);
+        let removal = delete_attachment(&mut doc, &key).unwrap();
+        assert_eq!((removal.associations_removed, removal.checked), (1, true));
+        assert_eq!(embedded_streams_saved(&doc), 1, "the file is still in the document");
+        removal.remaining
+    };
+    let b = [AttachmentOwner::Attachment("b.txt".into())];
+    assert_eq!(kept_by(|doc, twin| Object::Ref(doc.add(twin))), b, "a specification that is an object");
+    assert_eq!(kept_by(|_, twin| Object::Dict(twin)), b, "a specification written in the name tree");
+
+    // The removed specification's own `/EF`, while a page still names that specification.
+    let (mut doc, key) = attached();
+    let spec = spec_of(&doc, &key);
+    let files = doc.get(spec).as_dict().and_then(|s| s.get(b"EF")).cloned().expect("/EF");
+    let files = doc.add(files);
+    doc.update_dict(spec, |s| s.set(b"EF".to_vec(), Object::Ref(files))).unwrap();
+    let page = pages(&doc).unwrap()[0].obj;
+    doc.update_dict(page, |p| p.set(b"AF".to_vec(), Object::Array(vec![Object::Ref(spec)]))).unwrap();
+    let mut doc = save_and_reopen(&doc);
+    let removal = delete_attachment(&mut doc, &key).unwrap();
+    assert_eq!((removal.associations_removed, removal.checked), (1, true));
+    assert_eq!(removal.remaining, [AttachmentOwner::Page(0)]);
+    assert_eq!(embedded_streams_saved(&doc), 1);
+}
+
 /// The file's trailer can name the specification, through an entry the standard does not define
 /// too, and both kinds of save keep what it names. The trailer is then reported as the owner,
 /// not "nothing left".

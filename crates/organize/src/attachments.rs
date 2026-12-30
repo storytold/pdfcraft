@@ -423,11 +423,18 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
     // entries name, the ones the standard does not define too.
     let trailer = Object::Dict(doc.trailer().clone());
     let mut trailer_owns = false;
+    // The `/EF` dictionaries that are objects of their own: each belongs to the specification
+    // that names it, so it stands between the file and an owner as a specification does.
+    let mut embedded: HashSet<u32> = HashSet::new();
     for step in 0..=MAX_OWNER_STEPS {
         trailer_owns |= refers_to(&trailer, &wanted);
         let mut between: HashSet<u32> = HashSet::new();
+        let mut reached: Vec<ObjRef> = Vec::new();
         for (at, object) in doc.scan_objects_subset(order.clone()) {
             let Ok(object) = object else { continue };
+            if step == 0 {
+                embedded_dictionaries(&object, &mut embedded);
+            }
             if passed.contains(&at.num) || !refers_to(&object, &wanted) {
                 continue;
             }
@@ -439,6 +446,14 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
                 _ => false,
             };
             if stands_between && step < MAX_OWNER_STEPS {
+                between.insert(at.num);
+            } else {
+                reached.push(at);
+            }
+        }
+        // Known only once the first round has seen every specification.
+        for at in reached {
+            if embedded.contains(&at.num) && step < MAX_OWNER_STEPS {
                 between.insert(at.num);
             } else if seen.insert(at) {
                 found.push(at);
@@ -469,7 +484,7 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
                 kept.iter()
                     .filter(|(_, value)| match target(doc, value) {
                         Some(spec) => specs.contains(&spec.num),
-                        None => refers_to(value, &targets),
+                        None => refers_to(value, &passed),
                     })
                     .map(|(k, _)| AttachmentOwner::Attachment(PdfString::literal(k.clone()).to_text())),
             );
@@ -523,6 +538,25 @@ fn refers_to(object: &Object, wanted: &HashSet<u32>) -> bool {
         }
     }
     false
+}
+
+/// Adds the `/EF` dictionaries `object` names by reference, wherever in it a file specification
+/// is written.
+fn embedded_dictionaries(object: &Object, into: &mut HashSet<u32>) {
+    let mut open = vec![object];
+    while let Some(next) = open.pop() {
+        let dict = match next {
+            Object::Array(items) => {
+                open.extend(items);
+                continue;
+            }
+            Object::Dict(d) => d,
+            Object::Stream(s) => &s.dict,
+            _ => continue,
+        };
+        into.extend(dict.reference(b"EF").map(|r| r.num));
+        open.extend(dict.iter().map(|(_, value)| value));
+    }
 }
 
 /// The page (0-based) each annotation is on, by the annotation's object number.
