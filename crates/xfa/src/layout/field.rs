@@ -137,21 +137,19 @@ impl Layouter<'_> {
             // it is typed in.
             let time = crate::data::is_time_field(f)
                 .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
-            let data_value = f
-                .draws_data_as_text()
-                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
-                .flatten()
-                .filter(|t| !t.trim().is_empty())
-                .map(|v| match f.ui {
-                    Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
-                    // The display picture (`<format>`) says how the page shows a date; the
-                    // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
-                        &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
-                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
-                    )),
-                    Ui::ChoiceList => Value::Text(labels(&v)),
-                    _ => Value::Text(v.to_string()),
+            let data_value =
+                f.draws_data_as_text().then(|| self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som_path()), f))).flatten().map(|v| {
+                    match f.ui {
+                        Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
+                        // The display picture (`<format>`) says how the page shows a date; the
+                        // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                        Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                            &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
+                            &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
+                        )),
+                        Ui::ChoiceList => Value::Text(labels(&v)),
+                        _ => Value::Text(v.to_string()),
+                    }
                 });
             // A list's default is a saved value, shown by its label. A time default is
             // canonical, shown in the time's pattern. A date default is already canonical,
@@ -204,8 +202,7 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value: Option<String> = self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som), f)).map(|t| t.trim().to_string());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());
