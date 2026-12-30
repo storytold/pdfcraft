@@ -19456,6 +19456,44 @@ fn a_separate_accent_stays_so_where_the_font_has_an_empty_glyph_for_the_letter()
     assert!(paragraph.len() == 5 && paragraph.iter().all(|(font, _)| font.starts_with("PCFull")), "{paragraph:?}");
 }
 
+/// Nor is the empty glyph written where the font lacks the accent, or where another font is chosen for the
+/// text or a part of it: the accent is drawn from another face, or the edit is refused.
+#[test]
+fn an_empty_glyph_for_the_letter_is_never_written() {
+    let plain = "<0024> <0043> <0025> <0061> <0026> <0066> <0027> <0065> <0029> <00e9>";
+    let without_accent = format!("5 beginbfchar {plain} endbfchar");
+    let with_accent = format!("6 beginbfchar {plain} <0028> <0301> endbfchar");
+    let mut empty = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty, 41);
+    let part =
+        |resource: &str| BlockStyle { ranges: vec![RangeStyle { range: 3..6, ..weight_range(None, None, Some(resource)) }], ..Default::default() };
+    let whole = |resource: &str| BlockStyle { resource: Some(resource.into()), ..Default::default() };
+    for unicode in [&without_accent, &with_accent] {
+        // The page's text is in F1; only F2 has the empty glyph when it is the one chosen.
+        for (emptied, style) in [(5, None), (5, Some(BlockStyle::default())), (6, Some(part("F2"))), (6, Some(whole("F2")))] {
+            let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET");
+            for (object, name) in [(5, "ABCDEF+Sans"), (6, "GHIJKL+Other")] {
+                let program = if object == emptied { empty.clone() } else { legacy_thai_program() };
+                let font = legacy_thai_font(&mut doc, name, &program, unicode.as_bytes());
+                doc.set(pdfcraft_cos::ObjRef::new(object, 0), Object::Dict(font));
+            }
+            let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+            let edit = match &style {
+                Some(style) => text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), style),
+                None => text::replace_line(&mut doc, 0, 0, "Cafe\u{301}"),
+            };
+            let case = format!("{unicode} {emptied} {style:?}: {edit:?}");
+            if edit.is_err() {
+                assert!(write_incremental(&doc, &SaveOptions::default()).unwrap() == before, "a refused edit changes nothing: {case}");
+                continue;
+            }
+            let font = format!("F{}", emptied - 4);
+            let shown = shown_codes(&reopen(&doc));
+            assert!(!shown.contains(&(font, vec![0, 0x29])), "{case}: {shown:?}");
+        }
+    }
+}
+
 /// Each two-byte code a page's content shows, with the font resource it is shown in.
 fn shown_codes(doc: &Document) -> Vec<(String, Vec<u8>)> {
     let mut font = String::new();

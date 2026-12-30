@@ -1,11 +1,10 @@
 //! Drafts typed with their accents as separate characters (`e` + U+0301): written with each letter
 //! composed, or as typed where only that keeps the text's own font.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 use super::rewrite::page_font;
-use super::{BlockStyle, Document, EditError, LineEdit, TextLine};
+use super::{BlockStyle, Document, EditError, LineEdit, Metrics, TextLine, text_lines};
 
 /// A draft with its accented letters composed, and what each composed letter took the place of.
 pub(super) struct ComposedDraft {
@@ -53,15 +52,13 @@ impl ComposedDraft {
         style
     }
 
-    /// Whether the font of one of `lines` has a code for a composed letter and no outline: a subset
-    /// may list the widths of glyphs it emptied, and would show nothing there.
-    pub fn is_blank_in<'a>(&self, doc: &Document, page: usize, lines: impl IntoIterator<Item = &'a TextLine>) -> bool {
-        let fonts: BTreeSet<&str> = lines.into_iter().map(|line| line.font.as_str()).collect();
-        fonts.into_iter().filter_map(|name| page_font(doc, page, name)).any(|font| {
-            let empty = |letter: &String| {
-                font.encode(letter).is_some_and(|bytes| font.codes(&bytes).iter().any(|(code, _)| font.has_outline(*code) == Some(false)))
-            };
-            self.letters.iter().any(|(_, letter)| empty(letter))
+    /// Whether the page shows one of the letters in a font that has no outline for it: a subset may
+    /// list the widths of glyphs it emptied, and draws nothing there.
+    fn is_blank_on(&self, doc: &Document, page: usize) -> bool {
+        let lines = text_lines(doc, page).unwrap_or_default();
+        lines.iter().flat_map(font_runs).any(|(text, font)| {
+            let mut letters = self.letters.iter().map(|(_, letter)| letter.as_str()).filter(|letter| text.contains(letter)).peekable();
+            letters.peek().is_some() && page_font(doc, page, font).is_some_and(|font| letters.any(|letter| has_empty_glyph(&font, letter)))
         })
     }
 
@@ -87,23 +84,40 @@ impl ComposedDraft {
     }
 }
 
-/// Writes a draft with `composed`, or with `as_typed` when only that spelling is drawn in the text's own
-/// font, which may have the accent apart and not the letter, or have it `blank`. Each works on a copy, and `doc` is
-/// only changed by the one that is kept.
+/// Whether `font` has a code for `letter` that draws nothing.
+fn has_empty_glyph(font: &Metrics, letter: &str) -> bool {
+    font.encode(letter).is_some_and(|bytes| font.codes(&bytes).iter().any(|(code, _)| font.has_outline(*code) == Some(false)))
+}
+
+/// The texts of a line, each with the font resource it is shown in.
+fn font_runs(line: &TextLine) -> impl Iterator<Item = (&str, &str)> {
+    let whole = line.runs.is_empty().then_some((line.text.as_str(), line.font.as_str()));
+    line.runs.iter().map(|(text, _, _, font)| (text.as_str(), font.as_str())).chain(whole)
+}
+
+/// Writes `draft` with `composed`, or with `as_typed` when only that spelling is drawn in the text's own
+/// font, which may have the accent apart and not the letter, or have it empty. Each works on a copy,
+/// and `doc` is only changed by the one that is kept.
 pub(super) fn write_composed_or_typed(
     doc: &mut Document,
-    blank: bool,
+    page: usize,
+    draft: &ComposedDraft,
     composed: impl FnOnce(&mut Document) -> Result<LineEdit, EditError>,
     as_typed: impl FnOnce(&mut Document) -> Result<LineEdit, EditError>,
 ) -> Result<LineEdit, EditError> {
     let keeps_font = |edit: &Result<LineEdit, EditError>| edit.as_ref().is_ok_and(|edit| edit.substituted.is_none());
     let mut composed_doc = doc.clone();
     let composed = composed(&mut composed_doc);
-    if blank || !keeps_font(&composed) {
+    let shown = composed.is_ok() && !draft.is_blank_on(&composed_doc, page);
+    if !shown || !keeps_font(&composed) {
         let mut typed_doc = doc.clone();
         let typed = as_typed(&mut typed_doc);
-        if keeps_font(&typed) || composed.is_err() && typed.is_ok() {
+        if typed.is_ok() && (!shown || keeps_font(&typed)) {
             *doc = typed_doc;
+            return typed;
+        }
+        // A letter that shows nothing is refused with the reason the spelling as typed was.
+        if composed.is_ok() && !shown {
             return typed;
         }
     }
