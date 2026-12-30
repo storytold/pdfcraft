@@ -13,6 +13,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::list::{List, ListRow};
 use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::text::TextField;
 use egui::Ui;
 use pdfcraft_cos::ObjRef;
@@ -22,6 +23,7 @@ use pdfcraft_engine::{DocId, Edit};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     doc: Option<DocId>,
+    pub(crate) focus_tree: Option<DocId>,
     selected: Option<ObjRef>,
     collapsed: BTreeSet<ObjRef>,
     query: String,
@@ -224,6 +226,9 @@ pub(crate) fn panel(
         .announce(Politeness::Polite)
         .show(ui);
     }
+    // The panel can already be drawn disabled under the closing command palette.
+    // Wait for a pass in which the tree can actually receive keyboard focus.
+    let focus_tree = ui.is_enabled() && !ui.is_sizing_pass() && state.focus_tree.take() == Some(doc);
     let tags = listing.items.as_slice();
     if tags.is_empty() {
         Notice::new(Tone::Neutral, tl!("This document has no editable structure tags.")).show(ui);
@@ -248,12 +253,10 @@ pub(crate) fn panel(
         Some(object) => Selection::single(object),
         None => Selection::new(Vec::new(), None, None),
     };
-    let out = List::<ObjRef>::new(tl!("Tags"))
-        .tree(true)
-        .natural_height(true)
-        .select(SelectMode::Single)
-        .selection(Bind::bound(&mut picked))
-        .show_items(ui, &source, &mut |key, _| {
+    let tree = List::<ObjRef>::new(tl!("Tags"));
+    let tree = if focus_tree { tree.request_focus(FocusRequest::Take) } else { tree };
+    let out =
+        tree.tree(true).natural_height(true).select(SelectMode::Single).selection(Bind::bound(&mut picked)).show_items(ui, &source, &mut |key, _| {
             let Some(tag) = matching.iter().find(|tag| tag.object == *key) else { return ListRow::new("") };
             let title = tag.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(&tag.kind);
             let row = ListRow::new(format!("{title} · {}", tag.object.num)).depth(tag.depth);
@@ -418,6 +421,26 @@ trailer << /Root 1 0 R >>
     /// The live notices that say a list stops at the structure-walk limit.
     pub(crate) fn limit_notices(h: &Harness<'static, PdfCraftApp>) -> usize {
         h.query_all_by_label_contains("the most PdfCraft reads").filter(|n| n.accesskit_node().role() == Role::Status).count()
+    }
+
+    #[test]
+    fn tags_command_takes_keyboard_focus_into_the_tree_even_when_already_open() {
+        let mut h = figures_app();
+        for key in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+            h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::CTRL, egui::Key::K);
+            h.run_steps(3);
+            h.event(egui::Event::Text("Tags panel".into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            h.get_by_label("Document · 6");
+            h.key_press(key);
+            h.run_steps(2);
+            assert_eq!(h.query_by_label("Figure · 7").is_some(), key == egui::Key::ArrowRight);
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            assert!(h.query_by(|n| n.is_focused() && n.role() != Role::Tree).is_some());
+        }
     }
 
     #[test]

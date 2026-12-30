@@ -194,6 +194,9 @@ impl PdfCraftApp {
     /// keeps comment tools from reopening it; opening it again lets them (#225). A choice made in
     /// Read mode replaces the pane saved on the way in, so leaving Read mode doesn't undo it.
     pub fn choose_right_panel(&mut self, panel: Option<RightPanel>) {
+        // Choosing Tags explicitly (including through the command palette) should reach the
+        // tree even if its panel is already visible. Restoring the dock does not ask for focus.
+        self.tags_state.focus_tree = self.active_ids().and_then(|(_, id)| (panel == Some(RightPanel::Tags)).then_some(id));
         self.right_panel_chosen(self.right(), panel);
         self.set_right(panel);
         if let Some(panel) = panel {
