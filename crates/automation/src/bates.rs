@@ -318,7 +318,7 @@ fn output_probe_name(path: &Path) -> std::io::Result<std::ffi::OsString> {
 /// Publish a PDF atomically while refusing a target created by another process after preflight.
 pub(super) fn publish_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| failed("output has no parent directory"))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
+    let mut temp = crate::batch::new_staging_file(parent).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
     temp.persist_noclobber(path).map(|_| ()).map_err(|error| {
@@ -430,5 +430,21 @@ mod tests {
         let targets = vec![("first.pdf".into(), dir.path().join("first.pdf")), ("second.pdf".into(), dir.path().join("second.pdf"))];
         assert!(check_unique_outputs(&targets, false).is_ok());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_new_uses_umask_permissions_matching_regular_writes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.pdf");
+        std::fs::write(&plain, b"%PDF-1.4\n").unwrap();
+        let expected_mode = std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777;
+
+        let target = dir.path().join("bates.pdf");
+        super::publish_new(&target, b"%PDF-1.4\n").unwrap();
+        let actual_mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(actual_mode, expected_mode);
     }
 }
