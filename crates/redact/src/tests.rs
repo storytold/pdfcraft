@@ -1298,6 +1298,38 @@ fn a_covered_clip_and_paint_path_leaves_an_empty_clip_not_its_outline() {
     assert!(c.contains("0 0 0 0 re\nW\nn"), "an empty clip stays: {c}");
 }
 
+#[test]
+fn covered_clip_only_paths_leave_no_outline_in_the_saved_pdf() {
+    for clip in ["W", "W*"] {
+        // Original synthetic geometry, split before the terminator. A bare n and a
+        // disjoint clip in the same page still do what they did before redaction.
+        let tail = format!("{clip} n Q q 100 100 110 90 re n 230 230 20 20 re {clip} n Q");
+        let mut doc = one_page(b"q 100 100 m 150 180 l 200 100 l h ", "", vec![stream("", tail.as_bytes())]);
+        doc.update_dict(ObjRef::new(3, 0), |d| {
+            d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(4, 0)), Object::Ref(ObjRef::new(7, 0))]));
+        })
+        .unwrap();
+        mark(&mut doc, 0, &[[90.0, 90.0, 210.0, 190.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().paths_removed, 1);
+        let c = content(&reopen(&doc), 0);
+        assert!(!c.contains("150 180 l") && !c.contains("100 100 m"), "outline survived in {c}");
+        assert!(c.contains("0 0 0 0 re\nW\nn"), "the empty clip must stay: {c}");
+        assert!(c.contains("100 100 110 90 re\nn"), "a non-clipping n stays: {c}");
+        assert!(c.contains(&format!("230 230 20 20 re\n{clip}\nn")), "a disjoint clip stays: {c}");
+    }
+}
+
+#[test]
+fn a_partial_clip_only_path_in_a_form_refuses_redaction_atomically() {
+    // The outer rectangle frames the mark, but the second subpath crosses it.
+    let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"0 0 300 300 re 100 100 m 150 180 l 200 100 l h W* n");
+    let mut doc = one_page(b"/Fm Do", "/XObject << /Fm 7 0 R >>", vec![form]);
+    mark(&mut doc, 0, &[[140.0, 130.0, 160.0, 190.0]], "");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(matches!(apply(&mut doc, None), Err(RedactError::PageRefused { page: 1, reason }) if reason.contains("clipping path")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "refusal must leave the document unchanged");
+}
+
 /// A chain of nested forms deeper than the pass can walk was removed from the page, taking
 /// whatever else it drew with it even when nothing in it was marked. The limit now reaches as
 /// deep as the renderer and Edit text read (50), so anything a reader can see can be walked;

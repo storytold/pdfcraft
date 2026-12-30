@@ -9,8 +9,8 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: fully covered paths are removed; partly covered ones are clipped so nothing shows
-//!   inside the regions; shadings are clipped the same way;
+//! - vectors: covered drawing paths are removed; clip-only paths covered by a mark become empty
+//!   clips, and a partial clip that cannot be kept safely is refused; shadings are clipped;
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
@@ -446,12 +446,20 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
     }
     let (pieces, rewrite) = split_into_pieces(&joined, parsed.ops, streams.len(), forced_change);
     let mut processed = Vec::new();
-    for (piece, changed) in pieces.into_iter().zip(rewrite) {
-        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed };
+    let mut pieces = pieces.into_iter().zip(rewrite).peekable();
+    let track_split_paths = scope.mode == Mode::Apply && !scope.rects.is_empty();
+    let mut carried_path = false;
+    while let Some((piece, changed)) = pieces.next() {
+        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed: changed || carried_path };
         for op in piece {
             walk.step(doc, scope, resources, op, &mut done);
         }
-        if !walk.path.is_empty() {
+        // A path can start in one stream and establish its clip in another. Delay writing
+        // the whole path until it ends, and rewrite both its old and new pieces.
+        carried_path = track_split_paths && !walk.path.is_empty() && pieces.peek().is_some();
+        if carried_path {
+            done.changed = true;
+        } else if !walk.path.is_empty() {
             done.ops.append(&mut walk.path);
             done.ops.append(&mut walk.pending);
         }
@@ -683,7 +691,13 @@ impl Walk {
         let body = std::mem::take(&mut self.path);
         let clips = std::mem::replace(&mut self.clip, false);
         let pending = std::mem::take(&mut self.pending);
-        let hit = scope.mode == Mode::Apply && op.op.as_slice() != b"n" && bbox.is_some_and(|b| scope.hits(b));
+        let clip_only = op.is("n") && clips;
+        let hit = scope.mode == Mode::Apply
+            && if clip_only {
+                bbox.is_some_and(|b| self.clip_only_hits(scope, &body, b))
+            } else {
+                !op.is("n") && bbox.is_some_and(|b| scope.hits(b))
+            };
         if !hit {
             // The paint survives, so the pattern it draws with is still in use. `n` paints
             // nothing, so it uses none. A hit path is removed whole (F-008), pattern and all.
@@ -696,10 +710,18 @@ impl Walk {
             piece.ops.push(op);
             return;
         }
-        let b = bbox.unwrap_or_default();
+        let covered_clip = clips && path_box.is_some_and(|b| scope.covered(b));
+        if clip_only && !covered_clip {
+            // Dropping this clip could expose previously hidden content. Emptying it could
+            // hide unmarked content. Refuse rather than retain any of the original outline.
+            self.out
+                .error
+                .get_or_insert_with(|| RedactError::Refused("a clipping path may cross a redaction mark and cannot be safely rewritten".into()));
+            return;
+        }
         piece.changed = true;
         scope.report.paths_removed += 1;
-        if scope.covered(path_box.unwrap_or(b)) && clips {
+        if covered_clip {
             // Everything this clip lets through is under a mark, so an empty clip hides the same
             // content. The original outline is confidential and must not stay in the stream.
             piece.ops.extend(pending);
@@ -712,6 +734,20 @@ impl Walk {
         }
         // Partial vector redaction must not retain underlying drawing commands
         // behind clipping (F-008). Refuse partial clip retention and remove the path.
+    }
+
+    /// A single axis-aligned rectangle whose edges all miss the marks needs no change,
+    /// even if it frames a mark (for example, a clip to the page boundary). For other
+    /// shapes the bounds can hide inner outlines, so treat any intersection as a hit.
+    fn clip_only_hits(&self, scope: &Scope<'_>, body: &[Op], [x0, y0, x1, y1]: [f64; 4]) -> bool {
+        let [a, b, c, d, _, _] = self.gs.ctm.0;
+        let simple_rect =
+            matches!(body, [rect, _] if rect.is("re") && rect.operands.len() == 4) && ((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0));
+        scope.rects.iter().any(|&[l, bottom, r, top]| {
+            let intersects = l <= x1 && r >= x0 && bottom <= y1 && top >= y0;
+            let strictly_inside = l > x0 && r < x1 && bottom > y0 && top < y1;
+            intersects && !(simple_rect && strictly_inside)
+        })
     }
 
     fn graphics_state(&mut self, doc: &Document, scope: &mut Scope<'_>, op: &Op) {
