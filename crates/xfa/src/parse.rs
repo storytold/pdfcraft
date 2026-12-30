@@ -1408,6 +1408,49 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Supply missing rows on the initial merge only. A supplied record count still wins
+/// over `initial`, and the template's own instance limits remain in force.
+fn initial_rows(xdp: XmlNode, root: &mut Subform) {
+    const DD: &str = "http://ns.adobe.com/data-description/";
+    let Some(name) = root.common.name.as_deref() else { return };
+    if root.common.props.elements.iter().any(|e| e.tag == "bind") {
+        return;
+    }
+    let Some(ds) = children(xdp, "datasets").find(|n| n.tag_name().namespace() == Some("http://www.xfa.org/schema/xfa-data/1.0/")) else { return };
+    let mut descriptions = children(ds, "dataDescription").filter(|n| n.tag_name().namespace() == Some(DD) && n.attribute("name") == Some(name));
+    let (Some(description), None) = (descriptions.next(), descriptions.next()) else { return };
+    let mut records = children(description, name).filter(|n| n.tag_name().namespace().is_none());
+    let (Some(record), None) = (records.next(), records.next()) else { return };
+    if !matches!(record.attribute((DD, "model")), None | Some("ordered")) {
+        return;
+    }
+    // Only direct, unqualified and unambiguous element paths. Index the description
+    // once rather than searching it again for every template child.
+    let mut minimums = std::collections::HashMap::new();
+    for row in record.children().filter(|n| n.is_element() && n.tag_name().namespace().is_none()) {
+        let min = row.attribute((DD, "minOccur")).and_then(|v| v.trim().parse::<usize>().ok());
+        minimums.entry(row.tag_name().name()).and_modify(|m| *m = None).or_insert(min);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for child in &root.children {
+        if let Some(name) = child.common().name.as_deref()
+            && !seen.insert(name)
+        {
+            minimums.remove(name);
+        }
+    }
+    for node in &mut root.children {
+        let Node::Subform(row) = node else { continue };
+        let Some(name) = row.common.name.as_deref() else { continue };
+        if row.common.props.elements.iter().any(|e| e.tag == "bind") {
+            continue;
+        }
+        if let Some(&Some(min)) = minimums.get(name) {
+            row.occur.initial = row.occur.initial.max(min.min(row.occur.max.unwrap_or(crate::layout::MAX_INSTANCES)));
+        }
+    }
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1458,6 +1501,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     let sf = children(template, "subform").next().ok_or_else(|| XfaError::Malformed("the template has no root subform".into()))?;
     let mut root_sf = parse_subform(sf, &mut warnings, 0, None);
+    initial_rows(root, &mut root_sf);
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
