@@ -105,8 +105,9 @@ impl PdfCraftApp {
         }
         let id = fired.command.id.as_str();
         // With the Attachments list focused, Copy, Cut and Paste are the attachment clipboard's, ahead of the
-        // pasted content and the page and Organize meanings of the same keys.
-        if self.run_attachment_clip(ctx, id) {
+        // pasted content and the page and Organize meanings of the same keys. Through `execute`, which guards it.
+        if matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE) && self.attachment_command(ctx, id).is_some() {
+            self.execute(ctx, id);
             return;
         }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another

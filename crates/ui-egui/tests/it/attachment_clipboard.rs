@@ -203,6 +203,26 @@ fn a_paste_event_with_text_pastes_the_copied_attachment_when_the_list_has_focus(
 }
 
 #[test]
+fn a_paste_event_with_text_goes_to_the_page_when_the_list_is_not_focused() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", attachments_pdf());
+    show_tab(&mut h, "doc.pdf");
+    menu_pick(&mut h, "notes.txt", "Copy attachment");
+    show_tab(&mut h, "other.pdf");
+    assert!(h.state().has_attachment_clip());
+    // Whatever the list held of the keyboard is given up, as a click on the page would.
+    h.ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+    h.run_steps(2);
+    h.event(egui::Event::Paste("text the system clipboard holds".into()));
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt"], "no attachment is added: the paste went to the page");
+}
+
+#[test]
 fn the_keys_reach_an_attachments_list_that_is_not_the_first_open_panel() {
     use serde_json::json;
     let mut h = harness_with_pdf(attachments_pdf());
