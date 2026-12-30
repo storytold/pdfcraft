@@ -416,9 +416,13 @@ pub(crate) fn values_by_som(doc: &pdfcraft_cos::Document) -> std::collections::H
 }
 
 /// Give the fields of a form laid out again the `values` they had where the data gave others.
-pub(crate) fn restore_values(doc: &mut pdfcraft_cos::Document, values: &std::collections::HashMap<String, Vec<String>>) -> Result<(), String> {
+/// Returns a warning for each field that no longer takes its value.
+pub(crate) fn restore_values(
+    doc: &mut pdfcraft_cos::Document,
+    values: &std::collections::HashMap<String, Vec<String>>,
+) -> Result<Vec<String>, String> {
     if values.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let changes: Vec<pdfcraft_forms::FieldChange> = pdfcraft_forms::fields(doc)
         .into_iter()
@@ -427,7 +431,11 @@ pub(crate) fn restore_values(doc: &mut pdfcraft_cos::Document, values: &std::col
             Some(pdfcraft_forms::FieldChange { name: f.name, object: Some(f.obj), value: Some(value), bound: true, ..Default::default() })
         })
         .collect();
-    pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map(|_| ()).map_err(|e| e.to_string())
+    let results = pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
+    let refused = |(change, result): (&pdfcraft_forms::FieldChange, Result<_, pdfcraft_forms::FormError>)| {
+        result.err().map(|e| format!("{}: its value was lost when the form was laid out again: {e}", change.name))
+    };
+    Ok(changes.iter().zip(results).filter_map(refused).collect())
 }
 
 /// The change that gives `field` the `value` of its data node, whether it is read-only or not.

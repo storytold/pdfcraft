@@ -10517,6 +10517,72 @@ fn xfa_picture_keeps_values_of_its_batch() {
     }
 }
 
+/// The file `bytes` with a password against changes other than `changes`.
+fn protected_against_changes(bytes: Arc<Vec<u8>>, changes: Changes) -> Arc<Vec<u8>> {
+    let mut doc = pdfcraft_cos::Document::open(bytes).unwrap();
+    let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: protection.permission_bits(),
+        encrypt_metadata: true,
+        seed: [3; 32],
+    })
+    .unwrap();
+    Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+}
+
+/// A value its field no longer takes once a picture laid the form out again is lost with a
+/// warning, and the picture stays.
+#[test]
+fn xfa_picture_warns_of_a_value_its_layout_loses() {
+    let choice = r#"<field name="pick" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>A</text></items></field>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("pick.pdf", None, Arc::new(image_fields_shell("", choice, "<pick><part/></pick>")), None).unwrap();
+    let only_b = pdfcraft_forms::FieldChange {
+        name: "pick".into(),
+        options: Some(vec![("B".into(), "B".into())]),
+        value: Some(vec!["B".into()]),
+        ..Default::default()
+    };
+    let picture = Edit::SetFieldImage { name: "photo".into(), image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) };
+    s.apply(id, Edit::Batch { label: "both".into(), edits: vec![picture, Edit::ApplyScriptChanges { changes: vec![only_b] }] }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.page_images(0).len(), 1);
+    assert!(doc.xfa_warnings.iter().any(|w| w.starts_with("pick: its value was lost")), "{:?}", doc.xfa_warnings);
+}
+
+/// Laying the form out again would take the comments of its pages: with one, a chosen picture only
+/// shows in its fields, whether the file allows comments or not.
+#[test]
+fn xfa_picture_keeps_the_comments_of_the_pages() {
+    let script = r#"<field name="n" w="1in" h="0.3in"><ui><textEdit/></ui><event activity="exit"><script contentType="application/x-javascript">1</script></event></field>"#;
+    let picture = |image: Vec<u8>| Edit::SetFieldImage { name: "photo".into(), image: Arc::new(image) };
+    for (scripts, changes) in ["", script].into_iter().flat_map(|scripts| [(scripts, None), (scripts, Some(Changes::FillSign))]) {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let shell = image_fields_shell(r#"<bind match="global"/>"#, scripts, "");
+        let id = s.open("noted.pdf", None, Arc::new(shell), None).unwrap();
+        s.apply(id, picture(pdfcraft_xfa::fixtures::tiny_png())).unwrap();
+        let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
+        let style = Style::default_for(&shape);
+        s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "keep me".into(), author: "Reviewer".into() })).unwrap();
+        let noted = s.save_bytes(id).unwrap();
+        let bytes = changes.map_or(noted.clone(), |changes| protected_against_changes(noted, changes));
+        let chosen = picture(pdfcraft_xfa::fixtures::TINY_GIF.to_vec());
+        for edit in [chosen.clone(), Edit::Batch { label: "one".into(), edits: vec![chosen] }] {
+            let id = s.open("filled.pdf", None, bytes.clone(), None).unwrap();
+            s.apply(id, edit).unwrap();
+            let case = format!("{changes:?}, scripts {}", !scripts.is_empty());
+            let doc = s.get(id).unwrap();
+            assert!(doc.info.annotations.iter().any(|a| a.contents.as_deref() == Some("keep me")), "{case}");
+            let cos = &doc.editor.as_ref().unwrap().cos;
+            assert_eq!(fields_with_icon(cos), ["photo", "photo_2"], "{case}");
+            assert_eq!(gif_nodes(cos, &["form.photo"]), ["form.photo"], "{case}");
+        }
+    }
+}
+
 /// A static form isn't laid out: there the copies take the picture as their icon.
 #[test]
 fn xfa_static_global_image_fields_share_a_chosen_picture() {
@@ -20479,6 +20545,32 @@ fn xfa_scripts_reset_and_empty_every_global_copy() {
         let saved = s.save_bytes(id).unwrap();
         let again = s.open("again.pdf", None, saved, None).unwrap();
         assert_eq!(shown(&s, again), after, "{script} reopened");
+    }
+}
+
+/// A reset of the whole form gives a global field its own default, also when a hidden copy of it
+/// has none.
+#[test]
+fn xfa_reset_keeps_the_default_of_a_field_with_a_hidden_copy() {
+    let copy = |name: &str, more: &str, default: &str| {
+        format!(
+            r#"<subform name="{name}" layout="tb"{more}><field name="client" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"/>{default}</field></subform>"#
+        )
+    };
+    let button = r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>"#;
+    let shown = copy("one", "", "<value><text>D</text></value>");
+    let hidden = copy("also", r#" presence="hidden""#, "");
+    for fields in [shown.clone() + &hidden, hidden + &shown] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let xdp = earlier_form(&(fields + button), "<client>Ann</client>");
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let som = ["form[0].one[0].client[0]"];
+        assert_eq!(xfa_shown(&s, id, &som).concat(), ["Ann"]);
+        let button = xfa_field_name(&s, id, "form[0].go[0]");
+        assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
+        assert_eq!(xfa_shown(&s, id, &som).concat(), ["D"]);
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(xfa_saved_data(&saved).text_at(&pdfcraft_xfa::som_to_path("form.client")), Some("D"));
     }
 }
 

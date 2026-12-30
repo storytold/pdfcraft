@@ -243,6 +243,11 @@ pub(crate) fn keep_comments(before: Option<std::collections::HashSet<pdfcraft_co
     }
 }
 
+/// Whether a page has a comment ([`page_comments`]).
+pub(crate) fn has_comments(doc: &pdfcraft_cos::Document) -> bool {
+    !page_comments(doc).is_empty()
+}
+
 /// The comments on the document's pages: every annotation in a page's `/Annots` other than a
 /// widget or a link, by object.
 fn page_comments(doc: &pdfcraft_cos::Document) -> std::collections::HashSet<pdfcraft_cos::ObjRef> {

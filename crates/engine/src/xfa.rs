@@ -996,6 +996,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             pdfcraft_forms::reset(self.doc, listed.as_deref()).map_err(|e| e.to_string())?;
         }
         self.fields = None;
+        let has_hidden_copy: HashSet<pdfcraft_xfa::DataPath> = unshown_shared.iter().map(|(path, _, _)| path.clone()).collect();
         let infos = self.fields().clone();
         let listed: Option<HashSet<&String>> = listed.as_ref().map(|l| l.iter().collect());
         let mut widget_soms: Vec<(&String, &String)> = by_som.iter().filter(|_| widgets).collect();
@@ -1010,7 +1011,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
             let default = data_text(info);
-            if self.widgets_at(&path).len() < 2 {
+            if self.widgets_at(&path).len() < 2 && !has_hidden_copy.contains(&path) {
                 self.reset_data(path, default);
             } else {
                 keep_first_default(&mut shared, path, som.clone(), default);
@@ -1419,10 +1420,11 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
 /// Lay a laid-out XFA form out again when a picture was chosen (`picture`: its pages draw it),
 /// an edited multiline field can grow, or an edited text field, choice list, check box or radio
 /// group is embedded in rich text (a floating field, whose value that text shows) or shares its
-/// data with a field drawn as text. The datasets must already hold the final values, including
-/// calculation results. Fixed-height fields keep their existing geometry; forms without scripts
-/// parse their template only when needed. With `unwritten`, the data lacks an accepted value: only
-/// a picture lays the form out then, and its fields keep their values.
+/// data with a field drawn as text. A picture alone doesn't when that would take a comment away.
+/// The datasets must already hold the final values, including calculation results. Fixed-height
+/// fields keep their existing geometry; forms without scripts parse their template only when
+/// needed. With `unwritten`, the data lacks an accepted value: only a picture lays the form out
+/// then, and its fields keep their values.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
 pub(crate) fn relayout_changed(
     doc: &mut pdfcraft_cos::Document,
@@ -1431,7 +1433,11 @@ pub(crate) fn relayout_changed(
     picture: bool,
     unwritten: bool,
 ) -> Result<Option<Vec<String>>, String> {
-    if pdfcraft_xfa::existing_layout(doc).is_none() || (unwritten && !picture) {
+    if pdfcraft_xfa::existing_layout(doc).is_none() {
+        return Ok(None);
+    }
+    let picture = picture && !crate::edit::has_comments(doc);
+    if unwritten && !picture {
         return Ok(None);
     }
     let changed = changed_soms(doc, before);
@@ -1446,10 +1452,10 @@ pub(crate) fn relayout_changed(
         return Ok(None);
     }
     let accepted = if unwritten { crate::xfa_form::values_by_som(doc) } else { HashMap::new() };
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let mut warnings = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?.warnings;
     crate::xfa_redraw(doc)?;
-    crate::xfa_form::restore_values(doc, &accepted)?;
-    Ok(Some(report.warnings))
+    warnings.extend(crate::xfa_form::restore_values(doc, &accepted)?);
+    Ok(Some(warnings))
 }
 
 /// The SOM paths of the generated fields whose value isn't what it was in `before`.
