@@ -1299,6 +1299,24 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("4/1"));
     }
 
+    #[test]
+    fn unsupported_host_navigation_names_the_call_and_allows_a_fallback() {
+        let target = "form1[0].page1[0].go[0]";
+        for call in ["pageUp()", "pageDown()", "getFocus()", "openList(qty)"] {
+            let script = format!("xfa.host.{call}");
+            let member = script.split('(').next().unwrap();
+            let caught = go(
+                &format!("try {{ {script} }} catch (e) {{ e instanceof Error && e.name === 'NotSupportedError' && e.message.includes('{member}') }}"),
+                target,
+                "click",
+            );
+            assert_eq!(caught.result_bool, Some(true), "{script}: {caught:?}");
+            let failed = go(&format!("{script}; xfa.host.setFocus('qty')"), target, "click");
+            assert!(failed.error.as_deref().is_some_and(|e| e.contains(member)), "{script}: {failed:?}");
+            assert!(failed.effects.is_empty());
+        }
+    }
+
     /// `xfa.host`, `xfa.layout`, `xfa.event` and `app` calls become effects, and messages keep
     /// their details.
     #[test]
