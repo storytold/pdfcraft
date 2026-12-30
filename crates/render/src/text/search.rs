@@ -283,14 +283,15 @@ fn search(
     hits
 }
 
-/// A character that draws nothing inside a word and only tells layout where a line may break or
-/// letters may join: SOFT HYPHEN, ZERO WIDTH SPACE, ZERO WIDTH NON-JOINER and JOINER, WORD JOINER
-/// and ZERO WIDTH NO-BREAK SPACE. All six are Unicode default-ignorable format characters, so
-/// find skips them in the page text and in the query alike: "Mitarbeiterinnen" matches a word
-/// stored with soft hyphens. A visible word gap is its own space in the page text, so skipping a
-/// zero width space next to one still keeps the two words apart.
+/// Format characters that draw nothing inside a word: soft hyphens, zero width spaces and
+/// joiners, and the standalone Unicode bidirectional marks ALM, LRM and RLM. Find skips them
+/// in page text and queries alike: "Mitarbeiterinnen" matches a word stored with soft hyphens.
+/// The three directional marks do not create word boundaries or erase real word gaps; a
+/// zero width space still marks a word boundary. Paired bidirectional embedding, override
+/// and isolate controls remain literal; ignoring them could let a replacement take only
+/// one member of a pair.
 fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}')
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{FEFF}')
 }
 
 /// A variation selector (VS1-VS16 and VS17-VS256): it picks a variant glyph of the character

@@ -101,8 +101,9 @@ fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: 
             .replace(['\u{FB05}', '\u{FB06}'], "st")
     };
     let fold = |s: &str| if sensitive { letters(s) } else { fold_case(&letters(s)) };
-    // Soft hyphens and zero width characters draw nothing and are skipped on both sides.
-    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}');
+    // Soft hyphens, zero width characters and standalone directional marks draw nothing
+    // and are skipped on both sides; paired directional controls are not skipped.
+    let invisible = |c: char| ['\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{061C}', '\u{200E}', '\u{200F}'].contains(&c);
     let visible = |s: String| s.chars().filter(|&c| !invisible(c)).collect::<String>();
     let needle: Vec<char> = visible(fold(query)).split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() || limit == 0 {
@@ -306,7 +307,11 @@ fn search_matches_reference_for_unicode_gaps_limits_and_word_boundaries() {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         (seed >> 32) as usize
     };
-    for case in 0..2000 {
+    // Keep the original 2,000 deterministic cases and extend the oracle with standalone
+    // directional marks and paired controls in another 400 cases.
+    let marked_alphabet: Vec<&str> = alphabet.iter().copied().chain(["\u{061C}", "\u{200E}", "a\u{200F}", "\u{2066}", "\u{2069}"]).collect();
+    for case in 0..2400 {
+        let alphabet = if case < 2000 { &alphabet } else { &marked_alphabet };
         let parts: Vec<_> = (0..10 + case % 70).map(|_| alphabet[next() % alphabet.len()]).collect();
         let query = if case % 2 == 0 {
             parts.iter().skip(case % 8).take(1 + case % 9).copied().collect::<String>()
@@ -367,6 +372,82 @@ fn find_skips_soft_hyphens_and_zero_width_characters() {
         assert_eq!(page(&["ab", "cd"]).find_opts(&format!("ab{joiner}cd"), true, false), vec![0..2], "{joiner:?}");
     }
     assert!(page(&["\u{200B}"]).find("\u{200B}").is_empty());
+}
+
+/// A standalone directional mark in an extracted word must not hide that word or become
+/// a word boundary. Matches still name the original glyphs and bytes, including an interior
+/// mark but not standalone marks just outside the match.
+#[test]
+fn directional_marks_do_not_hide_words() {
+    use pdfcraft_render::text::find_in_text;
+
+    for mark in ["\u{061C}", "\u{200E}", "\u{200F}"] {
+        let marked = format!("invo{mark}ice123");
+        let text = page(&["[", mark, "invo", mark, "ice123", mark, "]"]);
+        let paragraph = format!("[{mark}{marked}{mark}]");
+        let start = 1 + mark.len();
+        let range = start..start + marked.len();
+        for sensitive in [false, true] {
+            for whole in [false, true] {
+                for query in ["invoice123", marked.as_str()] {
+                    assert_eq!(text.find_opts(query, sensitive, whole), vec![2..5], "{mark:?}: {query}");
+                    assert_eq!(find_in_text(&paragraph, query, sensitive, whole, 1), vec![range.clone()], "{mark:?}: {query}");
+                    assert_eq!(text.text_of(2..5), marked);
+                }
+            }
+        }
+        assert_eq!(text.find("INVOICE123"), vec![2..5]);
+        assert!(text.find_opts("INVOICE123", true, false).is_empty());
+        for query in ["invo", "ice123", "invoice"] {
+            assert!(text.find_opts(query, false, true).is_empty(), "{mark:?}: {query} is inside a word");
+            assert!(find_in_text(&paragraph, query, false, true, usize::MAX).is_empty(), "{mark:?}: {query} is inside a word");
+        }
+        assert!(text.find(mark).is_empty());
+        assert!(find_in_text(&paragraph, mark, false, false, usize::MAX).is_empty());
+        assert_eq!(page(&["invo", "ice123"]).find(&marked), vec![0..2]);
+        // A mapping can also store a directional mark in the same glyph's text.
+        let marked_glyph = format!("o{mark}");
+        assert_eq!(page(&["inv", &marked_glyph, "ice123"]).find("invoice123"), vec![0..3]);
+    }
+}
+
+/// A real space or inferred word gap must survive skipping directional marks. Paired directional
+/// controls remain literal; ignoring only one end of a control pair in a replacement is unsafe.
+#[test]
+fn directional_marks_keep_word_gaps_and_paired_controls() {
+    use pdfcraft_render::text::find_in_text;
+
+    for mark in ["\u{061C}", "\u{200E}", "\u{200F}"] {
+        for gap in [1, 2] {
+            let mut text = page(&["invo", mark, "ice123"]);
+            text.space_before[gap] = true;
+            assert!(text.find("invoice123").is_empty(), "{mark:?}: word gap before glyph {gap}");
+            assert_eq!(text.find_opts("invo ice123", false, true), vec![0..3]);
+            assert_eq!(text.find_opts("ice123", false, true), vec![2..3]);
+        }
+        let text = page(&["invo", " ", mark, "ice123"]);
+        assert!(text.find("invoice123").is_empty());
+        assert_eq!(text.find_opts("invo ice123", false, true), vec![0..4]);
+        let paragraph = format!("invo {mark}ice123");
+        assert!(find_in_text(&paragraph, "invoice123", false, false, usize::MAX).is_empty());
+        assert_eq!(find_in_text(&paragraph, "invo ice123", false, true, usize::MAX), vec![0..paragraph.len()]);
+    }
+    for (open, close) in [
+        ("\u{202A}", "\u{202C}"),
+        ("\u{202B}", "\u{202C}"),
+        ("\u{202D}", "\u{202C}"),
+        ("\u{202E}", "\u{202C}"),
+        ("\u{2066}", "\u{2069}"),
+        ("\u{2067}", "\u{2069}"),
+        ("\u{2068}", "\u{2069}"),
+    ] {
+        let text = page(&["invo", open, "ice123", close]);
+        let paragraph = format!("invo{open}ice123{close}");
+        assert!(text.find("invoice123").is_empty(), "{open:?} {close:?}");
+        assert_eq!(text.find(&paragraph), vec![0..4]);
+        assert!(find_in_text(&paragraph, "invoice123", false, false, usize::MAX).is_empty());
+        assert_eq!(find_in_text(&paragraph, &paragraph, false, false, usize::MAX), vec![0..paragraph.len()]);
+    }
 }
 
 /// A soft hyphen at a line end is where the word was divided (ISO 32000-2 §14.8.2.3): the break
@@ -846,4 +927,31 @@ fn reference_and_find_join_past_empty_and_invisible_glyphs_after_a_soft_hyphen()
     assert!(reference(&text, "Mitarbeiterinnen", false, false, usize::MAX).is_empty());
     assert_eq!(text.find("Mitarx beiterinnen"), vec![0..5]);
     assert_eq!(reference(&text, "Mitarx beiterinnen", false, false, usize::MAX), vec![0..5]);
+}
+
+/// Contributor-generated PDF: a glyph's ToUnicode mapping includes a nonprinting directional
+/// mark after its letter. The visual word still needs to match, with a precise highlight.
+#[test]
+fn a_pdf_word_with_a_directional_mark_is_searchable() {
+    use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+    use std::sync::Arc;
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /TestDirection def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <6F> <006F200E> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream("", b"BT /F1 14 Tf 50 150 Td (invoice123) Tj ET")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>")
+        .stream("", cmap)
+        .build();
+    let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
+    let result = renderer.render(RenderRequest { kind: RequestKind::Text, ..Default::default() });
+    assert!(result.error.is_none(), "{:?}", result.error);
+    let text = result.text.expect("page text");
+    assert_eq!(text.plain_text(), "invo\u{200E}ice123");
+    let hits = text.find("invoice123");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(text.text_of(hits[0].clone()), "invo\u{200E}ice123");
+    assert_eq!(text.line_rects(hits[0].clone()).len(), 1);
+    assert!(text.find("invoice 123").is_empty());
 }
