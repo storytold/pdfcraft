@@ -42,6 +42,8 @@ pub struct XfaNode {
     pub access: String,
     /// A field’s explicit print view, or None to follow screen visibility.
     pub print_relevant: Option<bool>,
+    /// The rule a newly created instance starts with.
+    pub template_print_relevant: Option<bool>,
     /// Subforms: may have several instances (`occur max` other than 1).
     pub repeatable: bool,
     pub occur_min: usize,

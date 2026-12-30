@@ -73,6 +73,17 @@ impl Layouter<'_> {
         }
     }
 
+    /// Fields in different rows share a template node but can print differently.
+    fn field_views(&self, field: &Field, ctx: &Ctx, sib: usize) -> super::Views {
+        let c = &field.common;
+        let mut views = c.views();
+        if let Some(ov) = self.overrides.filter(|ov| !ov.relevant.is_empty()) {
+            let som = crate::script::child_som(&ctx.som, c.name.as_deref().or(Some("field")), sib);
+            views.print = ov.print_relevant(&som, c.relevant).unwrap_or(views.screen);
+        }
+        self.views.and(views)
+    }
+
     /// Draw `node` at `rect`, shown where it and what it is inside say ([`Common::views`]): an
     /// invisible object that `relevant` prints is drawn for print only, and one shown nowhere
     /// draws nothing.
@@ -82,7 +93,10 @@ impl Layouter<'_> {
         }
         let c = node.common();
         self.warn_other_views(c);
-        let views = self.views.and(c.views());
+        let views = match node {
+            Node::Field(f) => self.field_views(f, ctx, sib),
+            _ => self.views.and(c.views()),
+        };
         if !views.any() {
             return Ok(());
         }
@@ -428,7 +442,7 @@ impl Layouter<'_> {
                 // Each button shows where it and the group say ([`Common::views`]), as any field
                 // drawn through [`Self::draw_node`] does.
                 self.warn_other_views(&f.common);
-                let views = self.views.and(f.common.views());
+                let views = self.field_views(f, &ctx, sibs.at(i));
                 if !views.any() {
                     continue;
                 }

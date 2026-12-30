@@ -47,6 +47,8 @@ pub struct FormNode {
     pub presence: String,
     pub access: String,
     pub print_relevant: Option<bool>,
+    /// The unmodified print rule for instances created by a script.
+    pub template_print_relevant: Option<bool>,
     pub repeatable: bool,
     pub occur_min: usize,
     pub occur_max: Option<usize>,
@@ -103,7 +105,7 @@ impl Overrides {
         self.presence.is_empty() && self.access.is_empty() && self.relevant.is_empty()
     }
 
-    fn print_relevant(&self, som: &str, template: Option<bool>) -> Option<bool> {
+    pub(crate) fn print_relevant(&self, som: &str, template: Option<bool>) -> Option<bool> {
         match self.relevant.get(som).map(String::as_str) {
             Some("+print") => Some(true),
             Some("-print") => Some(false),
@@ -186,7 +188,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
     Ok(())
 }
 
-fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
+pub(crate) fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
     match name {
         Some(n) if !parent.is_empty() => format!("{parent}.{n}[{index}]"),
         Some(n) => format!("{n}[{index}]"),
@@ -312,6 +314,7 @@ impl<'a> Walker<'a> {
             presence: self.presence(Some("field"), &som, f.common.presence),
             access: self.access(&som, f.access),
             print_relevant: self.ov.print_relevant(&som, f.common.relevant),
+            template_print_relevant: f.common.relevant,
             repeatable: false,
             occur_min: 1,
             occur_max: Some(1),
@@ -415,6 +418,7 @@ impl<'a> Walker<'a> {
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
                             access: "open".into(),
                             print_relevant: None,
+                            template_print_relevant: None,
                             repeatable: sf.occur.max != Some(1),
                             occur_min: sf.occur.min,
                             occur_max: sf.occur.max,
@@ -663,7 +667,6 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 if let Some(p) = presence {
                     f.common.presence = p;
                 }
-                f.common.relevant = ov.print_relevant(&som, f.common.relevant);
                 if let Some(a) = access {
                     f.access = match a.as_str() {
                         "readOnly" => Access::ReadOnly,
@@ -686,7 +689,6 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 let fsibs = SomIndices::of(&fields);
                 for (fi, f) in g.fields.iter_mut().enumerate() {
                     let fsom = child_som(&som, f.common.name.as_deref().or(Some("field")), fsibs.at(fi));
-                    f.common.relevant = ov.print_relevant(&fsom, f.common.relevant);
                     if let Some(p) = ov.presence.get(&fsom) {
                         f.common.presence = Presence::parse(Some(p));
                     }
@@ -696,7 +698,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
     }
 }
 
-/// The template with `ov` applied to its objects (instance 0 of each; scripts that hide one
+/// The template with presence and access applied to its objects (instance 0 of each; scripts that hide one
 /// instance of a repeating subform hide them all). Page-master content is left as it is: a page
 /// area makes many pages, each with its own SOM path, so `ov` is applied to it page by page as
 /// the pages are laid out ([`crate::layout::layout_with_overrides`]).

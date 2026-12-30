@@ -6886,6 +6886,21 @@ fn a_row_outside_a_table_keeps_its_minimum_height() {
 /// page area) is applied to that page's copy only, when the form is laid out again: the other
 /// pages keep the field.
 #[test]
+fn an_unnamed_master_uses_its_script_path_for_print_rules() {
+    let xdp = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+        <subform name="form" layout="tb"><pageSet><pageArea>
+        <contentArea w="7in" h="9in"/>
+        <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+        </pageArea></pageSet></subform></template>"#;
+    let (tpl, _) = crate::parse(xdp).unwrap();
+    let mut ov = Overrides::default();
+    ov.relevant.insert("#pageArea[0].note[0]".into(), "-print".into());
+    let form = crate::layout::layout_with_overrides(&tpl, None, &ov).unwrap();
+    let note = widgets(&form.pages[0])[0];
+    assert!(note.views.screen && !note.views.print);
+}
+
+#[test]
 fn a_script_hiding_master_content_on_one_page_hides_it_there_only() {
     // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {

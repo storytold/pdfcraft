@@ -4763,6 +4763,48 @@ fn printing_lays_out_sheets_that_render() {
 }
 
 #[test]
+fn xfa_print_rules_follow_surviving_rows_and_ignore_removed_handles() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            "table._row.addInstance(1);",
+            r#"
+          table.row.item.relevant = "-print";
+          var added = table._row.addInstance(1);
+          added.item.relevant = "-print";
+          table.row.item.relevant = "";"#,
+        )
+        .replace(
+            "if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }",
+            r#"
+          var old = table.row.item;
+          table._row.removeInstance(0);
+          try { old.relevant = "+print"; } catch (e) { console.println("removed"); }
+          table._row.addInstance(1);"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let prints = |s: &Session, id| {
+        let doc = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let widgets = pdfcraft_xfa::field_objects_by_som(doc);
+        [0, 1].map(|i| {
+            let path = format!("form[0].page1[0].table[0].row[{i}].item[0]");
+            let obj = widgets[&path].1;
+            doc.get(obj).as_dict().unwrap().int(b"F").unwrap() & 4 != 0
+        })
+    };
+    let added = s.run_javascript(id, "", Some("addRow")).unwrap();
+    assert_eq!(added.error, None);
+    assert_eq!(prints(&s, id), [true, false]);
+    let removed = s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(removed.error, None);
+    assert_eq!(removed.console, ["removed"]);
+    assert_eq!(prints(&s, id), [false, true]);
+    let bytes = s.save_bytes(id).unwrap();
+    let reopened = s.open("saved.pdf", None, bytes, None).unwrap();
+    assert_eq!(prints(&s, reopened), [false, true]);
+}
+
+#[test]
 fn xfa_script_can_exclude_a_field_from_print_and_restore_it_after_reopen() {
     let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
