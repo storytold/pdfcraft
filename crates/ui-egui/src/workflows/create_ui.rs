@@ -284,7 +284,9 @@ impl PdfCraftApp {
             .iter()
             .map(|p| {
                 let path = std::path::Path::new(p);
-                let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                let bytes = std::fs::read(path).map_err(|e| {
+                    crate::i18n::fmt(tl!("Couldn't read {name}: {e}"), &[("name", &path.display().to_string()), ("e", &e.to_string())])
+                })?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Ok((name, bytes))
             })
@@ -587,6 +589,26 @@ mod tests {
         h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
         h.run_steps(2);
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_read_is_named_in_the_interface_language() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        use crate::i18n::{Lang, fmt, set_current, tr};
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.png");
+        let name = missing.to_string_lossy().into_owned();
+        let cause = std::fs::read(&missing).unwrap_err().to_string();
+        let french = Lang::from_code("fr").unwrap();
+        let mut app = PdfCraftApp::for_unit_tests();
+
+        set_current(french);
+        let result = app.begin_image_import_paths(&egui::Context::default(), std::slice::from_ref(&name));
+        set_current(Lang::EN);
+
+        assert_eq!(result, Err(fmt(tr(french, "Couldn't read {name}: {e}"), &[("name", &name), ("e", &cause)])));
     }
 
     #[test]

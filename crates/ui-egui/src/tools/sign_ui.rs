@@ -574,7 +574,7 @@ impl PdfCraftApp {
             if let Err(e) = craft::atomic::atomic_write(&path, signed.as_slice()) {
                 // Not saved, so not signed: the preSign step stays pending as well.
                 app.presign = pending;
-                return Err(format!("Could not save: {e}"));
+                return Err(crate::i18n::fmt(tl!("Could not save: {e}"), &[("e", &e.to_string())]));
             }
             // Our own write is not a change on disk to reload (#431).
             #[cfg(not(target_arch = "wasm32"))]
@@ -846,6 +846,45 @@ mod tests {
         app.process_picks(&egui::Context::default());
         let pem = String::from_utf8(files.file(&out.join(".._x.cer")).unwrap()).unwrap();
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"), "{pem}");
+    }
+
+    #[test]
+    fn a_signed_copy_that_cannot_be_saved_says_so_in_the_interface_language() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        use crate::i18n::{Lang, fmt, set_current, tr};
+        use craft::host::{AppInfo, Host, Picked, ScriptedFiles};
+        use craft::ui::notices::PostedNotice;
+        use std::sync::Arc;
+
+        let dir = scratch();
+        let id = create_in(&dir).unwrap();
+        let certificate = sign::pkcs12::open(&std::fs::read(&id).unwrap(), "secret12").unwrap().certificate;
+        // Nothing can be saved below a file.
+        let target = id.join("signed.pdf");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![target.clone()])]));
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let plain = app.session.create_from_text("t", "To sign.").unwrap();
+        app.open_bytes(&ctx, "plain.pdf", None, plain.as_ref().clone()).unwrap();
+        app.add_digital_id(&id.to_string_lossy(), &certificate);
+        let mut draft = SignDraft::new(0, None, None, None, &app.digital_ids);
+        draft.password = "secret12".into();
+        app.sign_draft = Some(draft);
+
+        let french = Lang::from_code("fr").unwrap();
+        set_current(french);
+        let asked = app.finish_signing(&ctx);
+        app.process_picks(&ctx);
+        set_current(Lang::EN);
+
+        assert_eq!(asked, Ok(()));
+        let cause = craft::atomic::atomic_write(&target, b"x").unwrap_err().to_string();
+        let expected = fmt(tr(french, "Could not save: {e}"), &[("e", &cause)]);
+        assert!(app.posted_notices.contains(&PostedNotice::new(expected.clone())), "{expected}: {:?}", app.posted_notices);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
