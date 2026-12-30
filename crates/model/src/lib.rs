@@ -248,7 +248,6 @@ impl Iterator for PageTree<'_> {
                     if dict.get(key).is_none_or(|v| matches!(&*self.doc.resolve(v), Object::Null))
                         && let Some((owner, weight)) = owner
                         && let Some(value) = owner.as_dict().and_then(|d| d.get(key))
-                        && !matches!(&*self.doc.resolve(value), Object::Null)
                     {
                         // Past the budget the walk is cut off, like a tree too large to follow.
                         let Some(left) = self.budget.checked_sub(*weight) else {
