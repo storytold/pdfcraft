@@ -615,7 +615,18 @@ fn mask_fits(mask: &str, text: &str) -> bool {
 
 /// Fill a mask from the typed characters that fit its slots.
 fn apply_mask(mask: &str, text: &str) -> Option<String> {
-    let mut src = text.chars().filter(|c| c.is_alphanumeric());
+    if mask_fits(mask, text) {
+        return Some(text.to_string());
+    }
+    // X accepts any character, so punctuation or spaces may be data rather than
+    // separators. Try the unformatted slots exactly before the legacy separator-stripping path.
+    if mask.contains('X') && text.chars().count() == mask.chars().filter(|c| matches!(c, '9' | 'A' | 'O' | 'X')).count() {
+        return fill_mask(mask, text.chars());
+    }
+    fill_mask(mask, text.chars().filter(|c| c.is_alphanumeric()))
+}
+
+fn fill_mask(mask: &str, mut src: impl Iterator<Item = char>) -> Option<String> {
     let mut out = String::new();
     for mc in mask.chars() {
         match mc {
@@ -624,6 +635,7 @@ fn apply_mask(mask: &str, text: &str) -> Option<String> {
                 let ok = match mc {
                     '9' => c.is_ascii_digit(),
                     'A' => c.is_alphabetic(),
+                    'O' => c.is_alphanumeric(),
                     _ => true,
                 };
                 if !ok {
@@ -701,7 +713,7 @@ pub fn keystroke(f: &Format, field: &str, value: &str) -> Result<String, String>
             let m = SPECIAL_MASKS[(*n).min(3) as usize];
             apply_mask(m, value).filter(|s| mask_fits(m, s)).map(|_| value.trim().to_string()).ok_or_else(bad)
         }
-        Format::Mask(m) => apply_mask(m, value).map(|_| value.trim().to_string()).ok_or_else(bad),
+        Format::Mask(m) => apply_mask(m, value).map(|_| if m.contains('X') { value.to_string() } else { value.trim().to_string() }).ok_or_else(bad),
     }
 }
 
