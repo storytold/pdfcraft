@@ -2452,6 +2452,25 @@ fn a_paper_picked_by_hand_is_this_jobs() {
             (slips, "Label: A5"),
             (Cancel, "A5"),
         ],
+        // Also past one that was last printed on label stock.
+        &[
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("A5"), "Label: A5"),
+            (office, "Label: A5"),
+            (Layout("size"), "A5"),
+        ],
+        &[
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("Roll"), "Label: Roll"),
+            (office, on_label),
+            (Layout("size"), "A4"),
+        ],
     ];
     walk(&(own.into(), (300.0, 500.0)), table);
 }

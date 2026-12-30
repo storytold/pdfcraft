@@ -529,7 +529,7 @@ impl PrintDraft {
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        if setup.label && matches!(self.handling, Handling::Size | Handling::Label) && self.which != Which::Area {
+        if setup.label && self.takes_printers_label() {
             self.load_label_stock(LabelStockFrom::Setup);
         }
         if let Some(paper) = self.paper_index(&setup.paper) {
@@ -538,6 +538,16 @@ impl PrintDraft {
             self.pending_setup_paper = Some((printer, setup.paper));
         }
         self.sheet = 0;
+    }
+
+    /// Whether the label stock a printer was last printed on may replace this job's layout and paper.
+    fn takes_printers_label(&self) -> bool {
+        let layout_is_free = match self.handling {
+            Handling::Size => true,
+            Handling::Label => self.on_label_stock() || !self.paper_picked,
+            _ => false,
+        };
+        layout_is_free && self.which != Which::Area
     }
 
     /// Resolve a remembered driver form only after this destination's catalog has arrived.
