@@ -387,7 +387,26 @@ impl<'a> Inspector<'a> {
         {
             info.has_javascript = true;
         }
+        info.requires_javascript = self.requires_javascript(catalog);
         info.open_dest = catalog.get(b"OpenAction").ok().and_then(|o| self.open_dest(o));
+    }
+
+    /// ISO 32000-1 §12.10. Only inspect the declaration. A requirement handler
+    /// is never an instruction to run code or to change the viewer's settings.
+    fn requires_javascript(&self, catalog: &Dictionary) -> Option<bool> {
+        const MAX_REQUIREMENTS: usize = 1024;
+        let Ok(value) = catalog.get(b"Requirements") else { return Some(false) };
+        let entries = self.resolve(value).as_array().ok()?;
+        let mut complete = entries.len() <= MAX_REQUIREMENTS;
+        for entry in entries.iter().take(MAX_REQUIREMENTS) {
+            let kind = self.dict(entry).and_then(|d| d.get(b"S").ok()).and_then(|s| self.resolve(s).as_name().ok());
+            match kind {
+                Some(b"EnableJavaScripts") => return Some(true),
+                Some(_) => {}
+                None => complete = false,
+            }
+        }
+        complete.then_some(false)
     }
 
     /// Whether the form holds a signature field with a value, read as the xfa crate's

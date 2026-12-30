@@ -62,6 +62,9 @@ pub struct DocInfo {
     pub encrypted: bool,
     pub tagged: bool,
     pub has_javascript: bool,
+    /// The catalog declares an EnableJavaScripts requirement. None when inspection
+    /// could not determine the answer, including an incomplete requirements list.
+    pub requires_javascript: Option<bool>,
     /// The form is (also) an XFA form, which isn't read yet (`form.xfa-*` in the parity list).
     pub xfa: Option<Xfa>,
     pub pages: Vec<PageInfo>,

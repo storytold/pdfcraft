@@ -50,6 +50,45 @@ fn log(a: &mut Automation, doc: u64) -> Value {
 }
 
 #[test]
+fn opening_a_document_that_requires_javascript_warns_without_enabling_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Requirements 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "[<< /S /Other >> 5 0 R]".into(),
+        "<< /Type /Requirement /S 6 0 R >>".into(),
+        "/EnableJavaScripts".into(),
+    ]);
+    std::fs::write(dir.path().join("required.pdf"), pdf).unwrap();
+    std::fs::write(dir.path().join("optional.pdf"), form()).unwrap();
+    let incomplete = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Requirements [<< /S /Other >> 9 0 R] >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ]);
+    std::fs::write(dir.path().join("incomplete.pdf"), incomplete).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    tool(&mut a, "js_enabled", json!({ "enabled": false }));
+    let opened = tool(&mut a, "doc_open", json!({ "path": "required.pdf" }));
+    assert_eq!(opened["requires_javascript"], true);
+    assert!(opened["warnings"].as_array().is_some_and(|w| w.iter().any(|v| v.as_str().is_some_and(|s| s.contains("JavaScript")))), "{opened}");
+    let info = tool(&mut a, "doc_info", json!({ "doc": opened["doc"] }));
+    assert_eq!(info["requires_javascript"], true);
+    assert_eq!(info["has_javascript"], false);
+    assert_eq!(tool(&mut a, "js_enabled", json!({}))["enabled"], false);
+    let optional = tool(&mut a, "doc_open", json!({ "path": "optional.pdf" }));
+    assert_eq!(optional["requires_javascript"], false);
+    assert!(optional.get("warnings").is_none(), "{optional}");
+    let incomplete = tool(&mut a, "doc_open", json!({ "path": "incomplete.pdf" }));
+    assert_eq!(incomplete.get("requires_javascript"), Some(&Value::Null));
+    tool(&mut a, "js_enabled", json!({ "enabled": true }));
+    let enabled = tool(&mut a, "doc_open", json!({ "path": "required.pdf" }));
+    assert_eq!(enabled["requires_javascript"], true);
+    assert!(enabled.get("warnings").is_none(), "{enabled}");
+}
+
+#[test]
 fn open_will_save_will_print_and_field_events_share_the_document_realm() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-document-actions-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

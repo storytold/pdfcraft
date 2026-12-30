@@ -273,16 +273,20 @@ impl Automation {
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
-        let errors = self.session.take_js_errors(id);
+        let mut errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
         let mut value = self.with_save_in_place(doc, summary(doc));
+        value["requires_javascript"] = json!(doc.info.requires_javascript);
+        if doc.info.requires_javascript == Some(true) && !self.session.javascript() {
+            errors.push("This document requires JavaScript, which is turned off.".into());
+        }
         if let Some(destination) = destination {
             let (applied, destination, warning) = crate::links::destination_report(doc, destination);
             value["destination_applied"] = json!(applied);
             value["destination"] = destination;
             value["warning"] = json!(warning);
         }
-        // warnings lists the errors of the form's scripts that ran on open, including the messages that the scripts were stopped or turned off.
+        // Keep unmet requirements alongside any errors from scripts that ran on open.
         if !errors.is_empty() {
             value["warnings"] = json!(errors);
         }
