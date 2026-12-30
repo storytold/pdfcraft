@@ -5,12 +5,16 @@ use super::{
     RefCell, xfa,
 };
 
+type FieldIdentity = (String, Option<u64>, u64);
+// A section and its first field share a backing identity, but have distinct JS properties.
+type ObjectKey = (FieldIdentity, Option<String>);
+
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
     pub(crate) icons: Vec<(super::JsObject, u64)>,
-    pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,
-    pub(crate) field_keys: std::collections::HashSet<(String, Option<u64>, u64)>,
+    pub(crate) objects: std::collections::HashMap<ObjectKey, super::JsObject>,
+    pub(crate) field_keys: std::collections::HashSet<FieldIdentity>,
     pub(crate) changed: BTreeSet<usize>,
     pub(crate) formatted: BTreeSet<usize>,
     pub(crate) alerts: Vec<Message>,
@@ -244,7 +248,7 @@ pub(crate) fn colour(c: Option<&[String]>, ctx: &mut Context) -> JsValue {
 pub(crate) type FieldKey = (JsString, Option<u64>, u64);
 
 /// PDF identities survive renames; name-only synthetic fields retain name lookup semantics.
-pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> (String, Option<u64>, u64) {
+pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> FieldIdentity {
     (if id.is_some() { String::new() } else { name.to_string() }, id, token)
 }
 
@@ -280,7 +284,7 @@ pub(crate) fn write_appearance(ctx: &Context, (key, parent): &AppearanceTarget, 
         return Err(error("the parent field is no longer available"));
     }
     for (i, field) in Arc::make_mut(fields).iter_mut().enumerate() {
-        if field.name.starts_with(&prefix) {
+        if field.kind != FieldType::Signature && field.name.starts_with(&prefix) {
             change(field);
             changed.insert(i);
         }

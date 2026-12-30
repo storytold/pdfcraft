@@ -265,7 +265,7 @@ pub(crate) fn run_in_context(
         .unwrap_or_default();
     let field_keys =
         cached_keys.unwrap_or_else(|| fields.iter().map(|f| crate::host::field_cache_key(&f.name, f.object_id, f.instance_id)).collect());
-    objects.retain(|key, _| field_keys.contains(key));
+    objects.retain(|(field, _), _| field_keys.contains(field));
     ctx.insert_data(RefCell::new(Host {
         event_name: String::new(),
         fields,

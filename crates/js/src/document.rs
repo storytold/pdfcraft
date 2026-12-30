@@ -28,13 +28,17 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
         .ok()
         .and_then(|h| h.borrow().fields.iter().find(|f| f.object_id == id && (id.is_some() || f.name == name)).map(|f| f.instance_id))
         .unwrap_or(0);
-    let key = crate::host::field_cache_key(name, id, token);
+    cached_field_object(ctx, name, id, token, None)
+}
+
+fn cached_field_object(ctx: &mut Context, name: &str, id: Option<u64>, token: u64, parent: Option<&str>) -> JsObject {
+    let key = (crate::host::field_cache_key(name, id, token), parent.map(str::to_owned));
     if let Some(object) = host(ctx).ok().and_then(|h| h.borrow().objects.get(&key).cloned()) {
         return object;
     }
-    let object = field_object_new(ctx, name, id, token, None);
+    let object = field_object_new(ctx, name, id, token, parent);
     if let Ok(h) = host(ctx)
-        && h.borrow().field_keys.contains(&key)
+        && h.borrow().field_keys.contains(&key.0)
     {
         h.borrow_mut().objects.insert(key, object.clone());
     }
@@ -433,7 +437,7 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     // parent's appearance setters never change the cached child's scope.
     let prefix = format!("{name}.");
     let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| (f.name.clone(), f.object_id, f.instance_id));
-    Ok(kid.map_or(JsValue::null(), |(k, id, token)| field_object_new(ctx, &k, id, token, Some(&name)).into()))
+    Ok(kid.map_or(JsValue::null(), |(k, id, token)| cached_field_object(ctx, &k, id, token, Some(&name)).into()))
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

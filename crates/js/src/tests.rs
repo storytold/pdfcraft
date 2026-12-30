@@ -214,7 +214,8 @@ fn keystroke_scripts_see_the_change() {
 
 #[test]
 fn parent_appearance_writes_cover_only_the_named_section() {
-    let mut group = ["Row.left", "Row.inner.right", "Row2.left"].map(|name| FieldState::new(name, FieldType::Text, vec![]));
+    let mut group = ["Row.left", "Row.inner.right", "Row2.left"].map(|name| FieldState::new(name, FieldType::Text, vec![])).to_vec();
+    group.push(FieldState::new("Row.signed", FieldType::Signature, vec![]));
     let script = r#"
         var section = getField("Row");
         section.lineWidth = 3;
