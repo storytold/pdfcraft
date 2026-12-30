@@ -2928,6 +2928,21 @@ fn two_of_five_barcodes_flag_invalid_data_on_the_page() {
     assert!(show("code2of5Matrix", "1０").1);
     assert!(!show("code128A", "2A38").1);
     assert!(!show("code2of5Standard", "").1);
+
+    let crowded = fields_template("<form><page1><code>A</code></page1></form>").replace("code128A", "code2of5Standard").replace(
+        r#"name="code" w="2in" h="0.5in">"#,
+        &format!(r#"name="code" w="7pt" h="12pt">{}"#, "<assist/>".repeat(crate::parse::MAX_OBJECT_PROPS)),
+    );
+    let form = layout_xml(&crowded).unwrap();
+    let spans: Vec<_> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text(s) if matches!(s.text.as_str(), "!" | "A") => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(spans.as_slice(), [mark, value] if mark.baseline == value.baseline && mark.x < value.x));
 }
 
 /// Choice lists, a password, a signature and pictures in the template become their kinds of
