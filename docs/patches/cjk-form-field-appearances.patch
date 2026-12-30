@@ -266,6 +266,19 @@ index ec5de3b21..93de52c0e 100644
  }
  
  /// Content edits rebuild the display copy on every commit but leave annotations alone: the
+diff --git a/crates/automation/src/tools.rs b/crates/automation/src/tools.rs
+index e690154ce..0b5973e0d 100644
+--- a/crates/automation/src/tools.rs
++++ b/crates/automation/src/tools.rs
+@@ -1814,7 +1814,7 @@ pub fn tools() -> Vec<ToolDef> {
+             }),
+             &["doc", "page", "type", "at"],
+         )),
+-        t("fill_sign_date_format", "Date format for Fill & Sign", "Preferences ▸ Date format: the pattern Fill & Sign dates use (default m/d/yyyy). Set it with `format` (Acrobat date codes yyyy yy mmmm mmm mm m dddd ddd dd d, other runs of y, m or d are refused; H h M s t are time letters and need \\ before them; \\ shows the next character as is), or read it. `language` sets the language of month and weekday names (a code from `languages`, or `auto` to follow the app's interface language; English headless). Returns the format, the language, today in them, `unwritable` (characters of today's date that Fill & Sign can't write into a PDF yet, Western European only; fill_sign_add refuses such a date), the ready-made presets and the languages.")
++        t("fill_sign_date_format", "Date format for Fill & Sign", "Preferences ▸ Date format: the pattern Fill & Sign dates use (default m/d/yyyy). Set it with `format` (Acrobat date codes yyyy yy mmmm mmm mm m dddd ddd dd d, other runs of y, m or d are refused; H h M s t are time letters and need \\ before them; \\ shows the next character as is), or read it. `language` sets the language of month and weekday names (a code from `languages`, or `auto` to follow the app's interface language; English headless). Returns the format, the language, today in them, `unwritable` (characters of today's date Fill & Sign can't draw: WinAnsi, or CJK/Thai when craft-fonts were embedded at build; fill_sign_add refuses when `unwritable` is non-empty), the ready-made presets and the languages.")
+             .with(schema(json!({ "format": { "type": "string", "minLength": 1, "maxLength": 64 }, "language": { "type": "string" } }), &[])),
+         t(
+             "doc_create",
 diff --git a/crates/automation/tests/it/automation.rs b/crates/automation/tests/it/automation.rs
 index 7eb3ee8e1..e8b320473 100644
 --- a/crates/automation/tests/it/automation.rs
@@ -426,10 +439,10 @@ index 8b13b387d..b7aee5053 100644
      // Drawn by another program, with a font that has 欢: no mark, so it flattens.
      let mut doc = build(&[
 diff --git a/crates/engine/src/dates.rs b/crates/engine/src/dates.rs
-index 30ed24c99..aedc2eefc 100644
+index 30ed24c99..cf16320bc 100644
 --- a/crates/engine/src/dates.rs
 +++ b/crates/engine/src/dates.rs
-@@ -603,14 +603,20 @@ pub fn use_form_date_language(code: &str) {
+@@ -603,14 +603,30 @@ pub fn use_form_date_language(code: &str) {
      }
  }
  
@@ -440,6 +453,16 @@ index 30ed24c99..aedc2eefc 100644
 +/// draw like comment text boxes (Helvetica/WinAnsi plus Thai and CJK from craft-fonts when embedded
 +/// at build time); anything else would become `?` (`ř` without a Latin fallback, Hindi, and the
 +/// like).
++fn date_refusal_hint(bad: &str) -> String {
++    let needs_cjk = bad.chars().any(pdfcraft_fonts::shaped_text::cjk_fallback);
++    let needs_thai = bad.chars().any(pdfcraft_fonts::shaped_text::is_thai);
++    if (needs_cjk && pdfcraft_fonts::document_cjk_font().is_none()) || (needs_thai && pdfcraft_fonts::document_thai_font().is_none()) {
++        "pick a numeric format such as dd.mm.yyyy, or rebuild with CRAFT_FONTS_DIR for CJK/Thai month and weekday names".into()
++    } else {
++        "pick a numeric format such as dd.mm.yyyy (letters outside WinAnsi that are not CJK/Thai in the embedded craft-fonts faces)".into()
++    }
++}
++
  pub fn unwritable(text: &str) -> String {
      let mut out = String::new();
      for c in text.chars() {
@@ -454,16 +477,18 @@ index 30ed24c99..aedc2eefc 100644
              out.push(c);
          }
      }
-@@ -772,7 +778,7 @@ impl Session {
+@@ -771,9 +787,7 @@ impl Session {
+         let text = self.today_text(fmt, lang)?;
          match unwritable(&text) {
              bad if bad.is_empty() => Ok(text),
-             bad => Err(format!(
+-            bad => Err(format!(
 -                "\"{text}\" can't be written into the PDF yet: Fill & Sign text is Western European only ({bad}); pick a numeric format such as dd.mm.yyyy"
-+                "\"{text}\" can't be written into the PDF yet: this date uses characters Fill & Sign can't draw ({bad}); pick a numeric format such as dd.mm.yyyy, or use a build with craft-fonts for the script"
-             )),
+-            )),
++            bad => Err(format!("\"{text}\" can't be written into the PDF yet: Fill & Sign can't draw ({bad}); {}", date_refusal_hint(&bad))),
          }
      }
-@@ -1024,16 +1030,26 @@ mod tests {
+ }
+@@ -1024,16 +1038,26 @@ mod tests {
      #[test]
      fn dates_the_pdf_cannot_hold_are_refused_not_damaged() {
          assert_eq!(unwritable("8. října 2026"), "ř");
