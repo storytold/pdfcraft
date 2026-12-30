@@ -481,7 +481,7 @@ fn control_sets_ask_before_closing_several_while_preferences_is_open() {
     }
 }
 
-/// `ui.quit` and a quit from the operating system ask about unsaved changes only, never about several open PDFs.
+/// `ui.quit` asks about unsaved changes only, never about several open PDFs, and the close that follows it goes through.
 #[test]
 fn control_quit_does_not_ask_about_several_open_pdfs() {
     let (mut h, c) = harness();
