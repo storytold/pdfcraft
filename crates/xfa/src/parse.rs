@@ -204,7 +204,7 @@ fn parse_corners(n: XmlNode) -> [Corner; 4] {
     std::array::from_fn(|i| drawn_side(given.len(), i).and_then(|k| given.get(k).copied()).unwrap_or_default())
 }
 
-/// `<font>`: typeface, size, weight, posture, underline, fill color and horizontal scale.
+/// `<font>`: typeface, size, weight, posture, underline, baseline shift, fill color and horizontal scale.
 /// What the element doesn't set, or a missing element, is left `None` to inherit.
 fn parse_font(n: Option<XmlNode>) -> FontSpec {
     let Some(n) = n else { return FontSpec::default() };
@@ -214,6 +214,7 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
         bold: n.attribute("weight").map(|w| w == "bold"),
         italic: n.attribute("posture").map(|p| p == "italic"),
         underline: n.attribute("underline").map(|u| u != "0"),
+        baseline_shift: attr_measure(n, "baselineShift"),
         color: parse_color(child(n, "fill").and_then(|f| child(f, "color"))),
         h_scale: n.attribute("fontHorizontalScale").and_then(scale),
     }

@@ -172,6 +172,42 @@ fn horizontally_scaled_text_is_measured_and_drawn_narrower() {
     assert!((half.face.width("half") - full.face.width("half") / 2.0).abs() < 1e-9);
 }
 
+#[test]
+fn template_baseline_shift_moves_text_and_underlines_without_reflow() {
+    let positions = |shift: &str| {
+        let items = positioned(&format!(
+            r#"<subform layout="tb" w="3in"><font baselineShift="{shift}" underline="1"/>
+              <draw w="2in"><value><text>Note</text></value></draw>
+              <draw w="2in"><font baselineShift="0pt"/><value><text>Next</text></value></draw>
+            </subform>"#
+        ));
+        let span = |word| {
+            items
+                .iter()
+                .find_map(|i| match i {
+                    Item::Text(s) if s.text == word => Some(s),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let line = items
+            .iter()
+            .find_map(|i| match i {
+                Item::Line { from, .. } => Some(from.1),
+                _ => None,
+            })
+            .unwrap();
+        (span("Note").baseline, line, span("Next").baseline, span("Note").face.size)
+    };
+    let (base, line, next, size) = positions("0pt");
+    for (shift, points) in [("3pt", 3.0), ("-0.125in", -9.0)] {
+        let (moved, underline, reset, glyph_size) = positions(shift);
+        assert!((base - moved - points).abs() < 1e-6);
+        assert!((line - underline - points).abs() < 1e-6);
+        assert_eq!((reset, glyph_size), (next, size));
+    }
+}
+
 /// A growing non-interactive field is measured in the face its text is drawn in: condensed,
 /// its text takes fewer lines and the field grows only to hold them.
 #[test]

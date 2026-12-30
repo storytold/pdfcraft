@@ -336,7 +336,7 @@ impl Layouter<'_> {
                 s.face.size *= scale;
             }
         }
-        self.push_block(block)
+        self.push_block(block, font.baseline_shift)
     }
 
     /// Draw a `draw` element (static text, an image, a line, a rectangle or an arc) in `rect`,

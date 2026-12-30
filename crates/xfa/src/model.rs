@@ -174,6 +174,8 @@ pub struct FontSpec {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    /// `baselineShift` in points, positive upwards (XFA 3.3, p. 741).
+    pub baseline_shift: Option<f64>,
     pub color: Option<Color>,
     /// `fontHorizontalScale`, as a fraction (0.9 for `90%`).
     pub h_scale: Option<f64>,
@@ -187,6 +189,7 @@ pub struct Font {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub baseline_shift: f64,
     pub color: Color,
     /// Horizontal scale of the glyphs, as a fraction (1.0: as designed).
     pub h_scale: f64,
@@ -195,7 +198,16 @@ pub struct Font {
 impl Default for Font {
     /// XFA's default font: Courier 10 pt.
     fn default() -> Self {
-        Font { typeface: "Courier".into(), size: 10.0, bold: false, italic: false, underline: false, color: Color::BLACK, h_scale: 1.0 }
+        Font {
+            typeface: "Courier".into(),
+            size: 10.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            baseline_shift: 0.0,
+            color: Color::BLACK,
+            h_scale: 1.0,
+        }
     }
 }
 
@@ -217,6 +229,7 @@ impl Font {
             bold: spec.bold.unwrap_or(bold || self.bold),
             italic: spec.italic.unwrap_or(italic || self.italic),
             underline: spec.underline.unwrap_or(self.underline),
+            baseline_shift: spec.baseline_shift.unwrap_or(self.baseline_shift),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
         }
