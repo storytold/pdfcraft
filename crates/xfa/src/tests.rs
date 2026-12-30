@@ -2926,6 +2926,8 @@ fn two_of_five_barcodes_flag_invalid_data_on_the_page() {
         assert!(!warned && valid.contains("0038") && !valid.contains("! 0038"), "{kind} {valid}");
     }
     assert!(show("code2of5Matrix", "1０").1);
+    let (invisible, warned) = show("code2of5Matrix", "\u{200b}");
+    assert!(warned && invisible.contains('!'), "{invisible}");
     assert!(!show("code128A", "2A38").1);
     assert!(!show("code2of5Standard", "").1);
 

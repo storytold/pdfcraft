@@ -153,7 +153,12 @@ impl Layouter<'_> {
                     let mut block = self.layout_value_text(&Value::Text(value), area, &fctx.font, &para, &fctx.som)?;
                     if invalid {
                         self.warn_once("Code 2 of 5 barcode values must contain only digits 0 to 9");
-                        mark_barcode(&mut block, area);
+                        if block.spans.is_empty() {
+                            // Normalization can discard the entire invalid input.
+                            block = self.layout_value_text(&Value::Text("!".into()), area, &fctx.font, &para, &fctx.som)?;
+                        } else {
+                            mark_barcode(&mut block, area);
+                        }
                     }
                     self.push_block(block)?;
                 }
