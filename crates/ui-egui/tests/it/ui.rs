@@ -706,6 +706,17 @@ fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
 }
 
 #[test]
+fn the_all_tools_list_keeps_its_width_when_a_document_opens() {
+    let mut h = harness(|_| {});
+    let home = tool_row(&h, "Export a PDF").rect();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "tools.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.run_steps(4);
+    let document = tool_row(&h, "Export a PDF").rect();
+    assert!((home.width() - document.width()).abs() <= 1.0, "the tool list changed width: {home:?} to {document:?}");
+}
+
+#[test]
 fn tall_tools_dock_keeps_even_margins_without_a_scrollbar() {
     let mut h = tools_dock(1200.0);
     let dock = tools_dock_rect(&h);
