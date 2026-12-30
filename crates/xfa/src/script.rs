@@ -943,6 +943,11 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
 fn script_display_picture(f: &Field) -> Option<String> {
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
+    } else if (f.ui != crate::model::Ui::NumericEdit || f.data_picture.is_some())
+        && f.display_picture.as_deref().and_then(crate::picture::Accounting::parse).is_some()
+    {
+        // Only format canonical numeric values, just as on the page.
+        None
     } else {
         f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
     }

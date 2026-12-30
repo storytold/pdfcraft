@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
 use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use crate::picture::Accounting;
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -18,6 +19,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+        } else if f.ui == Ui::NumericEdit && f.data_picture.is_none() {
+            f.display_picture.as_deref().and_then(Accounting::parse).map(EmbedPicture::Accounting)
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
@@ -50,6 +53,7 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
+    Accounting(Accounting),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -186,6 +190,10 @@ impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
+            (value, Some(EmbedPicture::Accounting(pattern))) => {
+                let raw = value.unwrap_or_else(|| self.default.clone());
+                pattern.show(&raw).unwrap_or(raw)
+            }
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
@@ -454,9 +462,12 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// A field's `formattedValue` for scripts: show a canonical date or time through its first
+/// A field's `formattedValue` for scripts: show an accounting amount, date or time through its first
 /// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if let Some(pattern) = Accounting::parse(picture) {
+        return pattern.show(raw);
+    }
     if picture.trim_start().starts_with("time") {
         let pattern = crate::data::time_letters(picture)?;
         let shown = crate::data::canonical_to_pattern(raw, &pattern);
