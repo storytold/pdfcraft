@@ -19,9 +19,11 @@ pub(super) struct TextState {
     pub(super) stroke: Vec<Op>,
     pub(super) line_width: Option<f64>,
     ext_gstate: Vec<GsSelection>,
-    /// The dash pattern and line cap in force (see [`Ts`]), restored on carried rows.
+    /// The dash pattern, line cap, join and miter limit in force (see [`Ts`]), restored on carried rows.
     pub(super) dash: Dash,
     pub(super) line_cap: i64,
+    pub(super) line_join: i64,
+    pub(super) miter_limit: f64,
 }
 
 impl TextState {
@@ -42,6 +44,8 @@ impl TextState {
             ext_gstate: Vec::new(),
             dash: (Vec::new(), 0.0),
             line_cap: 0,
+            line_join: 0,
+            miter_limit: 10.0,
         }
     }
 
@@ -60,6 +64,8 @@ impl TextState {
             ext_gstate: ts.ext_gstate.clone(),
             dash: ts.dash.clone(),
             line_cap: ts.line_cap,
+            line_join: ts.line_join,
+            miter_limit: ts.miter_limit,
         }
     }
 
@@ -441,6 +447,8 @@ pub(super) struct Ts {
     pub(super) dash: Dash,
     /// The line cap a `J` or an ExtGState's `/LC` set (initially 0, butt).
     pub(super) line_cap: i64,
+    pub(super) line_join: i64,
+    pub(super) miter_limit: f64,
 }
 
 /// A dash pattern (ISO 32000-2 §8.4.3.6): the dash array and the phase.
@@ -457,9 +465,13 @@ fn dash_pattern(doc: &Document, array: Option<&Object>, phase: Option<&Object>) 
     Some((items.iter().map(finite).collect::<Option<Vec<_>>>()?, finite(phase?)?))
 }
 
-/// A line cap style, as `J` takes it and an ExtGState's `/LC` holds it: 0, 1 or 2.
-fn line_cap(doc: &Document, cap: Option<&Object>) -> Option<i64> {
-    doc.resolve(cap?).as_int().filter(|c| (0..=2).contains(c))
+/// Both line caps and line joins use the integers 0, 1 and 2.
+fn stroke_style(doc: &Document, value: Option<&Object>) -> Option<i64> {
+    doc.resolve(value?).as_int().filter(|c| (0..=2).contains(c))
+}
+
+fn miter_limit(doc: &Document, value: Option<&Object>) -> Option<f64> {
+    doc.resolve(value?).as_f64().filter(|v| v.is_finite() && *v >= 1.0)
 }
 
 /// The most `gs` selections a state remembers. Repeating a selection moves it to the end, so
@@ -750,6 +762,8 @@ impl Carry {
             ext_gstate: Vec::new(),
             dash: (Vec::new(), 0.0),
             line_cap: 0,
+            line_join: 0,
+            miter_limit: 10.0,
         };
         Carry {
             ts,
@@ -1327,7 +1341,9 @@ pub(super) fn interpret(
             }
             b"w" => ts.line_width = op.num(0).filter(|w| w.is_finite()).or(ts.line_width),
             b"d" => ts.dash = dash_pattern(doc, op.operands.first(), op.operands.get(1)).unwrap_or_else(|| ts.dash.clone()),
-            b"J" => ts.line_cap = line_cap(doc, op.operands.first()).unwrap_or(ts.line_cap),
+            b"J" => ts.line_cap = stroke_style(doc, op.operands.first()).unwrap_or(ts.line_cap),
+            b"j" => ts.line_join = stroke_style(doc, op.operands.first()).unwrap_or(ts.line_join),
+            b"M" => ts.miter_limit = miter_limit(doc, op.operands.first()).unwrap_or(ts.miter_limit),
             b"Tf" => {
                 ts.size = op.num(1).unwrap_or(ts.size);
                 if let Some(name) = op.name(0) {
@@ -1388,7 +1404,9 @@ pub(super) fn interpret(
                     if let Some(d) = dash.and_then(|d| dash_pattern(doc, d.first(), d.get(1))) {
                         ts.dash = d;
                     }
-                    ts.line_cap = line_cap(doc, params.get(b"LC")).unwrap_or(ts.line_cap);
+                    ts.line_cap = stroke_style(doc, params.get(b"LC")).unwrap_or(ts.line_cap);
+                    ts.line_join = stroke_style(doc, params.get(b"LJ")).unwrap_or(ts.line_join);
+                    ts.miter_limit = miter_limit(doc, params.get(b"ML")).unwrap_or(ts.miter_limit);
                 }
             }
             b"Do" => {

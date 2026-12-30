@@ -5226,7 +5226,7 @@ fn a_repeated_step_without_tl_is_the_paragraph_leading() {
 fn styling_around_a_stroked_row_preserves_its_graphics_transform_dash_and_cap() {
     // All transforms in this fixture are translations or uniform scales.
     let middle = |doc: &Document| {
-        let mut state = (1.0, String::from("[] 0 d"), 0);
+        let mut state = (1.0, String::from("[] 0 d"), 0, 0, 10.0);
         let mut stack = Vec::new();
         for op in joined_ops(doc).1 {
             match op.op.as_slice() {
@@ -5235,18 +5235,36 @@ fn styling_around_a_stroked_row_preserves_its_graphics_transform_dash_and_cap() 
                 b"cm" => state.0 *= op.num(0).unwrap(),
                 b"d" => state.1 = String::from_utf8_lossy(&pdfcraft_content::serialize_ops(&[op])).trim().to_owned(),
                 b"J" => state.2 = op.operands[0].as_int().unwrap(),
+                b"j" => state.3 = op.operands[0].as_int().unwrap(),
+                b"M" => state.4 = op.num(0).unwrap(),
+                b"gs" if op.name(0) == Some(b"Round") => {
+                    state.3 = 1;
+                    state.4 = 4.5;
+                }
                 b"Tj" if op.operands[0].as_string().is_some_and(|s| s.to_text() == "Middle") => return state,
                 _ => {}
             }
         }
         panic!("no middle row");
     };
-    for (inner, outer) in [("[3 1] 0 d 2 J", "[] 0 d 0 J"), ("[] 0 d 0 J", "[3 1] 0 d 2 J")] {
+    let round = "[3 1] 0 d 2 J 1 j 4.5 M";
+    let plain = "[] 0 d 0 J 0 j 10 M";
+    for (inner, outer) in [(round, plain), (plain, round), ("/Round gs", plain)] {
         let mut doc = text_page(&format!(
             "1 Tr 1 w {outer} BT /F1 10 Tf 72 700 Td (First) Tj ET
             q 2 0 0 2 0 0 cm {inner} BT /F1 5 Tf 36 345.5 Td (Middle) Tj ET Q
             BT /F1 10 Tf 72 682 Td (Third) Tj ET"
         ));
+        if inner == "/Round gs" {
+            let page = pdfcraft_model::pages(&doc)[0].obj;
+            doc.update_dict(page, |d| {
+                let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap();
+                let round = Dict::from_iter([(b"LJ".to_vec(), Object::Int(1)), (b"ML".to_vec(), Object::Real(4.5))]);
+                resources.set(b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"Round".to_vec(), Object::Dict(round))])));
+                d.set(b"Resources".to_vec(), Object::Dict(resources));
+            })
+            .unwrap();
+        }
         let before = middle(&doc);
         let rect = text::text_lines(&doc, 0).unwrap()[1].rect;
         let red = |range| RangeStyle { range, color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };

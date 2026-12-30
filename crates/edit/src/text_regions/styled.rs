@@ -2300,6 +2300,8 @@ fn carry_show(
         let (dash, phase) = &source.state.dash;
         block_ops.push(Op::new("d", vec![Object::Array(dash.iter().map(|v| n(*v)).collect()), n(*phase)]));
         block_ops.push(Op::new("J", vec![Object::Int(source.state.line_cap)]));
+        block_ops.push(Op::new("j", vec![Object::Int(source.state.line_join)]));
+        block_ops.push(Op::new("M", vec![n(source.state.miter_limit)]));
     }
     block_ops.push(Op::new("BT", vec![]));
     block_ops.extend(source.state.ops());

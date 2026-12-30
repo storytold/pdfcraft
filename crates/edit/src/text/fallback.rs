@@ -189,7 +189,12 @@ pub(super) fn same_paint(line: &TextLine, ts: &Ts) -> bool {
     let visible = |m: i64| (0..=2).contains(&m);
     let same_mode = a.render_mode == ts.render_mode || !visible(a.render_mode) || !visible(ts.render_mode);
     let stroked = matches!((a.render_mode, ts.render_mode), (1 | 2, 1 | 2));
-    let outline = a.stroke == ts.stroke && a.line_width == ts.line_width && a.dash == ts.dash && a.line_cap == ts.line_cap;
+    let outline = a.stroke == ts.stroke
+        && a.line_width == ts.line_width
+        && a.dash == ts.dash
+        && a.line_cap == ts.line_cap
+        && a.line_join == ts.line_join
+        && a.miter_limit == ts.miter_limit;
     same_mode && (!stroked || outline)
 }
 
