@@ -22,7 +22,12 @@ use crate::canvas::PageDisplay;
 use crate::{AppServices, PdfCraftApp};
 
 fn fixture(pages: usize) -> Vec<u8> {
-    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+    fixture_with(pages, "")
+}
+
+/// [`fixture`] with more entries in its catalog.
+fn fixture_with(pages: usize, catalog: &str) -> Vec<u8> {
+    let mut objects = vec![format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>")];
     let kids = (0..pages).map(|page| format!("{} 0 R", 4 + 2 * page)).collect::<Vec<_>>().join(" ");
     objects.push(format!("<< /Type /Pages /Kids [{kids}] /Count {pages} /MediaBox [0 0 200 300] >>"));
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
@@ -606,6 +611,213 @@ fn launch_layout_waits_for_cli_opens_and_preserves_restored_tabs() {
         rig.h.state_mut().open_path(&c.path());
         rig.release();
         assert_ne!(rig.layout_of(&c.name()), Some((PageDisplay::TwoUp, false)));
+    }
+}
+
+/// A launch open that settles in full screen sets the display that leaving it brings back. Full screen that fills the
+/// screen keeps its fitted page meanwhile; one that keeps the page display shows the launch's.
+#[test]
+fn launch_view_settled_in_full_screen_is_the_one_leaving_it_shows() {
+    use craft::pages::Fit;
+    let shown = |rig: &Rig, name: &str| {
+        let app = rig.h.state();
+        let view = app.views.iter().find(|v| app.session.get(v.id).is_some_and(|d| d.name == name)).expect("the launch tab");
+        (view.view.display, view.continuous(), view.fit(), view.zoom())
+    };
+    let launched = (PageDisplay::Single, true, Fit::None, 1.25);
+    for fill in [true, false] {
+        // The file opens in full screen, or is open there already.
+        for already_open in [false, true] {
+            let case = format!("fill {fill}, already open {already_open}");
+            let mut rig = Rig::new();
+            let file = TempFile::new("launch-full-screen", "pdf", &fixture(3));
+            if already_open {
+                rig.h.state_mut().open_path(&file.path());
+                rig.release();
+            }
+            let restored = rig.layout_of("existing.pdf").expect("the restored tab");
+            rig.h.state_mut().full_screen_fill = fill;
+            rig.h.state_mut().set_full_screen(true);
+            rig.h.run_steps(2);
+            rig.h.state_mut().open_launch_path(&file.path(), Some((PageDisplay::TwoUp, false)), Some(1.25));
+            rig.h.state_mut().set_launch_layout("continuous").expect("a layout");
+            if !already_open {
+                rig.release();
+            }
+            rig.h.run_steps(2);
+            assert!(rig.h.state().views.iter().all(|v| v.presenting()), "{case}");
+            let live = shown(&rig, &file.name());
+            if fill {
+                assert_eq!((live.0, live.1, live.2), (PageDisplay::Single, false, Fit::Page), "{case}: the page still fills the screen");
+                assert_ne!(live.3, 1.25, "{case}");
+            } else {
+                assert_eq!(live, launched, "{case}: full screen keeps the launch's display");
+            }
+            rig.h.state_mut().set_full_screen(false);
+            rig.h.run_steps(2);
+            assert_eq!(shown(&rig, &file.name()), launched, "{case}: after full screen");
+            assert_eq!(rig.layout_of("existing.pdf"), Some(restored), "{case}: the other tab");
+        }
+    }
+}
+
+/// A launch naming a place in a document that is open already looks the name up after the launch zoom settles: the
+/// place is shown, at the launch's zoom rather than the destination's own (#3425).
+#[test]
+fn launch_zoom_wins_over_a_named_destination_looked_up_later() {
+    use craft::pages::Fit;
+    // Page 3 is object 8. Its pages are 200 by 300 points.
+    let dests = "/Dests << /point [8 0 R /XYZ 0 150 4] /area [8 0 R /FitR 60 100 140 180] /page [8 0 R /Fit] >>";
+    let file = TempFile::new("launch-named", "pdf", &fixture_with(5, dests));
+    let opened = || {
+        let mut rig = Rig::empty();
+        rig.h.state_mut().open_path(&file.path());
+        rig.release();
+        rig
+    };
+    let launch = |rig: &mut Rig, fragment: &str, zoom: Option<f32>| {
+        rig.h.state_mut().open_launch_path(&format!("{}#{fragment}", file.path()), Some((PageDisplay::Single, true)), zoom);
+    };
+    let look_up = |rig: &mut Rig| {
+        rig.jobs.run_all();
+        rig.h.run_steps(4);
+    };
+    // The place on page 3, as fractions of it, and whether it goes to the window's middle or its top.
+    for (fragment, place) in [("point", Some((0.5, false))), ("area", Some((160.0 / 300.0, true))), ("page", Some((0.0, false))), ("missing", None)] {
+        for zoom in [Some(3.0), None] {
+            let case = format!("{fragment}, zoom {zoom:?}");
+            let mut rig = opened();
+            launch(&mut rig, fragment, zoom);
+            rig.h.run_steps(2);
+            let view = &rig.h.state().views[0];
+            assert_eq!(view.current(), 0, "{case}: the name is still being looked up");
+            if zoom.is_some() {
+                assert_eq!((view.fit(), view.zoom()), (Fit::None, 3.0), "{case}: the zoom doesn't wait");
+            }
+            look_up(&mut rig);
+            let view = &rig.h.state().views[0];
+            assert_eq!(view.current(), if place.is_some() { 2 } else { 0 }, "{case}");
+            if zoom.is_none() {
+                match fragment {
+                    "point" => assert_eq!((view.fit(), view.zoom()), (Fit::None, 4.0), "{case}"),
+                    "area" => assert!(view.zoom() > 3.0, "{case}: the area is fitted"),
+                    "page" => assert_eq!(view.fit(), Fit::Page, "{case}"),
+                    _ => assert_eq!(view.fit(), Fit::Width, "{case}"),
+                }
+                continue;
+            }
+            assert_eq!((view.fit(), view.zoom()), (Fit::None, 3.0), "{case}");
+            if let Some((down, middle)) = place {
+                let page = view.page_screen_rect(2).expect("page 3 on screen");
+                let window = view.viewport_rect();
+                let expected = if middle { window.center().y } else { window.top() };
+                let at = page.top() + page.height() * down;
+                // A page shown from its top keeps the gap above it.
+                assert!((at - expected).abs() < 20.0, "{case}: {at} vs {expected}");
+            }
+        }
+    }
+
+    // A later request for another place replaces the lookup, and takes its own zoom.
+    let mut rig = opened();
+    launch(&mut rig, "area", Some(3.0));
+    rig.h.run_steps(2);
+    rig.h.state_mut().open_path(&format!("{}#point", file.path()));
+    look_up(&mut rig);
+    let view = &rig.h.state().views[0];
+    assert_eq!((view.current(), view.zoom()), (2, 4.0), "the later request is not the launch's");
+
+    // A zoom chosen while the name is looked up stays; the place is still shown.
+    let mut rig = opened();
+    launch(&mut rig, "area", Some(3.0));
+    rig.h.run_steps(2);
+    let ctx = rig.h.ctx.clone();
+    rig.h.state_mut().set_option(&ctx, "zoom", "150").expect("a zoom");
+    look_up(&mut rig);
+    let view = &rig.h.state().views[0];
+    assert_eq!((view.current(), view.fit(), view.zoom()), (2, Fit::None, 1.5), "the later zoom stays");
+
+    // The tab closed meanwhile: the document opened next is left alone.
+    let mut rig = opened();
+    launch(&mut rig, "area", Some(3.0));
+    rig.h.run_steps(2);
+    rig.h.state_mut().close_tab(0);
+    let other = TempFile::new("launch-named-other", "pdf", &fixture(3));
+    rig.h.state_mut().open_path(&other.path());
+    look_up(&mut rig);
+    look_up(&mut rig);
+    let view = &rig.h.state().views[0];
+    assert_eq!((view.current(), view.fit()), (0, Fit::Width), "a cancelled launch changes no other tab");
+}
+
+/// Each launch file takes the launch zoom once, as it opens: it shows its place at that zoom while the others are still
+/// opening, and a zoom chosen since stays however they end, in whatever order.
+#[test]
+fn launch_zoom_applies_to_each_file_as_it_opens() {
+    use craft::host::queue::Priority;
+    use craft::pages::Fit;
+    let dests = "/Dests << /point [8 0 R /XYZ 0 150 4] /area [8 0 R /FitR 60 100 140 180] >>";
+    let first = TempFile::new("launch-each-first", "pdf", &fixture_with(5, dests));
+    let second = TempFile::new("launch-each-second", "pdf", &fixture_with(5, dests));
+    let missing = std::env::temp_dir().join(format!("pdfcraft-launch-each-missing-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let placed = |rig: &Rig, name: &str, down: f32, middle: bool| {
+        let app = rig.h.state();
+        let view = app.views.iter().find(|v| app.session.get(v.id).is_some_and(|d| d.name == name)).expect("the launch tab");
+        assert_eq!((view.current(), view.fit(), view.zoom()), (2, Fit::None, 3.0), "{name}");
+        let page = view.page_screen_rect(2).expect("page 3 on screen");
+        let window = view.viewport_rect();
+        let (at, expected) = (page.top() + page.height() * down, if middle { window.center().y } else { window.top() });
+        assert!((at - expected).abs() < 12.0, "{name}: {at} vs {expected}");
+    };
+    let zoom_of = |rig: &Rig, name: &str| {
+        let app = rig.h.state();
+        app.views.iter().find(|v| app.session.get(v.id).is_some_and(|d| d.name == name)).map(|v| (v.fit(), v.zoom()))
+    };
+    // The other file opens or fails, after the one with a place in it or before it.
+    for fails in [false, true] {
+        for reversed in [false, true] {
+            for chosen in [false, true] {
+                let case = format!("fails {fails}, reversed {reversed}, zoom chosen {chosen}");
+                let mut rig = Rig::new();
+                let restored = zoom_of(&rig, "existing.pdf");
+                let other = if fails { missing.clone() } else { format!("{}#area", second.path()) };
+                for path in [format!("{}#point", first.path()), other] {
+                    rig.h.state_mut().open_launch_path(&path, Some((PageDisplay::Single, true)), Some(3.0));
+                }
+                if reversed {
+                    let last = rig.h.state().pending_opens[1].token;
+                    rig.h.state_mut().opens.reprioritize(|token, _| Some(if *token == last { Priority::VISIBLE } else { Priority::BACKGROUND }));
+                }
+                rig.release();
+                rig.h.run_steps(2);
+                assert_eq!(rig.h.state().pending_opens.len(), 1, "{case}: one is still opening");
+                assert_eq!(rig.has_doc(&first.name()), !reversed, "{case}");
+                if !reversed {
+                    placed(&rig, &first.name(), 0.5, false);
+                } else if !fails {
+                    placed(&rig, &second.name(), 160.0 / 300.0, true);
+                }
+                let shown = if !reversed { Some(first.name()) } else { (!fails).then(|| second.name()) };
+                if chosen && shown.is_some() {
+                    let ctx = rig.h.ctx.clone();
+                    rig.h.state_mut().set_option(&ctx, "zoom", "150").expect("a zoom");
+                    rig.h.run_steps(2);
+                }
+                rig.release();
+                rig.h.run_steps(2);
+                assert_eq!(rig.tabs(), if fails { 2 } else { 3 }, "{case}");
+                for name in [first.name(), second.name()].iter().filter(|name| rig.has_doc(name)) {
+                    let expected = if chosen && shown.as_ref() == Some(name) { 1.5 } else { 3.0 };
+                    assert_eq!(zoom_of(&rig, name), Some((Fit::None, expected)), "{case}: {name}");
+                }
+                if !chosen && (fails || reversed) {
+                    placed(&rig, &first.name(), 0.5, false);
+                } else if !chosen {
+                    placed(&rig, &second.name(), 160.0 / 300.0, true);
+                }
+                assert_eq!(zoom_of(&rig, "existing.pdf"), restored, "{case}: the restored tab");
+            }
+        }
     }
 }
 

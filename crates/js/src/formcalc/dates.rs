@@ -107,6 +107,16 @@ const LONGEST_MONTH: usize = 9;
 
 /// Parse `text` as a date by `picture` (`YYYY-MM-DD`, `MM/DD/YYYY`, `MMM D, YYYY`, …).
 pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
+    parse_picture(text, picture, false)
+}
+
+/// As [`parse_date`], but a year that ends the picture takes every digit there, so the years
+/// past 9999 that `Num2Date` writes are not cut to four digits.
+pub(super) fn parse_date_to_last_digit(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
+    parse_picture(text, picture, true)
+}
+
+fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i64, u32, u32)> {
     let pic: Vec<char> = picture.chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
     let (mut y, mut m, mut d) = (None, None, None);
@@ -133,7 +143,13 @@ pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
                 j += if lower.starts_with(&full) { full.chars().count() } else { 3 };
                 continue;
             }
-            let width = if run == 1 { 2 } else { run };
+            let width = if c == 'Y' && whole_final_year && i == pic.len() {
+                usize::MAX
+            } else if run == 1 {
+                2
+            } else {
+                run
+            };
             let mut digits = String::new();
             while j < txt.len() && txt[j].is_ascii_digit() && digits.len() < width {
                 digits.push(txt[j]);
@@ -200,8 +216,11 @@ fn is_iso_time(text: &str) -> bool {
     let (clock, fraction) = time.split_once(['.', ',']).map_or((time, None), |(c, f)| (c, Some(f)));
     let fraction_ok = fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()));
     let clock_ok = time_fields(clock).is_some_and(|f| {
-        (fraction.is_none() || f.len() == 3)
-            && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), f.get(2).copied().unwrap_or(0)).is_some()
+        // IsoDate2Num only keeps the date. Allow leap-second notation at any local
+        // minute without rolling the date forward or consulting a leap-second table.
+        let second = f.get(2).copied().unwrap_or(0);
+        let checked_second = if second == 60 { 59 } else { second };
+        (fraction.is_none() || f.len() == 3) && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), checked_second).is_some()
     });
     zone_ok && fraction_ok && clock_ok
 }

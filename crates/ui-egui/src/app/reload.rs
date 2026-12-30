@@ -163,10 +163,9 @@ impl PdfCraftApp {
                         view.document_replaced(ctx, &doc.info);
                     }
                 }
-                // What the form's scripts said while it opened, as on opening. A tab in the background keeps it until
-                // it is shown, as its other script output waits (the frame hands on only the active document's):
-                // its messages and a failure's notice aren't said over another document.
-                if self.active_ids().is_some_and(|(_, active)| active == id) {
+                // A script's navigation and Print requests act on the first tab of the document.
+                // If a different pane is active, let script_tick deliver them after sync_views.
+                if self.active.is_some() && self.active == self.views.iter().position(|view| view.id == id) {
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);
                 }
@@ -308,6 +307,48 @@ mod tests {
         app.views[1].redactions_applied = 1;
         assert!(app.reload_views(&ctx, app.views[0].id, Arc::new(fixture(2))));
         assert_eq!(app.views[1].redactions_applied, 0);
+    }
+
+    /// In split view the new version shows in both panes, the one in use (the second) too, and
+    /// typing not yet in the document holds a reload back whichever pane it is in.
+    #[test]
+    fn a_changed_file_reaches_both_panes_of_split_view() {
+        let (_dir, path) = TempDir::new("split-reload", &fixture(2));
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        r.app().toggle_split(&ctx);
+        r.steps(4);
+        assert_eq!((r.app().views.len(), r.app().active), (2, Some(1)), "the second pane is in use");
+
+        rebuild(&path, &fixture(3), 1);
+        r.steps(4);
+        assert_eq!(r.doc().info.pages.len(), 3, "the new version was reloaded");
+        let pages: Vec<usize> = r.app().views.iter().map(|v| v.page_count()).collect();
+        assert_eq!(pages, [3, 3], "in both panes");
+
+        // Found by the watch, and taken while the first pane holds an edit the document has not got yet.
+        rebuild(&path, &fixture(4), 2);
+        let app = r.app();
+        app.watch.tick();
+        app.watch.tick();
+        app.views[0].session.pending_edit = Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        app.watch_files(&ctx);
+        assert!(app.views[1].disk_changed, "the pane in use says that the file changed");
+        assert!(app.views[0].session.pending_edit.is_some(), "the other pane's edit stays");
+        assert_eq!(r.doc().info.pages.len(), 3, "nothing was replaced");
+
+        // The first pane's edit goes into the document: the second pane follows it and still says that the file changed.
+        r.app().active = Some(0);
+        r.steps(4);
+        assert!(r.doc().dirty, "the edit is in the document");
+        assert!(r.app().views[1].disk_changed, "the notice outlives an edit made in the other pane");
+
+        // Reload answers the notice in both panes.
+        let id = r.app().views[0].id;
+        r.app().reload_request = Some(id);
+        r.steps(4);
+        let shown: Vec<(usize, bool)> = r.app().views.iter().map(|v| (v.page_count(), v.disk_changed)).collect();
+        assert_eq!(shown, [(4, false), (4, false)]);
     }
 
     /// #2348 review (CodeRabbit): a reload from disk replaces the document, so a signature
