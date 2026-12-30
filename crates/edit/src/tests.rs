@@ -9675,15 +9675,9 @@ fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
 fn page_text_the_standard_fonts_cant_draw_is_refused() {
     let mut doc = fixture();
     let before: Vec<Vec<String>> = (0..3).map(|p| streams(&reopen(&doc), p)).collect();
-    let mut pages_changed = false;
-    let sample = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "日本語のテキスト".into(), ..AddedText::default() };
-    if pdfcraft_fonts::document_cjk_font().is_some() && pdfcraft_fonts::cjk_has('日') {
-        add_content(&mut doc, 0, &Content::Text(sample)).unwrap();
-        pages_changed = true;
-    } else {
-        let err = add_content(&mut doc, 0, &Content::Text(sample)).unwrap_err().to_string();
-        assert!(err.contains("\"日\" (U+65E5)"), "{err}");
-    }
+    let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "日本語のテキスト".into(), ..AddedText::default() };
+    let err = add_content(&mut doc, 0, &Content::Text(text)).unwrap_err().to_string();
+    assert!(err.contains("\"日\" (U+65E5)"), "{err}");
     let hf = HeaderFooter {
         text: ["Ελληνικά".into(), String::new(), String::new(), String::new(), String::new(), String::new()],
         ..HeaderFooter::default()
@@ -9691,23 +9685,16 @@ fn page_text_the_standard_fonts_cant_draw_is_refused() {
     assert!(add_header_footer(&mut doc, &[0, 1], &hf, true, &cx()).unwrap_err().to_string().contains("U+0395"));
     let wm = Watermark { text: "机密".into(), ..Watermark::default() };
     assert!(add_watermark(&mut doc, &[0], &wm, true).unwrap_err().to_string().contains("U+673A"));
-    if !pages_changed {
-        let after: Vec<Vec<String>> = (0..3).map(|p| streams(&reopen(&doc), p)).collect();
-        assert_eq!(before, after, "a refused edit changes nothing");
-    }
+    let after: Vec<Vec<String>> = (0..3).map(|p| streams(&reopen(&doc), p)).collect();
+    assert_eq!(before, after, "a refused edit changes nothing");
     // Western European text, including what only WinAnsi (not Latin-1) has, still works.
     let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Café — 5€ ™".into(), ..AddedText::default() };
     add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
-    let cafe = list_added(&doc).len() - 1;
     // Retyping existing text is refused the same way, and the whole document is left as it was.
     let saved = write_incremental(&doc, &SaveOptions::default()).unwrap();
     let retyped = AddedText { text: "Café 中".into(), ..text.clone() };
-    if pdfcraft_fonts::document_cjk_font().is_some() && pdfcraft_fonts::cjk_has('中') {
-        update_content(&mut doc, 0, cafe, &Content::Text(retyped)).unwrap();
-    } else {
-        assert!(update_content(&mut doc, 0, cafe, &Content::Text(retyped)).unwrap_err().to_string().contains("U+4E2D"));
-        assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), saved, "a refused update changes nothing");
-    }
+    assert!(update_content(&mut doc, 0, 0, &Content::Text(retyped)).unwrap_err().to_string().contains("U+4E2D"));
+    assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), saved, "a refused update changes nothing");
     // A carriage return is checked where it would be drawn: added text splits on LF only, so
     // CRLF would leave a `?`; headers and watermarks split CRLF into lines, but not a lone CR.
     let crlf = AddedText { text: "A\r\nB".into(), ..text };
@@ -9723,22 +9710,13 @@ fn page_text_the_standard_fonts_cant_draw_is_refused() {
     let arabic = |text: &str| AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: text.into(), ..AddedText::default() };
     // U+061C is in the Arabic block but is a direction mark that's dropped, not shaped: it never
     // makes text drawable, nor (with the face) undrawable.
-    let mixed_cjk = add_content(&mut doc, 0, &Content::Text(arabic("\u{061C}中")));
-    if pdfcraft_fonts::document_cjk_font().is_some() && pdfcraft_fonts::cjk_has('中') {
-        mixed_cjk.unwrap();
-    } else {
-        assert!(mixed_cjk.is_err());
-    }
+    assert!(add_content(&mut doc, 0, &Content::Text(arabic("\u{061C}中"))).is_err());
     if pdfcraft_fonts::arabic_has('م') {
         add_content(&mut doc, 0, &Content::Text(arabic("مرحبا Hello"))).unwrap();
         add_content(&mut doc, 0, &Content::Text(arabic("\u{061C}Hello"))).unwrap();
         for text in ["مرحبا 中", "\u{061C}中"] {
-            let out = add_content(&mut doc, 0, &Content::Text(arabic(text)));
-            if pdfcraft_fonts::document_cjk_font().is_some() && pdfcraft_fonts::cjk_has('中') {
-                out.unwrap();
-            } else {
-                assert!(out.unwrap_err().to_string().contains("U+4E2D"), "{text:?}");
-            }
+            let err = add_content(&mut doc, 0, &Content::Text(arabic(text))).unwrap_err().to_string();
+            assert!(err.contains("U+4E2D"), "{text:?}: {err}");
         }
     } else {
         // #403's own refusal says what's missing; the Add-text editor still keeps the draft.
@@ -10325,31 +10303,6 @@ fn added_thai_text_wraps_clusters_and_survives_reopen() {
     delete_content(&mut doc, 0, 0).unwrap();
     assert!(list_added(&doc).is_empty());
     assert!(arabic_font_names(&doc, 0).is_empty());
-}
-
-/// Han is shaped with the document CJK face and drawn beside the item's standard font.
-#[test]
-fn added_han_text_is_shaped_and_survives_reopen() {
-    let mut doc = fixture();
-    let t = AddedText { rect: [20.0, 100.0, 280.0, 300.0], text: "Hello 中文测试 mixed".into(), size: 16.0, ..AddedText::default() };
-    if pdfcraft_fonts::document_cjk_font().is_none() {
-        assert_eq!(first_undrawable(&t), Some('中'));
-        let before = list_added(&doc);
-        let err = add_content(&mut doc, 0, &Content::Text(t)).unwrap_err().to_string();
-        assert!(err.contains("CRAFT_FONTS_DIR") || err.contains("U+4E2D"), "{err}");
-        assert_eq!(list_added(&doc), before);
-        return;
-    }
-    assert_eq!(first_undrawable(&t), None);
-    add_content(&mut doc, 0, &Content::Text(t.clone())).unwrap();
-    let i = list_added(&doc).len() - 1;
-    let bytes = stream_bytes(&doc, &Object::Ref(list_added(&doc)[i].obj)).unwrap();
-    let stream = String::from_utf8_lossy(&bytes);
-    assert!(stream.contains("/PCAr"), "{stream}");
-    let reopened = reopen(&doc);
-    assert_eq!(list_added(&reopened)[0].content, Content::Text(AddedText { rect: super::added::text_rect(&t), ..t.clone() }));
-    let narrow = AddedText { rect: [0.0, 0.0, 32.0, 200.0], text: "中文测试".into(), size: 16.0, ..t };
-    assert!(super::added::lines(&narrow).len() > 1, "unspaced Han wraps by cluster");
 }
 
 #[test]

@@ -39,8 +39,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // Arabic or Hebrew: laid out with the bidirectional algorithm and shaped.
         let rtl_script = para.chars().any(|c| is_arabic(c) || is_hebrew(c));
         let thai = para.chars().any(is_thai);
-        let cjk = para.chars().any(pdfcraft_fonts::shaped_text::cjk_fallback);
-        if (thai || cjk)
+        if thai
             && !rtl_script
             && let Ok(lines) = thai_lines(t, para, width)
         {
@@ -52,7 +51,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // sum of its words' and shaping stays linear in the paragraph's length. The space is the
         // paragraph's; a space between Latin words is drawn in the item's font, a few hundredths
         // of an em apart.
-        let measure = |s: &str| if rtl_script || thai || cjk { shaped_width(t, s, rtl) } else { latin_width(t, s) };
+        let measure = |s: &str| if rtl_script || thai { shaped_width(t, s, rtl) } else { latin_width(t, s) };
         let space = measure(" ");
         let (mut line, mut line_w) = (String::new(), 0.0);
         // Widths add up (the standard-14 widths have no kerning), so each word is measured once
@@ -198,7 +197,6 @@ fn undrawable_char(c: char) -> bool {
         return true;
     }
     !pdfcraft_fonts::win_ansi_encodable(c)
-        && !pdfcraft_fonts::shaped_text::cjk_fallback(c)
         && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
 }
 
@@ -215,16 +213,6 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
             return Some(c);
         }
         let rest = AddedText { text: t.text.chars().filter(|c| !is_thai(*c)).collect(), ..t.clone() };
-        return first_undrawable(&rest);
-    }
-    if t.text.chars().any(pdfcraft_fonts::shaped_text::is_cjk) {
-        if pdfcraft_fonts::document_cjk_font().is_none() {
-            return t.text.chars().find(|c| pdfcraft_fonts::shaped_text::is_cjk(*c));
-        }
-        if let Some(c) = t.text.chars().find(|c| pdfcraft_fonts::shaped_text::is_cjk(*c) && !pdfcraft_fonts::cjk_has(*c)) {
-            return Some(c);
-        }
-        let rest = AddedText { text: t.text.chars().filter(|c| !pdfcraft_fonts::shaped_text::is_cjk(*c)).collect(), ..t.clone() };
         return first_undrawable(&rest);
     }
     // Arabic or Hebrew that nothing can draw: there's no face, or the face lacks it.
@@ -255,7 +243,6 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
 fn shaped_by_a_face(t: &AddedText) -> bool {
     (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
         || (pdfcraft_fonts::document_hebrew_font(false).is_some() && t.text.chars().any(is_hebrew))
-        || (pdfcraft_fonts::document_cjk_font().is_some() && t.text.chars().any(pdfcraft_fonts::shaped_text::cjk_fallback))
 }
 
 /// An Arabic character the face shapes and draws (U+061C, a direction mark, is dropped).
@@ -307,8 +294,6 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
             let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(ShapedScript::Hebrew));
             let script = if is_thai(c) {
                 Some(ShapedScript::Thai)
-            } else if pdfcraft_fonts::shaped_text::cjk_fallback(c) {
-                Some(ShapedScript::Cjk)
             } else if is_hebrew(c) || (run_rtl && after_hebrew && !c.is_alphanumeric() && pdfcraft_fonts::hebrew_has(c)) {
                 Some(ShapedScript::Hebrew)
             } else if is_arabic(c) || (run_rtl && !c.is_alphanumeric() && pdfcraft_fonts::arabic_has(c)) {
