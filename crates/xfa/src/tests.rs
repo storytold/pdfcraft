@@ -8419,7 +8419,36 @@ fn a_link_turns_with_its_text() {
     }
 }
 
-/// Only a draw placed by position turns: a field, and a draw in a flow, stand as they did.
+#[test]
+fn a_positioned_non_interactive_field_turns_with_its_caption_and_border() {
+    let field = r#"<field name="total" access="nonInteractive" x="3in" y="1.25in"
+        anchorType="middleCenter" w="2in" h="0.5in" rotate="90">
+        <ui><textEdit/></ui><border><edge/></border>
+        <caption placement="left" reserve="0.8in"><value><text>Total</text></value></caption>
+        <value><text>Due</text></value></field>"#;
+    let xml = form_of_draws("", field);
+    let form = layout_xml(&xml).unwrap();
+    let groups = turned(&form.pages[0]);
+    assert_eq!(groups.len(), 1);
+    let group = groups[0];
+    assert!(group.items.iter().any(|i| matches!(i, Item::Line { .. })));
+    for label in ["Total", "Due"] {
+        assert!(group.items.iter().any(|i| matches!(i, Item::Text(s) if s.text == label)));
+    }
+    assert!((group.extent.1 - group.extent.0 - 144.0).abs() < 0.01);
+    let (doc, page) = written(&xml);
+    let lines = stroked_lines(&page_content(&doc, &page));
+    let extent = |axis| {
+        let coords = lines.iter().flatten().map(|p| if axis == 0 { p.0 } else { p.1 });
+        coords.clone().fold(f64::NEG_INFINITY, f64::max) - coords.fold(f64::INFINITY, f64::min)
+    };
+    assert!(extent(1) > extent(0));
+    let editable = layout_xml(&xml.replace("nonInteractive", "open")).unwrap();
+    assert!(turned(&editable.pages[0]).is_empty());
+    assert_eq!(widgets(&editable.pages[0]).len(), 1);
+}
+
+/// An interactive field and a draw in a flow stay upright.
 #[test]
 fn only_positioned_draws_turn() {
     let field = r#"<field name="f" x="1in" y="1in" w="2in" h="0.5in" rotate="90"><ui><textEdit/></ui></field>"#;
