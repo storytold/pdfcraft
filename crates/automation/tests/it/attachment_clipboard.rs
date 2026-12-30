@@ -89,6 +89,30 @@ fn a_missing_attachment_and_a_cut_into_the_same_document_are_refused_and_change_
     assert!(attachments(&mut auto, b).is_empty());
 }
 
+#[test]
+fn a_cut_from_a_document_that_forbids_changes_is_refused_before_the_paste() {
+    let (dir, mut auto, a, b) = pair();
+    tool(&mut auto, "doc_save", json!({ "doc": a, "path": "source.pdf" }));
+    let mut cos = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.path().join("source.pdf")).unwrap())).unwrap();
+    cos.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 8,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    })
+    .unwrap();
+    std::fs::write(dir.path().join("locked.pdf"), pdfcraft_cos::write_full(&cos, &Default::default()).unwrap()).unwrap();
+    let locked = tool(&mut auto, "doc_open", json!({ "path": "locked.pdf" }))["doc"].as_u64().unwrap();
+    let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": locked, "name": "note.txt", "cut": true }));
+    assert!(why.contains("changes") && !why.contains("was pasted"), "{why}");
+    assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
+    assert_eq!(attachments(&mut auto, locked).len(), 1, "the source keeps its file");
+    tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": locked, "name": "note.txt" }));
+    assert_eq!(attachments(&mut auto, b).len(), 1, "a copy from it is still allowed");
+}
+
 /// Save document `doc` as `name`, then rewrite that file with the catalog's `/AF` naming the
 /// attachment (when `listed`) and the specification carrying `/AFRelationship /Source`.
 fn associate(auto: &mut Automation, dir: &std::path::Path, doc: u64, name: &str, listed: bool) -> u64 {

@@ -56,6 +56,9 @@ impl Automation {
         }
         let source = self.session.get(from).ok_or_else(|| ToolError::Failed(format!("no open document with id {} (see doc_list)", from.0)))?;
         let key = document_attachment_key(source, a.opt_str("key")?, a.opt_str("name")?)?;
+        if cut && !source.allows_modification() {
+            return Err(failed(pdfcraft_engine::EditError::NotPermitted("changes")));
+        }
         let clip = match self.session.attachment_clip(from, &key) {
             Some(clip) => clip.map_err(failed)?,
             None => return Err(failed(format!("document {} can't be read for editing", from.0))),
