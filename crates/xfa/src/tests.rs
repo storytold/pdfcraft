@@ -146,6 +146,35 @@ fn character_advances_agree_across_word_breaks_and_fit_scaling() {
 }
 
 #[test]
+fn growing_rich_fields_measure_embeds_in_the_container() {
+    // The rich value embeds the first sibling, even though its own name also
+    // matches the second data item. The second item's text must not add lines.
+    let next = |second: &str| {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            r##"
+        <field name="item" id="first" presence="hidden"><ui><textEdit/></ui></field>
+        <field name="item" w="50pt" minH="0pt" access="nonInteractive"><bind match="none"/>
+        <ui><textEdit multiLine="1"/></ui><value><exData contentType="text/html">
+        <body xmlns="http://www.w3.org/1999/xhtml"><p><span xfa:embed="#first" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p></body>
+        </exData></value></field>
+        <field name="next" w="2in" h="1in"><ui><textEdit/></ui></field>"##,
+        );
+        let xml = xml.replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+            <form><item>short</item><item>{second}</item></form></xfa:data></xfa:datasets></xdp:xdp>"#
+            ),
+        );
+        let form = layout_xml(&xml).unwrap();
+        assert!(texts(&form.pages[0]).concat().contains("short"));
+        widgets(&form.pages[0])[0].rect.y
+    };
+    assert_eq!(next("one"), next(&"many words ".repeat(10)));
+}
+
+#[test]
 fn rich_spacing_reserves_caption_width_and_grows_unbound_text() {
     let form = |spacing| {
         one_area_form(
