@@ -494,13 +494,26 @@ fn explicit_dollar_pictures_show_the_same_exact_amount_in_text_and_scripts() {
         r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
         <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
         <field name="cost" id="cost" w="3in" h="0.3in" access="nonInteractive"><ui><numericEdit/></ui>
-          <value><decimal>1234567.80</decimal></value><format><picture>{picture}</picture></format></field>
+          <value><decimal> 1234567.80 </decimal></value><format><picture>{picture}</picture></format></field>
         <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"
           xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Due <span xfa:embed="#cost"/></p></body></exData></value></draw>
     </subform></template>"##
     );
     let form = layout_xml(&xml).unwrap();
     assert_eq!(texts(&form.pages[0]), ["$1,234,567.80", "Due $1,234,567.80"]);
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><cost> 1234.5 </cost></form></xfa:data></xfa:datasets>"#,
+    )
+    .unwrap();
+    let bound = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    assert_eq!(texts(&bound.pages[0]), ["$1,234.50", "Due $1,234.50"]);
+    for other in [xml.replace("numericEdit", "textEdit"), xml.replace("</ui>", "</ui><bind><picture>num{999.99}</picture></bind>")] {
+        let (tpl, _) = parse(&other).unwrap();
+        let live = form_tree(&tpl, None, &Overrides::default());
+        assert!(live.root.children[0].display_picture.is_none());
+    }
     assert_eq!(crate::formatted_value(picture, "000012.5").as_deref(), Some("$12.50"));
     assert_eq!(crate::formatted_value(picture, "0").as_deref(), Some("$0.00"));
     for raw in ["1.234", "12345678", "1.2.3", ""] {

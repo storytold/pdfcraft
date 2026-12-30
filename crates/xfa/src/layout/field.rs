@@ -168,8 +168,7 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
-            if f.ui == Ui::NumericEdit
-                && f.data_picture.is_none()
+            if super::common::can_show_dollars(f)
                 && let Value::Text(raw) = value
                 && let Some(width) = f.display_picture.as_deref().and_then(super::common::dollar_width)
                 && let Some(shown) = super::common::dollar_amount(width, raw)
