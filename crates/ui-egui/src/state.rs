@@ -337,13 +337,7 @@ fn push_page_bounded(out: &mut String, t: &pdfcraft_render::PageText, max: usize
     false
 }
 
-/// Append `text` to `out` as a new line, cut (at a character boundary) so `out` stays within `max`
-/// bytes. Whether anything was left out.
-fn push_bounded(out: &mut String, text: &str, max: usize) -> bool {
-    push_bounded_sep(out, text, max, true)
-}
-
-/// [`push_bounded`], with whether `text` starts a new line (`false` continues the line before it).
+/// Append text up to `max` bytes without splitting a character. Return true if text was omitted.
 fn push_bounded_sep(out: &mut String, text: &str, max: usize, new_line: bool) -> bool {
     if text.is_empty() {
         return false;
@@ -368,18 +362,19 @@ fn push_bounded_sep(out: &mut String, text: &str, max: usize, new_line: bool) ->
 
 #[cfg(test)]
 mod copy_bound_tests {
-    use super::{push_bounded, push_page_bounded};
+    use super::{push_bounded_sep, push_page_bounded};
 
     #[test]
     fn a_page_past_the_limit_is_cut_at_a_character_boundary() {
         let mut out = String::from("ab");
         // 2 + newline leaves 3 bytes: "é" is two, so only one fits before the cut
-        assert!(push_bounded(&mut out, "éé", 6));
+        assert!(push_bounded_sep(&mut out, "éé", 6, true));
         assert_eq!(out, "ab\né");
         assert!(out.len() <= 6);
-        assert!(push_bounded(&mut out, "x", 6) || out.len() <= 6);
+        assert!(push_bounded_sep(&mut out, "x", 6, true));
+        assert_eq!(out, "ab\né");
         let mut fits = String::new();
-        assert!(!push_bounded(&mut fits, "abc", 3));
+        assert!(!push_bounded_sep(&mut fits, "abc", 3, true));
         assert_eq!(fits, "abc");
     }
 
