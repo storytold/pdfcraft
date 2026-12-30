@@ -1363,6 +1363,47 @@ fn export_x4_checks_the_embedded_profile_and_can_replace_it() {
 }
 
 #[test]
+fn review_javascript_in_next_is_checked_even_in_arrays_and_cycles() {
+    let mut f = Fixture::new(Level::X4);
+    f.catalog = "/OpenAction << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript /JS (1) >> >>".into();
+    assert!(!only_rule(&f, "pdfx.javascript").is_empty());
+    assert!(convert_x4(&f.doc(), None, "Doc", 0).is_err());
+    f.catalog.clear();
+    f.page = "/Annots [11 0 R]".into();
+    f.extra = vec![
+        b"<< /Type /Annot /Subtype /Link /Rect [700 700 720 720] /A << /S /GoTo /Next 12 0 R >> >>".to_vec(),
+        b"[13 0 R << /S 14 0 R /JS (1) >>]".to_vec(),
+        b"<< /S /GoTo /Next 12 0 R >>".to_vec(),
+        b"/JavaScript".to_vec(),
+    ];
+    assert!(only_rule(&f, "pdfx.javascript").iter().any(|a| a.page == Some(0)));
+    f.extra[1] = b"[13 0 R]".to_vec();
+    clean(&f);
+}
+
+#[test]
+fn review_trapped_resolves_the_namespace() {
+    let mut f = Fixture::new(Level::X4);
+    f.xmp = f.xmp.replace("xmlns:pdf=", "xmlns:p=").replace("pdf:Trapped", "p:Trapped");
+    f.info = f.info.replace("/Trapped /False", "");
+    clean(&f);
+    f.info.push_str(" /Trapped /True");
+    assert!(!only_rule(&f, "pdfx.trapped").is_empty());
+    f.xmp = f.xmp.replace("http://ns.adobe.com/pdf/1.3/", "urn:other");
+    clean(&f);
+}
+
+#[test]
+fn review_zero_area_is_not_a_page_box() {
+    for bad in ["10 10 10 100", "10 100 20 100"] {
+        let mut f = Fixture::new(Level::X4);
+        f.boxes = format!("/MediaBox [0 0 620 820] /TrimBox [{bad}]");
+        assert!(!only_rule(&f, "pdfx.page-boxes").is_empty());
+        assert!(convert_x4(&f.doc(), None, "Doc", 0).is_err());
+    }
+}
+
+#[test]
 fn review_attachment_outside_bleed_still_blocks_export() {
     let mut f = Fixture::new(Level::X4);
     f.page = "/Annots [11 0 R]".into();
@@ -1402,6 +1443,91 @@ fn review_null_boxes_are_absent_during_conversion() {
     convert_x4(&f.doc(), None, "Doc", 0).unwrap();
     f.boxes = "/MediaBox [0 0 620 820] /TrimBox 11 0 R /CropBox null".into();
     convert_x4(&f.doc(), None, "Doc", 0).unwrap();
+}
+
+#[test]
+fn review_mab_requires_complete_curves_and_table() {
+    let mut tag = vec![0; 33];
+    tag[..4].copy_from_slice(b"mAB ");
+    tag[8..10].copy_from_slice(&[4, 3]);
+    for offset in [15, 27, 31] {
+        tag[offset] = 32;
+    }
+    assert!(!holds_transform(&tag).unwrap_or_default());
+    tag.resize(184, 0);
+    tag[27] = 68;
+    tag[31] = 136;
+    tag[68..72].fill(2);
+    tag[84] = 1;
+    for offset in [32, 44, 56, 136, 148, 160, 172] {
+        tag[offset..offset + 4].copy_from_slice(b"curv");
+    }
+    assert!(holds_transform(&tag).unwrap_or_default());
+    tag[84] = 2;
+    assert!(!holds_transform(&tag).unwrap_or_default());
+    tag[84] = 1;
+    tag.pop();
+    assert!(!holds_transform(&tag).unwrap_or_default());
+}
+
+#[test]
+fn review_inline_type3_resources_count_for_embedded_fonts() {
+    let mut f = Fixture::new(Level::X4);
+    f.resources = "/XObject << /F 11 0 R >>".into();
+    f.extra = vec![
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /T << /Type /Font /Subtype /Type3 /CharProcs << /A 12 0 R >> /Resources << /Font << /Nested 13 0 R >> >> >> >> >>",
+            b"BT /T 10 Tf (A) Tj ET",
+        ),
+        stream("", b"BT /Nested 10 Tf (A) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    assert!(only_rule(&f, "pdfx.fonts").iter().any(|a| a.object == Some(13)));
+    f.extra[2] = f.font.as_bytes().to_vec();
+    clean(&f);
+}
+
+#[test]
+fn review_unusable_default_does_not_hide_device_rgb() {
+    for default in ["[/ICCBased]", "[/ICCBased 11 0 R]", "[/CalRGB <<>>]", "[/CalGray << /WhitePoint [1 1 1] >>]"] {
+        let mut f = Fixture::new(Level::X4);
+        f.resources = format!("/ColorSpace << /DefaultRGB {default} >>");
+        f.content = "1 0 0 rg 0 0 10 10 re f".into();
+        f.extra.push(stream("/N 4", b"CMYK"));
+        assert!(!only_rule(&f, "pdfx.colour").is_empty(), "{default}");
+    }
+}
+
+#[test]
+fn review_pattern_shading_uses_the_callers_default() {
+    let mut f = Fixture::new(Level::X4);
+    f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] >> /Pattern << /P 12 0 R >>".into();
+    f.extra = vec![
+        stream("/N 3", b"RGB"),
+        b"<< /Type /Pattern /PatternType 2 /Shading 13 0 R >>".to_vec(),
+        b"<< /ShadingType 2 /ColorSpace /DeviceRGB >>".to_vec(),
+    ];
+    clean(&f);
+    f.resources.push_str(" /XObject << /Unmapped 14 0 R >>");
+    f.extra.push(stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /Shading << /S 13 0 R >> >>", b"/S sh"));
+    assert!(!only_rule(&f, "pdfx.colour").is_empty());
+}
+
+#[test]
+fn review_page_resources_hide_ancestor_defaults_and_lists() {
+    let f = Fixture::new(Level::X4);
+    let mut doc = f.doc();
+    let mut spaces = Dict::new();
+    spaces.set("Cs1", Object::name("DeviceRGB"));
+    let mut resources = Dict::new();
+    resources.set("ColorSpace", Object::Dict(spaces));
+    doc.update_dict(ObjRef::new(2, 0), |d| d.set("Resources", Object::Dict(resources))).unwrap();
+    assert!(findings(&doc, Level::X4).is_empty());
+    doc.update_dict(ObjRef::new(3, 0), |d| {
+        d.remove(b"Resources");
+    })
+    .unwrap();
+    assert!(findings(&doc, Level::X4).iter().any(|f| f.rule == "pdfx.colour"));
 }
 
 #[test]

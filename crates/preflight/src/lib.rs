@@ -1320,12 +1320,17 @@ const MAX_ACTION_CHAIN: usize = 1024;
 /// `/Next` (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an object of its
 /// own). An action `/Next` refers to is an object of its own, checked and removed as one.
 fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
+    check_chain(doc, a, action_forbidden)
+}
+
+// PDF/A and PDF/X disagree on the actions they permit but share the same traversal limits.
+fn check_chain(doc: &Document, a: &Dict, check: fn(&Document, &Dict) -> Option<String>) -> Option<String> {
     let mut read = 0;
     let mut seen = std::collections::HashSet::new();
     // Objects `/Next` refers to (an action, or an array of them), each read once and borrowed:
     // one array shared by many chains is not copied per chain.
     let mut held: Vec<std::sync::Arc<Object>> = Vec::new();
-    if let Some(s) = walk_chain(doc, a, &mut read, &mut seen, &mut held) {
+    if let Some(s) = walk_chain(doc, a, check, &mut read, &mut seen, &mut held) {
         return Some(s);
     }
     while let Some(o) = held.pop() {
@@ -1345,7 +1350,7 @@ fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
             _ => continue,
         };
         for d in dicts {
-            if let Some(s) = walk_chain(doc, d, &mut read, &mut seen, &mut held) {
+            if let Some(s) = walk_chain(doc, d, check, &mut read, &mut seen, &mut held) {
                 return Some(s);
             }
         }
@@ -1368,6 +1373,7 @@ fn hold_referenced(doc: &Document, list: &[Object], seen: &mut std::collections:
 fn walk_chain(
     doc: &Document,
     a: &Dict,
+    check: fn(&Document, &Dict) -> Option<String>,
     read: &mut usize,
     seen: &mut std::collections::HashSet<ObjRef>,
     held: &mut Vec<std::sync::Arc<Object>>,
@@ -1378,7 +1384,7 @@ fn walk_chain(
         if *read > MAX_ACTION_CHAIN {
             return Some("too deeply chained".into());
         }
-        if let Some(s) = action_forbidden(doc, d) {
+        if let Some(s) = check(doc, d) {
             return Some(s);
         }
         match d.get(b"Next") {

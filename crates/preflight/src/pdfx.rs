@@ -396,7 +396,7 @@ fn trapped(doc: &Document, level: Level, f: &mut Findings) {
         other => Err(shown(other)),
     });
     let meta = if level.is_x4() {
-        super::metadata(doc).and_then(|x| xmp::value(&x, "pdf:Trapped")).map(|t| match t.trim() {
+        super::metadata(doc).and_then(|x| xmp::property(&x, "http://ns.adobe.com/pdf/1.3/", "Trapped", &[])).map(|t| match t.trim() {
             "True" => Ok(true),
             "False" => Ok(false),
             other => Err(other.to_owned()),
@@ -507,17 +507,73 @@ fn holds_transform(tag: &[u8]) -> Option<bool> {
             let cells = grid.checked_pow(u32::try_from(inputs).ok()?)?.checked_mul(outputs)?;
             cells.checked_add(input * inputs + output * outputs)?.checked_mul(entry)?.checked_add(header)?
         }
-        b"mAB " => {
-            // Offsets to the parts, 0 for one that is left out: B curves always, and a table and
-            // A curves where it turns one number of channels into another.
-            let part = |at: usize| be32(tag, at).is_some_and(|offset| offset >= 32 && offset < tag.len());
-            return Some(part(12) && (byte(8)? == byte(9)? || part(24) && part(28)));
-        }
-        b"curv" => be32(tag, 8)?.checked_mul(2)?.checked_add(12)?,
-        b"para" => 12 + 4 * [1, 3, 4, 5, 7].get(be16(tag, 8)?)?,
+        b"mAB " => return holds_mab(tag),
+        b"curv" | b"para" => curve_bytes(tag)?,
         _ => return None,
     };
     Some(tag.len() >= needed)
+}
+
+fn curve_bytes(data: &[u8]) -> Option<usize> {
+    match data.get(..4)? {
+        b"curv" => be32(data, 8)?.checked_mul(2)?.checked_add(12),
+        b"para" => Some(12 + 4 * [1, 3, 4, 5, 7].get(be16(data, 8)?)?),
+        _ => None,
+    }
+}
+
+// Bound each mAB part by the next distinct offset, regardless of storage order.
+// Inspect sizes without allocating a CLUT or decoding the curves.
+fn holds_mab(tag: &[u8]) -> Option<bool> {
+    let (input, output) = (usize::from(*tag.get(8)?), usize::from(*tag.get(9)?));
+    let offsets = [be32(tag, 12)?, be32(tag, 16)?, be32(tag, 20)?, be32(tag, 24)?, be32(tag, 28)?];
+    let [b, matrix, m, table, a] = offsets;
+    if !(1..=15).contains(&input)
+        || !(1..=15).contains(&output)
+        || b == 0
+        || (matrix == 0) != (m == 0)
+        || (table == 0) != (a == 0)
+        || (input != output && table == 0)
+    {
+        return Some(false);
+    }
+    let part = |start: usize| {
+        let end = offsets.iter().copied().filter(|v| *v > start).min().unwrap_or(tag.len());
+        (start >= 32 && start.is_multiple_of(4)).then(|| tag.get(start..end)).flatten()
+    };
+    if matrix != 0 && (output != 3 || part(matrix)?.len() < 48) {
+        return Some(false);
+    }
+    for (offset, count) in [(b, output), (m, output), (a, input)] {
+        if offset == 0 {
+            continue;
+        }
+        let data = part(offset)?;
+        let mut pos = 0usize;
+        for _ in 0..count {
+            let at = pos.checked_next_multiple_of(4)?;
+            pos = at.checked_add(curve_bytes(data.get(at..)?)?)?;
+            if pos > data.len() {
+                return Some(false);
+            }
+        }
+    }
+    if table == 0 {
+        return Some(true);
+    }
+    let data = part(table)?;
+    let width = usize::from(*data.get(16)?);
+    if !matches!(width, 1 | 2) {
+        return Some(false);
+    }
+    let mut size = width * output;
+    for &points in data.get(..input)? {
+        if points < 2 {
+            return Some(false);
+        }
+        size = size.checked_mul(usize::from(points))?;
+    }
+    Some(data.len() >= size.checked_add(20)?)
 }
 
 /// Whether an output intent points at a characterization in the ICC registry: its
@@ -635,7 +691,7 @@ fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
 fn page_boxes(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings) {
     for (i, p) in pages.iter().enumerate() {
         let (page, at) = (Some(i), Some(p.obj));
-        let boxed = |key: &[u8]| rect(doc, p.dict.get(key));
+        let boxed = |key: &[u8]| rect(doc, p.dict.get(key)).filter(|[x, y, r, t]| x < r && y < t);
         let Some(media) = boxed(b"MediaBox") else {
             f.add(PAGE_BOXES, "The page has no valid MediaBox", None, page, at);
             continue;
@@ -681,7 +737,7 @@ fn page_boxes(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings) 
 /// BleedBox, TrimBox and ArtBox to the CropBox, and that to the MediaBox.
 fn annotations(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings) {
     for (i, p) in pages.iter().enumerate() {
-        let boxed = |key: &[u8]| rect(doc, p.dict.get(key));
+        let boxed = |key: &[u8]| rect(doc, p.dict.get(key)).filter(|[x, y, r, t]| x < r && y < t);
         let Some(media) = boxed(b"MediaBox") else { continue };
         let crop = boxed(b"CropBox").unwrap_or(media);
         let bleed = boxed(b"BleedBox").unwrap_or(crop);
@@ -716,25 +772,42 @@ fn fonts(doc: &Document, objs: &[(ObjRef, Arc<Object>)], drawn: &Drawn, f: &mut 
     let palette = form.as_deref().and_then(Object::as_dict).and_then(|a| a.get(b"DR")).and_then(Object::as_ref);
     let palette = palette.filter(|dr| !drawn.resources.contains(dr));
     let mut checked = HashSet::new();
+    let mut lists = HashSet::new();
+    let mut states = HashSet::new();
+    let mut pending = Vec::new();
     for (r, o) in objs {
         if Some(*r) == palette {
             continue;
         }
         let Some(d) = super::dict_of(o) else { continue };
+        let mut enqueue = |holder: &Dict, pending: &mut Vec<Object>| {
+            if let Some(list) = holder.get(b"Font").filter(|l| l.as_ref().is_none_or(|id| lists.insert(id)))
+                && let Some(fonts) = doc.resolve(list).as_dict()
+            {
+                pending.extend(fonts.iter().map(|(_, entry)| entry.clone()));
+            }
+            if holder.get(b"ExtGState").is_some_and(|l| l.as_ref().is_none_or(|id| states.insert(id))) {
+                pending.extend(graphics_states(doc, holder).into_iter().filter_map(|state| state_font(doc, &state)));
+            }
+        };
         for holder in resource_holders(d).into_iter().flatten() {
-            let listed = holder.get(b"Font").map(|l| doc.resolve(l));
-            let listed = listed.as_deref().and_then(Object::as_dict).into_iter().flat_map(Dict::iter).map(|(_, entry)| entry.clone());
-            let selected = graphics_states(doc, holder).into_iter().filter_map(|state| state_font(doc, &state));
-            for entry in listed.chain(selected) {
-                // A font held by reference is checked once, however many lists name it.
-                let at = match entry.as_ref() {
-                    Some(font) if !checked.insert(font) => continue,
-                    Some(font) => font,
-                    None => *r,
-                };
-                if let Some(font) = doc.resolve(&entry).as_dict() {
-                    super::check_font(doc, font, &mut |_clause, pattern, value, _page, _fixable| f.add(FONTS, pattern, value, None, Some(at)));
-                }
+            enqueue(holder, &mut pending);
+        }
+        while let Some(entry) = pending.pop() {
+            let at = match entry.as_ref() {
+                Some(font) if !checked.insert(font) => continue,
+                Some(font) => font,
+                None => *r,
+            };
+            let obj = doc.resolve(&entry);
+            let Some(font) = obj.as_dict() else { continue };
+            super::check_font(doc, font, &mut |_clause, pattern, value, _page, _fixable| f.add(FONTS, pattern, value, None, Some(at)));
+            // Indirect fonts and resource dictionaries already have their own iteration.
+            if entry.as_ref().is_none()
+                && font.name(b"Subtype") == Some(b"Type3")
+                && let Some(Object::Dict(resources)) = font.get(b"Resources")
+            {
+                enqueue(resources, &mut pending);
             }
         }
     }
@@ -773,9 +846,14 @@ fn streams(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], f: &mut
     }
 }
 
-/// Whether `o` is (or refers to) a JavaScript action.
-fn is_javascript(doc: &Document, o: &Object) -> bool {
-    doc.resolve(o).as_dict().is_some_and(|a| a.name(b"S") == Some(b"JavaScript") && super::is_action(a))
+fn script(doc: &Document, d: &Dict) -> Option<String> {
+    (doc.resolve(d.get(b"S")?).as_name() == Some(b"JavaScript")).then(|| "JavaScript".into())
+}
+
+fn script_in_chain(doc: &Document, o: &Object) -> Option<String> {
+    let a = doc.resolve(o);
+    let a = a.as_dict()?;
+    super::is_action(a).then(|| super::check_chain(doc, a, script)).flatten()
 }
 
 /// No JavaScript, and nothing that runs by itself (additional actions): what a file does when it
@@ -790,8 +868,8 @@ fn actions(doc: &Document, pages: &[pdfcraft_model::Page], objs: &[(ObjRef, Arc<
     {
         f.add(JAVASCRIPT, "The document has document-level JavaScript", None, None, doc.root());
     }
-    if cat.get(b"OpenAction").is_some_and(|a| is_javascript(doc, a)) {
-        f.add(JAVASCRIPT, "A {} action isn't allowed", Some("JavaScript".into()), None, doc.root());
+    if let Some(kind) = cat.get(b"OpenAction").and_then(|a| script_in_chain(doc, a)) {
+        f.add(JAVASCRIPT, "A {} action isn't allowed", Some(kind), None, doc.root());
     }
     let mut annot_page = HashMap::new();
     for (i, p) in pages.iter().enumerate() {
@@ -804,13 +882,17 @@ fn actions(doc: &Document, pages: &[pdfcraft_model::Page], objs: &[(ObjRef, Arc<
     for (r, o) in objs {
         let Some(d) = super::dict_of(o) else { continue };
         let page = annot_page.get(r).copied();
-        if d.name(b"S") == Some(b"JavaScript") && super::is_action(d) {
-            f.add(JAVASCRIPT, "A {} action isn't allowed", Some("JavaScript".into()), None, Some(*r));
+        if super::is_action(d)
+            && let Some(kind) = script(doc, d)
+        {
+            f.add(JAVASCRIPT, "A {} action isn't allowed", Some(kind), None, Some(*r));
         }
         let is_annot = d.name(b"Type") == Some(b"Annot") || page.is_some();
         // An action written into the annotation or field rather than as an object of its own.
-        if (is_annot || d.get(b"FT").is_some()) && d.get(b"A").is_some_and(|a| is_javascript(doc, a)) {
-            f.add(JAVASCRIPT, "A {} action isn't allowed", Some("JavaScript".into()), page, Some(*r));
+        if (is_annot || d.get(b"FT").is_some())
+            && let Some(kind) = d.get(b"A").and_then(|a| script_in_chain(doc, a))
+        {
+            f.add(JAVASCRIPT, "A {} action isn't allowed", Some(kind), page, Some(*r));
         }
         if d.get(b"AA").is_some() {
             if is_annot {
@@ -976,13 +1058,22 @@ impl Defaults {
     /// that is missing, malformed or itself a device space maps nothing.
     fn of(doc: &Document, resources: &Dict) -> Defaults {
         let list = resources.get(b"ColorSpace").map(|c| doc.resolve(c));
-        let has = |key: &[u8]| {
+        let has = |key: &[u8], components| {
             let Some(space) = list.as_deref().and_then(Object::as_dict).and_then(|l| l.get(key)) else { return false };
-            let mut found = Vec::new();
-            families(doc, space, 0, &mut found);
-            !found.is_empty() && found.iter().all(|fam| INDEPENDENT.contains(fam))
+            let space = doc.resolve(space);
+            let Some([family, params]) = space.as_array().map(Vec::as_slice) else { return false };
+            let params = doc.resolve(params);
+            match (doc.resolve(family).as_name(), components, &*params) {
+                (Some(b"ICCBased"), n, Object::Stream(s)) => s.dict.get(b"N").is_some_and(|v| doc.resolve(v).as_int() == Some(n)),
+                (Some(b"CalGray"), 1, Object::Dict(d)) | (Some(b"CalRGB" | b"Lab"), 3, Object::Dict(d)) => {
+                    let Some(white) = d.get(b"WhitePoint").map(|v| doc.resolve(v)) else { return false };
+                    let Some([x, y, z]) = white.as_array().map(Vec::as_slice) else { return false };
+                    doc.resolve(y).as_f64() == Some(1.0) && [x, z].iter().all(|v| doc.resolve(v).as_f64().is_some_and(|n| n.is_finite() && n > 0.0))
+                }
+                _ => false,
+            }
         };
-        Defaults { gray: has(b"DefaultGray"), rgb: has(b"DefaultRGB"), cmyk: has(b"DefaultCMYK") }
+        Defaults { gray: has(b"DefaultGray", 1), rgb: has(b"DefaultRGB", 3), cmyk: has(b"DefaultCMYK", 4) }
     }
 
     fn or(self, other: Defaults) -> Defaults {
@@ -1010,7 +1101,7 @@ impl Defaults {
 fn drawn_under(doc: &Document, objs: &[(ObjRef, Arc<Object>)], drawn: &Drawn) -> HashMap<ObjRef, Defaults> {
     let mut out: HashMap<ObjRef, Defaults> = HashMap::new();
     for (r, o) in objs {
-        let Some(d) = super::dict_of(o).filter(|d| drawn.holds(*r, d)) else { continue };
+        let Some(d) = drawn.effective(*r, o) else { continue };
         for holder in resource_holders(d).into_iter().flatten() {
             let defaults = Defaults::of(doc, holder);
             let mut name = |r: ObjRef| {
@@ -1027,7 +1118,16 @@ fn drawn_under(doc: &Document, objs: &[(ObjRef, Arc<Object>)], drawn: &Drawn) ->
                 let Some(list) = list.as_dict().filter(|l| l.get(b"ShadingType").is_none() && l.get(b"PatternType").is_none()) else {
                     continue;
                 };
-                list.iter().filter_map(|(_, entry)| entry.as_ref()).for_each(&mut name);
+                for (_, entry) in list.iter() {
+                    entry.as_ref().into_iter().for_each(&mut name);
+                    if key == b"Pattern"
+                        && let Some(pattern) = doc.resolve(entry).as_dict()
+                        && pattern.int(b"PatternType") == Some(2)
+                        && let Some(shading) = pattern.get(b"Shading").and_then(Object::as_ref)
+                    {
+                        name(shading);
+                    }
+                }
             }
         }
     }
@@ -1044,7 +1144,9 @@ struct ContentScope {
 
 /// What the pages can draw with.
 #[derive(Default)]
-struct Drawn {
+struct Drawn<'a> {
+    /// The page walker has already resolved each leaf's inherited resources.
+    pages: HashMap<ObjRef, &'a Dict>,
     /// The pages, every object their resources and their annotations' appearances list, and the
     /// resources of those in turn (forms, patterns and their shadings, Type3 fonts, and graphics
     /// states' fonts and soft masks).
@@ -1053,11 +1155,12 @@ struct Drawn {
     resources: HashSet<ObjRef>,
 }
 
-impl Drawn {
-    fn of(doc: &Document, pages: &[pdfcraft_model::Page]) -> Drawn {
+impl<'a> Drawn<'a> {
+    fn of(doc: &Document, pages: &'a [pdfcraft_model::Page]) -> Self {
         let mut drawn = Drawn::default();
         let mut open: Vec<Arc<Object>> = Vec::new();
         for page in pages {
+            drawn.pages.insert(page.obj, &page.dict);
             drawn.objects.insert(page.obj);
             open.push(Arc::new(Object::Dict(page.dict.clone())));
             let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
@@ -1108,10 +1211,10 @@ impl Drawn {
         drawn
     }
 
-    /// Whether the pages can draw with the object `r`, `d`, or with the resources it holds. A page
-    /// tree node's resources are those of the pages under it.
-    fn holds(&self, r: ObjRef, d: &Dict) -> bool {
-        self.objects.contains(&r) || self.resources.contains(&r) || d.name(b"Type") == Some(b"Pages")
+    /// Use the leaf's effective resources in place of its raw dictionary.
+    /// A page-tree ancestor overridden by every leaf contributes nothing.
+    fn effective<'d>(&'d self, r: ObjRef, o: &'d Object) -> Option<&'d Dict> {
+        self.pages.get(&r).copied().or_else(|| super::dict_of(o).filter(|_| self.objects.contains(&r) || self.resources.contains(&r)))
     }
 
     /// Note the object `entry` refers to as drawn, to be looked into once.
@@ -1171,7 +1274,7 @@ fn content_scopes(
         }))
     };
     for (r, o) in objs {
-        let Some(d) = super::dict_of(o).filter(|d| drawn.holds(*r, d)) else { continue };
+        let Some(d) = drawn.effective(*r, o) else { continue };
         // Type3 fonts written into a resource dictionary's /Font list, which are no objects of their own.
         for holder in resource_holders(d).into_iter().flatten() {
             let list = holder.get(b"Font").map(|l| doc.resolve(l));
@@ -1214,7 +1317,7 @@ fn defined_spaces(
     let page_of: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut uses = Vec::new();
     for (r, o) in objs {
-        let Some(d) = super::dict_of(o).filter(|d| drawn.is_none_or(|drawn| drawn.holds(*r, d))) else { continue };
+        let Some(d) = drawn.map_or_else(|| super::dict_of(o), |drawn| drawn.effective(*r, o)) else { continue };
         // An image's or a shading's own space (a resource dictionary's /ColorSpace is a list), and
         // a pattern's shading written into it: drawn where the image, shading or pattern is.
         let mut own = Vec::new();
