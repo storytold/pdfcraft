@@ -79,13 +79,26 @@ fn matching_pages(
     pdfcraft_compare::matching_pages(old_words, old.info.pages.len(), new_words, new.info.pages.len())
 }
 
+/// The page of the newer document that goes with page `old_page` of the older one.
+fn new_page_of(matching: &[Option<usize>], old_page: usize) -> Option<usize> {
+    matching.iter().position(|page| *page == Some(old_page))
+}
+
+/// What a text comparison reads.
+struct Compared {
+    old_words: Vec<pdfcraft_compare::Word>,
+    new_words: Vec<pdfcraft_compare::Word>,
+    /// For each page of the newer document, the page of the older one it goes with.
+    matching: Vec<Option<usize>>,
+}
+
 /// The words of both documents on the 0-based `pages` of `new` and the pages of `old` that go with
 /// them (every page when empty). A selected number that is no page of `new`, or one that goes with
 /// none, stands for the page of `old` with that number, unless that one goes with another page.
-fn compared_words(old: &crate::Document, new: &crate::Document, pages: &[usize]) -> (Vec<pdfcraft_compare::Word>, Vec<pdfcraft_compare::Word>) {
+fn compared_words(old: &crate::Document, new: &crate::Document, pages: &[usize]) -> Compared {
     let (mut old_words, mut new_words) = (old.words(), new.words());
+    let matching = matching_pages(old, &old_words, new, &new_words);
     if !pages.is_empty() {
-        let matching = matching_pages(old, &old_words, new, &new_words);
         let old_pages: Vec<usize> = pages
             .iter()
             .filter_map(|&page| matching.get(page).copied().flatten().or_else(|| (!matching.contains(&Some(page))).then_some(page)))
@@ -93,7 +106,7 @@ fn compared_words(old: &crate::Document, new: &crate::Document, pages: &[usize])
         old_words.retain(|w| old_pages.contains(&w.page));
         new_words.retain(|w| pages.contains(&w.page));
     }
-    (old_words, new_words)
+    Compared { old_words, new_words, matching }
 }
 
 fn rects_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
@@ -183,17 +196,18 @@ impl Session {
         let b = self.get(new).ok_or(EditError::NoDocument)?;
         a.check_copying()?;
         b.check_copying()?;
-        let (old_words, new_words) = compared_words(a, b, pages);
+        let Compared { old_words, new_words, matching } = compared_words(a, b, pages);
         let mut c = pdfcraft_compare::compare(&old_words, &new_words);
         let new_pages = b.info.pages.len();
         for ch in &mut c.changes {
             // A deletion keeps the newer document's own anchor when it has one. Otherwise it goes
-            // on the old page when the newer document has that page, or else on the newer
-            // document's last page, at its top left.
+            // on the page that goes with the old one, or else on the one with its number or the
+            // newer document's last page, at its top left.
             if ch.new.rects.is_empty() && ch.new.near.is_none() {
-                let page = ch.old.page.min(new_pages.saturating_sub(1));
+                let matched = new_page_of(&matching, ch.old.page);
+                let page = matched.unwrap_or(ch.old.page.min(new_pages.saturating_sub(1)));
                 ch.new.page = page;
-                ch.new.near = if ch.old.page == page { ch.old.rects.first().copied() } else { None };
+                ch.new.near = if matched.is_some() || ch.old.page == page { ch.old.rects.first().copied() } else { None };
                 if ch.new.near.is_none() {
                     ch.new.near = b.info.pages.get(page).map(|info| info.crop.map(f64::from));
                 }
@@ -285,14 +299,13 @@ impl Session {
     /// [`Session::mark_differences`] of the changes on `pages` ([`Session::compare_pages`]).
     pub fn mark_differences_of(&mut self, old: DocId, new: DocId, pages: &[usize]) -> Result<usize, EditError> {
         let c = self.compare_pages(old, new, pages)?;
-        let (old_words, new_words) = {
+        let Compared { old_words, new_words, matching } = {
             let a = self.get(old).ok_or(EditError::NoDocument)?;
             let b = self.get(new).ok_or(EditError::NoDocument)?;
             compared_words(a, b, pages)
         };
         let new_page_crops: Vec<Option<[f64; 4]>> =
             self.get(new).map(|d| d.info.pages.iter().map(|info| Some(info.crop.map(f64::from))).collect()).unwrap_or_default();
-        let new_pages = new_page_crops.len();
         // `compare` groups consecutive edits into one `Change`, and a change's new-side
         // words are a contiguous run of `new_words` with unchanged words between changes.
         // Track where the next run may start instead of counting only changed words, so
@@ -337,56 +350,38 @@ impl Session {
             }
 
             if ch.kind == Kind::Deleted {
-                if let Some(slice) = old_slice {
-                    let mut pages_in_order: Vec<usize> = Vec::new();
-                    for w in slice {
-                        if !pages_in_order.contains(&w.page) {
-                            pages_in_order.push(w.page);
+                // The old pages the text was on, each with the box of its first word there when known.
+                let mut places: Vec<(usize, Option<[f64; 4]>)> = Vec::new();
+                match old_slice {
+                    Some(slice) => {
+                        for w in slice {
+                            if !places.iter().any(|(page, _)| *page == w.page) {
+                                places.push((w.page, Some(w.rect)));
+                            }
                         }
                     }
-                    for page in pages_in_order {
-                        let first_rect = slice.iter().filter(|w| w.page == page).map(|w| w.rect).next();
-                        let target_page = if page < new_pages { page } else { new_pages.saturating_sub(1) };
-                        let near = if page == target_page { first_rect } else { None };
-                        let near = near.or_else(|| new_page_crops.get(target_page).copied().flatten());
-                        let Some(r) = near else { continue };
-                        let shape = Shape::Note { at: [r[0], r[3]], icon: NoteIcon::Note };
-                        let mut style = crate::Style::default_for(&shape);
-                        style.color = color;
-                        edits.push(Edit::AddAnnotation(NewAnnotation {
-                            page: target_page,
-                            shape,
-                            style,
-                            contents: contents.clone(),
-                            author: "Compare".into(),
-                        }));
+                    None => {
+                        let span = ch.old.page..=ch.old.last_page.max(ch.old.page);
+                        places.extend(span.filter(|page| old_words.iter().any(|w| w.page == *page)).map(|page| (page, None)));
                     }
-                    continue;
                 }
-
-                let mut pages_in_order: Vec<usize> =
-                    if ch.old.page <= ch.old.last_page { (ch.old.page..=ch.old.last_page).collect() } else { vec![ch.old.page] };
-                pages_in_order.retain(|p| pages.is_empty() || pages.contains(p));
-                pages_in_order.sort();
-                pages_in_order.dedup();
-                if pages_in_order.is_empty() {
-                    pages_in_order.push(ch.old.page);
-                }
-                for page in pages_in_order {
-                    let target_page = if page < new_pages { page } else { new_pages.saturating_sub(1) };
-                    let first_rect = if page == target_page { new_words.iter().find(|w| w.page == target_page).map(|w| w.rect) } else { None };
-                    let near = first_rect.or_else(|| new_page_crops.get(target_page).copied().flatten());
-                    let Some(r) = near else { continue };
-                    let shape = Shape::Note { at: [r[0], r[3]], icon: NoteIcon::Note };
+                let mut notes: Vec<(usize, [f64; 2])> = Vec::new();
+                for (old_page, rect) in places {
+                    // On the page that goes with the old one, or where the text would be when none does.
+                    let (page, near) = match new_page_of(&matching, old_page) {
+                        Some(page) => (page, rect.or_else(|| new_words.iter().find(|w| w.page == page).map(|w| w.rect))),
+                        None => (ch.new.page, ch.new.near),
+                    };
+                    let Some(r) = near.or_else(|| new_page_crops.get(page).copied().flatten()) else { continue };
+                    let at = [r[0], r[3]];
+                    if notes.contains(&(page, at)) {
+                        continue;
+                    }
+                    notes.push((page, at));
+                    let shape = Shape::Note { at, icon: NoteIcon::Note };
                     let mut style = crate::Style::default_for(&shape);
                     style.color = color;
-                    edits.push(Edit::AddAnnotation(NewAnnotation {
-                        page: target_page,
-                        shape,
-                        style,
-                        contents: contents.clone(),
-                        author: "Compare".into(),
-                    }));
+                    edits.push(Edit::AddAnnotation(NewAnnotation { page, shape, style, contents: contents.clone(), author: "Compare".into() }));
                 }
                 continue;
             }
@@ -702,5 +697,59 @@ mod tests {
         assert!(session.compare_pages(old, new, &[2]).unwrap().identical());
         let inserted = session.compare_pages(old, new, &[1]).unwrap();
         assert!(inserted.changes.iter().all(|c| c.kind == Kind::Inserted) && !inserted.identical(), "{:?}", inserted.changes);
+    }
+
+    /// The page and place of each note "Mark as comments" adds when `pages` of `new` are compared
+    /// with `old`, and the place where `old` has the word `gone`.
+    fn notes(old: &str, new: &str, pages: &[usize], gone: &str) -> (Vec<(usize, [f32; 2])>, [f32; 2]) {
+        let mut session = Session::new();
+        let mut open = |text: &str| {
+            let bytes = session.create_from_text("t", text).unwrap();
+            session.open("t.pdf", None, bytes, None).unwrap()
+        };
+        let (old, new) = (open(old), open(new));
+        let word = session.get(old).unwrap().words().into_iter().find(|w| w.text == gone).unwrap().rect;
+        session.mark_differences_of(old, new, pages).unwrap();
+        let marks = session.get(new).unwrap().info.annotations.iter().filter(|a| a.author.as_deref() == Some("Compare"));
+        (marks.map(|a| (a.page, [a.rect[0], a.rect[3]])).collect(), [word[0] as f32, word[3] as f32])
+    }
+
+    /// A page was inserted before the one that lost text: the note goes on the page that goes with
+    /// the old one, where the text was, not on the page that has the old number now.
+    #[test]
+    fn a_note_for_deleted_text_goes_on_the_page_that_goes_with_the_old_one() {
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1.0 && (a[1] - b[1]).abs() < 1.0;
+        let (old, new) = ("alpha keep obsolete\u{c}beta other", "inserted cover\u{c}alpha keep\u{c}beta other");
+        for pages in [&[1][..], &[]] {
+            let (marks, place) = notes(old, new, pages, "obsolete");
+            assert!(marks.iter().any(|(page, at)| *page == 1 && near(*at, place)), "{pages:?}: {marks:?}, the text was at {place:?}");
+            assert!(marks.iter().all(|(page, _)| *page == 1 || pages.is_empty()), "{pages:?}: {marks:?}");
+        }
+        // The page lost all its text.
+        let (marks, place) = notes("alpha\u{c}beta", "cover\u{c}alpha\u{c}", &[2], "beta");
+        assert!(matches!(marks[..], [(2, at)] if near(at, place)), "{marks:?}, the text was at {place:?}");
+    }
+
+    /// The same places in the comparison itself, which the panel goes to.
+    #[test]
+    fn deleted_text_points_to_the_page_that_goes_with_the_old_one_when_that_page_is_blank() {
+        let mut session = Session::new();
+        let mut open = |text: &str| {
+            let bytes = session.create_from_text("t", text).unwrap();
+            session.open("t.pdf", None, bytes, None).unwrap()
+        };
+        let (old, new) = (open("alpha\u{c}beta"), open("cover\u{c}alpha\u{c}"));
+        assert_eq!(session.get(new).unwrap().info.pages.len(), 3);
+        let changes = session.compare_pages(old, new, &[2]).unwrap().changes;
+        let beta = session.get(old).unwrap().words()[1].rect;
+        assert_eq!(changes.iter().map(|c| (c.kind, c.new.page, c.new.near)).collect::<Vec<_>>(), [(Kind::Deleted, 2, Some(beta))]);
+    }
+
+    /// Two deleted pages go with none of the newer file: one note, where they would be.
+    #[test]
+    fn deleted_pages_get_one_note_where_they_would_be() {
+        let old = "alpha one two\u{c}beta three four\u{c}gamma five six\u{c}delta seven eight\u{c}epsilon nine ten";
+        let (marks, place) = notes(old, "alpha one two\u{c}delta seven eight\u{c}epsilon nine ten", &[], "delta");
+        assert!(matches!(marks[..], [(1, _)]), "{marks:?}, delta is at {place:?}");
     }
 }

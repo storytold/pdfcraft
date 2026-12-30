@@ -14,6 +14,8 @@ const COMMON_WEIGHT: f64 = 0.2;
 /// by their numbers.
 const MAX_PAIRS: usize = 1 << 24;
 const MAX_WORDS_READ: usize = 2_000_000_000;
+/// Two sums of likenesses closer than this are the same.
+const TIE: f64 = 1e-9;
 
 /// For each page of `new`, the page of `old` to compare it with (0-based), or `None` when it has
 /// none. Pages keep their order and are used once. They are matched by their words; where the words
@@ -38,9 +40,19 @@ pub fn matching_pages(old: &[Word], old_pages: usize, new: &[Word], new_pages: u
         return by_number();
     }
     let weights = weights(&a, &b, ids.len());
+    let like = |x: &Vec<usize>, y: &Vec<usize>| likeness(x, y, &weights, (total(x, &weights), total(y, &weights)));
     let mut pairs: Vec<(usize, usize)> = (0..first).map(|page| (page, page)).collect();
-    pairs.extend(best_pairs(a_middle, b_middle, &weights).into_iter().map(|(x, y)| (first + x, first + y)));
-    pairs.extend((0..last).rev().map(|back| (old_pages - 1 - back, new_pages - 1 - back)));
+    let (middle, middle_sum) = best_pairs(a_middle, b_middle, &weights);
+    // The end was set apart before going by page number was tried, so that is weighed here for all
+    // the pages after the common start.
+    let end_sum: f64 = a_rest.iter().rev().take(last).map(|page| like(page, page)).sum();
+    let numbered: Vec<f64> = a_rest.iter().zip(b_rest).map(|(x, y)| like(x, y)).collect();
+    if numbered.iter().sum::<f64>() + TIE >= middle_sum + end_sum {
+        pairs.extend(numbered.iter().enumerate().filter(|(_, like)| **like > 0.0).map(|(page, _)| (first + page, first + page)));
+    } else {
+        pairs.extend(middle.into_iter().map(|(x, y)| (first + x, first + y)));
+        pairs.extend((0..last).rev().map(|back| (old_pages - 1 - back, new_pages - 1 - back)));
+    }
     if pairs.is_empty() {
         return by_number();
     }
@@ -114,16 +126,20 @@ fn likeness(a: &[usize], b: &[usize], weights: &[f64], totals: (f64, f64)) -> f6
     COMMON_WEIGHT * share + rare
 }
 
-/// The pairs of pages, in order in both documents, whose likeness adds up to the most.
-fn best_pairs(a: &[Vec<usize>], b: &[Vec<usize>], weights: &[f64]) -> Vec<(usize, usize)> {
+/// The weights of all the words of a page.
+fn total(page: &[usize], weights: &[f64]) -> f64 {
+    page.iter().map(|w| weights[*w]).sum()
+}
+
+/// The pairs of pages, in order in both documents, whose likeness adds up to the most, and that sum.
+fn best_pairs(a: &[Vec<usize>], b: &[Vec<usize>], weights: &[f64]) -> (Vec<(usize, usize)>, f64) {
     #[derive(Clone, Copy)]
     enum Step {
         Pair,
         SkipOld,
         SkipNew,
     }
-    let total = |page: &Vec<usize>| page.iter().map(|w| weights[*w]).sum::<f64>();
-    let b_totals: Vec<f64> = b.iter().map(total).collect();
+    let b_totals: Vec<f64> = b.iter().map(|page| total(page, weights)).collect();
     let width = b.len();
     let mut steps = Vec::with_capacity(a.len() * width);
     // The best sum for the pages of `a` so far and the first `y` pages of `b`.
@@ -131,7 +147,7 @@ fn best_pairs(a: &[Vec<usize>], b: &[Vec<usize>], weights: &[f64]) -> Vec<(usize
     let mut by_number = Vec::new();
     let mut by_number_sum = 0.0;
     for (x, page) in a.iter().enumerate() {
-        let a_total = total(page);
+        let a_total = total(page, weights);
         let mut row = vec![0.0; width + 1];
         for (y, other) in b.iter().enumerate() {
             let like = likeness(page, other, weights, (a_total, b_totals[y]));
@@ -147,8 +163,8 @@ fn best_pairs(a: &[Vec<usize>], b: &[Vec<usize>], weights: &[f64]) -> Vec<(usize
         }
         above = row;
     }
-    if by_number_sum + 1e-9 >= above[width] {
-        return by_number;
+    if by_number_sum + TIE >= above[width] {
+        return (by_number, by_number_sum);
     }
     let mut pairs = Vec::new();
     let (mut x, mut y) = (a.len(), width);
@@ -163,7 +179,7 @@ fn best_pairs(a: &[Vec<usize>], b: &[Vec<usize>], weights: &[f64]) -> Vec<(usize
         }
     }
     pairs.reverse();
-    pairs
+    (pairs, above[width])
 }
 
 #[cfg(test)]
@@ -222,6 +238,14 @@ mod tests {
         assert_eq!(matched(&same, &sheets(&["P", "P", "P", "P"])), [1, 2, 3, 0]);
         let new_issue: Vec<String> = sheets(&["P", "P", "P", "P"]).iter().map(|s| s.replace("Index A", "Index B")).collect();
         assert_eq!(matched(&same, &new_issue), [1, 2, 3, 0], "each older sheet would do for each newer one");
+        // The same before a page of its own, and before a last page that reads as another one does.
+        let before_last = |mut pages: Vec<String>| {
+            pages.push("Contents of the set".into());
+            pages
+        };
+        assert_eq!(matched(&before_last(same.clone()), &before_last(new_issue)), [1, 2, 3, 0, 4]);
+        let named = |names: &[&str]| names.iter().map(|n| format!("{n}1 {n}2")).collect::<Vec<_>>();
+        assert_eq!(matched(&named(&["a", "b"]), &named(&["x", "b", "b"])), [1, 2, 0]);
         // No page has anything to do with the other document's.
         let other: Vec<String> = ["one two", "three four", "five six"].map(String::from).to_vec();
         assert_eq!(matched(&other, &sheets(&["P1", "P2"])), [1, 2]);
