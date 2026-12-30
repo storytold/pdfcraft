@@ -86,8 +86,8 @@ pub fn keep_glyphs(bytes: &[u8], glyphs: &BTreeSet<u16>) -> Result<Vec<u8>, Stri
     let outlines =
         Outlines { glyf: table(b"glyf").ok_or(DAMAGED)?, loca: table(b"loca").ok_or(DAMAGED)?, long: u16_at(&head, 50).ok_or(DAMAGED)? != 0 };
 
-    let mut kept = BTreeSet::from([0u16]);
-    let mut pending: Vec<u16> = glyphs.iter().copied().collect();
+    let mut kept = BTreeSet::new();
+    let mut pending: Vec<u16> = glyphs.iter().copied().chain([0]).collect();
     while let Some(glyph) = pending.pop() {
         if glyph >= count {
             return Err(DAMAGED.into());

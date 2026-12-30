@@ -29,6 +29,17 @@ fn load(s: &mut Session, id: DocId, page: usize, bytes: Arc<Vec<u8>>) -> String 
     s.get(id).unwrap().text_editor_fonts(page).into_iter().map(|f| f.resource).find(|r| !known.contains(r)).unwrap()
 }
 
+/// A session with a saved document that uses the font: it keeps the font at hand whatever other
+/// tests load, as the document a font was loaded into does.
+fn holding(bytes: Arc<Vec<u8>>) -> Session {
+    let mut s = Session::new();
+    let id = blank(&mut s, 1);
+    load(&mut s, id, 0, bytes);
+    let saved = s.save_bytes(id).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    s
+}
+
 fn text(resource: &str, text: &str, y: f64) -> AddedText {
     AddedText { rect: [20.0, y, 280.0, y + 20.0], text: text.into(), size: 14.0, font_resource: Some(resource.into()), ..AddedText::default() }
 }
@@ -46,6 +57,7 @@ fn reopen(s: &mut Session, bytes: Arc<Vec<u8>>) -> DocId {
 
 #[test]
 fn a_saved_file_holds_only_the_characters_in_use_and_can_still_be_edited() {
+    let _held = holding(large_face(1));
     let mut s = Session::new();
     let id = blank(&mut s, 1);
     let used = load(&mut s, id, 0, large_face(1));
@@ -103,6 +115,7 @@ fn editing_goes_on_after_a_save_with_the_same_font() {
 
 #[test]
 fn a_paragraph_reduced_on_saving_takes_new_characters() {
+    let _held = holding(large_face(4));
     let mut s = Session::new();
     let id = blank(&mut s, 1);
     let font = load(&mut s, id, 0, large_face(4));
@@ -134,4 +147,72 @@ fn a_file_saved_with_whole_fonts_shrinks_when_saved_again() {
     let saved = s.save_bytes(old).unwrap();
     assert!(saved.len() < 200_000, "{} bytes", saved.len());
     assert_eq!(pixels(saved, 0), pixels(s.get(old).unwrap().display.clone(), 0));
+}
+
+#[test]
+fn a_loaded_font_no_text_uses_yet_stays_a_choice_after_saving() {
+    for full in [false, true] {
+        let mut s = Session::new();
+        let id = blank(&mut s, 2);
+        let font = load(&mut s, id, 1, large_face(7));
+        let offered = |s: &Session, page| s.get(id).unwrap().text_editor_fonts(page).iter().any(|f| f.resource == font);
+        for _ in 0..2 {
+            s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            let saved = if full { s.save_full_bytes(id) } else { s.save_bytes(id) }.unwrap();
+            assert!(saved.len() < 200_000, "{} bytes", saved.len());
+            s.mark_saved(id, saved.clone(), None).unwrap();
+            assert!(offered(&s, 1) && !offered(&s, 0));
+            assert!(!s.get(id).unwrap().dirty);
+            assert_eq!(s.save_bytes(id).unwrap(), saved, "keeping the font is no change to save");
+        }
+        s.apply(id, Edit::AddText { page: 1, text: text(&font, "later", 100.0) }).unwrap();
+        let style = BlockStyle { resource: Some(font.clone()), ..BlockStyle::default() };
+        assert!(s.get(id).unwrap().text_edit_layout(1, 0, "later on", &style).is_ok());
+        let saved = s.save_bytes(id).unwrap();
+        assert!(saved.len() < 300_000, "{} bytes", saved.len());
+        assert_eq!(pixels(saved, 1), pixels(s.get(id).unwrap().display.clone(), 1));
+    }
+}
+
+#[test]
+fn every_loaded_font_stays_usable_after_saving_and_choices_stay_bounded() {
+    // More fonts than are remembered without a document, and more bytes than a page's choices.
+    const FONTS: u8 = 17;
+    let mut s = Session::new();
+    let id = blank(&mut s, 1);
+    let mut names = Vec::new();
+    for i in 0..FONTS {
+        s.apply(id, Edit::RegisterTextFont { page: 0, bytes: large_face(20 + i) }).unwrap();
+        names.push(format!("PCFull{i}"));
+        s.apply(id, Edit::AddText { page: 0, text: text(&names[usize::from(i)], "ab", 10.0 * f64::from(i)) }).unwrap();
+    }
+    let saved = s.save_bytes(id).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    let fonts = s.get(id).unwrap().text_editor_fonts(0);
+    assert!(names.iter().all(|n| fonts.iter().any(|f| f.resource == *n)));
+    assert!(fonts.iter().map(|f| f.bytes.len()).sum::<usize>() <= 32 << 20);
+    for name in &names {
+        s.apply(id, Edit::AddText { page: 0, text: text(name, "Qz", 180.0) }).unwrap();
+        s.undo(id).unwrap();
+    }
+}
+
+#[test]
+fn shaped_and_pasted_text_can_be_edited_after_reopening() {
+    let _held = holding(large_face(8));
+    let mut s = Session::new();
+    let id = blank(&mut s, 2);
+    let first = load(&mut s, id, 0, large_face(8));
+    let second = load(&mut s, id, 1, large_face(8));
+    assert_eq!(first, second);
+    // A combining mark is shaped: the item draws with a font of its own beside the one it names.
+    s.apply(id, Edit::AddText { page: 0, text: text(&first, "e\u{301}", 100.0) }).unwrap();
+    s.apply(id, Edit::AddText { page: 1, text: text(&second, "cd", 100.0) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert!(saved.len() < 400_000, "{} bytes", saved.len());
+    let re = reopen(&mut s, saved);
+    s.apply(re, Edit::UpdateContent { page: 0, index: 0, content: AddedContent::Text(text(&first, "o\u{301} new", 100.0)) }).unwrap();
+    let re_paste = AddedContent::Text(text(&first, "ab", 60.0));
+    s.apply(re, Edit::PasteContent { page: 1, content: re_paste, file: None }).unwrap();
+    assert!(s.get(re).unwrap().text_lines(1).iter().any(|l| l.text.contains("ab")));
 }

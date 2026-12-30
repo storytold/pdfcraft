@@ -81,6 +81,7 @@ impl Session {
                 renumbered = true;
                 crate::js::replace_runtime(&mut doc.js_runtime);
             }
+            editor.loaded_fonts = crate::full_fonts::kept_after_save(&editor.cos, &reopened, &editor.loaded_fonts);
             editor.cos = reopened;
             pdfcraft_forms::restore_password_values(&mut editor.cos, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
             if !typed.is_empty() && doc.info.xfa.is_some() {

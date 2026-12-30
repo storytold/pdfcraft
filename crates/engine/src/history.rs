@@ -191,6 +191,8 @@ pub(crate) struct Editor {
     /// its data, its open scripts): the file as it was read, which the signatures are validated
     /// against until the user changes something or saves (#2759).
     pub(crate) as_opened: Option<AsOpened>,
+    /// The loaded fonts saving left out of the file or reduced in it: usable on until closing.
+    pub(crate) loaded_fonts: Vec<crate::full_fonts::Kept>,
 }
 
 /// The file as read, before opening appended PdfCraft's own revisions to it.

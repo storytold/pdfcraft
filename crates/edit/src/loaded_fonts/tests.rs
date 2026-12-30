@@ -155,14 +155,79 @@ fn text_in_forms_and_templates_counts_as_use() {
 
 #[test]
 fn content_that_cannot_be_followed_keeps_every_font() {
-    // A form without resources that names the page's font.
+    // A form without resources that names the page's font, and one with resources of its own that
+    // shows text with the font of whatever draws it once its own is restored away.
+    for (own, content) in [(false, "BT /PCFull0 9 Tf <0001> Tj ET"), (true, "q BT /Other 9 Tf (x) Tj ET Q BT <0001> Tj ET")] {
+        let (mut doc, font) = document("Ab");
+        let mut d = Dict::new();
+        d.set(b"Subtype".to_vec(), Object::name("Form"));
+        if own {
+            d.set(b"Resources".to_vec(), Object::Dict(Dict::new()));
+        }
+        doc.add(Object::Stream(Stream::flate(d, content.as_bytes())));
+        let done = trim(&mut doc, false).unwrap();
+        assert_eq!(done.removed + done.reduced, 0, "{content}");
+        assert!(is_whole(&doc, font), "{content}");
+    }
+}
+
+#[test]
+fn fonts_that_share_a_character_map_stay_whole() {
     let (mut doc, font) = document("Ab");
-    let mut d = Dict::new();
-    d.set(b"Subtype".to_vec(), Object::name("Form"));
-    doc.add(Object::Stream(Stream::flate(d, b"BT /PCFull0 9 Tf <0001> Tj ET")));
-    let done = trim(&mut doc, false).unwrap();
-    assert_eq!(done.removed + done.reduced, 0);
+    let twin = doc.add((*doc.get(font)).clone());
+    let mut fonts = Dict::new();
+    fonts.set(b"T".to_vec(), Object::Ref(twin));
+    let mut resources = Dict::new();
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    let mut form = Dict::new();
+    form.set(b"Subtype".to_vec(), Object::name("Form"));
+    form.set(b"Resources".to_vec(), Object::Dict(resources));
+    doc.add(Object::Stream(Stream::flate(form, b"BT /T 9 Tf <0007> Tj ET")));
+    assert_eq!(trim(&mut doc, false).unwrap().reduced, 0);
     assert!(is_whole(&doc, font));
+}
+
+#[test]
+fn a_font_is_reduced_until_its_own_page_is_completed() {
+    let (mut doc, font) = document("Ab");
+    // Another page's font with the same program.
+    let twin = parts(&doc, doc.get(font).as_dict().unwrap()).unwrap();
+    let cid = doc.add((*doc.get(twin.cid)).clone());
+    let mut top = doc.get(font).as_dict().unwrap().clone();
+    top.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(cid)]));
+    let top = doc.add(Object::Dict(top));
+    let mut fonts = Dict::new();
+    fonts.set(b"T".to_vec(), Object::Ref(top));
+    let mut resources = Dict::new();
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    let mut form = Dict::new();
+    form.set(b"Subtype".to_vec(), Object::name("Form"));
+    form.set(b"Resources".to_vec(), Object::Dict(resources));
+    doc.add(Object::Stream(Stream::flate(form, b"BT /T 9 Tf <0007> Tj ET")));
+    assert_eq!(trim(&mut doc, false).unwrap().reduced, 2);
+    assert_eq!(restore(&mut doc, 0, |_| Some(Arc::new(face()))).unwrap(), 1);
+    let check = |r: ObjRef| check_shown(&doc, doc.get(r).as_dict().unwrap(), "Q");
+    assert!(check(font).is_ok());
+    assert!(check(top).unwrap_err().to_string().contains("Install Inter-Regular"));
+}
+
+#[test]
+fn text_that_needs_shaping_names_the_missing_font() {
+    let (mut doc, _) = document("Ab");
+    let item = |text: &str| {
+        crate::added::Content::Text(crate::AddedText {
+            rect: [20.0, 10.0, 180.0, 30.0],
+            text: text.into(),
+            font_resource: Some("PCFull0".into()),
+            ..crate::AddedText::default()
+        })
+    };
+    trim(&mut doc, false).unwrap();
+    let mut without = doc.clone();
+    let message = crate::add_content(&mut without, 0, &item("A\u{301}")).unwrap_err().to_string();
+    assert!(message.contains("Install Inter-Regular"), "{message}");
+    restore(&mut doc, 0, |_| Some(Arc::new(face()))).unwrap();
+    crate::add_content(&mut doc, 0, &item("A\u{301}")).unwrap();
 }
 
 #[test]

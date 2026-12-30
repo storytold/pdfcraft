@@ -19,6 +19,8 @@ use crate::EditError;
 const MIN_PROGRAM: usize = 1 << 20;
 /// The largest program that can be loaded (`embedding::validate`).
 const MAX_PROGRAM: usize = 16 << 20;
+/// Whole programs handed back to the session at most, in bytes.
+const MAX_PROGRAMS: usize = 256 << 20;
 /// Content one census reads at most; past either limit every font stays whole.
 const MAX_CONTENT: usize = 256 << 20;
 const MAX_OPERATORS: usize = 20_000_000;
@@ -102,6 +104,8 @@ struct Loaded {
     parts: Parts,
     /// The two-byte codes text shows with it.
     codes: BTreeSet<u16>,
+    /// An added item names it, though it may draw with another font (shaped text): it stays on the page.
+    named: bool,
     /// Something this module doesn't follow uses it.
     keep: bool,
 }
@@ -126,7 +130,7 @@ pub fn trim(doc: &mut Document, signed: bool) -> Result<Trimmed, EditError> {
         if let Some(parts) = o.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Type0")).and_then(|_| large_program(doc, &Object::Ref(r)))
             && (!signed || doc.is_edited(parts.program.num))
         {
-            loaded.insert(r, Loaded { parts, codes: BTreeSet::new(), keep: false });
+            loaded.insert(r, Loaded { parts, codes: BTreeSet::new(), named: false, keep: false });
         }
     }
     let mut census = Census { doc, loaded, complete: true, content: MAX_CONTENT, operators: MAX_OPERATORS };
@@ -137,11 +141,12 @@ pub fn trim(doc: &mut Document, signed: bool) -> Result<Trimmed, EditError> {
     let loaded = census.loaded;
     let mut result = Trimmed::default();
 
-    let unused: HashSet<ObjRef> = loaded.iter().filter(|(_, f)| !f.keep && f.codes.is_empty()).map(|(r, _)| *r).collect();
+    let unused: HashSet<ObjRef> = loaded.iter().filter(|(_, f)| !f.keep && !f.named && f.codes.is_empty()).map(|(r, _)| *r).collect();
     let mut programs: BTreeMap<(u32, u16), Vec<ObjRef>> = BTreeMap::new();
     for (top, f) in &loaded {
         programs.entry((f.parts.program.num, f.parts.program.generation)).or_default().push(*top);
     }
+    let mut held = 0usize;
     for tops in programs.values_mut() {
         tops.sort_by_key(|r| (r.num, r.generation));
         if tops.iter().any(|r| loaded.get(r).is_some_and(|f| f.keep)) {
@@ -156,7 +161,10 @@ pub fn trim(doc: &mut Document, signed: bool) -> Result<Trimmed, EditError> {
             continue;
         }
         result.reduced += used.len();
-        result.programs.push((FontSource::of(&bytes), bytes));
+        held = held.saturating_add(bytes.len());
+        if held <= MAX_PROGRAMS {
+            result.programs.push((FontSource::of(&bytes), bytes));
+        }
         if in_file {
             doc.require_full_save();
         }
@@ -251,7 +259,14 @@ impl Census<'_> {
         let mut data = Vec::new();
         for s in streams {
             match &*self.doc.resolve(s) {
-                Object::Stream(s) => data.extend(self.decode(s)),
+                Object::Stream(s) => {
+                    let item = s.dict.get(b"PCAdded").and_then(|d| self.doc.dict(d));
+                    let named = item.as_ref().and_then(|d| targets.get(d.name(b"FontResource")?));
+                    if let Some(f) = named.and_then(|r| self.loaded.get_mut(r)) {
+                        f.named = true;
+                    }
+                    data.extend(self.decode(s));
+                }
                 _ => self.complete = false,
             }
         }
@@ -267,11 +282,10 @@ impl Census<'_> {
         let targets = self.targets(fonts_of(self.doc, own));
         let Some(data) = self.decode(s) else { return };
         let parsed = pdfcraft_content::parse(&data);
-        // Without resources of its own it draws with those of whatever shows it, and text before
-        // any `Tf` with the font set there: which font that is isn't followed.
-        let first = parsed.ops.iter().find(|op| matches!(op.op.as_slice(), b"Tf" | b"Tj" | b"TJ" | b"'" | b"\""));
+        // Without resources of its own it draws with those of whatever shows it, and text without
+        // a `Tf` in effect with the font set there: which font that is isn't followed.
         let borrowed = own.is_none() && parsed.ops.iter().any(|op| op.is("Tf") && op.name_back(1).is_some_and(|n| names.contains(n)));
-        if borrowed || first.is_some_and(|op| !op.is("Tf")) {
+        if borrowed || inherits_font(&parsed.ops) {
             self.complete = false;
         } else if !targets.is_empty() {
             self.show(&parsed.ops, parsed.skipped, &targets);
@@ -371,6 +385,22 @@ impl Census<'_> {
     }
 }
 
+/// Whether `ops` show text with the font that was set before them.
+fn inherits_font(ops: &[Op]) -> bool {
+    let mut own = false;
+    let mut saved = Vec::new();
+    for op in ops {
+        match op.op.as_slice() {
+            b"q" => saved.push(own),
+            b"Q" => own = saved.pop().unwrap_or(own),
+            b"Tf" => own = true,
+            b"Tj" | b"TJ" | b"'" | b"\"" if !own => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Take `unused` out of every font resource dictionary.
 fn remove_fonts(doc: &mut Document, unused: &HashSet<ObjRef>) {
     fn strip(o: &mut Object, unused: &HashSet<ObjRef>, depth: usize) -> bool {
@@ -422,6 +452,11 @@ struct Reduced {
 /// isn't in the form `embedding` writes (or has CFF outlines, which stay whole).
 fn reduce(doc: &mut Document, used: &[(ObjRef, &Loaded)], program: ObjRef, bytes: &[u8]) -> Result<bool, EditError> {
     let Ok(maps) = embedding::unicode_maps(bytes) else { return Ok(false) };
+    // Fonts that share a CIDFont share its map, which is made for one font's codes.
+    let cids: HashSet<ObjRef> = used.iter().map(|(_, f)| f.parts.cid).collect();
+    if cids.len() < used.len() {
+        return Ok(false);
+    }
     let mut plans = Vec::with_capacity(used.len());
     for (top, font) in used {
         let Some(plan) = plan(doc, *top, font, &maps) else { return Ok(false) };
@@ -469,7 +504,7 @@ fn plan(doc: &Document, top: ObjRef, font: &Loaded, maps: &embedding::FaceMaps) 
     let old_widths = widths(doc, cid.get(b"W")?)?;
     let characters = characters(&old_unicode);
 
-    let last = usize::from(*font.codes.last()?);
+    let last = font.codes.last().copied().map_or(0, usize::from);
     let mut map = vec![0u8; (last + 1) * 2];
     let mut glyphs = BTreeSet::new();
     let mut runs: Vec<(u16, Vec<Object>)> = Vec::new();
@@ -578,7 +613,12 @@ pub fn reduced(doc: &Document, page: usize) -> Vec<(String, FontSource)> {
 /// Refuse `text` that needs a character saving left out of `font`, naming the font to install or
 /// load, so no other face stands in for it unasked. Fonts that aren't reduced always pass.
 pub(crate) fn check_shown(doc: &Document, font: &Dict, text: &str) -> Result<(), EditError> {
-    let reduced = |parts: &Parts| doc.get(parts.cid).as_dict().is_some_and(|d| d.contains(SOURCE)) && full_program(doc, *parts).is_none();
+    // Another page's font may have completed the program they share; this one's own map is still
+    // reduced. The map of shaped text stays as it is when the program is completed.
+    let reduced = |parts: &Parts| {
+        let source = doc.get(parts.cid).as_dict().and_then(|d| FontSource::read(doc, d));
+        source.is_some_and(|(_, standard)| standard || full_program(doc, *parts).is_none())
+    };
     if !parts(doc, font).as_ref().is_some_and(reduced) {
         return Ok(());
     }
@@ -586,11 +626,73 @@ pub(crate) fn check_shown(doc: &Document, font: &Dict, text: &str) -> Result<(),
     let Some(missing) = text.chars().find(|c| !c.is_whitespace() && metrics.encode(c.encode_utf8(&mut [0; 4])).is_none()) else {
         return Ok(());
     };
-    let name = metrics.base_font.rsplit('+').next().unwrap_or_default();
-    Err(EditError::Invalid(format!(
+    Err(incomplete(missing, &metrics.base_font))
+}
+
+/// [`check_shown`] for text that needs shaping: a reduced program has none of the tables for it.
+pub(crate) fn check_shaped(doc: &Document, font: &Dict, text: &str) -> Result<(), EditError> {
+    let reduced = |parts: &Parts| doc.get(parts.cid).as_dict().is_some_and(|d| d.contains(SOURCE)) && full_program(doc, *parts).is_none();
+    let shaped = text.chars().find(|c| pdfcraft_fonts::source_shaping::required(c.encode_utf8(&mut [0; 4])));
+    match shaped.filter(|_| parts(doc, font).as_ref().is_some_and(reduced)) {
+        Some(c) => Err(incomplete(c, &pdfcraft_fonts::pdf::base_font_name(doc, font))),
+        None => Ok(()),
+    }
+}
+
+fn incomplete(missing: char, base_font: &str) -> EditError {
+    let name = base_font.rsplit('+').next().unwrap_or_default();
+    EditError::Invalid(format!(
         "\"{missing}\" can't be added: this file holds only the characters it uses of the font {name}, and the same font file isn't on this computer. \
          Install {name}, or load its file with Load font…, and try again; or choose another font"
-    )))
+    ))
+}
+
+/// A loaded font in a page's resources, with its whole program.
+pub struct PageFont {
+    /// 0-based.
+    pub page: usize,
+    pub resource: String,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+}
+
+/// The fonts [`trim`] may take out of a saved copy of `doc` or reduce in it, by page.
+pub fn page_fonts_loaded(doc: &Document) -> Vec<PageFont> {
+    let mut programs: HashMap<ObjRef, Option<std::sync::Arc<Vec<u8>>>> = HashMap::new();
+    let mut held = 0usize;
+    let mut found = Vec::new();
+    for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
+        for (name, font) in fonts_of(doc, p.dict.get(b"Resources")).iter().flat_map(Dict::iter) {
+            let Some(parts) = large_program(doc, font) else { continue };
+            let bytes = programs.entry(parts.program).or_insert_with(|| {
+                let bytes = program_bytes(doc, parts.program).filter(|b| held.saturating_add(b.len()) <= MAX_PROGRAMS)?;
+                held += bytes.len();
+                Some(std::sync::Arc::new(bytes))
+            });
+            if let Some(bytes) = bytes.clone() {
+                found.push(PageFont { page, resource: String::from_utf8_lossy(name).into_owned(), bytes });
+            }
+        }
+    }
+    found
+}
+
+/// Put the font `bytes` back in `page`'s resources as `resource`, unless that name is taken.
+pub fn reinstate(doc: &mut Document, page: usize, resource: &str, bytes: &[u8]) -> Result<(), EditError> {
+    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    let mut resources = p.dict.get(b"Resources").and_then(|o| doc.dict(o)).unwrap_or_default();
+    let mut fonts = resources.get(b"Font").and_then(|o| doc.dict(o)).unwrap_or_default();
+    if fonts.contains(resource.as_bytes()) {
+        return Ok(());
+    }
+    let (_, postscript) = embedding::names(bytes).map_err(EditError::Invalid)?;
+    let mut with = fonts.clone();
+    let name = embedding::embed(doc, &mut with, bytes, &postscript).map_err(EditError::Invalid)?;
+    if let Some(font) = with.get(name.as_bytes()) {
+        fonts.set(resource.as_bytes().to_vec(), font.clone());
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources)))?;
+    }
+    Ok(())
 }
 
 /// Complete the reduced fonts in `page`'s resources whose font file `find` has. Codes in the page
@@ -602,7 +704,10 @@ pub fn restore(doc: &mut Document, page: usize, mut find: impl FnMut(&FontSource
     for top in tops.into_iter().map(|(num, generation)| ObjRef::new(num, generation)) {
         let Some(parts) = doc.get(top).as_dict().and_then(|d| parts(doc, d)) else { continue };
         let Some((source, standard)) = doc.get(parts.cid).as_dict().and_then(|d| FontSource::read(doc, d)) else { continue };
-        let Some(bytes) = find(&source).filter(|b| FontSource::of(b) == source) else { continue };
+        // Another page's font may have completed the program already.
+        let here = full_program(doc, parts).and_then(|_| program_bytes(doc, parts.program)).map(std::sync::Arc::new);
+        let is_source = |b: &std::sync::Arc<Vec<u8>>| FontSource::of(b) == source;
+        let Some(bytes) = here.filter(is_source).or_else(|| find(&source).filter(is_source)) else { continue };
         let Ok(maps) = embedding::unicode_maps(&bytes) else { continue };
         if full_program(doc, parts).is_none() {
             let mut dict = Dict::new();
