@@ -114,6 +114,17 @@ impl crate::Document {
         self.editor.as_ref().map(|e| pdfcraft_preflight::declared(&e.cos)).unwrap_or_default()
     }
 
+    /// The PDF/A level, PDF/UA part and PDF/X the document declares: all three need every font
+    /// embedded, so a copy with fonts unembedded may no longer meet them. An output intent that
+    /// is not a PDF/X one does not need them.
+    pub fn standards_needing_fonts(&self) -> Vec<String> {
+        let declared = self.standards();
+        let pdfa = declared.pdfa.map(|(part, level)| format!("PDF/A-{part}{}", level.to_lowercase()));
+        let pdfua = declared.pdfua.map(|part| format!("PDF/UA-{part}"));
+        let pdfx = declared.pdfx.then(|| "PDF/X".to_string());
+        [pdfa, pdfua, pdfx].into_iter().flatten().collect()
+    }
+
     /// Every word of the document in reading order, with page and box.
     pub fn words(&self) -> Vec<pdfcraft_compare::Word> {
         self.words_on_pages(&[])

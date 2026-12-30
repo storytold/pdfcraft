@@ -177,6 +177,38 @@ fn attachment_rows_turn_their_events_into_attachment_actions() {
 }
 
 #[test]
+fn a_numbered_pdf_attachment_opens_its_own_pages() {
+    let mut session = pdfcraft_engine::Session::new();
+    let parent = session.create_blank(200.0, 300.0, 1).unwrap();
+    let id = session.open("doc.pdf", None, parent, None).unwrap();
+    let original = "plan.v1.PdF";
+    let taken = "plan.v1 (2).PdF";
+    for (name, pages) in [(original, 1), (taken, 3), (original, 2)] {
+        let bytes = Arc::unwrap_or_clone(session.create_blank(240.0, 320.0, pages).unwrap());
+        let mime = pdfcraft_engine::mime_for_name(name).map(str::to_owned);
+        session.apply(id, pdfcraft_engine::Edit::AddAttachment { name: name.into(), bytes, description: None, mime }).unwrap();
+    }
+
+    let mut h = harness_with_pdf(Arc::unwrap_or_clone(session.save_bytes(id).unwrap()));
+    let app = h.state();
+    let rows = &app.session.get(app.views[0].id).unwrap().info.attachments;
+    assert!(rows.iter().any(|a| a.name == taken), "the existing numbered attachment keeps its name");
+    let numbered = rows.iter().find(|a| a.name != original && a.name != taken).unwrap().name.clone();
+    double_click(&mut h, &numbered);
+    let app = h.state();
+    assert_eq!(app.views.len(), 2, "double-click opens the numbered PDF instead of offering to save it");
+    assert_eq!(app.session.get(app.views[1].id).unwrap().info.pages.len(), 2, "the second PDF, not the first or the occupied name");
+    assert!(numbered.ends_with(".PdF"), "the extension keeps its spelling");
+
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "doc.pdf").click();
+    h.run_steps(3);
+    double_click(&mut h, original);
+    let app = h.state();
+    assert_eq!(app.views.len(), 3);
+    assert_eq!(app.session.get(app.views[2].id).unwrap().info.pages.len(), 1, "the original PDF still opens separately");
+}
+
+#[test]
 fn the_description_can_be_edited_from_the_row_menu() {
     let mut h = harness();
     right_click(&mut h, "notes.txt");
