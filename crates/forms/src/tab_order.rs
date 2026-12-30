@@ -46,26 +46,35 @@ pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::col
             }
         }
     }
-    // Rows and columns run right to left in a document bound on the right: rank the mirrored
-    // rectangles there.
-    if right_to_left(doc) {
-        for i in &mut items {
-            i.3 = [-i.3[2], i.3[1], -i.3[0], i.3[3]];
-        }
-    }
+    let rtl = right_to_left(doc);
     let mut ordered: Vec<(usize, usize)> = Vec::with_capacity(items.len());
     for (pi, p) in pages.iter().enumerate() {
-        let mut on: Vec<_> = items.iter().filter(|i| i.0 == pi).collect();
+        let mut on: Vec<_> = items.iter().filter(|i| i.0 == pi).copied().collect();
         if on.is_empty() {
             continue;
         }
         let tabs = TabOrder::of_page(doc, *p);
         match tabs {
             TabOrder::Row | TabOrder::Column => {
+                // ISO 32000-1 §12.5.2: rows and columns are defined in the viewed
+                // orientation. Rotation preserves distances; only the axes/signs matter here.
+                let rotation = inherited_rotation(doc, *p);
+                for i in &mut on {
+                    let [x0, y0, x1, y1] = i.3;
+                    i.3 = match rotation {
+                        90 => [y0, -x1, y1, -x0],
+                        180 => [-x1, -y1, -x0, -y0],
+                        270 => [-y1, x0, -y0, x1],
+                        _ => i.3,
+                    };
+                    if rtl {
+                        i.3 = [-i.3[2], i.3[1], -i.3[0], i.3[3]];
+                    }
+                }
                 let row = tabs == TabOrder::Row;
                 // Primary axis: rows by top edge (down the page), columns by left edge.
                 on.sort_by(|a, b| if row { b.3[3].total_cmp(&a.3[3]) } else { a.3[0].total_cmp(&b.3[0]) });
-                let mut groups: Vec<Vec<&TabItem>> = Vec::new();
+                let mut groups: Vec<Vec<TabItem>> = Vec::new();
                 for it in on {
                     let fits = groups.last().is_some_and(|g| {
                         let first = g[0];
@@ -100,6 +109,22 @@ pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::col
     for (rank, (fi, wi)) in ordered.into_iter().enumerate() {
         out[fi].widgets[wi].tab = rank;
     }
+}
+
+/// The page's inherited clockwise rotation, without copying its potentially large resources.
+/// The parent walk is bounded, like the field tree walk, even on a malformed cycle.
+fn inherited_rotation(doc: &Document, mut page: ObjRef) -> i64 {
+    for _ in 0..64 {
+        let object = doc.get(page);
+        let Some(d) = object.as_dict() else { break };
+        if let Some(value) = d.get(b"Rotate") {
+            let rotation = doc.resolve(value).as_int().unwrap_or(0).rem_euclid(360);
+            return if rotation % 90 == 0 { rotation } else { 0 };
+        }
+        let Some(parent) = d.reference(b"Parent") else { break };
+        page = parent;
+    }
+    0
 }
 
 /// Whether the document is bound on the right (`/ViewerPreferences /Direction /R2L`).

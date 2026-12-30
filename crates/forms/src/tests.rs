@@ -9088,3 +9088,37 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+/// Original synthetic widgets: ISO 32000-1 §12.5.2 defines rows and columns in the viewed orientation.
+#[test]
+fn row_and_column_tab_order_follows_displayed_page_rotation() {
+    let mut doc = one_page();
+    let text = NewField::Text { multiline: false };
+    for (name, x, y) in [("C", 50.0, 600.0), ("A", 50.0, 700.0), ("D", 300.0, 600.0), ("B", 300.0, 700.0)] {
+        add_field(&mut doc, 0, [x, y, x + 200.0, y + 20.0], &text, Some(name)).unwrap();
+    }
+    let page = page_refs(&doc)[0];
+    let parent = doc.get(page).as_dict().unwrap().reference(b"Parent").unwrap();
+    let order = |doc: &Document| -> String {
+        let mut all: Vec<_> = fields(doc).into_iter().map(|f| (f.widgets[0].tab, f.name)).collect();
+        all.sort();
+        all.into_iter().map(|x| x.1).collect()
+    };
+    for (rotation, row, column) in [(0, "ABCD", "ACBD"), (90, "CADB", "CDAB"), (180, "DCBA", "DBCA"), (270, "BDAC", "BADC")] {
+        let rotation = doc.add(Object::Int(rotation));
+        doc.update_dict(parent, |d| d.set(b"Rotate".to_vec(), Object::Ref(rotation))).unwrap();
+        for (tabs, expected) in [(TabOrder::Row, row), (TabOrder::Column, column), (TabOrder::Annotations, "CADB")] {
+            set_tab_order(&mut doc, &[0], tabs).unwrap();
+            assert_eq!(order(&reopen(&doc)), expected);
+        }
+    }
+    let root = doc.root().unwrap();
+    let mut prefs = pdfcraft_cos::Dict::new();
+    prefs.set(b"Direction".to_vec(), Object::name("R2L"));
+    doc.update_dict(root, |d| d.set(b"ViewerPreferences".to_vec(), Object::Dict(prefs))).unwrap();
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    for (tabs, expected) in [(TabOrder::Row, "ACBD"), (TabOrder::Column, "ABCD")] {
+        set_tab_order(&mut doc, &[0], tabs).unwrap();
+        assert_eq!(order(&reopen(&doc)), expected);
+    }
+}
