@@ -305,7 +305,8 @@ pub fn declared(doc: &Document) -> Declared {
         let mut seen = std::collections::HashSet::new();
         for oi in list.iter().filter(|oi| oi.as_ref().is_none_or(|r| seen.insert(r))) {
             if let Some(od) = doc.resolve(oi).as_dict() {
-                d.pdfx_intent |= od.name(b"S") == Some(&b"GTS_PDFX"[..]);
+                // The subtype may be held by reference, as the verifier reads it.
+                d.pdfx_intent |= od.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GTS_PDFX"));
                 let id = od
                     .get(b"OutputConditionIdentifier")
                     .and_then(|v| {

@@ -1553,3 +1553,14 @@ fn review_empty_first_field_does_not_duplicate_a_later_title() {
     assert_eq!(x.matches("<dc:title").count(), 1);
     assert_eq!(xmp::property(&x, xmp::DC, "title", &[]).as_deref(), Some("Proof"));
 }
+
+#[test]
+fn an_output_intent_whose_subtype_is_held_by_reference_is_a_print_intent() {
+    let mut f = Fixture::new(Level::X4);
+    f.intent = f.intent.replace("/S /GTS_PDFX", "/S 11 0 R");
+    f.extra.push(b"/GTS_PDFX".to_vec());
+    assert!(f.intent.contains("/S 11 0 R"));
+    clean(&f);
+    // The dialog offers the export with the existing output intent by this.
+    assert!(super::super::declared(&f.doc()).pdfx_intent);
+}
