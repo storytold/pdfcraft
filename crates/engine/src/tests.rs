@@ -3825,6 +3825,7 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
     let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
     if has_cjk {
         assert!(d.edit_notices.is_empty(), "{:?}", d.edit_notices);
+        assert!(appears_in_pdf(&s.save_bytes(id).unwrap(), "/PCCj"), "drawn CJK field appearance uses /PCCj");
     } else {
         let [EditNotice::Undrawn(n)] = d.edit_notices.as_slice() else { panic!("{:?}", d.edit_notices) };
         assert_eq!((n.field.as_deref(), n.page, n.ch, n.redrawn_elsewhere), (Some("name"), 0, '张', true));
@@ -19390,11 +19391,12 @@ fn an_area_reports_a_field_value_or_button_caption_its_font_cannot_draw() {
     ]);
         let mut s = Session::new();
         let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
-        let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
+        let (saved, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
         let text_field = field.contains("/FT /Tx");
         if has_cjk && text_field {
             assert_eq!(report.flatten_error, None, "{field}: plain text draws with craft-fonts: {report:?}");
             assert!(report.flattened >= 1, "{field}: {report:?}");
+            assert!(appears_in_pdf(&saved, "/PCCj"), "{field}: flattened CJK text draws with /PCCj");
         } else {
             assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{field}: {report:?}");
         }

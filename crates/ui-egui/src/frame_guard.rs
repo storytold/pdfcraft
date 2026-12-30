@@ -89,7 +89,15 @@ impl PdfCraftApp {
     /// Runs the root window's close path and, on Windows, hides the visible window before eframe
     /// tears down the GPU surface (#11065).
     fn run_close_path_for(&mut self, ctx: &egui::Context, windows: bool) {
-        if pdfcraft_engine::guard(|| craft::ui::shell::embed::logic(ctx, || self.close_requested(ctx))).is_err() {
+        self.run_close_path_with(ctx, windows, |app, ctx| {
+            craft::ui::shell::embed::logic(ctx, || app.close_requested(ctx));
+        });
+    }
+
+    /// Runs `embed_logic` under the panic guard (cancelling the close on panic) and then hides the
+    /// root window on Windows when the close was not cancelled (#11065).
+    fn run_close_path_with(&mut self, ctx: &egui::Context, windows: bool, embed_logic: impl FnOnce(&mut Self, &egui::Context)) {
+        if pdfcraft_engine::guard(|| embed_logic(self, ctx)).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         hide_before_close(ctx, windows);
@@ -331,9 +339,19 @@ mod tests {
             let canceled = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::CancelClose));
             (hides, canceled)
         };
-        let runs_hide_only = |ctx: &egui::Context, input: egui::RawInput, windows: bool| {
-            let output = ctx.run_logic(&input, |ctx| hide_before_close(ctx, windows));
-            output.viewport_commands.get(&egui::ViewportId::ROOT).is_some_and(|c| c.contains(&egui::ViewportCommand::Visible(false)))
+        let run_close_with = |app: &mut PdfCraftApp, ctx: &egui::Context, input: egui::RawInput, windows: bool, panic_in_embed: bool| {
+            let output = ctx.run_logic(&input, |ctx| {
+                app.run_close_path_with(ctx, windows, |app, ctx| {
+                    assert!(!panic_in_embed, "injected close-path panic");
+                    if ctx.input(|i| i.viewport().close_requested()) && app.close_requested(ctx) == craft::ui::shell::embed::CloseDecision::Hold {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    }
+                });
+            });
+            let cmds = output.viewport_commands.get(&egui::ViewportId::ROOT);
+            let hides = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::Visible(false)));
+            let canceled = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::CancelClose));
+            (hides, canceled)
         };
 
         let ctx = egui::Context::default();
@@ -343,10 +361,21 @@ mod tests {
         // A normal frame without a close request leaves the window visible.
         assert_eq!(run_close(&mut app, &ctx, egui::RawInput::default(), true, false), (false, false));
 
-        // #11065: on an uncancelled closing frame, Windows sends hide before GPU teardown (hook under test).
-        assert!(runs_hide_only(&ctx, close_input(Some(false)), true));
-        assert!(!runs_hide_only(&ctx, close_input(Some(false)), false));
-        assert!(!runs_hide_only(&ctx, close_input(Some(true)), true));
+        // #11065: run_close_path_for delegates to run_close_path_with, which wires hide_before_close
+        // after embed logic: on an uncancelled close, Windows hides the visible window and does not cancel.
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        // A panic inside embed logic cancels the close so hide_before_close leaves the window visible.
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
+
+        // On Windows, embed::logic does not cancel a clean close, so run_close_path_for itself hides.
+        #[cfg(windows)]
+        {
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        }
 
         // Full close path: a close already cancelled leaves the window visible (hide_before_close checks CancelClose).
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
@@ -355,5 +384,6 @@ mod tests {
         app.open_bytes(&ctx, "dirty.pdf", None, pdf("Unsaved")).unwrap();
         assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (false, true));
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, false), (false, true));
     }
 }

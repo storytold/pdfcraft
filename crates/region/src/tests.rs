@@ -222,6 +222,7 @@ fn a_refused_flatten_is_in_the_report_and_the_comment_is_not_in_the_page() {
         assert_eq!(report.flatten_error, None, "{report:?}");
         assert_eq!(report.flattened, 1, "{report:?}");
         assert!(!contains(&saved, "FreeText"), "the comment is flattened, not left as an annotation");
+        assert!(contains(&saved, "/PCCj"), "the flattened CJK comment draws with the embedded CJK face");
     }
     let (_, clean) = extract_region(&open(fixture("")), 0, AREA).unwrap();
     assert_eq!(clean.flatten_error, None);
@@ -349,6 +350,8 @@ fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
     assert!(contains(&saved, "30 100 40 40 re"), "the page's own content stays");
     if han_undrawable_in_helv() {
         assert!(!contains(&saved, "FIELDSECRET") && !contains(&saved, "6B228FCE"), "the field is not in the new page");
+    } else {
+        assert!(contains(&saved, "/PCCj"), "the flattened CJK field draws with the embedded CJK face");
     }
 }
 
@@ -551,7 +554,7 @@ fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
-    let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
     if han_undrawable_in_helv() {
         let why = report.flatten_error.clone().expect("the comment is left out");
         assert!(why.contains("comments") && !why.contains("form fields"), "only the comment is named: {why}");
@@ -559,6 +562,7 @@ fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
     } else {
         assert_eq!(report.flatten_error, None, "{report:?}");
         assert_eq!((report.flattened, report.annotations_dropped), (2, 0), "{report:?}");
+        assert!(contains(&saved_text(&out), "/PCCj"), "the flattened CJK comment draws with the embedded CJK face");
     }
 }
 
@@ -573,11 +577,12 @@ fn a_hidden_form_field_is_dropped_not_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (H) /V (HIDDENWORD) /Rect [30 70 150 90] /F 2 /DA (0 g /Helv 12 Tf) >>")
         .build();
-    let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
     if han_undrawable_in_helv() {
         assert_eq!((report.flattened, report.annotations_dropped), (1, 2), "{report:?}");
     } else {
         assert_eq!((report.flattened, report.annotations_dropped), (2, 1), "{report:?}");
+        assert!(contains(&saved_text(&out), "/PCCj"), "the flattened CJK comment draws with the embedded CJK face");
     }
 }
 
@@ -657,6 +662,7 @@ fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V <FEFF6B228FCE> /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let saved = saved_text(&out);
     if han_undrawable_in_helv() {
         let why = report.flatten_error.clone().expect("the field is left out");
         assert!(why.contains("form field") && !why.contains("comments"), "only the fields are named: {why}");
@@ -664,8 +670,9 @@ fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
     } else {
         assert_eq!(report.flatten_error, None, "{report:?}");
         assert_eq!(report.flattened, 2, "{report:?}");
+        assert!(contains(&saved, "/PCCj"), "the flattened CJK field draws with the embedded CJK face");
     }
-    assert!(contains(&saved_text(&out), "COMMENTWORD"), "the comment that could be drawn is in the new page");
+    assert!(contains(&saved, "COMMENTWORD"), "the comment that could be drawn is in the new page");
 }
 
 /// A field or comment outside the area that can't be drawn isn't in the new page anyway, so it
@@ -700,9 +707,12 @@ fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
             assert!(why.contains("form field") && why.contains("comments"), "{rect} {flags}: {why}");
         }
     } else {
-        for (rect, flags) in [("[30 300 110 330]", "4"), ("[300 300 380 330]", "20")] {
-            let report = build(rect, flags).1;
+        for (rect, flags, inside) in [("[30 300 110 330]", "4", true), ("[300 300 380 330]", "20", false)] {
+            let (out, report) = build(rect, flags);
             assert_eq!(report.flatten_error, None, "{rect} {flags}: {report:?}");
+            if inside {
+                assert!(contains(&saved_text(&out), "/PCCj"), "{rect} {flags}: flattened CJK draws with /PCCj");
+            }
         }
     }
 }

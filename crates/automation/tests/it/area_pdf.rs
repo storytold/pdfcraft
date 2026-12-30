@@ -226,6 +226,8 @@ fn a_comment_that_could_not_be_flattened_is_named_in_the_result() {
     if pdfcraft_fonts::document_cjk_font().is_some() {
         assert!(r.get("flatten_error").is_none() || r["flatten_error"].is_null(), "{r}");
         assert_eq!(r["comments_flattened"], 1, "{r}");
+        let saved = recoverable(&std::fs::read(dir.join("area.pdf")).unwrap());
+        assert!(has(&saved, b"/PCCj"), "flattened CJK comment draws with /PCCj");
     } else {
         assert!(r["flatten_error"].as_str().is_some_and(|e| e.contains("U+6B22")), "{r}");
         assert_eq!(r["comments_flattened"], 0, "{r}");
