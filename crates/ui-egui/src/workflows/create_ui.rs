@@ -54,6 +54,27 @@ fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
+/// Why a GeoTIFF's georeferencing was not kept, in the interface language: the end of "The
+/// georeferencing of {name} was not kept: …".
+fn georeferencing_refusal(why: pdfcraft_engine::GeoUnsupported) -> &'static str {
+    use pdfcraft_engine::GeoUnsupported as G;
+    match why {
+        G::Malformed => tl!("its GeoTIFF tags are damaged"),
+        G::MissingKeys => tl!("it does not say which coordinate system it uses"),
+        G::Projected => tl!("projected coordinate systems are not supported yet, only geographic WGS 84 (EPSG:4326)"),
+        G::OtherCrs => tl!("only geographic WGS 84 in degrees (EPSG:4326) is supported"),
+        G::RasterType => tl!("only rasters whose pixels are areas (RasterPixelIsArea) are supported"),
+        G::Turned => tl!("its Orientation tag turns the image"),
+        G::Transformed => tl!("rasters placed by a transformation matrix (rotated or sheared) are not supported"),
+        G::SeveralTiepoints => tl!("rasters placed by more than one tiepoint are not supported"),
+        G::NoPlacement => tl!("it has no tiepoint and pixel scale"),
+        G::NotNorthUp => tl!("only north-up rasters are supported"),
+        G::OutOfRange => tl!("its corners fall outside 90 degrees of latitude or 180 degrees of longitude"),
+        G::SeveralImages => tl!("the file holds more than one image"),
+        G::TooThin => tl!("the image is too thin on the page"),
+    }
+}
+
 /// The resolution dialog over `count` staged images. The values are the host's; `build` makes the dialog over them
 /// each pass.
 fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
@@ -143,8 +164,33 @@ impl PdfCraftApp {
             return None;
         }
         let is_image = matches!(kind, Some(SourceKind::Image));
-        let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf);
-        Some(self.open_converted_pdf(name, created.map_err(|e| e.to_string()), is_image))
+        let (created, georeferencing) = match self.session.convert_to_new_pdf(name, &Arc::new(bytes.to_vec())) {
+            Ok((_, created)) => (Ok(created.bytes), created.georeferencing),
+            Err(e) => (Err(e.to_string()), Vec::new()),
+        };
+        let opened = self.open_converted_pdf(name, created, is_image);
+        if opened.is_ok() {
+            self.notify_georeferencing(&georeferencing);
+        }
+        Some(opened)
+    }
+
+    /// Says what became of each GeoTIFF's georeferencing in a PDF just created from images: kept
+    /// (and that the document is PDF 2.0 for it), or not kept and why. Nothing for other images.
+    fn notify_georeferencing(&mut self, georeferencing: &[pdfcraft_engine::Georeferencing]) {
+        for g in georeferencing {
+            let message = match g.outcome {
+                Ok(_) => crate::i18n::fmt(
+                    tl!("{name} keeps its georeferencing: its page is registered to WGS 84 latitude and longitude, and the document is PDF 2.0."),
+                    &[("name", &g.name)],
+                ),
+                Err(why) => crate::i18n::fmt(
+                    tl!("The georeferencing of {name} was not kept: {reason}. The image was added without it."),
+                    &[("name", &g.name), ("reason", georeferencing_refusal(why))],
+                ),
+            };
+            self.notify(message);
+        }
     }
 
     /// Open `created`, the PDF converted from the file `name`, as a new, unsaved tab named after
@@ -310,9 +356,11 @@ impl PdfCraftApp {
         }
         let name =
             if let Some((name, _)) = images.first().filter(|_| images.len() == 1) { format!("{}.pdf", stem(name)) } else { "Images.pdf".to_string() };
-        let created = self.session.create_from_images_with_resolution(&images, resolution).map_err(|e| e.to_string());
-        if let Err(e) = created.and_then(|bytes| self.open_new_document(&name, bytes)) {
-            self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
+        let created =
+            self.session.create_from_images_georeferenced(&images, resolution, pdfcraft_engine::ImagePage::Image).map_err(|e| e.to_string());
+        match created.and_then(|created| self.open_new_document(&name, created.bytes).map(|()| created.georeferencing)) {
+            Ok(georeferencing) => self.notify_georeferencing(&georeferencing),
+            Err(e) => self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]),
         }
     }
 
@@ -769,5 +817,83 @@ mod tests {
         h.step();
         assert!(h.state().reduce_target.is_none(), "no second quality chooser");
         assert_eq!(files.requests().len(), 1, "no second question");
+    }
+
+    /// A small grey TIFF; with `keys`, a GeoTIFF placed by one tiepoint and a pixel scale whose
+    /// GeoKey directory holds those short-valued keys.
+    fn tiff(keys: Option<&[(u16, u16)]>) -> Vec<u8> {
+        use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value, tags};
+        let (w, h) = (40u32, 30u32);
+        let mut ifd = IfdBuilder::new()
+            .with(tags::IMAGE_WIDTH, Value::Long(vec![w]))
+            .with(tags::IMAGE_LENGTH, Value::Long(vec![h]))
+            .with(tags::BITS_PER_SAMPLE, Value::Short(vec![8]))
+            .with(tags::COMPRESSION, Value::Short(vec![1]))
+            .with(tags::PHOTOMETRIC, Value::Short(vec![1]))
+            .with(tags::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
+        if let Some(keys) = keys {
+            let mut dir = vec![1, 1, 1, keys.len() as u16];
+            for (id, value) in keys {
+                dir.extend([*id, 0, 1, *value]);
+            }
+            ifd.set(34735, Value::Short(dir));
+            ifd.set(33922, Value::Double(vec![0.0, 0.0, 0.0, 12.25, 42.0, 0.0]));
+            ifd.set(33550, Value::Double(vec![0.0025, 0.00125, 0.0]));
+        }
+        ifd.set_image(ImageData::Strips { rows_per_strip: h, strips: vec![vec![128; (w * h) as usize]] });
+        TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).unwrap()
+    }
+
+    /// What the live region says over the next frames: a notice is announced only in the frame
+    /// that first shows it. With each text, every node that carries the file's name and its role,
+    /// for the failure message.
+    fn announced(h: &mut Harness<'_, PdfCraftApp>, file: &str) -> (Vec<String>, Vec<String>) {
+        let (mut said, mut seen) = (Vec::new(), Vec::new());
+        for _ in 0..4 {
+            h.step();
+            for node in h.query_all_by_label_contains(file) {
+                let (role, label) = (node.accesskit_node().role(), node.accesskit_node().label().unwrap_or_default());
+                seen.push(format!("{role:?}: {label}"));
+                if role == egui::accesskit::Role::Status {
+                    said.push(label);
+                }
+            }
+        }
+        (said, seen)
+    }
+
+    #[test]
+    fn a_pdf_made_from_a_geotiff_says_whether_its_georeferencing_was_kept() {
+        // Geographic WGS 84 (EPSG:4326), and projected WGS 84 / UTM zone 33N (EPSG:32633).
+        let map = tiff(Some(&[(1024, 2), (1025, 1), (2048, 4326)]));
+        let utm = tiff(Some(&[(1024, 1), (1025, 1), (3072, 32633)]));
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            {
+                let mut app = PdfCraftApp::for_unit_tests();
+                app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+                app
+            }
+        });
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+
+        // File ▸ Open of an ordinary TIFF says nothing of georeferencing.
+        h.state_mut().open_bytes(&ctx, "scan.tif", None, tiff(None)).unwrap();
+        assert!(h.state().posted_notices.is_empty(), "{:?}", h.state().posted_notices);
+
+        // Of a GeoTIFF it says the page is registered, to a screen reader too.
+        h.state_mut().open_bytes(&ctx, "map.tif", None, map.clone()).unwrap();
+        let (said, seen) = announced(&mut h, "map.tif");
+        assert!(said.iter().any(|text| text.contains("PDF 2.0")), "{said:?} among {seen:?}");
+
+        // Create ▸ Images says of each GeoTIFF what became of it, and why one was not kept.
+        h.state_mut().create_from_images(vec![("utm.tif".into(), utm), ("map.tif".into(), map)]);
+        let posted = format!("{:?}", h.state().posted_notices);
+        assert_eq!(h.state().posted_notices.len(), 2, "{posted}");
+        assert!(posted.contains("utm.tif was not kept") && posted.contains("projected"), "{posted}");
+        assert!(posted.contains("map.tif keeps"), "{posted}");
+        let (said, seen) = announced(&mut h, "utm.tif");
+        assert!(said.iter().any(|text| text.contains("projected")), "{said:?} among {seen:?}");
     }
 }

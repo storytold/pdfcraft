@@ -109,6 +109,8 @@ image = { version = "0.25", default-features = false }
 # Glyph-coverage test of the interface fonts; the same skrifa pdfcraft-fonts already uses.
 skrifa = "0.44"
 proptest = { workspace = true }
+# Writes the GeoTIFFs of the Create PDF georeferencing test.
+craft-tiff = { workspace = true }
 # `tempfile::tempdir` in the Reduce File Size test (optimize_ui), which runs on every
 # platform, and `tempdir_in` in the cfg(linux) part of the update-download test.
 tempfile = "3.27"

@@ -7181,6 +7181,18 @@ evidence = ["crates/create/src/tests.rs::bmp_gif_and_multi_page_tiff_images", "c
 notes = "every page; 1-bit scans stay 1-bit; resolution from the TIFF; classic TIFF and BigTIFF"
 
 [[feature]]
+id = "create.from-geotiff"
+title = "Create a georeferenced PDF from a GeoTIFF"
+area = "J"
+tier = "P3"
+milestone = "M10"
+status = "partial"
+commands = ["create.images", "create.file"]
+tools = ["doc_create"]
+evidence = ["crates/create/src/georef_tests.rs::every_corner_and_the_centre_of_a_georeferenced_image_read_their_own_latitude_and_longitude", "crates/create/src/georef_tests.rs::an_image_too_large_for_a_page_is_registered_where_it_is_drawn_after_shrinking", "crates/create/src/georef_tests.rs::only_the_page_of_the_geotiff_is_registered_among_other_images", "crates/create/src/georef_tests.rs::a_tiff_without_geotiff_tags_is_the_same_file_as_before", "crates/create/src/georef_tests.rs::georeferencing_that_is_not_supported_is_named_and_the_image_placed_as_an_ordinary_one", "crates/create/src/georef_tests.rs::damaged_geotiff_tags_are_refused_and_the_image_still_placed", "crates/create/src/georef_tests.rs::a_geotiff_cut_short_or_overwritten_anywhere_never_panics", "crates/automation/tests/it/geotiff.rs::a_geotiff_made_into_a_pdf_keeps_its_place_on_the_ground_once_saved_and_reopened", "crates/automation/tests/it/geotiff.rs::georeferencing_that_is_not_kept_is_said_and_an_ordinary_tiff_says_nothing", "crates/ui-egui/src/workflows/create_ui.rs::a_pdf_made_from_a_geotiff_says_whether_its_georeferencing_was_kept"]
+notes = "Create ▸ Images, opening a TIFF and doc_create keep the georeferencing of a GeoTIFF (OGC GeoTIFF 1.1) in one case: geographic WGS 84 (EPSG:4326, degrees from Greenwich), pixels as areas, one image in the file, one tiepoint and a pixel scale, north up. The page gets a viewport over the image as drawn (after the resolution, the fit to a sheet and its margins) with a geospatial measure dictionary (GPTS latitude then longitude, LPTS and Bounds in the unit square of the BBox, GCS EPSG 4326), and the document is PDF 2.0; any other document keeps its version and bytes. Partial: projected coordinate systems (UTM and the rest), other datums, prime meridians and angular units, RasterPixelIsPoint, ModelTransformationTag (rotation, shear), several tiepoints, south-up or mirrored rasters, an Orientation tag other than 1, several images in a file, corners outside the latitude and longitude range, and missing or damaged tags are not carried: the image is placed as an ordinary one and the notice or the tool's georeferencing entry says why. A vertical coordinate system is ignored. Combine, Insert pages and Create from multiple files (doc_combine, doc_create_multiple) place a GeoTIFF as an ordinary image and do not say so. Nothing is written on the image XObject (no /PtData), and there is no /DCS or /PDU. Checked only by reading the dictionaries back in tests: not opened in another geospatial reader."
+
+[[feature]]
 id = "create.from-text"
 title = "Create PDF from plain text"
 area = "J"

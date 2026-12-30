@@ -5,6 +5,7 @@
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream, serialize};
 
 mod extract;
+mod georef;
 mod text_font;
 mod upright_image;
 #[cfg(test)]
@@ -12,6 +13,7 @@ use craft_image_codecs::jp2_probe::JP2_SIGNATURE;
 use craft_image_codecs::jp2_probe::{is_jpx, probe_jpx};
 use craft_image_codecs::jpeg_probe::probe_jpeg;
 pub use extract::{ExtractedImage, ImageExport, Masks, extract_images, image_file, image_file_reusing, image_file_within};
+pub use georef::{GeoExtent, GeoUnsupported, Georeferencing};
 pub use upright_image::jpeg_exif_orientation;
 mod office;
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,7 +59,8 @@ impl Pages {
         Ok(Self { tree, kids })
     }
 
-    fn add(&mut self, doc: &mut Document, w: f64, h: f64, resources: Dict, content: Option<Vec<u8>>) {
+    /// Adds a page and returns it.
+    fn add(&mut self, doc: &mut Document, w: f64, h: f64, resources: Dict, content: Option<Vec<u8>>) -> ObjRef {
         let mut page = Dict::new();
         page.set(b"Type".to_vec(), Object::name("Page"));
         page.set(b"Parent".to_vec(), Object::Ref(self.tree));
@@ -67,7 +70,9 @@ impl Pages {
             let s = doc.add(Object::Stream(Stream::flate(Dict::new(), &c)));
             page.set(b"Contents".to_vec(), Object::Ref(s));
         }
-        self.kids.push(Object::Ref(doc.add(page)));
+        let page = doc.add(page);
+        self.kids.push(Object::Ref(page));
+        page
     }
 
     /// Writes the pages added into the tree.
@@ -523,6 +528,11 @@ fn tiff_page_is_bilevel(bytes: &[u8], ifd_offset: u64) -> bool {
     bits.len() == 1 && bits[0] == 1
 }
 
+/// Whether a TIFF directory becomes a page: every image but a reduced-resolution copy of another.
+fn tiff_is_page(page: &craft_image_codecs::TiffPage) -> bool {
+    page.kind != craft_image_codecs::TiffPageKind::ReducedResolution
+}
+
 /// The first `wanted` pages of a TIFF (multi-page scans become multi-page PDFs).
 fn tiff_pages(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, CreateError> {
     tiff_pages_within(name, bytes, wanted, MAX_DECODED_TOTAL)
@@ -543,7 +553,7 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> 
         if out.len() >= wanted {
             break;
         }
-        if p.kind == craft_image_codecs::TiffPageKind::ReducedResolution {
+        if !tiff_is_page(p) {
             continue;
         }
         let img = craft_image_codecs::decode_tiff_page(bytes, idx, &opts).map_err(|e| bad(e.to_string()))?;
@@ -785,6 +795,34 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
 
 /// Create image pages at a resolution, each on a page of its own size or on a fixed sheet.
 pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage) -> Result<Document, CreateError> {
+    image_pages(images, resolution, page, false).map(|(doc, _)| doc)
+}
+
+/// [`from_images_with`] for a document of its own, keeping the georeferencing of a GeoTIFF.
+///
+/// A TIFF that places its one image in geographic WGS 84 (EPSG:4326; pixels as areas, one
+/// tiepoint and a pixel scale, north up) gives a page with a viewport over the image as it is
+/// drawn, whose geospatial measure dictionary registers it to latitude and longitude
+/// (ISO 32000-2, 12.10). Such a document says PDF 2.0, the version that defines them; any other
+/// keeps the version [`from_images_with`] gives it, and is the same file.
+///
+/// The second value has one entry per file that carries GeoTIFF tags: the page and the ground
+/// it shows, or why its georeferencing was not kept ([`GeoUnsupported`]). A file whose
+/// georeferencing is not kept is placed as [`from_images_with`] places it.
+pub fn from_images_georeferenced(
+    images: &[(String, Vec<u8>)],
+    resolution: ImageResolution,
+    page: ImagePage,
+) -> Result<(Document, Vec<Georeferencing>), CreateError> {
+    image_pages(images, resolution, page, true)
+}
+
+fn image_pages(
+    images: &[(String, Vec<u8>)],
+    resolution: ImageResolution,
+    page: ImagePage,
+    georeference: bool,
+) -> Result<(Document, Vec<Georeferencing>), CreateError> {
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
@@ -797,30 +835,59 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
-        let xr = add_image(&mut doc, img, &mut profiles);
-        let mut xobj = Dict::new();
-        xobj.set(b"Im0".to_vec(), Object::Ref(xr));
-        let mut res = Dict::new();
-        res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, pw, ph, res, Some(content));
+    let mut georeferencing = Vec::new();
+    let embedded = images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?;
+    for ((name, bytes), pages) in images.iter().zip(embedded) {
+        // Read once per file and spent on its first page: the one page of a file whose
+        // georeferencing is kept, or the page a refusal is reported at.
+        let mut found = if georeference && is_tiff(bytes) { georef::read(bytes) } else { None };
+        for img in pages {
+            let dpi = match resolution {
+                ImageResolution::Embedded => img.dpi,
+                ImageResolution::Dpi(dpi) => (dpi, dpi),
+            };
+            let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+            // Keep huge images within the largest page PDF allows.
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            w *= k;
+            h *= k;
+            let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
+            let px = img.px;
+            let xr = add_image(&mut doc, img, &mut profiles);
+            let mut xobj = Dict::new();
+            xobj.set(b"Im0".to_vec(), Object::Ref(xr));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobj));
+            // The image's matrix as the page states it, to the thousandth of a point.
+            let [dw, dh, x, y] = [dw, dh, x, y].map(|v| format!("{v:.3}"));
+            let content = format!("q {dw} 0 0 {dh} {x} {y} cm /Im0 Do Q\n").into_bytes();
+            let added = tree.add(&mut doc, pw, ph, res, Some(content));
+            if let Some(raster) = found.take() {
+                // Registered over the rectangle the content stream draws the image in, which
+                // is what a reader shows: the numbers written above, not the ones they round.
+                let side = |v: &str| v.parse::<f64>().unwrap_or(f64::NAN);
+                let (x, y) = (side(&x), side(&y));
+                let rect = [x, y, x + side(&dw), y + side(&dh)];
+                let outcome = raster.and_then(|r| r.extent(px)).and_then(|extent| Ok((extent, georef::viewport(rect, &extent)?)));
+                let outcome = match outcome {
+                    Ok((extent, viewport)) => {
+                        doc.update_dict(added, |d| d.set(b"VP".to_vec(), Object::Array(vec![Object::Dict(viewport)])))
+                            .map_err(|e| CreateError::Invalid(e.to_string()))?;
+                        // Geospatial measure dictionaries are a PDF 2.0 feature.
+                        doc.set_version("2.0");
+                        Ok(extent)
+                    }
+                    Err(why) => Err(why),
+                };
+                georeferencing.push(Georeferencing { name: name.clone(), page: tree.kids.len().saturating_sub(1), outcome });
+            }
+        }
     }
     tree.finish(&mut doc)?;
     if let Some((name, _)) = images.first() {
         set_title(&mut doc, name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s));
     }
-    Ok(doc)
+    Ok((doc, georeferencing))
 }
 
 // ── text ────────────────────────────────────────────────────────────────────────────────────

@@ -26,6 +26,7 @@ impl Automation {
     }
 
     pub(crate) fn doc_create(&mut self, a: &Args) -> Result<Value> {
+        let mut georeferencing = Vec::new();
         let (name, bytes) = match a.str("from")? {
             "blank" => {
                 let n = a.opt_int("pages")?.unwrap_or(1).clamp(1, 10_000) as usize;
@@ -45,7 +46,9 @@ impl Automation {
                 } else {
                     "Images.pdf".into()
                 };
-                (name, self.session.create_from_images_with(&images, resolution, Self::image_page(a)?).map_err(failed)?)
+                let created = self.session.create_from_images_georeferenced(&images, resolution, Self::image_page(a)?).map_err(failed)?;
+                georeferencing = created.georeferencing;
+                (name, created.bytes)
             }
             "text" => {
                 let (title, text) = match (a.opt_str("text")?, a.opt_str("path")?) {
@@ -70,7 +73,13 @@ impl Automation {
         };
         let name = a.opt_str("name")?.map(str::to_owned).unwrap_or(name);
         let id = self.session.open_new(name, bytes).map_err(failed)?;
-        Ok(summary(self.session.get(id).ok_or_else(|| failed("the document vanished"))?))
+        let mut out = summary(self.session.get(id).ok_or_else(|| failed("the document vanished"))?);
+        // Only a GeoTIFF among the images adds anything: what its page is registered to, or why
+        // its georeferencing was not kept.
+        if !georeferencing.is_empty() {
+            out["georeferencing"] = json!(georeferencing.iter().map(georeferencing_entry).collect::<Vec<_>>());
+        }
+        Ok(out)
     }
 
     pub(crate) fn page_transition_set(&mut self, a: &Args) -> Result<Value> {
@@ -586,6 +595,26 @@ impl Automation {
             files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
         }
         Ok(json!({ "files": files }))
+    }
+}
+
+/// One `georeferencing` entry of `doc_create`: the file, its 1-based page, and either the ground
+/// the page is registered to (WGS 84 degrees) or why the georeferencing was not kept.
+fn georeferencing_entry(g: &pdfcraft_engine::Georeferencing) -> Value {
+    match &g.outcome {
+        Ok(extent) => json!({
+            "file": g.name,
+            "page": g.page.saturating_add(1),
+            "kept": true,
+            "crs": "EPSG:4326",
+            "bounds": { "south": extent.south, "west": extent.west, "north": extent.north, "east": extent.east },
+        }),
+        Err(why) => json!({
+            "file": g.name,
+            "page": g.page.saturating_add(1),
+            "kept": false,
+            "reason": format!("the georeferencing was not kept: {why}; the image was placed as an ordinary one"),
+        }),
     }
 }
 
