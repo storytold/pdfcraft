@@ -86,7 +86,7 @@ fn shown_sheet(
         let Some(&size) = sizes.get(page) else { continue };
         let priority = if on_sheet.contains(&page) { Priority::VISIBLE } else { Priority::NEAR };
         let request = ThumbRequest::for_cell(size.0.max(size.1) as f32 * scale / ppp, ppp);
-        let state = thumbs.state(ctx, source, &PrintPage { doc, page, grayscale: d.grayscale }, &request, priority);
+        let state = thumbs.state(ctx, source, &PrintPage { doc, page, grayscale: d.grayscale, content: d.content }, &request, priority);
         states.entry(page).or_insert(state);
     }
 

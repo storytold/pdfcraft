@@ -209,6 +209,10 @@ impl PdfCraftApp {
     /// take them: `which`, `range`, `subset`, `reverse`, `handling`, `per_sheet`, `as_image` and the others of
     /// `body::fields_from_draft`; the printer is `settings.destination`.
     pub(crate) fn print_pass(&mut self, ctx: &egui::Context) {
+        if !self.dialogs.is_open::<HostedPrint>() {
+            // The previews' copy of the document goes with the dialog.
+            self.print_tasks.printed.clear();
+        }
         let Some((_, id)) = self.active_ids() else {
             self.dialogs.cancel::<HostedPrint>(ctx);
             return;
@@ -288,7 +292,7 @@ impl PdfCraftApp {
 
         let thumbs = Thumbnails::<PrintPage>::in_context(ctx, "print-preview", ThumbnailOptions::new().max_side(PREVIEW_MAX_SIDE as u32));
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
-        let pages = DocPages::new(&self.session, id);
+        let pages = DocPages::new(&self.session, id).printed(&self.print_tasks.printed);
         let input = SheetInput {
             doc: id,
             d: &self.print_draft,

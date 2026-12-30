@@ -624,6 +624,18 @@ fn print_preview_shows_each_open_documents_own_page() {
     assert_ne!(wide_picture, form_picture, "wide.pdf's preview shows form.pdf's picture");
 }
 
+/// Choosing what to print under Comments & Forms draws the preview again: the picture with the comments isn't kept.
+#[test]
+fn print_preview_follows_the_comments_and_forms_choice() {
+    let mut h = harness();
+    h.open();
+    let with_comments = drawn_preview(&mut h);
+    h.state_mut().print_draft.content = pdfcraft_engine::print::Content::Document;
+    h.run_steps(2);
+    assert_ne!(first_preview_picture(&h), Some(with_comments), "the picture of the other choice stands in");
+    assert_ne!(drawn_preview(&mut h), with_comments, "the preview still shows the other choice");
+}
+
 /// Pages picked beforehand are what the dialog offers to print (Acrobat's "Selected pages").
 #[test]
 fn print_dialog_prints_the_selected_pages() {
