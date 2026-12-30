@@ -9088,3 +9088,89 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+#[test]
+fn partial_checkbox_paste_does_not_keep_an_omitted_widgets_value() {
+    for (first, second, opt) in [("A", "B", None), ("A", "B", Some("(Left) (Right)")), ("Yes", "Yes", None), ("0", "1", Some("(Left) (Right)"))] {
+        let mut d = two_widget_box(first, second, opt);
+        set_value(&mut d, "box", &FieldValue::Widget(0)).unwrap();
+        let off = paste_field(&mut d, "box", &[1], 0, [0.0, -30.0]).unwrap();
+        let on = paste_field(&mut d, "box", &[0], 0, [0.0, -60.0]).unwrap();
+        let all = paste_field(&mut d, "box", &[], 0, [0.0, -90.0]).unwrap();
+        let back = reopen(&d);
+        let all_fields = fields(&back);
+        let off = field(&all_fields, &off);
+        assert_eq!(off.value.is_empty(), first != second, "{first}, {second}, {opt:?}: {:?}", off.value);
+        assert_eq!(off.widget_on(0), first == second);
+        assert!(field(&all_fields, &on).widget_on(0));
+        assert!(field(&all_fields, &all).widget_on(0));
+        assert!(field(&all_fields, "box").widget_on(0));
+    }
+}
+
+#[test]
+fn copying_checked_widget_without_appearance_keeps_value_and_state() {
+    let mut doc = left_buttons();
+    for pick in [&[][..], &[0][..]] {
+        let copy = paste_field(&mut doc, "i", pick, 0, [0.0, -30.0]).unwrap();
+        let data = reopen(&doc);
+        let all = fields(&data);
+        let f = field(&all, &copy);
+        assert_eq!(f.export_values(), vec!["Yes"]);
+        assert_eq!(f.widgets[0].state.as_deref(), Some("Yes"));
+        assert_eq!(field(&all, "i").export_values(), vec!["Yes"]);
+    }
+    // A selected widget with no AP is not evidence that the copied field lacks that state.
+    let mut doc = two_widget_box("A", "B", None);
+    set_value(&mut doc, "box", &FieldValue::Widget(0)).unwrap();
+    let w = field(&fields(&doc), "box").widgets[0].obj;
+    doc.update_dict(w, |d| {
+        d.remove(b"AP");
+    })
+    .unwrap();
+    let copy = paste_field(&mut doc, "box", &[0], 0, [0.0, -30.0]).unwrap();
+    let data = reopen(&doc);
+    let all = fields(&data);
+    assert_eq!(field(&all, &copy).export_values(), vec!["A"]);
+    assert_eq!(field(&all, &copy).widgets[0].state.as_deref(), Some("A"));
+    let off = paste_field(&mut doc, "box", &[1], 0, [0.0, -60.0]).unwrap();
+    assert!(field(&fields(&reopen(&doc)), &off).value.is_empty());
+}
+
+#[test]
+fn copying_explicitly_off_widget_without_appearance_clears_omitted_selection() {
+    for indirect in [false, true] {
+        let mut doc = two_widget_box("A", "B", None);
+        set_value(&mut doc, "box", &FieldValue::Widget(0)).unwrap();
+        let f = field(&fields(&doc), "box").clone();
+        let (a, b) = (f.widgets[0].obj, f.widgets[1].obj);
+        if indirect {
+            let ap = doc.get(a).as_dict().unwrap().get(b"AP").unwrap().clone();
+            let ap = doc.add(ap);
+            let on = doc.add(Object::name("A"));
+            let off = doc.add(Object::name("Off"));
+            doc.update_dict(a, |d| {
+                d.set(b"AP".to_vec(), Object::Ref(ap));
+                d.set(b"AS".to_vec(), Object::Ref(on));
+            })
+            .unwrap();
+            doc.update_dict(b, |d| d.set(b"AS".to_vec(), Object::Ref(off))).unwrap();
+        }
+        doc.update_dict(b, |d| {
+            d.remove(b"AP");
+        })
+        .unwrap();
+        let copy = paste_field(&mut doc, "box", &[1], 0, [0.0, -30.0]).unwrap();
+        let all_copy = paste_field(&mut doc, "box", &[], 0, [0.0, -60.0]).unwrap();
+        let on_copy = paste_field(&mut doc, "box", &[0], 0, [0.0, -90.0]).unwrap();
+        let back = reopen(&doc);
+        let all = fields(&back);
+        let off = field(&all, &copy);
+        assert!(off.export_values().is_empty(), "indirect={indirect}: {:?}", off.value);
+        let appearance = back.get(off.widgets[0].obj);
+        assert_eq!(back.resolve(appearance.as_dict().unwrap().get(b"AS").unwrap()).as_name(), Some(b"Off".as_slice()));
+        for name in [&all_copy, &on_copy, "box"] {
+            assert_eq!(field(&all, name).export_values(), vec!["A"]);
+        }
+    }
+}

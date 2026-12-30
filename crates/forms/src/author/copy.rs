@@ -181,6 +181,24 @@ fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dic
     }
     if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
         off_unless_copied(doc, picked, &mut field, b"DV");
+        if f.kind == FieldKind::CheckBox && picked.len() < f.widgets.len() {
+            // A missing AP is not proof of an omitted state. Clear V only if a copied
+            // widget cannot represent it, and an omitted widget demonstrably does.
+            let value = field.get(b"V").map(|v| doc.resolve(v));
+            if let Some(v) = value.as_ref().and_then(|v| v.as_name()).filter(|v| *v != b"Off") {
+                let matches = |s: &str| crate::name_bytes(s) == v;
+                let appearance_is = |w: &Widget, state: &[u8]| {
+                    doc.get(w.obj).as_dict().and_then(|d| d.get(b"AS")).is_some_and(|s| doc.resolve(s).as_name() == Some(state))
+                };
+                let has_state = |w: &Widget| w.on_state.as_deref().is_some_and(matches) || appearance_is(w, v);
+                // A copied widget with no AP but explicit Off does not hold the current V.
+                // Unknown appearance and AS remain inconclusive. If every copied widget lacks
+                // the selection and some original widget has it, it was omitted.
+                if picked.iter().all(|w| (w.on_state.is_some() || appearance_is(w, b"Off")) && !has_state(w)) && f.widgets.iter().any(has_state) {
+                    field.set(b"V".to_vec(), Object::name("Off"));
+                }
+            }
+        }
     }
     let moved = if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) { copy_opt(doc, f, picked, &mut field) } else { HashMap::new() };
     // Radio buttons copied without the selected one: none of the copies is selected.
@@ -190,7 +208,7 @@ fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dic
     (field, moved)
 }
 
-/// Sets the button field's `key` (`/DV`) to `Off` when it names an on state none of the copied
+/// Sets the button field's `key` (`/V` or `/DV`) to `Off` when it names an on state none of the copied
 /// widgets has, so resetting the copy never asks for a button it lacks.
 fn off_unless_copied(doc: &Document, picked: &[&Widget], field: &mut Dict, key: &[u8]) {
     let Some(v) = field.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(<[u8]>::to_vec)) else { return };
