@@ -73,7 +73,7 @@ impl Layouter<'_> {
                 }
                 Node::Draw(d) => match &d.value {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
-                    _ => self.natural_width(&d.value, &ctx.font, &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
+                    _ => self.natural_width(&d.value, &Face::of(&ctx.font), &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
                 },
                 // A button keeps its caption's width even where less is available (a table
                 // column narrower than the cell holding it), as other viewers draw it: squeezed,
@@ -81,7 +81,13 @@ impl Layouter<'_> {
                 Node::Field(f) if f.ui == Ui::Button => f
                     .caption
                     .as_ref()
-                    .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer.para.apply(&cap.para)))
+                    .and_then(|cap| {
+                        self.natural_width(
+                            &Value::Text(f.button_caption()),
+                            &Face::of(&ctx.font.apply(&cap.font)).unscaled(),
+                            &outer.para.apply(&cap.para),
+                        )
+                    })
                     .map_or(avail_w, |t| t + c.margin.horizontal() + f.ui_margin.horizontal()),
                 Node::Field(f) if f.ui == Ui::CheckButton => (self.check_width(f, ctx) + c.margin.horizontal()).min(avail_w),
                 Node::Field(_) => avail_w,
@@ -208,7 +214,7 @@ impl Layouter<'_> {
             return check;
         };
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
-        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
+        let text = || self.natural_width(&cap.value, &Face::of(&ctx.font.apply(&cap.font)), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
         match cap.placement {
             Placement::Top | Placement::Bottom => check.max(text()),
             _ => check + cap.reserve.unwrap_or_else(text),
@@ -218,14 +224,14 @@ impl Layouter<'_> {
     /// How wide text `v` is unwrapped, in `font` and `para`, with a hair to spare so that laying
     /// it out at that width keeps it on its lines; `None` for what isn't text, or text that draws
     /// nothing.
-    fn natural_width(&self, v: &Value, font: &Font, para: &Para) -> Option<f64> {
+    fn natural_width(&self, v: &Value, face: &Face, para: &Para) -> Option<f64> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
             _ => return None,
         };
         // No text (a bordered spacer or rule): nothing to size to, so it keeps what it has room for.
-        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed(id, max));
+        let w = text::natural_width(&rich, para, face, &|id, max| self.embed(id, max));
         (w > 0.0).then_some(w + 0.01)
     }
 
@@ -296,14 +302,10 @@ impl Layouter<'_> {
             // A button shows its caption: as tall as the caption's text in its own font.
             Ui::Button if f.caption.as_ref().is_some_and(|c| !c.value.is_empty()) => {
                 let cap = f.caption.as_ref().map_or(0.0, |c| {
-                    let rich = match &c.value {
-                        Value::Rich(r) => r.clone(),
-                        other => text::plain(&other.plain().unwrap_or_default()),
-                    };
+                    let rich = text::plain(&f.button_caption());
                     let w = (inner_w - f.ui_margin.horizontal()).max(1.0);
-                    text::measure_height(&rich, w, &outer.para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| {
-                        self.embed_in(id, max, &outer.som)
-                    })
+                    let face = Face::of(&ctx.font.apply(&c.font)).unscaled();
+                    text::measure_height(&rich, w, &outer.para.apply(&c.para), &face, &|_, _| String::new())
                 });
                 cap + f.ui_margin.vertical()
             }

@@ -5,6 +5,13 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
+impl Field {
+    /// Widget appearances use the plain caption, without rich styling or embeds.
+    pub(super) fn button_caption(&self) -> String {
+        self.caption.as_ref().and_then(|c| c.value.plain()).unwrap_or_default().trim().to_string()
+    }
+}
+
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
@@ -244,7 +251,7 @@ impl Layouter<'_> {
                 (kind, r, border, checked.then(|| on.clone()), tip)
             }
             Ui::Button => {
-                let caption = f.caption.as_ref().and_then(|c| c.value.plain()).unwrap_or_default().trim().to_string();
+                let caption = f.button_caption();
                 // A button's box is its field border, around the whole field (its margins pad
                 // the caption, not the box); without one it is invisible (a link over text, say).
                 let border = match &f.common.border {

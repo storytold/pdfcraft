@@ -175,6 +175,28 @@ fn growing_rich_fields_measure_embeds_in_the_container() {
 }
 
 #[test]
+fn buttons_measure_only_the_plain_caption_the_widget_shows() {
+    let size = |width: &str, spacing: &str, content: &str| {
+        let items = positioned(&format!(
+            r#"
+            <field id="hint" presence="hidden"><value><text>many words that would wrap</text></value></field>
+            <field name="go" {width}><ui><button/></ui><font typeface="Courier" size="10pt" letterSpacing="{spacing}"/>
+            <caption><value>{content}</value></caption></field>"#
+        ));
+        items.iter().find_map(|i| if let Item::Widget(w) = i { Some((w.rect.w, w.rect.h)) } else { None }).unwrap()
+    };
+    let plain = "<text>AAAA BBBB</text>";
+    let rich = r##"<exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p><span style="letter-spacing:5pt">AAAA BBBB</span><span xfa:embed="#hint" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p>
+        </body></exData>"##;
+    let fixed = r#"w="60pt""#;
+    assert_eq!(size("", "-2pt", plain), size("", "0pt", plain));
+    assert_eq!(size("", "0pt", rich), size("", "0pt", plain));
+    assert_eq!(size(fixed, "0pt", rich), size(fixed, "0pt", plain));
+    assert_eq!(size(fixed, "3pt", plain), size(fixed, "0pt", plain));
+}
+
+#[test]
 fn rich_spacing_reserves_caption_width_and_grows_unbound_text() {
     let form = |spacing| {
         one_area_form(
