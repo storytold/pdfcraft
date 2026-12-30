@@ -7687,6 +7687,20 @@ fn editing_a_lists_items_tells_apart_those_that_share_a_text_or_an_export_value(
     assert_eq!(selection_indices(&doc, "pick"), Some(vec![3]), "Alpha, not the first item exporting x");
 }
 
+#[test]
+fn moving_or_sorting_items_keeps_the_one_shown_selected_when_the_file_has_no_positions() {
+    // Zeta and Alpha both export "x" and there is no `/I`: the field shows the first, Zeta.
+    let sort = FieldProps { flags: vec![(flags::SORT, true)], ..FieldProps::default() };
+    for props in [item_texts(&["Alpha", "Zeta"]), sort] {
+        let mut doc = choice_on_two_pages("/Ff 131072 /Opt [[(x) (Zeta)] [(x) (Alpha)]] /V (x)");
+        assert_eq!(field(&fields(&doc), "pick").selected, [0]);
+        set_props(&mut doc, "pick", &props).unwrap();
+        let f = field(&fields(&reopen(&doc)), "pick").clone();
+        assert_eq!(option_pairs(&f), ["x=Alpha", "x=Zeta"]);
+        assert_eq!(f.selected, [1], "still Zeta");
+    }
+}
+
 fn top_row(doc: &Document, obj: ObjRef) -> Option<i64> {
     doc.get(obj).as_dict().and_then(|d| d.get(b"TI")).and_then(|o| o.as_int())
 }

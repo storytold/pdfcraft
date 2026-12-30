@@ -9,7 +9,7 @@ use super::{Dict, Document, Field, FieldKind, FieldProps, FormError, MIN_FIELD_S
 
 /// Re-point a choice field's `/I`, positions in `/Opt`, at the new list `exports` after `/Opt` was
 /// replaced (ISO 32000-2 §12.7.5.4): the positions of the selected `values` still offered. `kept`
-/// are the old `/I` positions carried into the new list, which tell apart options sharing an
+/// are the old selected positions carried into the new list, which tell apart options sharing an
 /// export value; a selected value none of them covers takes its first position, by `set_value`'s
 /// rule. Returns them.
 fn repoint_selection(d: &mut Dict, values: &[String], exports: &[String], kept: &[usize]) -> Vec<usize> {
@@ -29,30 +29,20 @@ fn repoint_selection(d: &mut Dict, values: &[String], exports: &[String], kept: 
     indices
 }
 
-/// The positions in `/Opt` that a choice field's `/I` holds, those below `count`.
-fn selected_indices(doc: &Document, field: ObjRef, count: usize) -> Vec<usize> {
-    let Some(i) = doc.get(field).as_dict().and_then(|d| d.get(b"I").cloned()) else {
-        return Vec::new();
-    };
-    let positions = doc.resolve(&i);
-    positions.as_array().map(|a| a.iter().filter_map(|o| usize::try_from(o.as_int()?).ok()).filter(|&n| n < count).collect()).unwrap_or_default()
-}
-
 /// A choice field's items (export value, display text) after the edit, and the positions among them
-/// of the items its `/I` selects: the field's own, or the new `props.options`. Those are display
+/// of the items it shows selected ([`Field::selected`]): the field's own, or the new `props.options`. Those are display
 /// texts only, so each keeps the export value of the item that had this text before (the first new
 /// one that of the first old one, and so on, when items share a text); a text the field didn't have
 /// is its own export value.
-fn edited_items(doc: &Document, f: &Field, props: &FieldProps) -> (Vec<(String, String)>, Vec<usize>) {
-    let selected = selected_indices(doc, f.obj, f.options.len());
-    let Some(texts) = &props.options else { return (f.options.clone(), selected) };
+fn edited_items(f: &Field, props: &FieldProps) -> (Vec<(String, String)>, Vec<usize>) {
+    let Some(texts) = &props.options else { return (f.options.clone(), f.selected.clone()) };
     let mut before: HashMap<&str, VecDeque<usize>> = HashMap::new();
     if matches!(f.kind, FieldKind::Combo | FieldKind::List) {
         for (i, (_, text)) in f.options.iter().enumerate() {
             before.entry(text).or_default().push_back(i);
         }
     }
-    let selected: HashSet<usize> = selected.into_iter().collect();
+    let selected: HashSet<usize> = f.selected.iter().copied().collect();
     let mut kept = Vec::new();
     let mut items = Vec::with_capacity(texts.len());
     for (new, text) in texts.iter().enumerate() {
@@ -278,7 +268,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         return invalid("only check boxes and radio buttons have a check style");
     }
     let mut list_picked = None;
-    let (items, old_selection) = edited_items(doc, &f, props);
+    let (items, old_selection) = edited_items(&f, props);
     let parent_default = ancestor_sets(doc, f.obj, b"DV");
     let parent_limit = ancestor_sets(doc, f.obj, b"MaxLen");
     doc.update_dict(f.obj, |d| {
