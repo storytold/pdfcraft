@@ -2025,6 +2025,29 @@ fn formatted_values_follow_time_display_pictures() {
 }
 
 #[test]
+fn right_aligned_amounts_reserve_the_accounting_suffix() {
+    let field = |amount| {
+        format!(
+            r#"<field w="3in" h="0.5in" access="nonInteractive">
+        <ui><numericEdit/></ui><font typeface="Courier"/><para hAlign="right"/>
+        <format><picture>num(en_US){{zzz9.99CR}}</picture></format>
+        <value><decimal>{amount}</decimal></value></field>"#
+        )
+    };
+    let xml = one_area_form(r#"layout="tb""#, &(field("12.3") + &field("-12.3")));
+    let form = layout_xml(&xml).unwrap();
+    let amounts: Vec<_> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text(s) if s.text.starts_with("12.30") => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(amounts.as_slice(), [positive, negative] if negative.text.ends_with("CR") && (positive.x - negative.x).abs() < 0.01));
+}
+
+#[test]
 fn accounting_suffixes_use_the_bound_amount_or_the_default() {
     let show = |marker: &str, data: &str| {
         let xml = one_area_form(
