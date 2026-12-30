@@ -35,7 +35,8 @@ fn main() {
                         pending_bytes: usize::try_from(host::MAX_OPEN_BYTES).unwrap_or(usize::MAX),
                         ..craft::platform::browser_files::PickLimits::DEFAULT
                     };
-                    let files = craft::platform::browser_files::BrowserFiles::new(move || wake.wake())
+                    let file_wake = wake.clone();
+                    let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake())
                         .limits(limits)
                         .page_saves(craft_web_host::files::page_save);
                     let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO)
@@ -43,8 +44,22 @@ fn main() {
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    app.session = std::mem::take(&mut app.session).with_wall_clock(
+                        || (js_sys::Date::now() / 1000.0).floor() as i64,
+                        // JavaScript reports minutes west of UTC; the session uses seconds east.
+                        || (-js_sys::Date::new_0().get_timezone_offset() * 60.0) as i64,
+                    );
+                    // What the About window's Copy button reports (packaging/web/package.sh exports both).
+                    app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+                    app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
+                    // The web host always draws with eframe's WebGL (glow) renderer.
+                    app.renderer = Some("WebGL (glow)".to_owned());
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
+                    // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
+                    if query_flag("embedded") {
+                        app.embedded = true;
+                    }
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
                     if let Some(url) = query_param("file") {
                         let opens = opens.clone();
@@ -78,6 +93,7 @@ fn main() {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
                         bridge.listen(opens.clone());
+                        app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
@@ -88,9 +104,10 @@ fn main() {
                     // `?control`: `window.pdfcraft`, the page's command API (`api`). Opt-in: the control
                     // channel keeps the accessibility tree of every frame.
                     if query_param("control").is_some() {
+                        craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx).keep_access_tree();
                         let (requests, receiver) = std::sync::mpsc::channel();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
-                        api::install(requests);
+                        api::install(requests, wake);
                     }
                     Ok(Box::new(app))
                 }),
@@ -134,6 +151,13 @@ fn query_param(key: &str) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn query_flag(key: &str) -> bool {
+    let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else { return false };
+    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else { return false };
+    params.has(key) && params.get(key).as_deref() != Some("0") && params.get(key).as_deref() != Some("false")
+}
+
+#[cfg(target_arch = "wasm32")]
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     use eframe::wasm_bindgen::JsCast;
     let window = web_sys::window().ok_or("no window")?;
@@ -167,8 +191,8 @@ fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
 ///   says `file: false` and a host sends `bytes`.
 /// - `pdfcraft:open` (from the host): `{ name, bytes }` holding a PDF. It opens in a tab, like a
 ///   `?file=` URL; a file over [`host::MAX_OPEN_BYTES`] is refused before it is copied.
-/// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes }` when the user saves, posted by the
-///   browser file service. The host stores the file (and reports its own errors).
+/// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes }` when the user saves through the
+///   connected bridge. The host stores the file and reports its own errors.
 /// - `pdfcraft:dirty` whenever unsaved work appears or goes away, `pdfcraft:failed` when the app
 ///   couldn't start.
 #[cfg(target_arch = "wasm32")]
@@ -182,7 +206,7 @@ mod host {
     /// The app id in the host messages (`pdfcraft:ready`).
     const APP: &str = "pdfcraft";
 
-    /// The name a file gets when the host sent none (the crate says `document` for a blank name).
+    /// The name a file gets when the host sent no usable name.
     const DEFAULT_NAME: &str = "document.pdf";
 
     /// The largest file the host may hand over to open, checked before it is copied (the app's own readers have their own limits).
@@ -215,9 +239,14 @@ mod host {
         pub fn listen(&self, opens: IntakeSender) {
             self.host.listen(move |message| {
                 if let Message::Open { name, data } = message {
-                    queue_open(&name, &data, &opens);
+                    queue_open(name.as_deref().unwrap_or(DEFAULT_NAME), &data, &opens);
                 }
             });
+        }
+
+        pub fn save_fn(&self) -> pdfcraft_ui_egui::HostSaveFn {
+            let host = self.host.clone();
+            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
         }
 
         pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {
@@ -234,10 +263,8 @@ mod host {
     }
 
     /// The `pdfcraft:open` payload, `{ name, bytes }` where `bytes` holds a PDF: hand it to the
-    /// intake, which wakes the app. The crate has cleaned the name (and cut it to 255
-    /// characters); a blank one comes as `document` and becomes `document.pdf`.
+    /// intake, which wakes the app. The host bridge has already cleaned the supplied name.
     fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
-        let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
         let FileData::Bytes(view) = data else {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: host file {name} came as a File; PdfCraft reads bytes only; not opened").into());
             return;
@@ -249,7 +276,7 @@ mod host {
             );
             return;
         }
-        opens.open_bytes(name, Arc::from(view.to_vec()));
+        opens.open_bytes(name.to_owned(), Arc::from(view.to_vec()));
     }
 }
 

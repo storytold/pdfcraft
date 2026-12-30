@@ -19,6 +19,8 @@ jobs:
     # Tracked at @main so org-wide CI improvements propagate without PR churn.
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
+      coverage-application-binaries: pdfcraft
+      linux-test-packages: xvfb libxkbcommon-x11-0
       # Same craft-fonts commit as ci.yml and release.yml.
       fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
     secrets: inherit
