@@ -275,6 +275,32 @@ struct Walker<'a> {
     hidden: &'a HashSet<ObjRef>,
     /// Membership dictionaries already read: whether each hides its content.
     memberships: HashMap<ObjRef, bool>,
+    /// The lists of groups already read for them, which many can share.
+    lists: HashMap<ObjRef, Option<GroupList>>,
+}
+/// What a membership dictionary's list of groups comes to.
+#[derive(Clone, Copy)]
+struct GroupList {
+    any_off: bool,
+    all_off: bool,
+}
+impl GroupList {
+    /// `None` for a list without a group.
+    fn read(listed: &Object, resolved: &Object, hidden: &HashSet<ObjRef>) -> Option<Self> {
+        // An array of groups, or one group.
+        let (mut any, mut any_off, mut all_off) = (false, false, true);
+        let mut group = |g: &Object| {
+            if let Some(g) = g.as_ref() {
+                let off = hidden.contains(&g);
+                (any, any_off, all_off) = (true, any_off || off, all_off && off);
+            }
+        };
+        match resolved.as_array() {
+            Some(a) => a.iter().for_each(&mut group),
+            None => group(listed),
+        }
+        any.then_some(Self { any_off, all_off })
+    }
 }
 /// The marked content open in one content stream.
 #[derive(Default)]
@@ -289,24 +315,19 @@ struct Marks {
 /// Whether the optional content membership dictionary `membership` hides its content while the
 /// groups in `hidden` are off (ISO 32000-2 §8.11.2.2). An unknown policy counts as `/AnyOn`, as the
 /// renderer reads it. A visibility expression (`/VE`) isn't read: its content counts as shown.
-fn membership_hides(doc: &Document, membership: ObjRef, hidden: &HashSet<ObjRef>) -> bool {
+fn membership_hides(doc: &Document, membership: ObjRef, hidden: &HashSet<ObjRef>, lists: &mut HashMap<ObjRef, Option<GroupList>>) -> bool {
     let o = doc.resolve(&Object::Ref(membership));
     let Some(d) = o.as_dict() else { return false };
     if d.name(b"Type") != Some(b"OCMD") || d.contains(b"VE") {
         return false;
     }
     let Some(listed) = d.get(b"OCGs") else { return false };
-    let resolved = doc.resolve(listed);
-    // An array of groups, or one group.
-    let groups: Vec<ObjRef> = match resolved.as_array() {
-        Some(a) => a.iter().filter_map(Object::as_ref).collect(),
-        None => listed.as_ref().into_iter().collect(),
+    let read = || GroupList::read(listed, &doc.resolve(listed), hidden);
+    let list = match listed.as_ref() {
+        Some(r) => *lists.entry(r).or_insert_with(read),
+        None => read(),
     };
-    if groups.is_empty() {
-        return false;
-    }
-    let any_off = groups.iter().any(|g| hidden.contains(g));
-    let all_off = groups.iter().all(|g| hidden.contains(g));
+    let Some(GroupList { any_off, all_off }) = list else { return false };
     let policy = d.get(b"P").map(|p| doc.resolve(p));
     match policy.as_deref().and_then(Object::as_name) {
         Some(b"AllOn") => any_off,
@@ -321,8 +342,8 @@ impl Walker<'_> {
         if self.hidden.contains(&oc) {
             return true;
         }
-        let (doc, hidden) = (self.doc, self.hidden);
-        *self.memberships.entry(oc).or_insert_with(|| membership_hides(doc, oc, hidden))
+        let (doc, hidden, lists) = (self.doc, self.hidden, &mut self.lists);
+        *self.memberships.entry(oc).or_insert_with(|| membership_hides(doc, oc, hidden, lists))
     }
     /// Whether the `BDC` operator `op` opens a layer's content that isn't shown.
     fn mark_hides(&mut self, op: &Op, resources: &Dict, marks: &mut Marks) -> bool {
@@ -634,6 +655,7 @@ pub fn geometry_shown(doc: &Document, page_index: usize, limits: Limits, hidden:
         limits,
         hidden,
         memberships: HashMap::new(),
+        lists: HashMap::new(),
     };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {

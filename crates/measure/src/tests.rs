@@ -263,6 +263,28 @@ fn a_membership_dictionary_hides_what_its_policy_says() {
     let d = layered("/OC /M BDC 0 2 m 50 2 l S EMC", "<< /Type /OCMD /OCGs 5 0 R >>");
     assert!(lines_shown(&d, &[5]).is_empty(), "one group, not in an array");
 }
+/// Membership dictionaries can share one list of groups, which is read once: each still follows its own policy.
+#[test]
+fn membership_dictionaries_sharing_their_groups_keep_their_policies() {
+    let line = |mark: &str, y: u32| format!("/OC /{mark} BDC 0 {y} m 50 {y} l S EMC ");
+    let shared = |policy: &str| format!("<< /Type /OCMD /OCGs 9 0 R /P /{policy} >>");
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /Any 7 0 R /All 8 0 R /None 10 0 R >> >> >>")
+        .stream("", line("Any", 1) + &line("All", 2) + &line("None", 3))
+        .obj("<< /Type /OCG /Name (A) >>")
+        .obj("<< /Type /OCG /Name (B) >>")
+        .obj(shared("AnyOn"))
+        .obj(shared("AllOn"))
+        .obj("[5 0 R 6 0 R]")
+        .obj("<< /Type /OCMD /OCGs 11 0 R /P /AnyOn >>")
+        .obj("[]");
+    let d = Document::open(Arc::new(pdf.build())).unwrap();
+    assert_eq!(lines_shown(&d, &[]), [1.0, 2.0, 3.0]);
+    assert_eq!(lines_shown(&d, &[5]), [1.0, 3.0]);
+    assert_eq!(lines_shown(&d, &[5, 6]), [3.0], "a list without a group hides nothing");
+}
 #[test]
 fn nested_forms_transforms_curves_and_cycles_are_bounded() {
     let body = "0 0 m 10 0 l S 0 0 m 0 10 10 10 10 0 c S /Nested Do";
