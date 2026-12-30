@@ -1464,6 +1464,40 @@ fn a_signature_applied_after_its_list_filled_up_is_not_kept() {
 }
 
 #[test]
+fn a_changed_signature_replaces_only_the_entry_its_pad_opened_on() {
+    let typed = |text: &str| SavedSig::Typed(text.into());
+    let saved = |h: &Harness<'static, PdfCraftApp>| h.state().signatures.entries().iter().map(|e| e.signature.clone()).collect::<Vec<_>>();
+    // Opens the pad on "Bea", the second of three signatures.
+    let change_bea = || {
+        let mut h = harness();
+        for name in ["Ada", "Bea", "Cy"] {
+            assert!(h.state_mut().signatures.add("", typed(name)));
+        }
+        assert!(h.state_mut().signatures.select(1));
+        assert!(h.execute("sign.fill.signature.change"));
+        h.run_steps(2);
+        assert!(pad_open(&h));
+        h
+    };
+
+    // An earlier entry is removed while the pad is open (through automation, say): "Bea" moves up, and is still the
+    // one changed.
+    let mut h = change_bea();
+    assert!(h.state_mut().signatures.select(0));
+    h.state_mut().signatures.remove_active();
+    type_and_apply(&mut h, "Beatrice");
+    assert_eq!(saved(&h), [typed("Beatrice"), typed("Cy")]);
+    assert_eq!(h.state().signatures.active_entry().map(|e| e.label.as_str()), Some("Signature 2"));
+
+    // "Bea" itself is removed: the new signature is added, and "Cy", now in its place, is left alone.
+    let mut h = change_bea();
+    h.state_mut().signatures.remove_active();
+    type_and_apply(&mut h, "Beatrice");
+    assert_eq!(saved(&h), [typed("Ada"), typed("Cy"), typed("Beatrice")]);
+    assert_eq!(h.state().signatures.active().cloned(), Some(typed("Beatrice")));
+}
+
+#[test]
 fn settings_from_before_the_lists_and_damaged_entries_still_load() {
     use craft::settings::SettingsStore;
     let root = std::env::temp_dir().join(format!("pdfcraft-signature-lists-{}", std::process::id()));

@@ -852,8 +852,9 @@ pub struct PdfCraftApp {
     /// its active entry.
     pub signatures: fill_sign::SignatureLibrary,
     pub initials: fill_sign::SignatureLibrary,
-    /// The entry the open signature pad changes, `None` while it adds a new one.
-    pub(crate) signature_pad_changes: Option<usize>,
+    /// The entry the open signature pad changes, as it was when the pad opened: its place in the list can change
+    /// before Apply. `None` while the pad adds a new one.
+    pub(crate) signature_pad_changes: Option<fill_sign::LabelledSignature>,
     /// What visible digital signatures show on their left.
     pub sign_graphic: sign_ui::SignGraphic,
     /// The Comment Properties dialog, while it is open.

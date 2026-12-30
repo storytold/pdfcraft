@@ -15,14 +15,13 @@ use crate::fill_sign::scan;
 /// copy, so Cancel leaves the list alone.
 pub(crate) fn open(app: &mut PdfCraftApp, initials: bool, editing: bool) {
     let library = if initials { &app.initials } else { &app.signatures };
-    let changes = if editing { library.active_index() } else { None };
+    let changes = if editing { library.active_entry().cloned() } else { None };
     if changes.is_none() && library.is_full() {
         notify_full(app, initials);
         return;
     }
-    let saved = changes.and_then(|i| library.entries().get(i)).map(|e| e.signature.clone());
     let mut draft = SignatureDraft::new(initials, &app.comment_prefs.author);
-    match saved {
+    match changes.as_ref().map(|e| e.signature.clone()) {
         Some(SavedSignature::Typed(text)) => {
             draft.tab = SignatureTab::Type;
             draft.text = text;
@@ -44,13 +43,14 @@ pub(crate) fn open(app: &mut PdfCraftApp, initials: bool, editing: bool) {
     crate::dialogs::host::open(app, SignaturePadDialog::new(draft).scan(tab));
 }
 
-/// The pad's answer: Apply changes the entry the pad opened on, or adds a new one, makes it active and selects its
-/// Fill & Sign tool; Cancel changes nothing.
+/// The pad's answer: Apply changes the entry the pad opened on, or adds a new one (also when that entry was removed or
+/// changed meanwhile, through automation), makes it active and selects its Fill & Sign tool; Cancel changes nothing.
 pub(crate) fn finish(app: &mut PdfCraftApp, result: DialogResult<SignaturePadResult>) {
     let changes = app.signature_pad_changes.take();
     let DialogResult::Ok(done) = result else { return };
     let library = if done.initials { &mut app.initials } else { &mut app.signatures };
-    let kept = match changes {
+    let place = changes.and_then(|opened| library.entries().iter().position(|e| *e == opened));
+    let kept = match place {
         Some(i) => library.replace(i, done.signature),
         None => library.add("", done.signature),
     };
