@@ -105,10 +105,11 @@ pub struct RenderConfig {
     /// prints its layers differently from how they are shown (the Print event's auto state, ISO
     /// 32000-2 §8.11.4.4): the preview shows the page as it prints. `None`: previews use `layers`.
     pub print_layers: Option<Arc<Vec<(i32, i32, bool)>>>,
-    /// Scale a whole-page raster so the page fills its last row and column exactly, instead of
-    /// rounding the size up and leaving a partial one blended with the background (which shows
-    /// as a light line along a dark page on screen). Stretches the page by under one pixel.
-    /// Only for screen rasters; exports keep [`device_pixels`].
+    /// Stretch a whole-page raster's page onto its whole size, so its last row and column are not
+    /// left partly covered and blended with the background (which shows as a light line along a
+    /// dark page on screen). The size stays [`device_pixels`], which views count on: a picture a
+    /// pixel short of its place may be resampled. Stretches the page by under one pixel. Only for
+    /// screen rasters; exports keep one scale for both sides.
     pub fill_edges: bool,
 }
 
@@ -482,10 +483,7 @@ fn render_page<'a>(
                 }
                 // hayro floors the size when none is given, losing the partial edge pixels. The
                 // scale keeps each side within MAX_SIDE (give or take float noise), so it fits u32.
-                let side = |pt: f32| {
-                    let px = if config.fill_edges { (pt * scale).round().max(1.0) as u32 } else { device_pixels(pt, scale) };
-                    px.min(MAX_SIDE as u32)
-                };
+                let side = |pt: f32| device_pixels(pt, scale).min(MAX_SIDE as u32);
                 let (pw, ph) = (side(w), side(h));
                 let scales = if config.fill_edges { [pw as f32 / w, ph as f32 / h] } else { [scale, scale] };
                 RasterOptions { scale: scales, size: Some([pw, ph]), offset: [0.0, 0.0], background, color_replacement, ..Default::default() }

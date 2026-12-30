@@ -54,17 +54,20 @@ fn edges((width, height): (u32, u32), side: u32, fill_edges: bool) -> ((u32, u32
 
 #[test]
 fn a_screen_raster_has_no_light_last_row() {
-    // 1440 gives whole pixels both ways; the others leave the short side partial: the last row of the
-    // landscape page, the last column of the portrait one.
-    for page in [(1280, 720), (720, 1280)] {
+    // On the 16:9 pages 1440 gives whole pixels both ways and the others leave the short side partial: the
+    // last row of the landscape page, the last column of the portrait one. So do all of them on A4.
+    for page in [(1280, 720), (720, 1280), (595, 842)] {
         let sides = [932, 1203, 1403, 1439, 1440, 1469];
         let results: Vec<_> = sides.iter().map(|&side| (side, edges(page, side, false), edges(page, side, true))).collect();
         for (side, before, after) in &results {
-            eprintln!("page {page:?} side {side}: (size, brightest) rounded up {before:?}, filled {after:?}");
+            eprintln!("page {page:?} side {side}: (size, brightest) unfilled {before:?}, filled {after:?}");
         }
-        assert!(results.iter().any(|(_, before, after)| before.0 != after.0), "precondition: a size the two paths round apart");
-        for (side, _before, (_, brightest)) in results {
+        assert!(results.iter().any(|(_, before, _)| before.1 > 5), "precondition: page {page:?} has a light edge unfilled");
+        for (side, (unfilled, _), (size, brightest)) in results {
+            assert_eq!(size, unfilled, "page {page:?} side {side}: filling must not change the size");
             assert!(brightest <= 5, "page {page:?} side {side}: light edge after the fix: {brightest}");
         }
     }
+    // A4 at 125% with page gaps off is placed 992 x 1403 px: a raster 991 px wide would be resampled.
+    assert_eq!(edges((595, 842), 1403, true).0, (992, 1403));
 }

@@ -400,24 +400,29 @@ mod tests {
         }
     }
 
-    /// `render_page` stops at whole pixels for the screen and not for a print preview, whole page and part alike.
+    /// `render_page` leaves no partly covered far edge on screen and keeps it for a print preview, whole page
+    /// and part alike.
     #[test]
     fn only_screen_pictures_drop_the_partial_edge() {
         let mut session = Session::new();
         let id = session.open_new("black.pdf", Arc::new(black_page())).expect("document");
         let pages = DocPages::new(&session, id);
-        let size = |request: &ThumbRequest, print: Option<bool>| {
+        // The picture's size and whether its last row or column is light.
+        let drawn = |request: &ThumbRequest, print: Option<bool>| {
             let ThumbRender::Later(job) = pages.render_page(0, request, print) else { panic!("a page renders as a job") };
             let Ok(LoadedPicture::Image(image)) = job(&Cancel::new()) else { panic!("the page is drawn") };
-            image.size
+            let width = image.size[0];
+            let bottom = image.pixels.chunks_exact(width).next_back().into_iter().flatten();
+            let right = image.pixels.chunks_exact(width).filter_map(|r| r.last());
+            (image.size, bottom.chain(right).any(|p| p.r() > 5))
         };
         let whole = ThumbRequest::exact(932.0, 1.0);
-        assert_eq!(size(&whole, None), [932, 524]);
-        assert_eq!(size(&whole, Some(false)), [932, 525]);
+        assert_eq!(drawn(&whole, None), ([932, 525], false));
+        assert_eq!(drawn(&whole, Some(false)), ([932, 525], true));
         let region = Rect::from_min_max(egui::pos2(1792.0 / 5670.0, 1792.0 / 3189.0), egui::pos2(3840.0 / 5670.0, 1.0));
         let part = ThumbRequest::exact(2048.0, 1.0).region(region);
-        assert_eq!(size(&part, None), [2049, 1397]);
-        assert_eq!(size(&part, Some(false)), [2049, 1398]);
+        assert_eq!(drawn(&part, None), ([2049, 1397], false));
+        assert_eq!(drawn(&part, Some(false)), ([2049, 1398], true));
     }
 
     /// #4340: every warning a page's whole-page render reports is kept once per page, and a
