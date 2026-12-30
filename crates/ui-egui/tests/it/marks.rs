@@ -237,6 +237,67 @@ fn update_can_change_an_earlier_header_and_footer() {
     );
 }
 
+/// The pages (0-based) of the document shown that carry a mark tagged `tag`.
+fn pages_marked(h: &Rig, tag: &str) -> Vec<usize> {
+    let s = h.state();
+    let doc = pdfcraft_cos::Document::open(s.session.get(s.active_ids().unwrap().1).unwrap().bytes.clone()).unwrap();
+    let tagged = |o: &pdfcraft_cos::Object| doc.resolve(o).as_dict().and_then(|d| d.name(b"PCMark")) == Some(tag.as_bytes());
+    let pages = pdfcraft_model::pages(&doc);
+    let marked = pages.iter().enumerate().filter(|(_, page)| {
+        let contents = page.dict.get(b"Contents").map(|c| doc.resolve(c));
+        contents.is_some_and(|c| c.as_array().map_or_else(|| tagged(&c), |parts| parts.iter().any(tagged)))
+    });
+    marked.map(|(i, _)| i).collect()
+}
+
+/// Update fills in the pages of the header and footer it opens on. They are that one's: a
+/// watermark, background or header added next, here or in another document, goes on the pages the
+/// user last chose, every page to begin with.
+#[test]
+fn the_pages_update_opens_on_are_not_used_by_other_dialogs() {
+    for button in ["Cancel", "OK"] {
+        let mut h = harness();
+        add_header(&mut h, vec![1], centre_header("Annex"));
+        let update = |h: &mut Rig| {
+            assert!(h.execute("edit.header_footer.update"));
+            h.steps(3);
+            assert_eq!(h.state().marks_draft.pages(3, 0, &[]), [1], "Update opens on the header's own page");
+            h.get_by_label(button).click();
+            h.steps(4);
+            assert!(!is_open(h));
+        };
+        update(&mut h);
+        assert!(h.execute("edit.watermark"));
+        h.steps(3);
+        type_into(&mut h, WATERMARK_TEXT, "DRAFT");
+        h.get_by_label("OK").click();
+        h.steps(4);
+        assert_eq!(pages_marked(&h, "Watermark"), [0, 1, 2], "after {button}");
+        update(&mut h);
+        assert!(h.execute("edit.header_footer"));
+        h.steps(3);
+        assert_eq!(h.state().marks_draft.pages(3, 0, &[]), [0, 1, 2], "a new header, after {button}");
+        h.get_by_label("Cancel").click();
+        h.steps(3);
+
+        // A range the user chose and applied is still there after Update.
+        assert!(h.execute("edit.watermark"));
+        h.steps(3);
+        set_range(&mut h, MarkKind::Watermark, PageRange { scope: PageScope::Range, from: 2, to: Some(3), subset: Subset::All });
+        h.get_by_label("OK").click();
+        h.steps(4);
+        update(&mut h);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "other.pdf", None, FIXTURE.to_vec()).unwrap();
+        h.steps(4);
+        assert!(h.execute("edit.background"));
+        h.steps(3);
+        h.get_by_label("OK").click();
+        h.steps(4);
+        assert_eq!(pages_marked(&h, "Background"), [1, 2], "in another document, after {button}");
+    }
+}
+
 /// Update shows a header and footer's size and start number as they are, even past the range
 /// the dialog's own controls step through, so changing only its text keeps them.
 #[test]
