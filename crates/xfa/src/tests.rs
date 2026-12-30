@@ -5818,6 +5818,43 @@ fn draw_spans(xdp: &str) -> Vec<text::Span> {
     layout_xml(xdp).unwrap().pages[0].items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.clone()) } else { None }).collect()
 }
 
+#[test]
+fn data_sizes_the_drawn_text_and_the_font_a_script_reads() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+<draw name="title" w="4in" h="0.5in"><font size="9pt"/><value><text>Title</text></value>
+<setProperty ref="$data.style.size[1]" target="font.size"/></draw>
+<field name="name" w="4in" h="0.5in"><ui><textEdit/></ui><font size="9pt"/>
+<caption reserve="2in"><value><text>Name</text></value></caption>
+<setProperty ref="$data.style.size" target="font.size"/></field>
+<draw name="fixed" w="4in" h="0.5in"><font size="9pt"/><value><text>Fixed</text></value>
+<setProperty ref="$data.style.size[1]" target="font.size" connection="server"/>
+<setProperty ref="$data.style.size[*]" target="font.size"/>
+<setProperty ref="$data.style.invalid" target="font.size"/></draw>"#,
+    );
+    let form = |size: &str| {
+        xml.replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<style><size>12pt</size><size>{size}</size><invalid>-1in</invalid></style>
+</xfa:data></xfa:datasets></xdp:xdp>"#
+            ),
+        )
+    };
+    let large = form("0.25in");
+    let spans = draw_spans(&large);
+    let size = |name| spans.iter().find(|s| s.text == name).unwrap().face.size;
+    assert!(size("Title") > size("Name") && size("Name") > size("Fixed"), "{spans:?}");
+    assert!(draw_spans(&form("10pt"))[0].face.size < size("Name"));
+    let (tpl, _) = parse(&large).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let field = live.root.children.iter().find(|n| n.name == "name").unwrap();
+    let font = field.props.elements.iter().find(|p| p.tag == "font").unwrap();
+    assert!(font.attrs.iter().any(|(key, value)| key == "size" && value == "12pt"));
+}
+
 /// A label that fits its box but is written with trailing spaces stays on one line and measures
 /// as tall as without them; text wider than the box still wraps.
 #[test]

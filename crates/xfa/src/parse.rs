@@ -284,6 +284,16 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         relevant_other,
         margin: parse_margin(child(n, "margin")),
         border: parse_border(child(n, "border")),
+        font_size_ref: children(n, "setProperty")
+            .filter(|s| {
+                s.tag_name().namespace() == n.tag_name().namespace()
+                    && s.attribute("target") == Some("font.size")
+                    && s.attribute("connection").is_none()
+            })
+            .filter_map(|s| s.attribute("ref").map(str::trim))
+            .filter(|r| r.starts_with("$data.") && r.len() <= 1024)
+            .last()
+            .map(str::to_owned),
         font: parse_font(child(n, "font")),
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
@@ -1408,6 +1418,71 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// A local, indexed data reference for a size. Share one visit allowance
+/// across the merge so repeated lookups cannot rescan a large dataset freely.
+fn data_size(mut node: XmlNode, reference: &str, visits: &mut usize) -> Option<(f64, String)> {
+    for step in reference.strip_prefix("$data.")?.split('.') {
+        let (name, mut index) = match step.split_once('[') {
+            Some((name, suffix)) => (name, suffix.strip_suffix(']')?.parse::<usize>().ok()?),
+            None => (step, 0),
+        };
+        let mut found = None;
+        for c in node.children() {
+            *visits = visits.checked_sub(1)?;
+            if c.is_element() && c.tag_name().name() == name {
+                if index == 0 {
+                    found = Some(c);
+                    break;
+                }
+                index -= 1;
+            }
+        }
+        node = found?;
+    }
+    let mut value = String::new();
+    for c in node.children() {
+        *visits = visits.checked_sub(1)?;
+        if c.is_element() {
+            return None;
+        }
+        if let Some(t) = c.text().filter(|_| c.is_text()) {
+            if value.len().saturating_add(t.len()) > 64 {
+                return None;
+            }
+            value.push_str(t);
+        }
+    }
+    let size = measure(&value)?;
+    (size > 0.0).then_some((size, value.trim().to_owned()))
+}
+
+/// Apply the initial font.size snapshot before restoring saved state.
+fn data_font_sizes(nodes: &mut [Node], data: XmlNode, visits: &mut usize) {
+    for n in nodes {
+        let common = match n {
+            Node::Subform(s) => {
+                data_font_sizes(&mut s.children, data, visits);
+                continue;
+            }
+            Node::Area(a) => {
+                data_font_sizes(&mut a.children, data, visits);
+                continue;
+            }
+            Node::Field(f) => &mut f.common,
+            Node::Draw(d) => &mut d.common,
+            Node::ExclGroup(_) => continue,
+        };
+        let Some(reference) = common.font_size_ref.take() else { continue };
+        let Some((size, value)) = data_size(data, &reference, visits) else { continue };
+        if let Some(font) = std::sync::Arc::make_mut(&mut common.props).elements.iter_mut().find(|p| p.tag == "font")
+            && let Some((_, attr)) = font.attrs.iter_mut().find(|(k, _)| k == "size")
+        {
+            *attr = value;
+            common.font.size = Some(size);
+        }
+    }
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1461,6 +1536,16 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+    }
+    if root.tag_name().name() == "xdp"
+        && let Some(packet) = children(root, "datasets").find(|n| n.tag_name().namespace() == Some("http://www.xfa.org/schema/xfa-data/1.0/"))
+        && let Some(data) = children(packet, "data").find(|n| n.tag_name().namespace() == packet.tag_name().namespace())
+    {
+        let mut visits = MAX_NODES as usize;
+        data_font_sizes(&mut root_sf.children, data, &mut visits);
+        if visits == 0 {
+            warnings.push("Some XFA font sizes were left unchanged because the data lookup limit was reached".into());
+        }
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root
