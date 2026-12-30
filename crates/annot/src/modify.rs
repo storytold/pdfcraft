@@ -1068,7 +1068,7 @@ pub fn set_quads(doc: &mut Document, page: usize, index: usize, quads: &[[f64; 8
 /// `quad` with its corners in the order the appearance draws them (top left, top right, bottom
 /// left, bottom right): kept when already so, reordered from a perimeter order (see
 /// [`set_quads`]), `None` when its first two corners are opposite each other.
-fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
+pub(crate) fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
     let [x1, y1, x2, y2, x3, y3, x4, y4] = quad;
     let (p1, p2, p3, p4) = ([x1, y1], [x2, y2], [x3, y3], [x4, y4]);
     let side = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);

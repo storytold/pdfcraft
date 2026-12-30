@@ -428,9 +428,22 @@ fn nums(d: &Dict, key: &[u8]) -> Option<Vec<f64>> {
 /// when none is usable.
 fn quads(context: &AppearanceContext<'_>) -> Option<Vec<[f64; 8]>> {
     let doc = context.doc;
-    let q =
-        pdfcraft_geom::quad_points::usable_quads(doc.resolve(context.dict.get(b"QuadPoints")?).as_array()?.iter().map(|x| doc.resolve(x).as_f64()));
+    let q = drawn_quads(context.subtype, doc.resolve(context.dict.get(b"QuadPoints")?).as_array()?.iter().map(|x| doc.resolve(x).as_f64()));
     (!q.is_empty()).then_some(q)
+}
+
+/// The usable quads of a `/QuadPoints` array with their corners in the order the drawing takes
+/// them. Files also list them around the area, as ISO 32000-2 Table 182 describes; taken as they
+/// come, those put an underline above its text and cross a redaction outline. A quad whose first
+/// two corners are opposite each other is kept as it is, and so are a highlight's.
+fn drawn_quads<I: IntoIterator<Item = Option<f64>>>(subtype: &[u8], entries: I) -> Vec<[f64; 8]> {
+    let mut quads = pdfcraft_geom::quad_points::usable_quads(entries);
+    if subtype != b"Highlight" {
+        for quad in &mut quads {
+            *quad = crate::modify::z_order(*quad).unwrap_or(*quad);
+        }
+    }
+    quads
 }
 
 /// `/C`-style colour arrays (ISO 32000-2 Table 166): none (transparent), gray, RGB or CMYK.
@@ -915,7 +928,7 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             if entries.len() / 8 > MAX_MARKUP_QUADS {
                 return None;
             }
-            let quads = pdfcraft_geom::quad_points::usable_quads(entries.iter().map(|x| doc.resolve(x).as_f64()));
+            let quads = drawn_quads(subtype, entries.iter().map(|x| doc.resolve(x).as_f64()));
             if quads.is_empty() {
                 return None;
             }
