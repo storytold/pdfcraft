@@ -1173,4 +1173,40 @@ mod review_state_tests {
         assert_eq!(state_or_default(None, None), None);
         assert_eq!(state_or_default(Some("Accepted".into()), Some("Review")).as_deref(), Some("Accepted"));
     }
+
+    /// A standalone `/Text` annotation with `/StateModel (Review)` and no `/IRT` is a comment of
+    /// its own (`state == None` and `is_comment() == true`), while a reply with `/IRT` still gets
+    /// the model's default state.
+    #[test]
+    fn standalone_text_with_state_model_and_no_irt_is_a_comment() {
+        let objs: Vec<&[u8]> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /NM (standalone) /T (Ann) /StateModel (Review) >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /NM (reply) /T (Bob) /IRT 4 0 R /F 30 /StateModel (Review) >>",
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let info = crate::inspect(std::sync::Arc::new(out), None).expect("inspects");
+        let standalone = by_name(&info.annotations, "standalone");
+        assert_eq!(standalone.state, None);
+        assert!(standalone.is_comment());
+        let reply = by_name(&info.annotations, "reply");
+        assert_eq!(reply.state.as_deref(), Some("None"));
+        assert!(!reply.is_comment());
+        assert_eq!(ReviewStates::new(&info.annotations).statuses(standalone), [("Bob", "None")]);
+    }
 }

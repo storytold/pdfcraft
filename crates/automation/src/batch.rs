@@ -324,11 +324,23 @@ impl Automation {
     }
 }
 
+/// Create a staging file in `dir` with default process permissions (via umask on Unix) so
+/// published files are not restricted to `0o600`.
+pub(crate) fn new_staging_file(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(dir)
+}
+
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
     std::fs::create_dir_all(dir).map_err(failed)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    let mut temp = new_staging_file(dir).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
@@ -465,5 +477,21 @@ mod tests {
             assert!(log.contains(r"a\\nb.pdf: error"), "log should escape a literal backslash: {log}");
             assert!(!log.contains("a\nb.pdf"), "log should not contain a raw newline in a path: {log}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_uses_umask_permissions_matching_regular_writes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.pdf");
+        std::fs::write(&plain, b"%PDF-1.4\n").unwrap();
+        let expected_mode = std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777;
+
+        let target = dir.path().join("published.pdf");
+        let published = publish(&target, b"%PDF-1.4\n").unwrap();
+        let actual_mode = std::fs::metadata(&published).unwrap().permissions().mode() & 0o777;
+        assert_eq!(actual_mode, expected_mode);
     }
 }

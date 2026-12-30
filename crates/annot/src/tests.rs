@@ -6072,3 +6072,38 @@ endstream",
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
+
+/// Issue #11203: a standalone `/Text` annotation with `/StateModel (Review)` and no `/IRT` has
+/// `state == None` (not the model's default `"None"`) and is not treated as a state reply by
+/// `last_state_reply`, while a reply with `/IRT` still gets the default state.
+#[test]
+fn standalone_text_with_state_model_and_no_irt_has_no_state() {
+    let mut doc = fixture();
+    let p = page_refs(&doc).unwrap()[0];
+    let standalone = annots(&doc, p)[0].as_ref().unwrap();
+    doc.update_dict(standalone, |d| {
+        d.set(b"T".to_vec(), PdfString::text("Bob"));
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+    })
+    .unwrap();
+    let bare_reply = add_reply(&mut doc, 0, 0, "", "Bob", &meta("bare")).unwrap();
+    let reply_ref = annots(&doc, p)[bare_reply].as_ref().unwrap();
+    doc.update_dict(reply_ref, |d| {
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d.set(b"F".to_vec(), Object::Int(30));
+    })
+    .unwrap();
+
+    let all_summaries = summaries(&doc);
+    let standalone_summary = all_summaries.iter().find(|s| s.index == 0).unwrap();
+    assert_eq!(standalone_summary.state, None);
+    assert_eq!(standalone_summary.parent, None);
+    let reply_summary = all_summaries.iter().find(|s| s.index == bare_reply).unwrap();
+    assert_eq!(reply_summary.state.as_deref(), Some("None"));
+    assert_eq!(reply_summary.parent, Some((0, 0)));
+
+    // Because `standalone` has no `/IRT`, `last_state_reply` does not treat it as a state reply;
+    // the next state change on `standalone` chains from `bare_reply`.
+    let next = set_review_state(&mut doc, 0, 0, ReviewState::Accepted, "Bob", &meta("next")).unwrap();
+    assert_eq!(list(&doc, 0)[next].reference(b"IRT"), Some(reply_ref));
+}

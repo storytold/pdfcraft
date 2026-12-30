@@ -2883,3 +2883,20 @@ fn a_check_box_group_value_selects_its_own_box_on_import() {
         assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
     }
 }
+
+#[test]
+fn xfdf_with_pdf_header_text_is_not_misread_as_pdf() {
+    let body = "<xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields>\
+        <field name=\"Header\"><value>%PDF-1.7</value></field>\
+        <field name=\"%PDF-1.7\"><value>literal</value></field>\
+        </fields></xfdf>";
+    assert!(body.len() < 1024);
+
+    let with_bom = format!("\u{feff} \t\r\n{body}");
+    assert!(with_bom.len() < 1024);
+
+    let expected = vec![("Header".to_string(), vec!["%PDF-1.7".to_string()]), ("%PDF-1.7".to_string(), vec!["literal".to_string()])];
+
+    assert_eq!(data_values(body.as_bytes()).unwrap(), expected);
+    assert_eq!(data_values(with_bom.as_bytes()).unwrap(), expected);
+}

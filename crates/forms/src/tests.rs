@@ -8489,3 +8489,33 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
+
+#[test]
+fn clearing_a_text_field_with_default_writes_empty_value() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (with_default) /V (Sample) /DV (Sample) /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (no_default) /V (Text) /Rect [50 660 250 680] /P 3 0 R >>".into(),
+    ]);
+
+    set_value(&mut doc, "with_default", &FieldValue::Text(String::new())).unwrap();
+    set_value(&mut doc, "no_default", &FieldValue::Text(String::new())).unwrap();
+
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    let with_default = field(&all, "with_default");
+    assert!(with_default.value.iter().all(String::is_empty));
+    let raw_v = doc.get(with_default.obj).as_dict().unwrap().get(b"V").and_then(|o| o.as_string()).map(PdfString::to_text);
+    assert_eq!(raw_v.as_deref(), Some(""), "clearing a field with non-empty /DV writes explicit empty /V");
+
+    let no_default = field(&all, "no_default");
+    assert!(no_default.value.iter().all(String::is_empty));
+    assert!(!doc.get(no_default.obj).as_dict().unwrap().contains(b"V"), "clearing a field without /DV or ancestor /V removes /V");
+
+    reset(&mut doc, None).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(field(&fields(&doc), "with_default").value, ["Sample"], "reset restores /DV");
+}

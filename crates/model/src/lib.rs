@@ -211,7 +211,9 @@ impl Iterator for PageTree<'_> {
             let Some(d) = obj.as_dict() else { continue };
             let mut inherited = parent.inherited.clone();
             for (key, owner) in INHERITABLE.iter().zip(&mut inherited) {
-                if let Some(value) = d.get(key) {
+                if let Some(value) = d.get(key)
+                    && !matches!(&*self.doc.resolve(value), Object::Null)
+                {
                     *owner = Some((obj.clone(), weight(value, 0)));
                 }
             }
@@ -226,7 +228,7 @@ impl Iterator for PageTree<'_> {
             } else {
                 let mut dict = d.clone();
                 for (key, owner) in INHERITABLE.iter().zip(&inherited) {
-                    if !dict.contains(key)
+                    if dict.get(key).is_none_or(|v| matches!(&*self.doc.resolve(v), Object::Null))
                         && let Some((owner, weight)) = owner
                         && let Some(value) = owner.as_dict().and_then(|d| d.get(key))
                     {
@@ -583,6 +585,43 @@ mod tests {
             assert_eq!(p.crop(&d), [0.0, 0.0, 612.0, 792.0], "{extreme:?}");
             let (w, h) = p.display_size(&d);
             assert!(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0, "{extreme:?}: ({w}, {h})");
+        }
+    }
+
+    #[test]
+    fn explicit_null_does_not_block_inherited_attributes() {
+        let null_variants = ["", "null", "5 0 R"];
+        for inter_val in null_variants {
+            for leaf_val in null_variants {
+                if inter_val.is_empty() && leaf_val.is_empty() {
+                    continue;
+                }
+                let attrs = |v: &str| {
+                    if v.is_empty() { String::new() } else { format!("/MediaBox {v} /Rotate {v} /Resources {v} /CropBox {v}") }
+                };
+                let d = doc_from(&[
+                    "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 500] /Rotate 90 /Resources << /Font << >> >> /CropBox [10 20 310 420] >>".to_string(),
+                    format!("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 {} >>", attrs(inter_val)),
+                    format!("<< /Type /Page /Parent 3 0 R {} >>", attrs(leaf_val)),
+                    "null".to_string(),
+                ]);
+                let p = &pages(&d)[0];
+                assert_eq!(p.crop(&d), [10.0, 20.0, 310.0, 420.0], "inter={inter_val:?} leaf={leaf_val:?}");
+                assert_eq!(p.rotation(&d), 90, "inter={inter_val:?} leaf={leaf_val:?}");
+                assert!(
+                    p.dict.get(b"MediaBox").is_some_and(|v| d.resolve(v).as_array().is_some()),
+                    "MediaBox missing or null for inter={inter_val:?} leaf={leaf_val:?}"
+                );
+                assert!(
+                    p.dict.get(b"CropBox").is_some_and(|v| d.resolve(v).as_array().is_some()),
+                    "CropBox missing or null for inter={inter_val:?} leaf={leaf_val:?}"
+                );
+                assert!(
+                    p.dict.get(b"Resources").is_some_and(|v| d.resolve(v).as_dict().is_some()),
+                    "Resources missing or null for inter={inter_val:?} leaf={leaf_val:?}"
+                );
+            }
         }
     }
 }
