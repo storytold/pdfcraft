@@ -2,7 +2,7 @@
 //! template's typefaces (no font programs are embedded in dynamic XFA forms, and none are
 //! bundled here). Thai is measured as the Thai face shapes it, as it is drawn.
 
-use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
+use crate::model::{Font, HAlign, LetterSpacing, Para, Rect, RichText, Run};
 use pdfcraft_fonts::{Std14, shaped_text};
 
 /// The standard-14 family a typeface maps to.
@@ -91,6 +91,7 @@ pub struct Face {
     /// Horizontal scale of the glyphs (`fontHorizontalScale`), as a fraction: widths are
     /// measured at it and the text is written with `Tz`.
     pub h_scale: f64,
+    pub spacing: Option<LetterSpacing>,
 }
 
 impl Face {
@@ -105,6 +106,7 @@ impl Face {
             color: font.color.0,
             underline: font.underline,
             h_scale: font.h_scale.clamp(0.01, 10.0),
+            spacing: font.spacing,
         }
     }
 
@@ -119,13 +121,25 @@ impl Face {
             color: self.color,
             underline: run.underline.unwrap_or(self.underline),
             h_scale: run.h_scale.unwrap_or(self.h_scale).clamp(0.01, 10.0),
+            spacing: run.spacing.or(self.spacing),
         }
     }
 
     /// This face as designed, without a horizontal scale: field text is drawn by the forms
     /// layer, whose appearances have none, so it is measured that way too.
     pub fn unscaled(self) -> Face {
-        Face { h_scale: 1.0, ..self }
+        Face { h_scale: 1.0, spacing: None, ..self }
+    }
+
+    /// PDF character spacing is in points before horizontal scaling.
+    pub(crate) fn character_spacing(&self) -> f64 {
+        match self.spacing {
+            None => 0.0,
+            Some(LetterSpacing::Points(pt)) => pt,
+            Some(LetterSpacing::Em(em)) => em * self.size,
+            Some(LetterSpacing::SpaceFraction(f)) => f * self.family.std14(self.bold, self.italic).text_width(" ", self.size),
+        }
+        .clamp(-self.size, self.size * 10.0)
     }
 
     /// The resource name of this face's standard font, as content streams and `/DA` strings
@@ -141,7 +155,11 @@ impl Face {
         #[cfg(test)]
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
         let std14 = self.family.std14(self.bold, self.italic);
-        shaped_text::thai_width(s, self.size, |t, size| std14.text_width(t, size)) * self.h_scale
+        let spacing = self.character_spacing();
+        shaped_text::thai_width(s, self.size, |t, size| {
+            let width = std14.text_width(t, size);
+            if spacing == 0.0 { width } else { (width + spacing * t.chars().count() as f64).max(0.0) }
+        }) * self.h_scale
     }
 }
 

@@ -166,6 +166,14 @@ impl Border {
     }
 }
 
+/// Extra advance per character. Relative units depend on the final run's face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LetterSpacing {
+    Points(f64),
+    Em(f64),
+    SpaceFraction(f64),
+}
+
 /// Font properties as written on an element; `None` inherits from the ancestors.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FontSpec {
@@ -177,6 +185,7 @@ pub struct FontSpec {
     pub color: Option<Color>,
     /// `fontHorizontalScale`, as a fraction (0.9 for `90%`).
     pub h_scale: Option<f64>,
+    pub spacing: Option<LetterSpacing>,
 }
 
 /// A font with every property resolved.
@@ -190,12 +199,22 @@ pub struct Font {
     pub color: Color,
     /// Horizontal scale of the glyphs, as a fraction (1.0: as designed).
     pub h_scale: f64,
+    pub spacing: Option<LetterSpacing>,
 }
 
 impl Default for Font {
     /// XFA's default font: Courier 10 pt.
     fn default() -> Self {
-        Font { typeface: "Courier".into(), size: 10.0, bold: false, italic: false, underline: false, color: Color::BLACK, h_scale: 1.0 }
+        Font {
+            typeface: "Courier".into(),
+            size: 10.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            color: Color::BLACK,
+            h_scale: 1.0,
+            spacing: None,
+        }
     }
 }
 
@@ -219,6 +238,7 @@ impl Font {
             underline: spec.underline.unwrap_or(self.underline),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
+            spacing: spec.spacing.or(self.spacing),
         }
     }
 }
@@ -842,6 +862,7 @@ pub struct Run {
     pub size: Option<f64>,
     /// `xfa-font-horizontal-scale`, as a fraction.
     pub h_scale: Option<f64>,
+    pub spacing: Option<LetterSpacing>,
     /// A floating field embedded in the text (`xfa:embed="#id"`), shown by its value.
     pub embed: Option<String>,
     /// Where the text links to (`<a href="…">`), as the template writes it: shared by every run

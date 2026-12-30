@@ -7,8 +7,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    LetterSpacing, Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run,
+    Script, Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -67,6 +67,20 @@ pub(crate) fn measure_css(s: &str) -> Option<f64> {
 /// when it is missing or unreadable.
 fn attr_measure(n: XmlNode, name: &str) -> Option<f64> {
     n.attribute(name).and_then(measure)
+}
+
+fn letter_spacing(value: &str, measure: fn(&str) -> Option<f64>) -> Option<LetterSpacing> {
+    let v = value.trim();
+    let number = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    if v == "normal" {
+        Some(LetterSpacing::Points(0.0))
+    } else if let Some(em) = v.strip_suffix("em") {
+        Some(LetterSpacing::Em(number(em)?))
+    } else if let Some(percent) = v.strip_suffix('%') {
+        Some(LetterSpacing::SpaceFraction(number(percent)? / 100.0))
+    } else {
+        measure(v).filter(|n| n.is_finite()).map(LetterSpacing::Points)
+    }
 }
 
 /// A horizontal scale such as `90%` (a bare number is a percentage too), as a fraction, within
@@ -216,6 +230,7 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
         underline: n.attribute("underline").map(|u| u != "0"),
         color: parse_color(child(n, "fill").and_then(|f| child(f, "color"))),
         h_scale: n.attribute("fontHorizontalScale").and_then(scale),
+        spacing: n.attribute("letterSpacing").and_then(|v| letter_spacing(v, measure)),
     }
 }
 
@@ -579,6 +594,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
         underline: Option<bool>,
         size: Option<f64>,
         h_scale: Option<f64>,
+        spacing: Option<LetterSpacing>,
         /// In a space run each non-breaking space represents one ordinary, breakable space.
         space_run: bool,
         /// The `href` of the `<a>` the text is in.
@@ -597,6 +613,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                 "text-decoration" => s.underline = Some(v.contains("underline")),
                 "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
+                "letter-spacing" => s.spacing = letter_spacing(v, measure_css).or(s.spacing),
                 "xfa-spacerun" if matches!(v, "yes" | "no") => s.space_run = v == "yes",
                 _ => {}
             }
@@ -627,6 +644,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                             underline: style.underline,
                             size: style.size,
                             h_scale: style.h_scale,
+                            spacing: style.spacing,
                             embed: None,
                             link: style.link.clone(),
                         },
@@ -680,6 +698,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                                 underline: st.underline,
                                 size: st.size,
                                 h_scale: st.h_scale,
+                                spacing: st.spacing,
                                 embed: Some(e),
                                 link: st.link.clone(),
                             },
