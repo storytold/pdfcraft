@@ -1583,9 +1583,41 @@ fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<Strin
     common.props = std::sync::Arc::new(props);
 }
 
-/// The saved tooltips of an exclusion group's fields (`saved`: the group's element), matched by
+/// Restore the visibility of an existing caption beside a field (XFA 3.3 pp. 643–644).
+/// Button faces are part of the widget itself and have no separate caption region.
+fn saved_caption_presence(saved: XmlNode, field: &mut Field) {
+    if field.ui == Ui::Button {
+        return;
+    }
+    let Some(caption) = field.caption.as_mut() else { return };
+    let Some(value) = children(saved, "caption")
+        .find(|c| c.tag_name().namespace() == saved.tag_name().namespace())
+        .and_then(|c| c.attribute("presence"))
+        .map(str::trim)
+        .filter(|s| matches!(*s, "visible" | "hidden" | "inactive" | "invisible"))
+    else {
+        return;
+    };
+    // Update the script property and the layout together, or neither when the
+    // property was cut or would no longer fit the object's budget.
+    let mut props = (*field.common.props).clone();
+    let Some(prop) = props.elements.iter_mut().find(|p| p.tag == "caption") else { return };
+    if let Some((_, current)) = prop.attrs.iter_mut().find(|(k, _)| k == "presence") {
+        *current = value.into();
+    } else if prop.attrs.len() < MAX_PROP_ATTRS {
+        prop.attrs.push(("presence".into(), value.into()));
+    } else {
+        return;
+    }
+    if props_cost(&props).1 <= MAX_OBJECT_PROP_BYTES {
+        field.common.props = std::sync::Arc::new(props);
+        caption.presence = Presence::parse(Some(value));
+    }
+}
+
+/// The saved tooltips and caption visibility of an exclusion group's fields (`saved`: the group's element), matched by
 /// name and position among the same-named.
-fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
+fn saved_member_properties(saved: XmlNode, fields: &mut [Field]) {
     let mut by_name: std::collections::HashMap<&str, std::collections::VecDeque<XmlNode>> = std::collections::HashMap::new();
     for c in children(saved, "field") {
         if let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) {
@@ -1595,6 +1627,7 @@ fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
     for f in fields {
         if let Some(c) = f.common.name.as_deref().and_then(|n| by_name.get_mut(n)).and_then(|same| same.pop_front()) {
             saved_tooltip(c, &mut f.common, &mut f.tooltip);
+            saved_caption_presence(c, f);
         }
     }
 }
@@ -1645,6 +1678,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 }
                 if auto && c.tag_name().name() == "field" {
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
+                    saved_caption_presence(c, f);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
@@ -1660,7 +1694,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
             Node::ExclGroup(g) => {
                 if auto && c.tag_name().name() == "exclGroup" {
                     saved_tooltip(c, &mut g.common, &mut g.tooltip);
-                    saved_member_tooltips(c, &mut g.fields);
+                    saved_member_properties(c, &mut g.fields);
                 }
                 if let Some(p) = presence {
                     g.common.presence = p;
