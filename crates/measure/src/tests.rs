@@ -226,6 +226,23 @@ fn nothing_on_a_hidden_layer_can_be_snapped_to() {
     let d = layered("EMC /OC /A BDC 0 2 m 50 2 l S EMC EMC 0 3 m 50 3 l S", "null");
     assert_eq!(lines_shown(&d, &[5]), [3.0]);
 }
+/// The renderer skips a `BMC` or `BDC` without its operands, so the next `EMC` closes the layer.
+#[test]
+fn a_mark_without_its_operands_opens_nothing() {
+    for (mark, shown) in [
+        ("42 BMC", true),
+        ("BMC", true),
+        ("/P BDC", true),
+        ("(x) << >> BDC", true),
+        ("/P BMC", false),
+        ("(x) /P BMC", false),
+        ("/P << >> BDC", false),
+        ("(x) /P /Q BDC", false),
+    ] {
+        let d = layered(&format!("/OC /A BDC {mark} EMC 0 3 m 50 3 l S"), "null");
+        assert_eq!(!lines_shown(&d, &[5]).is_empty(), shown, "{mark}");
+    }
+}
 #[test]
 fn a_membership_dictionary_hides_what_its_policy_says() {
     // Shown with: neither layer off, A off, both off.
@@ -235,7 +252,7 @@ fn a_membership_dictionary_hides_what_its_policy_says() {
         ("/P /AllOn", [true, false, false]),
         ("/P /AnyOff", [false, true, true]),
         ("/P /AllOff", [false, false, true]),
-        ("/P /Unknown", [true, true, true]),
+        ("/P /Unknown", [true, true, false]),
         ("/VE [/Not 5 0 R]", [true, true, true]),
     ] {
         let d = layered("/OC /M BDC 0 2 m 50 2 l S EMC", &format!("<< /Type /OCMD /OCGs [5 0 R 6 0 R] {policy} >>"));

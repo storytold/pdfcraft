@@ -287,8 +287,8 @@ struct Marks {
     properties: Option<Option<Arc<Object>>>,
 }
 /// Whether the optional content membership dictionary `membership` hides its content while the
-/// groups in `hidden` are off (ISO 32000-2 §8.11.2.2). One that can't be told, a visibility
-/// expression (`/VE`) included, counts as shown.
+/// groups in `hidden` are off (ISO 32000-2 §8.11.2.2). An unknown policy counts as `/AnyOn`, as the
+/// renderer reads it. A visibility expression (`/VE`) isn't read: its content counts as shown.
 fn membership_hides(doc: &Document, membership: ObjRef, hidden: &HashSet<ObjRef>) -> bool {
     let o = doc.resolve(&Object::Ref(membership));
     let Some(d) = o.as_dict() else { return false };
@@ -309,11 +309,10 @@ fn membership_hides(doc: &Document, membership: ObjRef, hidden: &HashSet<ObjRef>
     let all_off = groups.iter().all(|g| hidden.contains(g));
     let policy = d.get(b"P").map(|p| doc.resolve(p));
     match policy.as_deref().and_then(Object::as_name) {
-        None | Some(b"AnyOn") => all_off,
         Some(b"AllOn") => any_off,
         Some(b"AnyOff") => !any_off,
         Some(b"AllOff") => !all_off,
-        Some(_) => false,
+        _ => all_off,
     }
 }
 impl Walker<'_> {
@@ -325,10 +324,9 @@ impl Walker<'_> {
         let (doc, hidden) = (self.doc, self.hidden);
         *self.memberships.entry(oc).or_insert_with(|| membership_hides(doc, oc, hidden))
     }
-    /// Whether the marked-content operator `op` opens a layer's content that isn't shown.
+    /// Whether the `BDC` operator `op` opens a layer's content that isn't shown.
     fn mark_hides(&mut self, op: &Op, resources: &Dict, marks: &mut Marks) -> bool {
-        // The tag and the property list are the last two operands, as the renderer reads them.
-        if !op.is("BDC") || op.name_back(1) != Some(b"OC") {
+        if op.name_back(1) != Some(b"OC") {
             return false;
         }
         let Some(name) = op.last_name() else { return false };
@@ -342,7 +340,10 @@ impl Walker<'_> {
     fn shown_operator<'o>(&mut self, op: &'o Op, resources: &Dict, marks: &mut Marks) -> &'o str {
         let operator = std::str::from_utf8(&op.op).unwrap_or_default();
         match operator {
-            "BMC" | "BDC" => {
+            // The renderer takes the operands from the end, a tag for `BMC`, a tag and a property list for
+            // `BDC`, and skips an operator without them: it opens nothing.
+            "BMC" if op.last_name().is_some() => marks.open = marks.open.saturating_add(1),
+            "BDC" if op.name_back(1).is_some() => {
                 marks.open = marks.open.saturating_add(1);
                 if marks.concealed.is_none() && self.mark_hides(op, resources, marks) {
                     marks.concealed = Some(marks.open);
