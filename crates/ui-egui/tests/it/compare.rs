@@ -609,3 +609,40 @@ fn pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy() {
     assert!(!original.dirty);
     assert_eq!(original.pdfx_declared(), None);
 }
+
+#[test]
+fn pdfx4_export_with_an_embedded_intent_writes_the_pending_text() {
+    use craft::host::{Picked, ScriptedFiles};
+    use std::sync::Arc;
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["/out".into()])]));
+    let mut h = pdfx4_export_harness(files.clone());
+    let blank = h.state().active_ids().unwrap().1;
+    let press = h.state().session.pdfx4_bytes(blank, Some((&pdfcraft_testkit::gray_printer_profile(), "Press"))).unwrap();
+    h.state_mut().open_bytes(&egui::Context::default(), "press.pdf", None, press.to_vec()).unwrap();
+    h.run_steps(4);
+    let (tab, id) = h.state().active_ids().unwrap();
+    assert_ne!(id, blank);
+    // The Greek letter selects the embedded face. Keep the ink compatible with the gray profile.
+    let mut style = pdfcraft_engine::AddedText::default();
+    style.set_ink(Some(pdfcraft_engine::TextInk::Gray(0.0)));
+    let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 135.0, 180.0, 155.0], "On the sheet Δ".into(), style);
+    h.state_mut().views[tab].session.content.draft = Some(draft);
+    assert!(h.execute("standards.pdfx-save"));
+    h.run_steps(3);
+    assert!(h.state().views[tab].session.content.draft.is_some(), "text must still be pending before export");
+    h.get_by_label("Save PDF/X-4 with the existing output intent…").click();
+    h.run_steps(8);
+    let writes = files.written();
+    assert_eq!(writes.len(), 1, "{:?}", crate::support::shown_notice(&h));
+    let bytes = Arc::new(files.file(&writes[0]).unwrap());
+    let mut check = Session::new();
+    let id = check.open("copy.pdf", None, bytes.clone(), None).unwrap();
+    let copy = check.get(id).unwrap();
+    assert_eq!(copy.pdfx_declared(), Some(pdfcraft_engine::pdfx::Level::X4));
+    assert!(copy.pdfx_verify(pdfcraft_engine::pdfx::Level::X4).unwrap().is_empty());
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes, Default::default());
+    let page =
+        renderer.render(pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
+    let text = page.text.unwrap().plain_text();
+    assert!(text.contains("On the sheet Δ"), "{text:?}");
+}

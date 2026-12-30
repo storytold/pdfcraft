@@ -297,7 +297,7 @@ impl PdfCraftApp {
         let request =
             craft::host::PickRequest::open("pdfx4.profile").title(tl!("Choose a printer profile").to_string()).filter("ICC", &["icc", "icm"]);
         let target = self.pick_target(Some(id));
-        self.pick_file(request, target, move |app, _, picked| {
+        self.pick_file(request, target, move |app, ctx, picked| {
             if let craft::host::Picked::Paths(paths) = &picked
                 && let Some(path) = paths.first()
                 && !matches!(app.host.files().read_metadata(path), Ok((true, size)) if size <= pdfx::MAX_PROFILE_BYTES as u64)
@@ -309,7 +309,10 @@ impl PdfCraftApp {
                 Ok(files) => {
                     if let Some((name, data)) = files.first() {
                         let condition = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("Custom");
-                        app.save_pdfx4_copy(id, Some((data, condition)));
+                        // Text may have changed while the file picker was open.
+                        if app.commit_typing_in(ctx, id) {
+                            app.save_pdfx4_copy(id, Some((data, condition)));
+                        }
                     }
                 }
                 Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
@@ -328,11 +331,13 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(id) else { return };
         let stem = std::path::Path::new(&doc.name).file_stem().and_then(|s| s.to_str()).unwrap_or("Document");
         let files = vec![(format!("{stem} (PDF-X-4).pdf"), bytes)];
-        let title = tl!("Choose a folder for the PDF/X-4 copy").to_string();
         #[cfg(not(target_arch = "wasm32"))]
-        self.write_files_then(files, &title, Some(id), true, |_, _| {});
+        {
+            let title = tl!("Choose a folder for the PDF/X-4 copy").to_string();
+            self.write_files_then(files, &title, Some(id), true, |_, _| {});
+        }
         #[cfg(target_arch = "wasm32")]
-        self.write_files_from(Some(id), &files, &title);
+        self.download_files_with_intent(&files, craft::host::WriteIntent::Copy);
     }
 
     /// Runs what the open PDF/X dialog asked for and refreshes what it shows of the document.
