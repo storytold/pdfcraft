@@ -8,7 +8,7 @@ use crate::{Args, Automation, Result, ToolError, failed};
 use pdfcraft_engine::{DocId, Document, Edit};
 use serde_json::{Value, json};
 
-use crate::json::document_attachment_keys;
+use std::collections::HashSet;
 
 /// The name-tree key of the one document attachment of `doc` that `key` (exactly) or `name` (its
 /// displayed name, when only one bears it) picks out.
@@ -56,9 +56,16 @@ impl Automation {
             None => return Err(failed(format!("document {} can't be read for editing", from.0))),
         };
         let (size, associated, relationship) = (clip.bytes.len(), clip.associated, clip.relationship.clone());
-        let before = document_attachment_keys(self.doc(a)?);
+        if cut && associated {
+            return Err(ToolError::InvalidArgs(format!(
+                "the file {key:?} is held as an associated file of document {} (its catalog's /AF lists it), which a cut would leave behind: copy it instead, or remove the association first",
+                from.0
+            )));
+        }
+        let keys = |auto: &Self| auto.session.attachment_keys(target).unwrap_or_default();
+        let before: HashSet<String> = keys(self).into_iter().collect();
         let mut out = self.apply(a, Edit::PasteAttachment { clip })?;
-        let new_key = document_attachment_keys(self.doc(a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
+        let new_key = keys(self).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
         if cut {
             // The paste came first: a cut whose paste is refused removes nothing.
             self.session

@@ -52,7 +52,7 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
             "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
         ));
     }
-    let bytes = stream.decoded_within(MAX_CLIP_BYTES).map_err(|e| invalid(key, &format!("could not be read: {e}")))?;
+    let bytes = doc.with_direct_parms(&stream).decoded_within(MAX_CLIP_BYTES).map_err(|e| invalid(key, &format!("could not be read: {e}")))?;
     let params = stream.dict.get(b"Params").map(|p| doc.resolve(p));
     let params = params.as_deref().and_then(Object::as_dict);
     let date = |name: &[u8]| params.and_then(|p| text(doc, p, name));
@@ -60,7 +60,7 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
     Ok(AttachmentClip {
         name: file_name.unwrap_or_else(|| key.to_string()),
         description: text(doc, spec, b"Desc"),
-        mime: stream.dict.name(b"Subtype").and_then(|n| String::from_utf8(n.to_vec()).ok()),
+        mime: stream.dict.get(b"Subtype").map(|o| doc.resolve(o)).and_then(|o| o.as_name().and_then(|n| String::from_utf8(n.to_vec()).ok())),
         created: date(b"CreationDate"),
         modified: date(b"ModDate"),
         relationship: spec.name(b"AFRelationship").and_then(|n| String::from_utf8(n.to_vec()).ok()),
@@ -76,6 +76,12 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
 /// plain one.
 pub fn paste_attachment(doc: &mut Document, clip: &AttachmentClip) -> Result<String, OrganizeError> {
     let key = add_attachment(doc, &clip.name, &clip.bytes, clip.description.as_deref(), clip.mime.as_deref(), clip.modified.as_deref())?;
+    // `add_attachment` trims a description; the copied one is kept as it was written.
+    if let Some(description) = clip.description.as_deref().filter(|d| !d.is_empty() && *d != d.trim())
+        && let Some(spec) = spec_ref(doc, &key)
+    {
+        doc.update_dict(spec, |d| d.set(b"Desc".to_vec(), Object::String(PdfString::text(description))))?;
+    }
     if let Some(created) = clip.created.as_deref().filter(|c| !c.is_empty())
         && let Some(stream) = embedded_ref(doc, &key)
     {
@@ -121,6 +127,14 @@ fn catalog_lists(doc: &Document, value: &Object) -> bool {
     let catalog = doc.resolve(&Object::Ref(root));
     let Some(af) = catalog.as_dict().and_then(|c| c.get(b"AF")).map(|o| doc.resolve(o)) else { return false };
     af.as_array().is_some_and(|a| a.iter().any(|o| matches!(o, Object::Ref(r) if r == spec)))
+}
+
+/// The reference of the file specification of the attachment filed under `key`.
+fn spec_ref(doc: &Document, key: &str) -> Option<ObjRef> {
+    match find(doc, key).ok()?.1 {
+        Object::Ref(r) => Some(r),
+        _ => None,
+    }
 }
 
 /// The reference of the embedded stream of the attachment filed under `key`.

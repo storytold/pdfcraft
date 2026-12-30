@@ -152,3 +152,45 @@ fn a_cut_whose_paste_is_refused_leaves_the_file_in_the_source() {
     assert!(attachments(&mut auto, target).is_empty());
     drop(dir);
 }
+
+#[test]
+fn a_cut_of_a_file_the_catalog_lists_as_associated_is_refused_and_changes_nothing() {
+    let (dir, mut auto, a, b) = pair();
+    let listed = associate(&mut auto, dir.path(), a, "listed.pdf", true);
+    let why = fails(&mut auto, "attachment_copy", json!({ "doc": b, "from": listed, "name": "note.txt", "cut": true }));
+    assert!(why.contains("associated"), "{why}");
+    assert_eq!(attachments(&mut auto, listed).len(), 1, "the source keeps its file");
+    assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted");
+}
+
+/// `doc` saved as `name` with 4096 attachment keys of 4096 bytes, all sorting before `note.txt`:
+/// together they use up the listing's whole text budget.
+fn crowd(auto: &mut Automation, dir: &std::path::Path, doc: u64, name: &str) -> u64 {
+    use pdfcraft_cos::{Dict, Object, PdfString, SaveOptions, write_full};
+    tool(auto, "doc_save", json!({ "doc": doc, "path": name }));
+    let mut d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+    let mut spec = Dict::new();
+    spec.set(b"Type".to_vec(), Object::name("Filespec"));
+    let spec = d.add(Object::Dict(spec));
+    let mut pairs = Vec::new();
+    for i in 0..4096 {
+        pairs.push(Object::String(PdfString::text(&format!("{i:0>4096}"))));
+        pairs.push(Object::Ref(spec));
+    }
+    let mut tree = Dict::new();
+    tree.set(b"Names".to_vec(), Object::Array(pairs));
+    let mut names = Dict::new();
+    names.set(b"EmbeddedFiles".to_vec(), Object::Dict(tree));
+    let root = d.root().unwrap();
+    d.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    std::fs::write(dir.join(name), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    tool(auto, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap()
+}
+
+#[test]
+fn the_pasted_key_is_returned_when_the_target_listing_leaves_it_out() {
+    let (dir, mut auto, a, b) = pair();
+    let crowded = crowd(&mut auto, dir.path(), b, "crowded.pdf");
+    let out = tool(&mut auto, "attachment_copy", json!({ "doc": crowded, "from": a, "name": "note.txt" }));
+    assert_eq!(out["name"], "note.txt", "{out}");
+}

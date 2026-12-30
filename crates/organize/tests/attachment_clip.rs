@@ -219,3 +219,80 @@ fn a_relationship_entry_the_catalog_does_not_list_is_not_an_association() {
     assert!(!clip.associated, "/AFRelationship means something only for a file the /AF array lists");
     assert_eq!(clip.relationship.as_deref(), Some("Data"));
 }
+
+/// A document filing `stream` under `notes.txt`, the stream made by `make` once the document can
+/// hand out the indirect objects it names.
+fn attached_with(make: impl FnOnce(&mut Document) -> Stream, spec_desc: Option<&str>) -> Document {
+    let mut doc = plain();
+    let stream = make(&mut doc);
+    let file = doc.add(Object::Stream(stream));
+    let mut spec = dict([
+        ("Type", Object::name("Filespec")),
+        ("F", text("notes.txt")),
+        ("UF", text("notes.txt")),
+        ("EF", Object::Dict(dict([("F", Object::Ref(file))]))),
+    ]);
+    if let Some(d) = spec_desc {
+        spec.set(b"Desc".to_vec(), Object::String(PdfString::literal(d.as_bytes().to_vec())));
+    }
+    let spec = doc.add(spec);
+    let names = dict([("EmbeddedFiles", Object::Dict(dict([("Names", Object::Array(vec![text("notes.txt"), Object::Ref(spec)]))])))]);
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    doc
+}
+
+#[test]
+fn a_stream_whose_decode_parameters_are_an_indirect_object_is_copied_decoded() {
+    // Four-byte rows, each led by the PNG "None" row type: a decoder that never reads the
+    // parameters hands back the row-type bytes too.
+    let source = attached_with(
+        |doc| {
+            let parms = doc.add(Object::Dict(dict([("Predictor", Object::Int(12)), ("Columns", Object::Int(4))])));
+            let mut stream = Stream::flate(dict([("Type", Object::name("EmbeddedFile"))]), b"\x00abcd\x00efgh");
+            stream.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
+            stream
+        },
+        None,
+    );
+    let clip = copy_attachment(&source, "notes.txt").unwrap();
+    assert_eq!(clip.bytes, b"abcdefgh");
+}
+
+#[test]
+fn a_media_type_given_by_reference_is_carried() {
+    let source = attached_with(
+        |doc| {
+            let subtype = doc.add(Object::name("text/plain"));
+            Stream::from_raw(dict([("Type", Object::name("EmbeddedFile")), ("Subtype", Object::Ref(subtype))]), b"x".to_vec())
+        },
+        None,
+    );
+    let clip = copy_attachment(&source, "notes.txt").unwrap();
+    assert_eq!(clip.mime.as_deref(), Some("text/plain"));
+    let mut destination = plain();
+    paste_attachment(&mut destination, &clip).unwrap();
+    assert_eq!(copy_attachment(&reopened(&destination), "notes.txt").unwrap().mime.as_deref(), Some("text/plain"));
+}
+
+#[test]
+fn a_description_is_pasted_exactly_as_written() {
+    for description in ["  notes  ", "   "] {
+        let source = attached_with(|_| stored(b"x"), Some(description));
+        let clip = copy_attachment(&source, "notes.txt").unwrap();
+        assert_eq!(clip.description.as_deref(), Some(description));
+        let mut destination = plain();
+        paste_attachment(&mut destination, &clip).unwrap();
+        let landed = copy_attachment(&reopened(&destination), "notes.txt").unwrap();
+        assert_eq!(landed.description.as_deref(), Some(description));
+    }
+}
+
+#[test]
+fn adding_an_attachment_still_trims_its_description() {
+    let mut doc = plain();
+    add_attachment(&mut doc, "a.txt", b"x", Some("  padded  "), None, None).unwrap();
+    add_attachment(&mut doc, "b.txt", b"x", Some("   "), None, None).unwrap();
+    assert_eq!(copy_attachment(&doc, "a.txt").unwrap().description.as_deref(), Some("padded"));
+    assert_eq!(copy_attachment(&doc, "b.txt").unwrap().description, None);
+}
