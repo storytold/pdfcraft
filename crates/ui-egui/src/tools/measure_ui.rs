@@ -767,7 +767,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut drawing = Some(state.drawing_points);
     let mut picked_unit = unit_kind(page_unit);
     Field::new(tl!("Page length")).id_salt("measure-page-length").show(ui, |ui, _| {
-        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries).range(0.000001..=1e9).show(ui);
+        // Sized to its content: a full-width number field leaves the unit past the panel's edge.
+        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries)
+            .range(0.000001..=1e9)
+            .sizing(Sizing::Content)
+            .show(ui);
     });
     state.drawing_points = drawing.unwrap_or(state.drawing_points);
     if picked_unit != unit_kind(page_unit) {
