@@ -1,5 +1,5 @@
 //! `this.getOCGs()`: the document's layers (optional content groups) as OCG objects with
-//! `name`, `state` and `initState` (#169, ported from #4751). Setting `state` turns a layer on
+//! `name`, `state`, `initState` and `constants.states` (#169, ported from #4751). Setting `state` turns a layer on
 //! or off as the Layers panel does: how the document is shown, not the document; the caller
 //! reads the layers a run turned in [`crate::Outcome::layers`].
 
@@ -36,7 +36,13 @@ pub(crate) fn get_ocgs(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
             h.notice(IGNORED_PAGE_FILTER);
         }
     }
-    let items: Vec<JsValue> = (0..n).map(|i| ocg(ctx, i)).collect();
+    // Share the two read-only objects across the layers returned by this call.
+    let states = ObjectInitializer::new(ctx)
+        .property(js_string!("on"), true, Attribute::READONLY)
+        .property(js_string!("off"), false, Attribute::READONLY)
+        .build();
+    let constants = ObjectInitializer::new(ctx).property(js_string!("states"), states, Attribute::READONLY).build();
+    let items: Vec<JsValue> = (0..n).map(|i| ocg(ctx, i, &constants)).collect();
     Ok(JsArray::from_iter(items, ctx).into())
 }
 
@@ -44,7 +50,7 @@ fn layer(c: &Context, i: u32) -> JsResult<Layer> {
     host(c)?.borrow().doc.layers.get(i as usize).cloned().ok_or_else(|| error("the layer is no longer available"))
 }
 
-fn ocg(ctx: &mut Context, index: usize) -> JsValue {
+fn ocg(ctx: &mut Context, index: usize, constants: &crate::JsObject) -> JsValue {
     fn name(_: &JsValue, _: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
         Ok(s(&layer(c, *i)?.name))
     }
@@ -69,6 +75,7 @@ fn ocg(ctx: &mut Context, index: usize) -> JsValue {
     let initial = function(ctx, NativeFunction::from_copy_closure_with_captures(initial, i));
     let rw = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
     ObjectInitializer::new(ctx)
+        .property(js_string!("constants"), constants.clone(), Attribute::READONLY)
         .accessor(js_string!("name"), Some(name), None, rw)
         .accessor(js_string!("state"), Some(state), Some(set_state), rw)
         .accessor(js_string!("initState"), Some(initial), None, rw)
