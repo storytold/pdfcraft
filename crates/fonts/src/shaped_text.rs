@@ -89,6 +89,12 @@ fn shape_cjk_char(c: char, cjk: bool, gate: Option<&dyn Fn(char) -> bool>) -> bo
     }
 }
 
+/// Han and related wide characters drawn from the document CJK face in a FreeText appearance:
+/// WinAnsi holds them in the standard font slot, so only the gap is shaped.
+fn appearance_cjk_gate(c: char) -> bool {
+    cjk_fallback(c) && !crate::win_ansi_encodable(c)
+}
+
 pub fn fallback_pieces(line: &str, thai: bool, latin: bool, cjk: bool, cjk_gate: Option<&dyn Fn(char) -> bool>) -> Result<Vec<Piece>, GlyphError> {
     #[derive(Clone, Copy, PartialEq)]
     enum Run {
@@ -433,13 +439,19 @@ impl ShapedFonts {
     }
 }
 
-/// `lines` as a generated appearance not yet in a document draws them: each line's pieces, its
-/// Thai shaped, and the Type 3 fonts for that Thai built into `fonts` (the form's font resources)
-/// as direct objects, whose streams [`store_streams`] moves into the document with the
-/// appearance. Thai the face can't draw, and every line when a glyph can't be read, is left to the
-/// standard font, whose encoder writes `?` for it; [`first_undrawable`] reports that.
+/// `lines` as a generated FreeText appearance not yet in a document draws them: each line's pieces,
+/// its Thai and CJK runs shaped, and the Type 3 fonts built into `fonts` as direct objects, whose
+/// streams [`store_streams`] moves into the document with the appearance. Characters no fallback
+/// face can draw are left to the standard font, whose encoder writes `?` for them;
+/// [`appearance_first_undrawable`] reports that.
 pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
-    fallback_appearance_lines(lines, true, false, false, fonts, None)
+    fallback_appearance_lines(lines, true, false, true, fonts, Some(&appearance_cjk_gate))
+}
+
+/// The width of `text` at `size` as [`appearance_lines`] splits it (Thai and CJK shaped, the rest
+/// measured by `standard`).
+pub fn appearance_width(text: &str, size: f64, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    fallback_width(text, size, true, false, true, Some(&appearance_cjk_gate), standard)
 }
 
 /// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
@@ -482,9 +494,21 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
     if !line.chars().any(is_thai) {
         return None;
     }
-    let pieces = thai_pieces(line).ok()?;
+    pieces_reach(&thai_pieces(line).ok()?)
+}
+
+/// How far shaped Thai or CJK glyphs of `line` reach below and above its baseline, in em units;
+/// `None` without them, or when they can't be drawn.
+pub fn appearance_reach(line: &str) -> Option<[f64; 2]> {
+    if !line.chars().any(|c| is_thai(c) || appearance_cjk_gate(c)) {
+        return None;
+    }
+    pieces_reach(&fallback_pieces(line, true, false, true, Some(&appearance_cjk_gate)).ok()?)
+}
+
+fn pieces_reach(pieces: &[Piece]) -> Option<[f64; 2]> {
     let mut reach: Option<[f64; 2]> = None;
-    for c in clusters([pieces.as_slice()]) {
+    for c in clusters([pieces]) {
         for (id, [_, dy]) in &c.glyphs {
             let g = shaped_glyph(c.script, *id).ok()?;
             if !g.contours.is_empty() {
@@ -519,6 +543,28 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
+}
+
+/// The first character of `s` a FreeText appearance ([`appearance_lines`]) would draw as `?`: one
+/// neither the standard fonts (WinAnsiEncoding), the Thai face, nor the document CJK face can draw.
+/// Line breaks don't count.
+pub fn appearance_first_undrawable(s: &str) -> Option<char> {
+    s.split(['\n', '\r']).find_map(appearance_first_undrawable_in_line)
+}
+
+fn appearance_first_undrawable_in_line(line: &str) -> Option<char> {
+    let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
+    let cjk_shape = |c: char| shape_cjk_char(c, true, Some(&appearance_cjk_gate));
+    let cjk_fails = line.chars().any(cjk_shape) && fallback_pieces(line, true, false, true, Some(&appearance_cjk_gate)).is_err();
+    line.chars().find(|&c| {
+        if is_thai(c) {
+            thai_fails
+        } else if cjk_shape(c) {
+            cjk_fails
+        } else {
+            !crate::win_ansi_encodable(c)
+        }
+    })
 }
 
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
@@ -860,6 +906,27 @@ mod tests {
         assert!(
             matches!(&pieces[..], [Piece::Latin(prefix), Piece::Shaped(run)] if prefix == "张" && run.len() == 1 && run[0].text == "三"),
             "{pieces:?}"
+        );
+    }
+
+    #[test]
+    fn freetext_appearance_lines_draw_cjk_with_pccj() {
+        if crate::document_cjk_font().is_none() {
+            assert!(!cjk_fallback('我'));
+            assert_eq!(appearance_first_undrawable("ok\n我"), Some('我'));
+            assert_eq!(appearance_width("我", 10.0, |s, size| s.chars().count() as f64 * size), 10.0);
+            return;
+        }
+        assert_eq!(appearance_first_undrawable("我测试一下，你好！\nOK 123"), None);
+        assert_eq!(appearance_first_undrawable("你好 ☺"), Some('☺'));
+        assert!(appearance_width("我测试", 10.0, |_, _| 0.0) > 20.0);
+        assert!(appearance_reach("我测试").is_some());
+        let mut fonts = Dict::new();
+        let (lines, shaped) = appearance_lines(&["Hi 我 12".to_string()], &mut fonts);
+        assert!(fonts.iter().any(|(k, _)| k.starts_with(b"PCCj")), "{fonts:?}");
+        assert!(
+            matches!(&lines[0][..], [Piece::Latin(a), Piece::Shaped(c), Piece::Latin(b)] if a == "Hi " && b == " 12" && shaped.code(&c[0]).is_some()),
+            "{lines:?}"
         );
     }
 
