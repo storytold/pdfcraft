@@ -64,30 +64,26 @@ pub fn write_datasets_with(
 }
 
 /// Give the data the values of `fields`, those of the file as it was saved, that an earlier
-/// version wrote where they are not read. All of them or none: a value that can't be written
-/// stays where it was. Returns the stream written, if any.
-pub fn update_earlier_data(
-    doc: &mut Document,
-    tpl: &Template,
-    fields: impl FnOnce(&Document) -> Vec<FieldDatum>,
-) -> Result<Option<ObjRef>, XfaError> {
+/// version wrote where they are not read. All of them or none: when one can't be written, they stay
+/// where they were and the report says why.
+pub fn update_earlier_data(doc: &mut Document, tpl: &Template, fields: impl FnOnce(&Document) -> Vec<FieldDatum>) -> Result<DatasetsWrite, XfaError> {
     if tpl.bound_names.is_empty() && !tpl.global_names.values().any(|n| n.items.contains("1")) {
-        return Ok(None);
+        return Ok(DatasetsWrite::default());
     }
     let (saved, ops) = super::values::saved_elsewhere(doc, tpl, &fields(doc));
     if saved.is_empty() && ops.is_empty() {
-        return Ok(None);
+        return Ok(DatasetsWrite::default());
     }
     let mut updated = doc.clone();
     let cleared = write_data_ops(&mut updated, &ops, None)?;
     let moved = write_datasets_with(&mut updated, Some(tpl), &saved, cleared.stream)?;
+    let warnings = [cleared.warnings, moved.warnings].concat();
     // A value written without the characters XML can't hold is written.
-    let refused = |warning: &String| !warning.starts_with(CONTROL);
-    if cleared.warnings.iter().chain(&moved.warnings).any(refused) {
-        return Ok(None);
+    if warnings.iter().any(|warning| !warning.starts_with(CONTROL)) {
+        return Ok(DatasetsWrite { warnings, ..Default::default() });
     }
     *doc = updated;
-    Ok(moved.stream.or(cleared.stream))
+    Ok(DatasetsWrite { written: cleared.written || moved.written, removed: Vec::new(), warnings, stream: moved.stream.or(cleared.stream) })
 }
 
 /// Make sure the data has at least `count` instances of `name` under `parent` (a script added

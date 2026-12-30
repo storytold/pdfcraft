@@ -229,7 +229,7 @@ impl Session {
                     let pages = info.pages.len();
                     // The scripts read what an earlier version saved elsewhere too; without a change
                     // of theirs the file stays as it is.
-                    let moved = xfa_update_earlier_data(&mut work, &tpl).is_ok_and(|written| written.is_some());
+                    let moved = xfa_update_earlier_data(&mut work, &tpl).is_ok_and(|update| update.stream.is_some());
                     let mut relaid = false;
                     let ran = guard(|| {
                         let mut run = xfa::XfaRun {

@@ -287,15 +287,17 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
     // emptied, so the data replaced is the data shown.
     if cx.xfa.is_none() && calculate {
         let tpl = pdfcraft_xfa::template_of(doc).ok();
-        let DataTakers { editable, copies, withheld } = data_takers(doc, tpl.as_ref(), xfa_field_data(doc));
-        // Not emptied by an edit of their own, which a read-only field refuses.
-        let bound: std::collections::HashSet<pdfcraft_cos::ObjRef> = copies.iter().chain(&withheld).map(|f| f.obj).collect();
-        let takers = [editable, copies].concat();
-        let present: std::collections::HashSet<String> =
-            pdfcraft_xfa::read_values_with(doc, tpl.as_ref(), &takers).into_iter().map(|(n, _)| n).collect();
+        let DataTakers { editable, by_object, withheld } = data_takers(doc, tpl.as_ref(), xfa_field_data(doc));
+        let apart: std::collections::HashSet<pdfcraft_cos::ObjRef> = by_object.iter().chain(&withheld).map(|f| f.obj).collect();
+        let given_names: std::collections::HashSet<String> =
+            pdfcraft_xfa::read_values_with(doc, tpl.as_ref(), &editable).into_iter().map(|(name, _)| name).collect();
+        let given_objects: std::collections::HashSet<pdfcraft_cos::ObjRef> =
+            pdfcraft_xfa::read_field_values_with(doc, tpl.as_ref(), &by_object).into_iter().map(|(obj, _)| obj).collect();
         let mut emptied = Vec::new();
         for f in pdfcraft_forms::fields(doc) {
-            if present.contains(&f.name) || f.value.is_empty() {
+            let is_apart = apart.contains(&f.obj);
+            let has_data = if is_apart { given_objects.contains(&f.obj) } else { given_names.contains(&f.name) };
+            if has_data || f.value.is_empty() {
                 continue;
             }
             use pdfcraft_forms::FieldKind as K;
@@ -306,7 +308,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
                 K::Combo | K::List => FieldValue::Choice(Vec::new()),
                 K::PushButton | K::Signature => continue,
             };
-            if bound.contains(&f.obj) {
+            if is_apart {
                 emptied.push((f.obj, empty));
             } else if let Err(e) = pdfcraft_forms::set_value(doc, &f.name, &empty) {
                 cx.xfa_out.errors.push(format!("{}: not emptied by the import: {e}", f.name));
@@ -318,11 +320,11 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
 }
 
 /// Bring the data up to date with the values an earlier version saved elsewhere than they are read
-/// ([`pdfcraft_xfa::update_earlier_data`]). Returns the datasets stream written, if any.
+/// ([`pdfcraft_xfa::update_earlier_data`]).
 pub(crate) fn xfa_update_earlier_data(
     doc: &mut pdfcraft_cos::Document,
     tpl: &pdfcraft_xfa::model::Template,
-) -> Result<Option<pdfcraft_cos::ObjRef>, String> {
+) -> Result<pdfcraft_xfa::DatasetsWrite, String> {
     pdfcraft_xfa::update_earlier_data(doc, tpl, xfa_field_data).map_err(|e| e.to_string())
 }
 
@@ -338,22 +340,23 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document, opening
     }
     let takers = data_takers(&read, tpl.as_ref(), xfa_field_data(doc));
     let updates = xfa_updates_from_datasets(&read, tpl.as_ref(), &takers.editable);
-    let copies = xfa_updates_for_objects(&read, tpl.as_ref(), &takers.copies);
+    let object_updates = xfa_updates_for_objects(&read, tpl.as_ref(), &takers.by_object);
     // All at once: one by one, each value would read the whole form again, which took minutes
     // on a form with thousands of fields.
     let Ok(results) = pdfcraft_forms::set_values(doc, &updates) else { return Ok(Vec::new()) };
     let mut taken: Vec<String> = updates.into_iter().zip(results).filter(|(_, r)| r.is_ok()).map(|((name, _), _)| name).collect();
-    taken.extend(set_bound_values(doc, copies)?);
+    taken.extend(set_bound_values(doc, object_updates)?);
     Ok(taken)
 }
 
 /// The fields of a form, by how they take the values of its data.
 #[derive(Default)]
 struct DataTakers {
-    /// As an edit would give them.
+    /// As an edit would give them, by name.
     editable: Vec<pdfcraft_xfa::FieldDatum>,
-    /// Read-only and bound to a global value, which they show though they refuse an edit.
-    copies: Vec<pdfcraft_xfa::FieldDatum>,
+    /// Each by its object, bound to a global value: read-only fields, which refuse an edit, and
+    /// passwords, whose name another field may have too.
+    by_object: Vec<pdfcraft_xfa::FieldDatum>,
     /// Not at all: bound to the global value of a password, without being one.
     withheld: Vec<pdfcraft_xfa::FieldDatum>,
 }
@@ -375,7 +378,7 @@ fn data_takers(doc: &pdfcraft_cos::Document, tpl: Option<&pdfcraft_xfa::model::T
     for (f, node) in data.into_iter().zip(nodes) {
         let taker = match node {
             Some(node) if secret.contains(&node) && !passwords.contains(&f.obj) => &mut takers.withheld,
-            Some(_) if read_only.contains(&f.obj) => &mut takers.copies,
+            Some(_) if passwords.contains(&f.obj) || read_only.contains(&f.obj) => &mut takers.by_object,
             _ => &mut takers.editable,
         };
         taker.push(f);

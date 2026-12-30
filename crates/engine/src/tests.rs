@@ -20248,6 +20248,74 @@ fn xfa_static_password_copies_alone_take_the_password() {
     assert!(["hunter2", "old"].map(Some).contains(&data.text_at(&pdfcraft_xfa::som_to_path("form1[0].client[0]"))), "{data:?}");
 }
 
+/// Two fields with one full name and a global value, one of them a password: the data gives each its
+/// own, so the other one never takes the password, and an import empties it.
+#[test]
+fn xfa_a_password_from_the_data_reaches_no_other_field_of_its_name() {
+    use pdfcraft_forms::flags::PASSWORD;
+    let (first, second) = (pdfcraft_cos::ObjRef::new(9, 0), pdfcraft_cos::ObjRef::new(12, 0));
+    let form = |password: pdfcraft_cos::ObjRef, data: &str| {
+        let shell = pdfcraft_xfa::fixtures::static_global_shell(&format!("<form1>{data}</form1>"), "sex", ["M", "F"], None);
+        let mut cos = pdfcraft_cos::Document::open(Arc::new(shell)).unwrap();
+        let text = pdfcraft_cos::PdfString::text;
+        cos.update_dict(pdfcraft_cos::ObjRef::new(8, 0), |d| d.set(b"T".to_vec(), text("#subform[0]"))).unwrap();
+        cos.update_dict(second, |d| {
+            d.set(b"T".to_vec(), text("client[0]"));
+            d.set(pdfcraft_xfa::SOM_KEY.to_vec(), text("form1[0].#subform[1].client[1]"));
+        })
+        .unwrap();
+        for field in [first, second] {
+            let flags = if field == password { PASSWORD } else { 0 };
+            cos.update_dict(field, |d| {
+                d.set(b"Ff".to_vec(), pdfcraft_cos::Object::Int(i64::from(flags)));
+                d.set(b"V".to_vec(), text("old"));
+            })
+            .unwrap();
+        }
+        Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap())
+    };
+    let data = "<client>hunter2</client>";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for password in [first, second] {
+        let shown = |s: &Session, id: DocId| {
+            let named: Vec<_> = s.get(id).unwrap().form.iter().filter(|f| f.name == "form1[0].#subform[0].client[0]").collect();
+            assert_eq!(named.len(), 2, "one name");
+            [first, second].map(|obj| named.iter().find(|f| f.obj == obj).unwrap().value.concat())
+        };
+        let password_or = |other: &str| [first, second].map(|obj| if obj == password { "hunter2" } else { other }.to_string());
+        let id = s.open("filled.pdf", None, form(password, data), None).unwrap();
+        assert_eq!(shown(&s, id), password_or("old"), "{password:?} opened");
+        let id = s.open("blank.pdf", None, form(password, ""), None).unwrap();
+        let import = Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(format!("<form1>{data}</form1>").into_bytes()) };
+        s.apply(id, import).unwrap();
+        assert_eq!(shown(&s, id), password_or(""), "{password:?} imported");
+        for saved in [s.save_bytes(id).unwrap(), s.save_full_bytes(id).unwrap()] {
+            assert!(!appears_in_pdf(&saved, "hunter2"), "{password:?}");
+        }
+    }
+}
+
+/// A value that no longer fits in the data where it is read stays where an earlier version saved it
+/// and is still shown; the edit says that it could not be moved.
+#[test]
+fn xfa_values_that_cannot_be_moved_stay_and_are_reported() {
+    let fields = earlier_field("a.b", "", "") + &earlier_field("n", "", "");
+    // Two bytes below the size limit of the data: moving the value makes it a few bytes longer.
+    let form = |filler: usize| earlier_form(&fields, &format!("<a><b>8</b></a><n>x</n><extra>{}</extra>", "x".repeat(filler)));
+    let filler = (48 << 20) - 2 - form(0).len();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&form(filler))), None).unwrap();
+    let shown = |s: &Session| xfa_shown(s, id, &["form[0].a.b[0]", "form[0].n[0]"]).concat();
+    assert_eq!(shown(&s), ["8", "x"]);
+    let name = xfa_field_name(&s, id, "form[0].n[0]");
+    s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("y".into()) }).unwrap();
+    assert_eq!(shown(&s), ["8", "y"]);
+    let doc = s.get(id).unwrap();
+    let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(["form[0].a[0].b[0]", "form[0].n[0]"].map(|som| data.text_at(&pdfcraft_xfa::som_to_path(som))), [Some("8"), Some("y")]);
+    assert!(doc.info.warnings.iter().any(|w| w.contains("larger than 48 MB")), "{:?}", doc.info.warnings);
+}
+
 /// A script that resets one global copy, or empties it, does so in the data they all show: every
 /// copy follows. The boxes of a choice are one value too, whichever of them the script names.
 #[test]

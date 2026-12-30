@@ -9801,6 +9801,10 @@ fn some_names_have_no_global_value() {
         (password.clone() + &sub(&global), false),
         (sub(&global) + &format!(r#"<subform name="b">{}</subform>"#, field("passwordEdit", "once")), true),
         (password.clone() + &sub(&password), true),
+        (r#"<field name="x"><bind match="dataRef" ref="$.y"/></field>"#.to_string() + &sub(&global), false),
+        (sub(&global) + r#"<subform><area><subform name="x"/></area></subform>"#, false),
+        (sub(&global) + r#"<subform><field name="x"/></subform><subform><subform name="x"/></subform>"#, true),
+        (sub(&(global.clone() + r#"<subform name="x"/>"#)), true),
     ] {
         let tpl = parsed("", &inside);
         assert_eq!(is_global_node(&tpl, &node), shared, "{inside}");

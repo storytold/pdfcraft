@@ -410,7 +410,9 @@ impl SharingObjects {
 /// name whose objects can't share one value ([`SharingObjects::may_share`]), or that the record
 /// holds a subform's data group under.
 pub(crate) fn global_names(tpl: &Template) -> std::collections::BTreeMap<String, GlobalName> {
-    let is_group = |name: &str| matches!(named(&tpl.root.children, name, 0), Some(Node::Subform(_)));
+    let mut in_record = std::collections::HashMap::new();
+    collect_named(&tpl.root.children, 0, &mut in_record);
+    let is_group = |name: &str| matches!(in_record.get(name), Some(Node::Subform(_)));
     let objects = objects_with_som(tpl);
     let mut names = std::collections::BTreeMap::new();
     for name in objects.iter().filter(|(_, object)| object.binds_global()).filter_map(|(_, object)| object.common().name.as_deref()) {
@@ -453,6 +455,25 @@ fn named<'a>(nodes: &'a [Node], name: &str, depth: usize) -> Option<&'a Node> {
             _ => None,
         })
     })
+}
+
+/// What [`named`] finds among `nodes` for each name, in one pass.
+fn collect_named<'a>(nodes: &'a [Node], depth: usize, found: &mut std::collections::HashMap<&'a str, &'a Node>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for n in nodes {
+        if let Some(name) = n.common().name.as_deref() {
+            found.entry(name).or_insert(n);
+        }
+    }
+    for n in nodes {
+        match n {
+            Node::Subform(sf) if sf.common.name.is_none() => collect_named(&sf.children, depth + 1, found),
+            Node::Area(a) if a.common.name.is_none() => collect_named(&a.children, depth + 1, found),
+            _ => {}
+        }
+    }
 }
 
 /// The child of `nodes` the SOM segment `name[index]` names, numbered as the form numbers its

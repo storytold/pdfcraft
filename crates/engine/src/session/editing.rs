@@ -348,9 +348,11 @@ impl Session {
         if is_xfa && matches!(scope, Scope::Form | Scope::Full | Scope::Content) {
             let known = cx.xfa.clone().or_else(|| doc.xfa_template.clone());
             if let Some(tpl) = sharing_template(known, &mut doc.xfa_shared_template, &next) {
-                cx.xfa_datasets = guard(|| crate::xfa_form::xfa_update_earlier_data(&mut next, &tpl))
+                let update = guard(|| crate::xfa_form::xfa_update_earlier_data(&mut next, &tpl))
                     .unwrap_or_else(|m| Err(format!("reading the XFA data failed unexpectedly ({m})")))
                     .map_err(EditError::Write)?;
+                cx.xfa_datasets = update.stream;
+                cx.xfa_update_notes = update.warnings;
             }
         }
         if !js_off && uses_scripts(&edit) {
@@ -661,6 +663,7 @@ impl Session {
             note_warnings(&mut doc.xfa_warnings, &removed);
             note_warnings(&mut doc.info.warnings, &removed);
         }
+        note_warnings(&mut doc.xfa_warnings, &cx.xfa_update_notes);
         note_warnings(&mut doc.xfa_warnings, &xfa_notes);
         let notes = doc.xfa_warnings.clone();
         note_warnings(&mut doc.info.warnings, &notes);
