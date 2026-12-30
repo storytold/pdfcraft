@@ -5,6 +5,8 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap
 
+> **Last updated:** 2026-12-30 | **Change:** minor (M11, gap 9). Save a separate PDF/X-4 copy with a selected or embedded printer profile. The saved bytes must reopen and pass the structural checks from #9340. Colour conversion and other PDF/X levels remain open. Adapted from Guillem Hermida’s #2777 and #3028.
+
 > **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged)
 
 > **Last reviewed:** 2026-11-25 | **Last updated:** 2026-11-25 | **Change:** patch (M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged)

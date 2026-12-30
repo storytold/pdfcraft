@@ -520,3 +520,57 @@ fn pdfx_dialog_lists_what_breaks_the_level_in_the_interface_language() {
         assert!(h.query_all_by_label_contains(said).next().is_some(), "{said}");
     }
 }
+
+#[test]
+fn pdfx4_export_selects_x4_even_for_an_earlier_print_standard() {
+    let mut h = pdfx_harness("en", pdfx1a());
+    assert!(h.execute("standards.pdfx-save"));
+    h.run_steps(3);
+    h.get_by_label("Save PDF/X-4 with a printer profile…");
+    h.get_by_label("Save PDF/X-4 with the existing output intent…").click();
+    h.run_steps(3);
+    // A named condition alone cannot be reused for X-4. The open copy stays unchanged.
+    let id = h.state().active_ids().unwrap().1;
+    let doc = h.state().session.get(id).unwrap();
+    assert!(!doc.dirty);
+    assert_eq!(doc.pdfx_declared(), Some(pdfcraft_engine::pdfx::Level::X1a2003));
+}
+
+#[test]
+fn pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy() {
+    use craft::host::{ManualJobs, Picked, ScriptedFiles};
+    use std::{path::Path, sync::Arc};
+    let profile = Path::new("/in/press.icc");
+    let existing = Path::new("/out/job (PDF-X-4).pdf");
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Paths(vec![profile.to_owned()]), Picked::Paths(vec!["/out".into()])])
+            .with_file(profile, pdfcraft_testkit::gray_printer_profile())
+            .with_file(existing, b"earlier job".to_vec()),
+    );
+    let host = crate::support::host_with(Arc::new(ManualJobs::new()), files.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let blank = app.session.create_blank(200., 300., 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "job.pdf", None, blank.to_vec()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("standards.pdfx-save"));
+    h.run_steps(3);
+    h.get_by_label("Save PDF/X-4 with a printer profile…").click();
+    h.run_steps(8);
+    assert_eq!(files.file(existing).unwrap(), b"earlier job");
+    let writes = files.written();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0].parent(), Some(Path::new("/out")));
+    let mut check = Session::new();
+    let id = check.open("copy.pdf", None, Arc::new(files.file(&writes[0]).unwrap()), None).unwrap();
+    let copy = check.get(id).unwrap();
+    assert_eq!(copy.pdfx_declared(), Some(pdfcraft_engine::pdfx::Level::X4));
+    assert!(copy.pdfx_verify(pdfcraft_engine::pdfx::Level::X4).unwrap().is_empty());
+    let original = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
+    assert!(!original.dirty);
+    assert_eq!(original.pdfx_declared(), None);
+}

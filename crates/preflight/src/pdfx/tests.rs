@@ -54,6 +54,7 @@ fn icc(class: &[u8; 4], space: &[u8; 4], tags: &[&[u8; 4]]) -> Vec<u8> {
     let size = table_end + data.iter().map(Vec::len).sum::<usize>();
     let mut p = vec![0u8; 128];
     p[0..4].copy_from_slice(&(size as u32).to_be_bytes());
+    p[8] = 2; // ICC v2
     p[12..16].copy_from_slice(class);
     p[16..20].copy_from_slice(space);
     p[20..24].copy_from_slice(b"XYZ ");
@@ -1198,4 +1199,117 @@ fn damaged_documents_are_verified() {
         let found = findings(&doc, level);
         assert!(!found.is_empty());
     }
+}
+
+#[test]
+fn export_x4_upgrades_an_older_header_without_touching_the_artwork_or_source() {
+    let mut f = Fixture::new(Level::X3_2002);
+    f.catalog = "/Version /1.4".into();
+    f.metadata.clear();
+    f.id = "";
+    f.intents = "[]".into();
+    f.info.clear();
+    f.boxes = "/MediaBox [0 0 620 820] /CropBox [20 20 600 800]".into();
+    f.resources = "/ExtGState << /Half << /ca 0.5 >> >>".into();
+    f.content = format!("/Half gs {}", f.content);
+    let mut doc = f.doc();
+    doc.set_version("1.4");
+    let bytes = convert_x4(&doc, Some((&f.profile, "Press A")), "A & B <proof>", 1_700_000_000).unwrap();
+    let copy = Document::open(bytes).unwrap();
+    assert_eq!(copy.version(), "1.6");
+    assert!(crate::catalog(&copy).get(b"Version").is_none());
+    assert!(findings(&copy, Level::X4).is_empty());
+    assert_eq!(crate::info(&copy, "Title").as_deref(), Some("A & B <proof>"));
+    let page = &pdfcraft_model::pages(&copy)[0].dict;
+    assert_eq!(rect(&copy, page.get(b"TrimBox")), Some([20., 20., 600., 800.]));
+    assert!(page.get(b"BleedBox").is_none());
+    assert!(crate::page_uses_transparency(&copy, page));
+    let contents = copy.resolve(page.get(b"Contents").unwrap());
+    let Object::Stream(stream) = &*contents else { panic!("no page stream") };
+    assert_eq!(stream.decoded().unwrap(), f.content.as_bytes());
+    assert_eq!(doc.version(), "1.4");
+    assert_eq!(declared(&doc), None);
+    assert!(pdfcraft_model::pages(&doc)[0].dict.get(b"TrimBox").is_none());
+    assert!(crate::metadata(&doc).is_none());
+}
+
+#[test]
+fn export_x4_reuses_the_press_and_keeps_unrelated_metadata() {
+    let mut f = Fixture::new(Level::X1a2001);
+    f.xmp = f
+        .xmp
+        .replace("pdfxid:", "press:")
+        .replace("xmlns:pdfxid", "xmlns:press")
+        .replace("xmlns:dc=", "xmlns:legacy='http://ns.adobe.com/pdfx/1.3/' legacy:GTS_PDFXVersion='PDF/X-1a:2001' xmlns:dc=")
+        .replace("xmlns:dc=", "xmlns:private='urn:press:job' private:ticket='A&amp;B' xmlns:dc=");
+    let bytes = convert_x4(&f.doc(), None, "Unused", 1_700_000_000).unwrap();
+    let copy = Document::open(bytes).unwrap();
+    assert_eq!(declared(&copy), Some(Level::X4));
+    assert_eq!(crate::declared(&copy).output_intents, ["FOGRA39"]);
+    assert!(crate::info(&copy, "GTS_PDFXConformance").is_none());
+    let packet = crate::metadata(&copy).unwrap();
+    assert_eq!(xmp::property(&packet, "urn:press:job", "ticket", &[]).as_deref(), Some("A&B"));
+    assert_eq!(xmp::property(&packet, xmp::DC, "title", &[]).as_deref(), Some("Proof"));
+    assert_eq!(packet.matches("GTS_PDFXVersion").count(), 1);
+    assert_eq!(packet.matches("xmp:ModifyDate").count(), 1);
+}
+
+#[test]
+fn export_x4_refuses_an_unusable_profile_or_unresolved_print_problem() {
+    let mut f = Fixture::new(Level::X4);
+    f.intents = "[]".into();
+    let doc = f.doc();
+    let refuse = |bytes: &[u8]| convert_x4(&doc, Some((bytes, "Chosen")), "Doc", 0).unwrap_err();
+    assert!(refuse(&f.profile[..90]).contains("ICC"));
+    assert!(refuse(&icc(b"mntr", b"RGB ", &[b"A2B1"])).contains("ICC"));
+    assert!(refuse(&icc(b"prtr", b"CMYK", &[b"desc"])).contains("ICC"));
+    assert!(convert_x4(&doc, None, "Doc", 0).unwrap_err().contains("output-intent"));
+    f.content = "1 0 0 rg 10 10 10 10 re f".into();
+    assert!(convert_x4(&f.doc(), Some((&f.profile, "Press")), "Doc", 0).unwrap_err().contains("pdfx.colour"));
+    f.boxes = "/MediaBox [0 0 50 50] /TrimBox [5 5 5 20]".into();
+    assert!(convert_x4(&f.doc(), Some((&f.profile, "Press")), "Doc", 0).unwrap_err().contains("TrimBox"));
+    f.boxes = "/MediaBox [0 0 50 50]".into();
+    f.xmp = "not XML".into();
+    assert!(convert_x4(&f.doc(), Some((&f.profile, "Press")), "Doc", 0).unwrap_err().contains("XMP"));
+}
+
+#[test]
+fn export_x4_does_not_silently_discard_unsupported_features() {
+    let mut f = Fixture::new(Level::X4);
+    let mut doc = f.doc();
+    doc.set_version("2.0");
+    assert!(convert_x4(&doc, None, "Doc", 0).unwrap_err().contains("downgrade"));
+    for (entry, why) in [
+        ("/Version /2.0", "downgrade"),
+        ("/Extensions << >>", "downgrade"),
+        ("/Perms << >>", "unprotected"),
+        ("/AcroForm << /Fields [] >>", "AcroForm"),
+        ("/Names << /EmbeddedFiles << /Names [] >> >>", "embedded files"),
+        ("/OCProperties << >>", "OCProperties"),
+    ] {
+        f.catalog = entry.into();
+        let err = convert_x4(&f.doc(), None, "Doc", 0).unwrap_err();
+        assert!(err.contains(why), "{entry}: {err}");
+    }
+    f.catalog.clear();
+    f.font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into();
+    assert!(convert_x4(&f.doc(), None, "Doc", 0).unwrap_err().contains("font"));
+}
+
+#[test]
+fn export_x4_checks_the_embedded_profile_and_can_replace_it() {
+    let mut f = Fixture::new(Level::X4);
+    let valid = f.profile.clone();
+    f.profile[8] = 0;
+    assert!(convert_x4(&f.doc(), None, "Doc", 0).unwrap_err().contains("ICC"));
+    f.profile[8] = 4;
+    f.profile[20..24].copy_from_slice(b"XXXX");
+    let doc = f.doc();
+    assert!(convert_x4(&doc, None, "Doc", 0).unwrap_err().contains("ICC"));
+    let bytes = convert_x4(&doc, Some((&valid, "New press")), "Doc", 0).unwrap();
+    let copy = Document::open(bytes).unwrap();
+    assert_eq!(crate::declared(&copy).output_intents, ["Custom"]);
+    assert_eq!(crate::declared(&doc).output_intents, ["FOGRA39"]);
+    assert_ne!(copy.trailer().get(b"ID"), doc.trailer().get(b"ID"));
+    assert!(convert_x4(&copy, None, "Doc", 1).is_ok());
 }

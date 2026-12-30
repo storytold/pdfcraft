@@ -1,6 +1,6 @@
 //! Standards ▸ PDF/A: what the document declares, verifying it against PDF/A-2b or 3b, and
 //! fixing what can be fixed (Save as PDF/A). Standards ▸ PDF/X: verifying it against PDF/X-1a,
-//! PDF/X-3 or PDF/X-4.
+//! PDF/X-3 or PDF/X-4 and exporting a separate PDF/X-4 copy.
 
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Show as _, ShowCollection as _, ShowContainer as _, WordSetCx as _};
@@ -56,6 +56,7 @@ struct Shown {
     /// The label of the button that removes the PDF/A identification, when one is declared.
     remove: Option<String>,
     intents: Vec<String>,
+    pdfx_intent: bool,
     /// The last verification; `None` until Verify runs and after the level changes, `Err` when it
     /// could not check the document.
     issues: Option<Result<Vec<Issue>, String>>,
@@ -88,7 +89,7 @@ impl PdfCraftApp {
         let text = if standards.is_empty() { tl!("none").to_string() } else { standards.join(", ") };
         // Worded as Edit ▸ Undo will name it.
         let remove = declared.pdfa.is_some().then(|| crate::i18n::edit_label(&removal().label()));
-        Shown { declared: text, remove, intents: declared.output_intents.clone(), issues: None }
+        Shown { declared: text, remove, pdfx_intent: declared.pdfx_intent, intents: declared.output_intents.clone(), issues: None }
     }
 
     /// Opens the PDF/A dialog on the remembered level, with nothing verified yet.
@@ -252,36 +253,110 @@ impl Default for PdfxForm {
 /// The document a result is about, and its edit generation when it was verified.
 type Verified = (pdfcraft_engine::DocId, u64);
 
-/// Standards ▸ PDF/X, owned by the dialog host. Verification only: nothing is changed.
+/// Standards ▸ PDF/X. Verification and export both leave the open document unchanged.
+#[derive(Clone, Copy)]
+enum Export {
+    Embedded,
+    ChooseProfile,
+}
+
 pub(crate) struct PdfxDialog {
     id: DialogId,
     form: PdfxForm,
     declared: String,
     intents: Vec<String>,
+    pdfx_intent: bool,
     /// The last verification and what it is about: shown only while that document, unchanged, is
     /// the active one. `None` until Verify runs and after the level changes.
     found: Option<(Verified, Vec<pdfx::Finding>)>,
     verify: bool,
+    export: Option<Export>,
 }
 
 impl PdfCraftApp {
     /// Standards ▸ PDF/X: opens the dialog on the level the document declares, else PDF/X-4.
     pub(crate) fn open_pdfx(&mut self) {
         let declared = self.active_ids().and_then(|(_, id)| self.session.get(id)).and_then(|d| d.pdfx_declared());
-        let form = declared.map_or_else(PdfxForm::default, |level| PdfxForm { level });
-        let Shown { declared, intents, .. } = self.standards_declared();
-        crate::dialogs::host::open(self, PdfxDialog { id: dialog_id("pdfx"), form, declared, intents, found: None, verify: false });
+        self.open_pdfx_level(declared.unwrap_or(pdfx::Level::X4));
+    }
+
+    pub(crate) fn open_pdfx4_export(&mut self) {
+        self.open_pdfx_level(pdfx::Level::X4);
+    }
+
+    fn open_pdfx_level(&mut self, level: pdfx::Level) {
+        let form = PdfxForm { level };
+        let Shown { declared, intents, pdfx_intent, .. } = self.standards_declared();
+        crate::dialogs::host::open(
+            self,
+            PdfxDialog { id: dialog_id("pdfx"), form, declared, intents, pdfx_intent, found: None, verify: false, export: None },
+        );
+    }
+
+    fn pick_pdfx4_profile(&mut self, id: pdfcraft_engine::DocId) {
+        let request =
+            craft::host::PickRequest::open("pdfx4.profile").title(tl!("Choose a printer profile").to_string()).filter("ICC", &["icc", "icm"]);
+        let target = self.pick_target(Some(id));
+        self.pick_file(request, target, move |app, _, picked| {
+            if let craft::host::Picked::Paths(paths) = &picked
+                && let Some(path) = paths.first()
+                && !matches!(app.host.files().read_metadata(path), Ok((true, size)) if size <= pdfx::MAX_PROFILE_BYTES as u64)
+            {
+                app.notify_tr("Choose a readable printer profile up to 16 MiB.");
+                return;
+            }
+            match app.read_picked(picked) {
+                Ok(files) => {
+                    if let Some((name, data)) = files.first() {
+                        let condition = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("Custom");
+                        app.save_pdfx4_copy(id, Some((data, condition)));
+                    }
+                }
+                Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            }
+        });
+    }
+
+    fn save_pdfx4_copy(&mut self, id: pdfcraft_engine::DocId, profile: Option<(&[u8], &str)>) {
+        let bytes = match self.session.pdfx4_bytes(id, profile) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.notify_fmt("Could not save: {e}", &[("e", &e.to_string())]);
+                return;
+            }
+        };
+        let Some(doc) = self.session.get(id) else { return };
+        let stem = std::path::Path::new(&doc.name).file_stem().and_then(|s| s.to_str()).unwrap_or("Document");
+        let files = vec![(format!("{stem} (PDF-X-4).pdf"), bytes)];
+        let title = tl!("Choose a folder for the PDF/X-4 copy").to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.write_files_then(files, &title, Some(id), true, |_, _| {});
+        #[cfg(target_arch = "wasm32")]
+        self.write_files_from(Some(id), &files, &title);
     }
 
     /// Runs what the open PDF/X dialog asked for and refreshes what it shows of the document.
     pub(crate) fn pdfx_pass(&mut self) {
-        let Some((level, verify)) = self.dialogs.get_mut::<PdfxDialog>().map(|d| (d.form.level, std::mem::take(&mut d.verify))) else { return };
+        let Some((level, verify, export)) =
+            self.dialogs.get_mut::<PdfxDialog>().map(|d| (d.form.level, std::mem::take(&mut d.verify), d.export.take()))
+        else {
+            return;
+        };
+        if let Some(export) = export
+            && let Some((_, id)) = self.active_ids()
+            && level == pdfx::Level::X4
+        {
+            match export {
+                Export::Embedded => self.save_pdfx4_copy(id, None),
+                Export::ChooseProfile => self.pick_pdfx4_profile(id),
+            }
+        }
         let doc = self.active_ids().and_then(|(_, id)| self.session.get(id).map(|d| (id, d)));
         let about = doc.map(|(id, d)| (id, d.edit_generation()));
         let found = doc.filter(|_| verify).map(|(_, d)| d.pdfx_verify(level));
-        let Shown { declared, intents, .. } = self.standards_declared();
+        let Shown { declared, intents, pdfx_intent, .. } = self.standards_declared();
         if let Some(d) = self.dialogs.get_mut::<PdfxDialog>() {
-            (d.declared, d.intents) = (declared, intents);
+            (d.declared, d.intents, d.pdfx_intent) = (declared, intents, pdfx_intent);
             if let Some(found) = &found {
                 d.found = about.zip(found.clone());
             }
@@ -305,7 +380,7 @@ impl StackDialog for PdfxDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let PdfxDialog { form, declared, intents, found, verify, .. } = self;
+        let PdfxDialog { form, declared, intents, pdfx_intent, found, verify, export, .. } = self;
         let before = form.level;
         let out = FormDialog::new("PDF/X", Bind::bound(&mut *form))
             .ok_label(tl!("Verify").to_string())
@@ -325,6 +400,15 @@ impl StackDialog for PdfxDialog {
                         f.level = l;
                     }
                 });
+                if f.level == pdfx::Level::X4 {
+                    Text::new(tl!("Save a separate copy with a printer profile. Colours and transparency stay as drawn. Check the copy with a prepress validator.").to_string()).shade(Shade::Muted).show(ui);
+                    if Button::new(tl!("Save PDF/X-4 with a printer profile…").to_string()).show(ui).clicks > 0 {
+                        *export = Some(Export::ChooseProfile);
+                    }
+                    if *pdfx_intent && Button::new(tl!("Save PDF/X-4 with the existing output intent…").to_string()).show(ui).clicks > 0 {
+                        *export = Some(Export::Embedded);
+                    }
+                }
                 match found {
                     None => {
                         Text::new(tl!("Verify to see what the document needs.").to_string()).shade(Shade::Muted).show(ui);

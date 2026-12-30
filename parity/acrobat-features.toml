@@ -8228,11 +8228,11 @@ title = "Save as PDF/X (1a, 3, 4)"
 area = "K"
 tier = "P1"
 milestone = "M11"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["standards.pdfx-save"]
+tools = ["pdfx_convert"]
+evidence = ["crates/preflight/src/pdfx/tests.rs::export_x4_upgrades_an_older_header_without_touching_the_artwork_or_source", "crates/automation/src/standards.rs::pdfx_convert_checks_the_copy_and_never_replaces_a_file", "crates/ui-egui/tests/it/compare.rs::pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy"]
+notes = "Save a separate PDF/X-4 copy with a selected printer ICC or an existing PDF/X intent. Sets the trim when absent, document information, XMP, file ID and PDF 1.6 header. The saved bytes must reopen and pass the structural checks. Preserves live transparency and colour values. No PDF/X-1a or PDF/X-3 conversion yet, no colour conversion, flattening or font repair."
 
 [[feature]]
 id = "optimize.output-intents"

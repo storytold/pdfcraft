@@ -571,6 +571,7 @@ impl PdfCraftApp {
             "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
             "standards.pdfa" => self.open_pdfa(),
+            "standards.pdfx-save" => self.open_pdfx4_export(),
             "standards.pdfx" => self.open_pdfx(),
             "actions.wizard" => crate::actions_ui::open_wizard(self, ctx, None),
             "actions.distribution" => crate::actions_ui::open_wizard(self, ctx, Some("Prepare for Distribution")),

@@ -1,4 +1,4 @@
-//! Standards tools beyond PDF/A: verifying PDF/X (ISO 15930).
+//! Standards tools beyond PDF/A: verifying and exporting PDF/X (ISO 15930).
 
 use pdfcraft_engine::pdfx::Level;
 use serde_json::{Value, json};
@@ -6,6 +6,44 @@ use serde_json::{Value, json};
 use crate::{Args, Automation, Result, ToolError};
 
 impl Automation {
+    pub(crate) fn pdfx_convert(&self, a: &Args) -> Result<Value> {
+        use crate::failed;
+        use pdfcraft_engine::pdfx::MAX_PROFILE_BYTES;
+        use std::io::Read as _;
+
+        let doc = self.doc(a)?;
+        if a.opt_str("level")?.unwrap_or("x4") != "x4" {
+            return Err(ToolError::InvalidArgs("Only PDF/X-4 export is supported".into()));
+        }
+        let path = self.resolve(a.str("path")?, true)?;
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+        let condition = a.opt_str("condition")?;
+        let loaded = match a.opt_str("profile")? {
+            Some(name) => {
+                let input = self.resolve(name, false)?;
+                let meta = std::fs::metadata(&input).map_err(failed)?;
+                if !meta.is_file() || meta.len() > MAX_PROFILE_BYTES as u64 {
+                    return Err(failed("Choose a regular ICC profile file up to 16 MiB"));
+                }
+                let file = std::fs::File::open(&input).map_err(failed)?;
+                let mut data = Vec::new();
+                file.take(MAX_PROFILE_BYTES as u64 + 1).read_to_end(&mut data).map_err(failed)?;
+                let label = condition.or_else(|| input.file_stem()?.to_str()).unwrap_or("Custom");
+                Some((data, label.to_owned()))
+            }
+            None if condition.is_some() => return Err(ToolError::InvalidArgs("condition requires a printer profile".into())),
+            None => None,
+        };
+        let profile = loaded.as_ref().map(|(data, name)| (data.as_slice(), name.as_str()));
+        let bytes = self.session.pdfx4_bytes(doc.id, profile)?;
+        // Do not replace the input, another open file, or a name taken during conversion.
+        if crate::batch::write_new_first(dir, [path.clone()], &bytes)?.is_none() {
+            return Err(failed("Choose a new path for the PDF/X-4 copy"));
+        }
+        Ok(json!({"path": path, "bytes": bytes.len(), "level": Level::X4.label(),
+            "note": "The saved copy passed PdfCraft's structural checks. Use an independent prepress validator before printing."}))
+    }
+
     pub(crate) fn pdfx_verify(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         // Without a level, the one the document declares; PDF/X-4 when it declares none.
@@ -124,5 +162,37 @@ mod tests {
         assert_eq!(entry["dirty"], false, "{listed}");
         assert!(matches!(a.call("pdfx_verify", &json!({ "doc": doc, "level": "x5" })), Err(ToolError::InvalidArgs(_))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdfx_convert_checks_the_copy_and_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Automation::new().with_root(dir.path()).unwrap();
+        let doc = json(&mut a, "doc_create", json!({"from":"blank","pages":2}))["doc"].clone();
+        let out = dir.path().join("proof.pdf");
+        let req = json!({"doc":doc,"path":"proof.pdf","profile":"press.icc"});
+        assert!(a.call("pdfx_convert", &json!({"doc":doc,"path":"proof.pdf"})).is_err());
+        assert!(a.call("pdfx_convert", &json!({"doc":doc,"path":"proof.pdf","level":"x3"})).is_err());
+        std::fs::write(dir.path().join("press.icc"), b"bad").unwrap();
+        assert!(a.call("pdfx_convert", &req).is_err());
+        assert!(!out.exists());
+        let profile = pdfcraft_testkit::gray_printer_profile();
+        std::fs::write(dir.path().join("press.icc"), profile).unwrap();
+        for bad in
+            [json!({"doc":doc,"path":"../outside.pdf","profile":"press.icc"}), json!({"doc":doc,"path":"proof.pdf","profile":"../outside.icc"})]
+        {
+            assert!(a.call("pdfx_convert", &bad).is_err());
+        }
+        let result = json(&mut a, "pdfx_convert", req.clone());
+        assert_eq!(result["level"], "PDF/X-4");
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.6"));
+        let copy = json(&mut a, "doc_open", json!({"path":"proof.pdf"}))["doc"].clone();
+        assert_eq!(json(&mut a, "pdfx_verify", json!({"doc":copy}))["findings"], json!([]));
+        assert!(json(&mut a, "pdfx_verify", json!({"doc":doc}))["declared"]["pdfx"].is_null());
+        assert!(a.call("pdfx_convert", &req).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        assert!(a.call("pdfx_convert", &json!({"doc":copy,"path":"proof.pdf"})).is_err());
+        assert_eq!(json(&mut a, "pdfx_convert", json!({"doc":copy,"path":"second.pdf"}))["level"], "PDF/X-4");
     }
 }

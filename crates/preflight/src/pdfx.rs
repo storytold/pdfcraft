@@ -1,5 +1,5 @@
 //! PDF/X (ISO 15930): verify PDF/X-1a:2001, PDF/X-1a:2003, PDF/X-3:2002, PDF/X-3:2003 and
-//! PDF/X-4 from the object graph.
+//! PDF/X-4 from the object graph. [`convert_x4`] exports a separate copy and checks it after writing.
 //!
 //! The ISO text is not public. The rules come from the CGATS *Application Notes for PDF/X
 //! Standards* (version 4, September 2006), the free companion to ISO 15930-1, -3, -4 and -6, and
@@ -359,7 +359,7 @@ fn identification(doc: &Document, level: Level, f: &mut Findings) {
         (xmp::XMP_MM, "VersionID", &["xmpMM", "xapMM"]),
         (xmp::XMP_MM, "RenditionClass", &["xmpMM", "xapMM"]),
     ] {
-        if !xmp::property(&x, namespace, local, prefixes).is_some_and(|v| !v.trim().is_empty()) {
+        if xmp::property(&x, namespace, local, prefixes).is_none_or(|v| v.trim().is_empty()) {
             f.add(METADATA, "The metadata has no {}", Some(format!("{}:{local}", prefixes[0])), None, None);
         }
     }
@@ -1348,3 +1348,6 @@ fn colour(
 
 #[cfg(test)]
 mod tests;
+
+mod convert;
+pub use convert::{MAX_PROFILE_BYTES, convert_x4};
