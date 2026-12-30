@@ -2034,6 +2034,9 @@ fn right_aligned_amounts_reserve_the_accounting_suffix() {
         <value><decimal>{amount}</decimal></value></field>"#
         )
     };
+    let left = field("12.3").replace(r#"hAlign="right""#, "").replace("3in", "36pt");
+    let spans = draw_spans(&one_area_form("", &left));
+    assert!(matches!(spans.as_slice(), [amount] if amount.text.trim() == "12.30"));
     let xml = one_area_form(r#"layout="tb""#, &(field("12.3") + &field("-12.3")));
     let narrow = xml.replace(r#"w="3in" h="0.5in""#, r#"w="42pt" h="8pt""#);
     for input in [&xml, &narrow] {

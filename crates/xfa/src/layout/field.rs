@@ -7,8 +7,12 @@ use super::{
 
 /// Ordinary alignment discards trailing spaces. Reserve the two suffix
 /// slots in the same units as the digits during fitting.
-fn accounting_reserve(amount: Option<&Value>, font: &super::Font) -> f64 {
-    if matches!(amount, Some(Value::Text(s)) if s.ends_with("  ")) { Face::of(font).width("  ") } else { 0.0 }
+fn accounting_reserve(amount: Option<&Value>, ctx: &Ctx) -> f64 {
+    if matches!(ctx.para.h_align, HAlign::Center | HAlign::Right) && matches!(amount, Some(Value::Text(s)) if s.ends_with("  ")) {
+        Face::of(&ctx.font).width("  ")
+    } else {
+        0.0
+    }
 }
 
 impl Layouter<'_> {
@@ -184,7 +188,7 @@ impl Layouter<'_> {
                 &fctx.font,
                 &fctx.para,
                 &fctx.som,
-                accounting_reserve(amount.as_ref(), &fctx.font),
+                accounting_reserve(amount.as_ref(), &fctx),
             );
         }
         // A text field that grew past what a content area holds can't be one widget: its text
