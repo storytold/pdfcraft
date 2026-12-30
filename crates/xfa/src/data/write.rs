@@ -197,6 +197,27 @@ fn put_stream(doc: &mut Document, old: Option<&Object>, reuse: Option<ObjRef>, b
 /// Longest packet text written (the packets together are read up to 64 MB).
 pub(super) const MAX_PACKET_WRITE: usize = 48 << 20;
 
+/// A template may use prefixes declared on the XDP root. Only read the preamble
+/// if the template cannot stand alone. No unrelated packet has to decode.
+fn array_template_name(doc: &Document, items: &[Object]) -> Option<String> {
+    let packet = |name: &str| {
+        let pair = items.chunks_exact(2).find(|pair| pair[0].as_string().is_some_and(|s| s.to_text() == name))?;
+        packet_text(doc, &pair[1], &mut Vec::new()).map(|(text, _)| text)
+    };
+    let template = packet("template")?;
+    super::merge::packet_template_name(&template).or_else(|| {
+        let preamble = packet("preamble")?;
+        let options = craft_xml::Options { strict: true, doctype: craft_xml::Doctype::Reject, ..Default::default() };
+        let mut events = options.events(preamble.as_bytes());
+        let craft_xml::Event::Start { name, .. } = events.next().ok()?? else { return None };
+        let open = preamble.get(events.span())?;
+        if open.len() + template.len() + name.len() + 3 > crate::packets::MAX_TEMPLATE_TEXT {
+            return None;
+        }
+        super::merge::packet_template_name(&format!("{open}{template}</{name}>"))
+    })
+}
+
 pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
     let mut report = DatasetsWrite::default();
     if ops.is_empty() {
@@ -223,11 +244,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     // Only a value write needs the optional template. Other
                     // packets may be unreadable or lack an enclosing XDP.
                     let root_name = if text.contains("dataDescription") && ops.iter().any(|op| matches!(op, Op::Values(_))) {
-                        let name = items
-                            .chunks_exact(2)
-                            .find(|pair| pair[0].as_string().is_some_and(|s| s.to_text() == "template"))
-                            .and_then(|pair| packet_text(doc, &pair[1], &mut Vec::new()))
-                            .and_then(|(template, _)| super::merge::packet_template_name(&template));
+                        let name = array_template_name(doc, &items);
                         if name.is_none() {
                             warnings.push("The XFA template root could not be identified. Schema null rules were not applied.".into());
                         }

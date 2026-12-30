@@ -318,6 +318,27 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 const DD: &str = "http://ns.adobe.com/data-description/";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
+/// Refilling a null leaf never needs the schema that originally marked it.
+fn refill_edit(src: &str, node: crate::xml::Node, escaped: &str) -> Option<Edit> {
+    let range = node.range();
+    let options = craft_xml::Options { strict: true, ..Default::default() };
+    let craft_xml::Event::Start { name, attrs } = options.events(src.get(range.clone())?.as_bytes()).next().ok()?? else { return None };
+    let mut xml = craft_xml::Writer::new();
+    let mut tag = xml.tag(&name);
+    for (key, value) in attrs {
+        if let Some((prefix, "nil")) = key.split_once(':')
+            && prefix != "xmlns"
+            && node.lookup_namespace_uri(Some(prefix)) == Some(XSI)
+        {
+            continue;
+        }
+        tag = tag.attr(&key, value);
+    }
+    tag.open();
+    xml.raw(escaped);
+    Some(Edit { start: range.start, end: range.end, text: xml.finish() })
+}
+
 /// The default description belongs to the root subform even for page-area
 /// fields whose data path starts with another record.
 fn template_name(root: crate::xml::Node<'_>) -> Option<&str> {
@@ -462,6 +483,16 @@ fn merge_values(
                 // A skipped mismatch must warn: relayout would otherwise use stale data.
                 if all.trim() != w.text {
                     skipped(warnings, STRUCTURED, &w.som);
+                }
+                continue;
+            }
+            if !w.text.is_empty() && node.attribute((XSI, "nil")).is_some() {
+                match refill_edit(src, node, &escaped) {
+                    Some(edit) => edits.push(edit),
+                    None => skipped(warnings, STRUCTURED, &w.som),
+                }
+                if dropped {
+                    skipped(warnings, CONTROL, &w.som);
                 }
                 continue;
             }

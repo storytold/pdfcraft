@@ -2527,7 +2527,18 @@ fn xfa_bytes(doc: &Document) -> Vec<u8> {
 
 #[test]
 fn array_null_rules_use_only_the_named_template_packet() {
-    let template = r#"<template><subform name="form"/></template>"#;
+    for (preamble, template) in [
+        ("", r#"<template><subform name="form"/></template>"#),
+        (
+            r#"<?xml version="1.0"?><p:xdp xmlns:p="http://ns.adobe.com/xdp/" xmlns:t="http://www.xfa.org/schema/xfa-template/3.3/">"#,
+            r#"<t:template><t:subform name="form"/></t:template>"#,
+        ),
+    ] {
+        check_null_packet(preamble, template);
+    }
+}
+
+fn check_null_packet(preamble: &str, template: &str) {
     let data = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
         <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
         <master><stamp d:nullType="xsi"/></master></d:dataDescription>
@@ -2537,12 +2548,12 @@ fn array_null_rules_use_only_the_named_template_packet() {
     broken.set(b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
     let broken = pdfcraft_cos::Stream::from_raw(broken, b"broken".to_vec());
     let mut parts = Vec::new();
-    for (name, packet) in [("template", Some(template)), ("config", None), ("datasets", Some(data))] {
+    for (name, packet) in [("preamble", Some(preamble)), ("template", Some(template)), ("config", None), ("datasets", Some(data))] {
         let stream = packet.map_or_else(|| broken.clone(), |xml| pdfcraft_cos::Stream::flate(Dict::new(), xml.as_bytes()));
         parts.push(Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())));
         parts.push(Object::Ref(doc.add(Object::Stream(stream))));
     }
-    let template_ref = parts[1].as_ref().unwrap();
+    let template_ref = parts[3].as_ref().unwrap();
     doc.update_dict(doc.root().unwrap(), |catalog| {
         let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
         acro.set(b"XFA".to_vec(), Object::Array(parts));
@@ -2562,6 +2573,13 @@ fn array_null_rules_use_only_the_named_template_packet() {
     doc.set(template_ref, Object::Stream(broken));
     let report = write_data_value(&mut doc, &path, "new").unwrap();
     assert!(report.written && report.warnings.iter().any(|w| w.contains("template")));
+    let packet = doc.get(report.stream.unwrap());
+    let Object::Stream(stream) = &*packet else { panic!("a stream") };
+    let xml = String::from_utf8(stream.decoded_within(1 << 20).unwrap()).unwrap();
+    let tree = crate::xml::Document::parse(&xml).unwrap();
+    let leaf = tree.descendants().find(|n| n.tag_name().name() == "data").unwrap().descendants().find(|n| n.tag_name().name() == "stamp").unwrap();
+    assert_eq!(leaf.text(), Some("new"));
+    assert_eq!(leaf.attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil")), None);
     let report = remove_data_instance(&mut doc, &path).unwrap();
     assert!(report.written && report.warnings.is_empty());
 }
@@ -2594,6 +2612,13 @@ fn cleared_data_uses_the_matching_descriptions_null_mode() {
     let mut saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
     assert!(write_data_value(&mut saved, &path, "A&B").unwrap().written);
     assert_eq!(read(&saved, "country"), (None, "A&B".into()));
+
+    let marked =
+        xdp.replace("<country>CA</country>", r#"<country xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true" other="a&amp;b"/>"#);
+    let mut doc = Document::open(Arc::new(shell(&marked))).unwrap();
+    assert!(write_data_value(&mut doc, &path, "A&B").unwrap().written);
+    assert_eq!(read(&doc, "country"), (None, "A&B".into()));
+    assert!(String::from_utf8(xfa_bytes(&doc)).unwrap().contains(r#"other="a&amp;b""#));
 
     let qualified = xdp.replace(r#"/" name="form">"#, r#"/" d:name="form">"#);
     let mut doc = Document::open(Arc::new(shell(&qualified))).unwrap();
