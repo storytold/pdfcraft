@@ -73,8 +73,9 @@ fn an_import_of_comments_alone_does_not_inspect_the_document_again() {
         "",
         &[
             "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources 6 0 R /Length 0 >>\nstream\n\nendstream",
-            "<< /ExtGState << /G 7 0 R >> >>",
+            "<< /ExtGState << /G 7 0 R >> /Font << /F 8 0 R >> >>",
             "<< /Type /ExtGState /CA 0.5 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         ],
     );
     // A pop-up whose comment is not in the file is still a pop-up.
