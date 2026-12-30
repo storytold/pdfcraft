@@ -348,7 +348,7 @@ mod tests {
         assert!(!runs_hide_only(&ctx, close_input(Some(false)), false));
         assert!(!runs_hide_only(&ctx, close_input(Some(true)), true));
 
-        // Full close path: a close already cancelled leaves the window visible.
+        // Full close path: a close already cancelled leaves the window visible (hide_before_close checks CancelClose).
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
 
         // Unsaved changes hold the close via CancelClose and keep the window visible.

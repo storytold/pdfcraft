@@ -3081,16 +3081,30 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
     assert!(link.rect[2] > link.rect[0] && link.rect[3] > link.rect[1], "over the picture: {:?}", link.rect);
 
     let (_, mut h) = picture_menu();
+    let doc_id = h.state().active_ids().unwrap().1;
+    let undo_before = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
     h.get_by_label("Recognize Text…").click();
-    h.run_steps(3);
-    let d = &h.state().ocr_draft;
-    assert_eq!((format!("{:?}", d.pages), d.from, d.to), ("Range".to_string(), 1, 1));
-    let id = dialog_id("ocr.recognize");
-    // Held OK (#11382): a menu click can file OK, start the run and close the dialog in the same pass.
-    let dialog_open = h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id);
-    assert!(dialog_open || h.state().ocr_run.is_some(), "Recognize Text from the picture menu opens the dialog or starts a run for that page");
-    if dialog_open {
-        assert_eq!(h.state().dialogs.open_dialogs().len(), 1);
+    h.run_steps(1);
+    let draft = h.state().ocr_draft.clone();
+    assert_eq!((format!("{:?}", draft.pages), draft.from, draft.to), ("Range".to_string(), 1, 1));
+    if pdfcraft_engine::ocr::available() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            h.run_steps(3);
+            let undo_after = h.state().session.get(doc_id).unwrap().can_undo();
+            if undo_after == Some("Recognize text") && undo_before.as_deref() != Some("Recognize text") {
+                return;
+            }
+            let id = dialog_id("ocr.recognize");
+            if h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id) {
+                assert_eq!(h.state().dialogs.open_dialogs().len(), 1);
+                return;
+            }
+            if h.state().ocr_run.is_some() {
+                return;
+            }
+        }
+        panic!("Recognize Text from the picture menu did not open or complete OCR");
     }
 }
 

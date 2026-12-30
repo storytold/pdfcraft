@@ -354,6 +354,12 @@ mod tests {
     }
 
     #[test]
+    fn document_cjk_font_follows_embedded_faces() {
+        let embedded_cjk = CRAFT_FONTS.iter().any(|f| f.has_script("Hans") || f.has_script("Hant") || f.has_script("Jpan"));
+        assert_eq!(document_cjk_font().is_some(), embedded_cjk, "document_cjk_font and CRAFT_FONTS CJK embeds must agree");
+    }
+
+    #[test]
     fn craft_fonts_are_optional_and_consistent() {
         // Holds with or without CRAFT_FONTS_DIR.
         assert_eq!(SHIPPORI_MINCHO.is_some(), CRAFT_FONTS.iter().any(|f| f.family == "Shippori Mincho" && f.style == "Regular"));
