@@ -317,3 +317,183 @@ fn malformed_and_cyclic_part_trees_are_walked_once_and_left_where_unreadable() {
     assert!(!doc.is_modified(), "a refused deletion changes nothing");
     assert_eq!(page_count(&doc).unwrap(), 9);
 }
+
+/// Object `num` of `doc` becomes what `body` reads as.
+fn set_object(doc: &mut Document, num: u32, body: &str) {
+    let mut bodies: Vec<String> = vec!["null".to_string(); (num - 1) as usize];
+    bodies[0] = "<< /Type /Catalog >>".into();
+    bodies.push(body.into());
+    let parsed = open(build(&bodies, "/Root 1 0 R"));
+    doc.set(ObjRef::new(num, 0), (*parsed.get(ObjRef::new(num, 0))).clone());
+}
+
+/// The `/Tag` of the page a part's `key` names; `Some(None)` when it names no page.
+fn endpoint(doc: &Document, part: u32, key: &[u8]) -> Option<Option<i64>> {
+    let held = doc.get(ObjRef::new(part, 0));
+    held.as_dict().expect("a part").get(key).map(|o| doc.resolve(o).as_dict().and_then(|p| p.int(b"Tag")))
+}
+
+/// What a part's `/DParts` holds, by value.
+fn listed(doc: &Document, part: u32) -> Vec<Object> {
+    let held = doc.get(ObjRef::new(part, 0));
+    held.as_dict().and_then(|p| p.get(b"DParts")).map(|l| doc.resolve(l)).and_then(|l| l.as_array().cloned()).expect("/DParts")
+}
+
+/// A dictionary in a list of parts that says it is something else is not a part: its `/Start`
+/// and `/End` are its own business, and it stays in the list when the pages they name go. A
+/// dictionary with no `/Type` is still read as a part.
+#[test]
+fn an_entry_whose_type_is_not_a_part_is_left_as_it_is() {
+    let other = "<< /Type /Vendor /Parent 14 0 R /Start 5 0 R /End 7 0 R /DPM << /Name (A2) >> >>";
+    // Its first page goes, then every page it names.
+    for deleted in [&[2][..], &[2, 3, 4]] {
+        let mut doc = book();
+        set_object(&mut doc, 17, other);
+        let mut doc = save_and_reopen(&doc);
+        let before = doc.get(ObjRef::new(17, 0));
+        delete_pages(&mut doc, deleted).unwrap();
+        assert_eq!(doc.get(ObjRef::new(17, 0)), before, "{deleted:?}: the entry is as it was");
+        assert!(!doc.is_edited(17), "{deleted:?}: and was not written again");
+        let children = doc.get(ObjRef::new(15, 0)).as_array().cloned();
+        assert_eq!(
+            children,
+            Some(vec![Object::Array(vec![Object::Ref(ObjRef::new(16, 0)), Object::Ref(ObjRef::new(17, 0))])]),
+            "{deleted:?}: still listed"
+        );
+        for (how, saved) in [("incremental save", save_and_reopen(&doc)), ("full save", full_roundtrip(&doc))] {
+            let kept = saved.scan_objects().filter(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Vendor"))).count();
+            assert_eq!(kept, 1, "{deleted:?}, {how}");
+        }
+    }
+
+    let mut doc = book();
+    set_object(&mut doc, 21, "<< /Parent 13 0 R /Start 9 0 R /End 10 0 R /DPM << /Name (C) >> >>");
+    delete_pages(&mut doc, &[6]).unwrap();
+    assert_eq!((endpoint(&doc, 21, b"Start"), endpoint(&doc, 21, b"End")), (Some(Some(7)), Some(Some(7))), "no /Type: read as a part");
+}
+
+/// An array of children held as an object and listed more than once is one array: when its
+/// last part goes it leaves the list every time it is listed, and nothing that stays leads to
+/// the part that went. Listed twice or five thousand times, it is read once.
+#[test]
+fn an_array_listed_more_than_once_leaves_the_list_every_time() {
+    for times in [2, 5000] {
+        let mut doc = book();
+        set_object(
+            &mut doc,
+            13,
+            &format!("<< /Type /DPart /Parent 12 0 R /DParts [[14 0 R 18 0 R] {}] /DPM << /Name (Book) >> >>", "20 0 R ".repeat(times)),
+        );
+        let mut doc = save_and_reopen(&doc);
+        delete_pages(&mut doc, &[6, 7]).unwrap();
+        // With C gone from every place, the tree is one a reader can follow again.
+        let expected = leaves(&[("A1", &[0, 1]), ("A2", &[2, 3, 4]), ("B", &[5])]);
+        assert_eq!(checked_parts(&doc, "C deleted"), expected, "{times} times");
+        for (how, saved) in [("incremental save", save_and_reopen(&doc)), ("full save", full_roundtrip(&doc))] {
+            assert_eq!(checked_parts(&saved, how), expected, "{times} times, {how}");
+        }
+    }
+
+    // One of its two parts goes: the array is written once, where it is, and stays listed.
+    let mut doc = book();
+    set_object(&mut doc, 15, "[23 0 R 23 0 R]");
+    let pair = doc.add(Object::Array(vec![Object::Ref(ObjRef::new(16, 0)), Object::Ref(ObjRef::new(17, 0))]));
+    assert_eq!(pair, ObjRef::new(23, 0));
+    delete_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(doc.get(pair).as_array().cloned(), Some(vec![Object::Ref(ObjRef::new(17, 0))]));
+    assert_eq!(listed(&doc, 14), [Object::Ref(pair), Object::Ref(pair)], "what was listed twice before still is");
+
+    // A whole list two parts share: when its parts go, both parents go.
+    let mut doc = book();
+    let twin = doc.add(Object::Null);
+    set_object(&mut doc, twin.num, "<< /Type /DPart /Parent 13 0 R /DParts 15 0 R /DPM << /Name (Twin) >> >>");
+    set_object(&mut doc, 13, &format!("<< /Type /DPart /Parent 12 0 R /DParts [[14 0 R 18 0 R {} 0 R] 20 0 R] /DPM << /Name (Book) >> >>", twin.num));
+    delete_pages(&mut doc, &[0, 1, 2, 3, 4]).unwrap();
+    let expected = leaves(&[("B", &[5]), ("C", &[6, 7])]);
+    assert_eq!(checked_parts(&doc, "chapter A deleted"), expected);
+    assert_eq!(checked_parts(&full_roundtrip(&doc), "chapter A deleted, full save"), expected);
+}
+
+/// An array of children that lists a part whose own list leads back to that array: the walk
+/// ends, the part that lost its pages leaves the array, and the part that closes the ring stays.
+#[test]
+fn an_array_reached_again_while_it_is_read_is_left_where_it_is_reached() {
+    let mut doc = book();
+    let ring = doc.add(Object::Null);
+    set_object(&mut doc, ring.num, "<< /Type /DPart /Parent 13 0 R /DParts [20 0 R] /DPM << /Name (Ring) >> >>");
+    set_object(&mut doc, 20, &format!("[21 0 R {} 0 R]", ring.num));
+    let mut doc = save_and_reopen(&doc);
+    let before = doc.get(ring);
+    delete_pages(&mut doc, &[6, 7]).unwrap();
+    assert_eq!(doc.get(ObjRef::new(20, 0)).as_array().cloned(), Some(vec![Object::Ref(ring)]), "C went, the ring's part stays");
+    assert_eq!(doc.get(ring), before);
+    assert_eq!(listed(&doc, 13).len(), 2, "the array still has a part, so the list keeps it");
+    assert_eq!(page_count(&doc).unwrap(), 7);
+}
+
+/// An `/End` that is there and is no page (an earlier deletion left it so) is not an `/End`
+/// left out: how far the part goes is not known. The pages that still name the part keep it,
+/// its start moves to the first of them when its first page goes, and the part goes only when
+/// no page that names it is left. A full save writes such an `/End` as null, and it is read the
+/// same way after one.
+#[test]
+fn a_part_whose_end_is_no_page_keeps_the_pages_that_name_it() {
+    let broken = "<< /Type /DPart /Parent 14 0 R /Start 5 0 R /End 99 0 R /DPM << /Name (A2) >> >>";
+    let names_a2 = |doc: &Document| -> Vec<i64> {
+        pages(doc)
+            .unwrap()
+            .iter()
+            .filter_map(|p| doc.get(p.obj).as_dict().cloned())
+            .filter(|p| p.get(b"DPart").is_some_and(|part| name_of(doc.resolve(part).as_dict().expect("a part")) == "A2"))
+            .filter_map(|p| p.int(b"Tag"))
+            .collect()
+    };
+    let a2 = |doc: &Document| doc.scan_objects().find(|(_, o)| o.as_dict().is_some_and(|d| name_of(d) == "A2")).map(|(at, _)| at.num);
+    let with_broken_end = || {
+        let mut doc = book();
+        set_object(&mut doc, 17, broken);
+        save_and_reopen(&doc)
+    };
+
+    // The first page goes: the two that are left still name the part, and it starts on the first.
+    // The same on the file as a full save writes it, where the `/End` is a null.
+    for (as_saved, mut doc) in [("a reference to no object", with_broken_end()), ("a null", full_roundtrip(&with_broken_end()))] {
+        delete_pages(&mut doc, &[2]).unwrap();
+        for (how, saved) in [("in memory", doc.clone()), ("incremental save", save_and_reopen(&doc)), ("full save", full_roundtrip(&doc))] {
+            let how = format!("/End is {as_saved}, {how}");
+            let part = a2(&saved).unwrap_or_else(|| panic!("{how}: A2 is gone"));
+            assert_eq!(names_a2(&saved), [3, 4], "{how}: the surviving pages keep their part");
+            assert_eq!(endpoint(&saved, part, b"Start"), Some(Some(3)), "{how}");
+            assert_eq!(endpoint(&saved, part, b"End"), Some(None), "{how}: the end is not made up");
+            let chapter =
+                saved.scan_objects().find(|(_, o)| o.as_dict().is_some_and(|d| name_of(d) == "Chapter A")).map(|(at, _)| at.num).expect("Chapter A");
+            let children = saved.resolve(&listed(&saved, chapter)[0]).as_array().cloned().expect("an array of children");
+            assert_eq!(children.len(), 2, "{how}: A2 is still listed beside A1");
+        }
+    }
+
+    // A page that is not its first goes: nothing of the part is written.
+    let mut doc = with_broken_end();
+    delete_pages(&mut doc, &[3]).unwrap();
+    assert!(!doc.is_edited(17));
+    assert_eq!(names_a2(&doc), [2, 4]);
+
+    // Every page that names it goes: the part has none left and leaves the tree.
+    let mut doc = with_broken_end();
+    delete_pages(&mut doc, &[2, 3, 4]).unwrap();
+    let expected = leaves(&[("A1", &[0, 1]), ("B", &[5]), ("C", &[6, 7])]);
+    assert_eq!(checked_parts(&doc, "A2's pages deleted"), expected);
+    assert_eq!(checked_parts(&full_roundtrip(&doc), "A2's pages deleted, full save"), expected);
+
+    // No page names it back at all, and its start goes: it goes too.
+    let mut doc = book();
+    set_object(&mut doc, 21, "<< /Type /DPart /Parent 13 0 R /Start 9 0 R /End null /DPM << /Name (C) >> >>");
+    for page in [9, 10] {
+        doc.update_dict(ObjRef::new(page, 0), |p| {
+            p.remove(b"DPart");
+        })
+        .unwrap();
+    }
+    delete_pages(&mut doc, &[6]).unwrap();
+    assert_eq!(checked_parts(&doc, "C's start deleted"), leaves(&[("A1", &[0, 1]), ("A2", &[2, 3, 4]), ("B", &[5])]));
+}

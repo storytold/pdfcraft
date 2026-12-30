@@ -143,3 +143,80 @@ fn deleting_pages_keeps_the_document_parts_true_through_undo_redo_and_both_kinds
         assert_eq!(parts(&bytes, &what), repaired, "{what}");
     }
 }
+
+/// The names of the parts the root part lists, in order and as often as listed; the `/Tag` of
+/// the page part `A` starts on; and the tags of the pages that name `A` back.
+fn listed_start_and_pages_of_a(bytes: &Arc<Vec<u8>>, what: &str) -> (Vec<String>, Option<i64>, Vec<i64>) {
+    let doc = Document::open(bytes.clone()).unwrap();
+    let name =
+        |part: &Dict| part.get(b"DPM").and_then(Object::as_dict).and_then(|m| m.get(b"Name")).and_then(Object::as_string).map(PdfString::to_text);
+    let tag = |page: &Object| doc.resolve(page).as_dict().and_then(|p| p.int(b"Tag"));
+    let catalog = doc.get(doc.root().unwrap());
+    let tree = doc.resolve(catalog.as_dict().unwrap().get(b"DPartRoot").unwrap_or_else(|| panic!("{what}: no part tree")));
+    let root = doc.resolve(tree.as_dict().and_then(|t| t.get(b"DPartRootNode")).unwrap_or_else(|| panic!("{what}: no root part")));
+    let lists = doc.resolve(root.as_dict().and_then(|r| r.get(b"DParts")).unwrap_or_else(|| panic!("{what}: no /DParts")));
+    let mut listed = Vec::new();
+    let mut start = None;
+    for list in lists.as_array().unwrap_or_else(|| panic!("{what}: /DParts is no array")) {
+        let list = doc.resolve(list);
+        for entry in list.as_array().unwrap_or_else(|| panic!("{what}: /DParts holds {list:?}")) {
+            let part = doc.resolve(entry);
+            let part = part.as_dict().unwrap_or_else(|| panic!("{what}: {entry:?} is no part"));
+            let name = name(part).unwrap_or_else(|| panic!("{what}: /DPM lost"));
+            if name == "A" {
+                start = part.get(b"Start").and_then(tag);
+            }
+            listed.push(name);
+        }
+    }
+    let naming = pdfcraft_organize::pages(&doc)
+        .unwrap()
+        .into_iter()
+        .filter_map(|p| doc.get(p.obj).as_dict().cloned())
+        .filter(|p| p.get(b"DPart").is_some_and(|part| doc.resolve(part).as_dict().and_then(name).as_deref() == Some("A")))
+        .filter_map(|p| p.int(b"Tag"))
+        .collect();
+    (listed, start, naming)
+}
+
+/// Two shapes a file can have that a writer would not choose, through the engine: `B` in an
+/// array of its own that is an object and is listed twice, and `A` with an `/End` that leads to
+/// no page. Deleting the first page of `A` and all of `B` takes `B` out both times, moves the
+/// start of `A` to the first page it has left and keeps the pages of `A` naming it; undo and
+/// redo give each state back, in both kinds of save.
+#[test]
+fn a_twice_listed_array_and_an_end_that_is_no_page_follow_undo_redo_and_both_kinds_of_save() {
+    let mut session = Session::new();
+    session.set_javascript(false);
+    let mut doc = Document::open(book(&session)).unwrap();
+    let tree = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.reference(b"DPartRoot")).expect("a part tree");
+    let root = doc.get(tree).as_dict().and_then(|t| t.reference(b"DPartRootNode")).expect("a root part");
+    let children =
+        doc.get(root).as_dict().and_then(|r| r.get(b"DParts")).and_then(Object::as_array).and_then(|l| l[0].as_array()).cloned().expect("children");
+    let (a, b) = (children[0].as_ref().expect("A"), children[1].as_ref().expect("B"));
+    let own = doc.add(Object::Array(vec![Object::Ref(b)]));
+    let lists = Object::Array(vec![Object::Array(vec![Object::Ref(a)]), Object::Ref(own), Object::Ref(own)]);
+    doc.update_dict(root, |r| r.set(b"DParts".to_vec(), lists)).unwrap();
+    let nowhere = doc.add(Object::Null);
+    doc.update_dict(a, |p| p.set(b"End".to_vec(), Object::Ref(nowhere))).unwrap();
+    let bytes = Arc::new(write_full(&doc, &SaveOptions::default()).unwrap());
+
+    let names = |listed: &[&str]| listed.iter().map(|name| (*name).to_string()).collect::<Vec<_>>();
+    let whole = (names(&["A", "B", "B"]), Some(0), vec![0, 1, 2]);
+    let repaired = (names(&["A"]), Some(1), vec![1, 2]);
+    assert_eq!(listed_start_and_pages_of_a(&bytes, "as built"), whole);
+    let id = session.open("Book.pdf", None, bytes, None).unwrap();
+
+    session.apply(id, Edit::DeletePages { pages: vec![0, 3, 4] }).unwrap();
+    for (what, bytes) in both_saves(&session, id, "deleted") {
+        assert_eq!(listed_start_and_pages_of_a(&bytes, &what), repaired, "{what}");
+    }
+    session.undo(id).unwrap();
+    for (what, bytes) in both_saves(&session, id, "undone") {
+        assert_eq!(listed_start_and_pages_of_a(&bytes, &what), whole, "{what}");
+    }
+    session.redo(id).unwrap();
+    for (what, bytes) in both_saves(&session, id, "redone") {
+        assert_eq!(listed_start_and_pages_of_a(&bytes, &what), repaired, "{what}");
+    }
+}
