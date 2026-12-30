@@ -47,13 +47,25 @@ fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collections::HashSet<
 
 /// [`replace_line`] with the most unique characters one generated font may hold (tests lower it).
 pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usize, text: &str, max_glyphs: usize) -> Result<LineEdit, EditError> {
-    let source = || text_lines(doc, page).ok().and_then(|lines| lines.get(line).map(|l| l.text.clone())).unwrap_or_default();
+    let target = || text_lines(doc, page).ok().and_then(|lines| lines.get(line).cloned());
+    let source = || target().map(|line| line.text).unwrap_or_default();
     let Some(composed) = ComposedDraft::of(text, source) else { return write_line_text(doc, page, line, text, max_glyphs) };
+    let blank = composed.is_blank_in(doc, page, &target());
     write_composed_or_typed(
         doc,
+        blank,
         |doc| write_line_text(doc, page, line, &composed.text, max_glyphs),
         |doc| write_line_text(doc, page, line, text, max_glyphs),
     )
+}
+
+/// The metrics of the font the page's resources name `name`.
+pub(super) fn page_font(doc: &Document, page: usize, name: &str) -> Option<Metrics> {
+    let page = page_dict(doc, page).ok()?;
+    let resources = doc.resolve(page.dict.get(b"Resources")?);
+    let fonts = doc.resolve(resources.as_dict()?.get(b"Font")?);
+    let font = doc.resolve(fonts.as_dict()?.get(name.as_bytes())?);
+    Some(Metrics::from_dict(doc, font.as_dict()?))
 }
 
 /// [`replace_line_with_limit`] with the text exactly as given.
@@ -1157,8 +1169,11 @@ pub(crate) fn rewrite_block_from(
             return Ok(edit);
         }
     }
+    let block_lines = group_blocks(&lines).get(block).map(|b| b.lines.clone()).unwrap_or_default();
+    let blank = composed.is_blank_in(doc, page, block_lines.iter().filter_map(|i| lines.get(*i)));
     write_composed_or_typed(
         doc,
+        blank,
         |doc| write_block(doc, page, lines.clone(), block, Some(&composed.text), &composed.style(style), max_glyphs),
         |doc| write_block(doc, page, lines.clone(), block, text, style, max_glyphs),
     )

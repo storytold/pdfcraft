@@ -19426,6 +19426,36 @@ fn editing_legacy_thai_skips_a_subset_whose_glyph_is_empty() {
     assert!(!shown.contains(&("F1".into(), vec![0x00, 0x24])), "not from the one that emptied it: {shown:?}");
 }
 
+/// A subset may have the accent apart and only an empty glyph for the letter with it: the accent is then
+/// written as typed, on a line and in a paragraph, as nothing would show otherwise.
+#[test]
+fn a_separate_accent_stays_so_where_the_font_has_an_empty_glyph_for_the_letter() {
+    // Glyphs 36 to 41 of Inter, read as C, a, f, e, U+0301 and é.
+    let unicode = b"6 beginbfchar <0024> <0043> <0025> <0061> <0026> <0066> <0027> <0065> <0028> <0301> <0029> <00e9> endbfchar";
+    let mut empty = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty, 41);
+    let written = |program: &[u8], paragraph: bool| {
+        let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET");
+        let font = legacy_thai_font(&mut doc, "ABCDEF+Sans", program, unicode);
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        let edit = if paragraph {
+            text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), &BlockStyle::default())
+        } else {
+            text::replace_line(&mut doc, 0, 0, "Cafe\u{301}")
+        };
+        assert_eq!(edit.unwrap().substituted, None, "paragraph: {paragraph}");
+        shown_codes(&reopen(&doc)).into_iter().map(|(font, code)| (font, code[1])).collect::<Vec<_>>()
+    };
+    let own = |codes: std::ops::RangeInclusive<u8>| codes.map(|code| ("F1".to_string(), code)).collect::<Vec<_>>();
+    let composed = [own(0x24..=0x26), own(0x29..=0x29)].concat();
+    assert_eq!(written(&legacy_thai_program(), false), composed);
+    assert_eq!(written(&legacy_thai_program(), true), composed);
+    assert_eq!(written(&empty, false), own(0x24..=0x28));
+    // A paragraph takes the accent, and its text with it, from the bundled face.
+    let paragraph = written(&empty, true);
+    assert!(paragraph.len() == 5 && paragraph.iter().all(|(font, _)| font.starts_with("PCFull")), "{paragraph:?}");
+}
+
 /// Each two-byte code a page's content shows, with the font resource it is shown in.
 fn shown_codes(doc: &Document) -> Vec<(String, Vec<u8>)> {
     let mut font = String::new();

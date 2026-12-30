@@ -1,15 +1,17 @@
 //! Drafts typed with their accents as separate characters (`e` + U+0301): written with each letter
 //! composed, or as typed where only that keeps the text's own font.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::{BlockStyle, Document, EditError, LineEdit};
+use super::rewrite::page_font;
+use super::{BlockStyle, Document, EditError, LineEdit, TextLine};
 
 /// A draft with its accented letters composed, and what each composed letter took the place of.
 pub(super) struct ComposedDraft {
     pub text: String,
-    /// The bytes replaced in the draft as typed, and the length of the letter written there.
-    letters: Vec<(Range<usize>, usize)>,
+    /// The bytes replaced in the draft as typed, and the letter written there.
+    letters: Vec<(Range<usize>, String)>,
 }
 
 impl ComposedDraft {
@@ -29,7 +31,7 @@ impl ComposedDraft {
             text.push_str(draft.get(copied..typed.start).unwrap_or_default());
             text.push_str(&letter);
             copied = typed.end;
-            letters.push((typed, letter.len()));
+            letters.push((typed, letter));
         }
         text.push_str(draft.get(copied..).unwrap_or_default());
         (!letters.is_empty()).then_some(Self { text, letters })
@@ -51,6 +53,18 @@ impl ComposedDraft {
         style
     }
 
+    /// Whether the font of one of `lines` has a code for a composed letter and no outline: a subset
+    /// may list the widths of glyphs it emptied, and would show nothing there.
+    pub fn is_blank_in<'a>(&self, doc: &Document, page: usize, lines: impl IntoIterator<Item = &'a TextLine>) -> bool {
+        let fonts: BTreeSet<&str> = lines.into_iter().map(|line| line.font.as_str()).collect();
+        fonts.into_iter().filter_map(|name| page_font(doc, page, name)).any(|font| {
+            let empty = |letter: &String| {
+                font.encode(letter).is_some_and(|bytes| font.codes(&bytes).iter().any(|(code, _)| font.has_outline(*code) == Some(false)))
+            };
+            self.letters.iter().any(|(_, letter)| empty(letter))
+        })
+    }
+
     /// Where a byte of the draft as typed is in the composed text; the end of the letter for one
     /// between a letter and its marks.
     fn positions(&self) -> impl FnMut(usize) -> usize + '_ {
@@ -59,8 +73,8 @@ impl ComposedDraft {
         let shifts: Vec<usize> = self
             .letters
             .iter()
-            .map(|(typed, len)| {
-                removed += typed.len().saturating_sub(*len);
+            .map(|(typed, letter)| {
+                removed += typed.len().saturating_sub(letter.len());
                 removed
             })
             .collect();
@@ -73,18 +87,19 @@ impl ComposedDraft {
     }
 }
 
-/// Writes a draft with `composed`, or with `as_typed` when only that spelling keeps the text's own
-/// font, which may have the accent apart and not the letter. Each works on a copy, and `doc` is
+/// Writes a draft with `composed`, or with `as_typed` when only that spelling is drawn in the text's own
+/// font, which may have the accent apart and not the letter, or have it `blank`. Each works on a copy, and `doc` is
 /// only changed by the one that is kept.
 pub(super) fn write_composed_or_typed(
     doc: &mut Document,
+    blank: bool,
     composed: impl FnOnce(&mut Document) -> Result<LineEdit, EditError>,
     as_typed: impl FnOnce(&mut Document) -> Result<LineEdit, EditError>,
 ) -> Result<LineEdit, EditError> {
     let keeps_font = |edit: &Result<LineEdit, EditError>| edit.as_ref().is_ok_and(|edit| edit.substituted.is_none());
     let mut composed_doc = doc.clone();
     let composed = composed(&mut composed_doc);
-    if !keeps_font(&composed) {
+    if blank || !keeps_font(&composed) {
         let mut typed_doc = doc.clone();
         let typed = as_typed(&mut typed_doc);
         if keeps_font(&typed) || composed.is_err() && typed.is_ok() {
