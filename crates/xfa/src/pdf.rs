@@ -29,6 +29,8 @@ pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
 
 /// Private key on generated fields: the template's SOM path, so data can be put back.
 pub const SOM_KEY: &[u8] = b"PCSom";
+/// Private key on generated widgets. A master and the root subform can share a name.
+pub const MASTER_KEY: &[u8] = b"PCXfaMaster";
 /// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
 /// laid out again.
 pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
@@ -509,6 +511,7 @@ impl Emitter<'_> {
             d.set(b"TU".to_vec(), Object::String(PdfString::text(t)));
         }
         d.set(SOM_KEY.to_vec(), Object::String(PdfString::text(&w.som)));
+        d.set(MASTER_KEY.to_vec(), Object::Bool(w.on_master));
         let mut mk = Dict::new();
         if let Some(c) = w.border.color
             && w.border.shape != BorderShape::None

@@ -536,18 +536,16 @@ fn page_fields(doc: &pdfcraft_cos::Document) -> Option<pdfcraft_js::xfa::PageFie
     for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
         let Some(annots) = p.dict.get(b"Annots") else { continue };
         let annots = doc.resolve(annots);
-        let master = p.dict.get(pdfcraft_xfa::AREA_KEY).and_then(|a| a.as_string()).map(|s| s.to_text());
         for annotation in annots.as_array()? {
             remaining = remaining.checked_sub(1)?;
             let annotation = doc.resolve(annotation);
             let Some(widget) = annotation.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Widget")) else { continue };
             let Some(path) = widget.get(pdfcraft_xfa::SOM_KEY).and_then(|v| v.as_string()) else { continue };
             bytes = bytes.checked_sub(path.bytes.len())?;
-            let som = path.to_text();
-            let on_master = master
-                .as_deref()
-                .map_or_else(|| som.starts_with("#pageArea["), |name| som.strip_prefix(name).is_some_and(|tail| tail.starts_with('[')));
-            fields.entry((page, on_master)).or_default().insert(som);
+            // Older layouts lack provenance. Report an unavailable snapshot
+            // instead of guessing from a potentially shared SOM prefix.
+            let pdfcraft_cos::Object::Bool(on_master) = widget.get(pdfcraft_xfa::MASTER_KEY)? else { return None };
+            fields.entry((page, *on_master)).or_default().insert(path.to_text());
         }
     }
     Some(fields)

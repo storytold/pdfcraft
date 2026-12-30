@@ -235,6 +235,8 @@ struct Layouter<'t> {
     field_border: Option<(usize, usize)>,
     /// Where what is being drawn shows, as the objects it is inside say ([`Common::views`]).
     views: Views,
+    /// Drawing the positioned items of a page area, before its body.
+    on_master: bool,
     /// The flowed subforms being laid out, outermost first: a break between their children
     /// closes their parts on one content area and opens new ones on the next.
     frames: Vec<Frame>,
@@ -330,6 +332,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         splitting: None,
         field_border: None,
         views: Views::ALL,
+        on_master: false,
         frames: Vec::new(),
         preferred_area: None,
         preferred_epoch: 0,

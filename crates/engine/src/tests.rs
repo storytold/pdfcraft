@@ -14338,7 +14338,7 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
 fn xfa_page_content_returns_live_fields_from_the_requested_page_and_layer() {
     let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-<subform name="form" layout="tb">
+<subform name="master" layout="tb">
  <pageSet><pageArea name="master">
   <field name="head" w="2in" h="0.3in"><ui><textEdit/></ui></field>
   <contentArea x="0.5in" y="0.5in" w="7in" h="9in"/>
@@ -14355,12 +14355,15 @@ fn xfa_page_content_returns_live_fields_from_the_requested_page_and_layer() {
   <field name="omitted" presence="hidden" w="2in" h="0.3in"><ui><textEdit/></ui></field>
  </subform>
 </subform></template></xdp:xdp>"#;
-    let mut s = Session::new();
-    let id = s.open("fields.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
-    let out = s.run_javascript(id, "", Some("go")).unwrap();
-    assert_eq!(out.error, None);
-    let later = s.get(id).unwrap().form.iter().find(|f| f.name == "later").unwrap();
-    assert_eq!(later.value, ["1|later|1|head|0"]);
+    for root in ["form", "master"] {
+        let template = xdp.replacen(r#"subform name="master""#, &format!(r#"subform name="{root}""#), 1);
+        let mut s = Session::new();
+        let id = s.open("fields.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let out = s.run_javascript(id, "", Some("go")).unwrap();
+        assert_eq!(out.error, None);
+        let later = s.get(id).unwrap().form.iter().find(|f| f.name == "later").unwrap();
+        assert_eq!(later.value, ["1|later|1|head|0"]);
+    }
 }
 
 /// In a two-page XFA form a button's click script sees the bare `event` as another viewer

@@ -789,7 +789,7 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
 pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> {
     let mut out: HashMap<String, usize> = HashMap::new();
     let Some(ps) = &tpl.root.page_set else { return out };
-    let is_area = |name: &str| tpl.root.common.name.as_deref() != Some(name) && ps.areas.iter().any(|a| a.name.as_deref() == Some(name));
+    let is_area = |name: &str| ps.areas.iter().any(|a| a.name.as_deref() == Some(name));
     // The flat page list laying the form out writes.
     let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"Pages")).map(|p| doc.resolve(p)));
     let kids =
@@ -806,7 +806,8 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
         let first = som.split('.').next().unwrap_or_default();
         let Some((name, rest)) = first.split_once('[') else { continue };
         let Some(index) = rest.strip_suffix(']').and_then(|i| i.parse::<usize>().ok()) else { continue };
-        if !is_area(name) {
+        // Only the legacy fallback has to infer the area from a SOM prefix.
+        if tpl.root.common.name.as_deref() == Some(name) || !is_area(name) {
             continue;
         }
         let pages = out.entry(name.to_string()).or_insert(1);
