@@ -2132,6 +2132,28 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
 }
 
 #[test]
+fn english_month_names_round_trip_through_the_date_binding() {
+    for (mask, before, after) in [("MMM", "Oct", "Nov"), ("MMMM", "October", "November")] {
+        let xml = bound_date_template(&format!("<form><page><due>18 {before} 2026</due></page></form>"))
+            .replace("date{YYYYMMDD}", &format!("date(en_US){{DD {mask} YYYY}}"));
+        let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+        render_into(&mut doc).unwrap();
+        let mut fields = field_data(&doc);
+        let due = fields.iter_mut().find(|f| f.name == "due").unwrap();
+        assert_eq!(due.data, FieldData::Text("10/18/2026".into()));
+        due.data = FieldData::Text("11/02/2026".into());
+        assert!(write_datasets(&mut doc, &fields).unwrap().written);
+        let saved = read_packets(&doc).unwrap().unwrap().xdp;
+        let data = parse_datasets(&saved).unwrap();
+        let som = "form[0].page[0].due[0]";
+        assert_eq!(data.text_at(&som_to_path(som)), Some(format!("02 {after} 2026").as_str()));
+        let (tpl, _) = parse(&saved).unwrap();
+        let live = form_tree(&tpl, Some(&data), &Overrides::default());
+        assert_eq!(node_at(&live.root, som).unwrap().value, "2026-11-02");
+    }
+}
+
+#[test]
 fn non_interactive_date_defaults_follow_the_display_picture() {
     let shown = |date: &str, display: &str, bind: &str| {
         let field = format!(
