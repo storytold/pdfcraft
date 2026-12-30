@@ -110,7 +110,7 @@ fn dict(doc: &Document, o: Option<&Object>) -> Option<Dict> {
 }
 
 /// Strip a six-letter uppercase `ABCDEF+` subset prefix, if present.
-fn strip_subset_prefix(name: &str) -> &str {
+pub fn strip_subset_prefix(name: &str) -> &str {
     name.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())).map_or(name, |(_, rest)| rest)
 }
 
