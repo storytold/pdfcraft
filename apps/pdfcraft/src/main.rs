@@ -675,7 +675,8 @@ fn startup_lang(saved: Option<&str>, options: &[(String, String)]) -> pdfcraft_u
 }
 
 /// Installs the framework runtime on eframe's context, with the root window's frame and the
-/// interface fonts of `lang`. Once per context, before the app is built.
+/// interface fonts of `lang`. Once per context, before the app is built. `lang` also becomes the
+/// current language: what the launch says before the first frame is worded in it.
 fn install_runtime(
     cc: &eframe::CreationContext<'_>,
     frame: craft::window::policy::Decision,
@@ -683,6 +684,7 @@ fn install_runtime(
 ) -> Result<(), String> {
     use craft::host::target::{Backend, ShellInfo};
     use craft::ui::InstallSpec;
+    pdfcraft_ui_egui::i18n::set_current(lang);
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
     #[cfg(target_os = "windows")]
