@@ -861,6 +861,11 @@ fn word_turns_a_flowing_picture_as_the_page_shows_it() {
     near(inline(0.0, [200.0, 150.0], shown), [200.0, 150.0, 0.0]);
     // Shown 936 pt wide, twice the 468 pt between the margins: half its size.
     near(inline(-90.0, [100.0, 936.0], [0.0, 470.0, 936.0, 570.0]), [50.0, 468.0, 90.0]);
+    // Slanted by the page as well: the turned frame fills more than `rect`, and it is what must fit.
+    let (flows, w, h, rot) = inline(-45.0, [200.0, 800.0], [72.0, 470.0, 472.0, 570.0]);
+    let turned = (w + h) * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(flows && (rot - 45.0).abs() < 0.01 && (h / w - 4.0).abs() < 0.01, "{w} x {h} turned {rot}");
+    assert!((turned - 468.0).abs() < 0.5, "{turned} pt wide between margins 468 pt apart");
 }
 
 /// #1936: every picture Word is told to draw (`r:embed`) names a relationship whose target is a

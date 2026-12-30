@@ -281,10 +281,17 @@ fn frame_turn(im: &Image) -> f64 {
 fn picture(media: String, im: &Image, turn: f64, sec: &SectionProps) -> Paragraph {
     let text_w = f64::from((sec.page_w - sec.margin_left - sec.margin_right).max(1.0));
     let text_h = f64::from((sec.page_h - sec.margin_top - sec.margin_bottom).max(1.0));
-    let (w, h) = ((im.rect[2] - im.rect[0]).max(1.0), (im.rect[3] - im.rect[1]).max(1.0));
-    let k = (text_w / w).min(text_h / h).min(1.0);
-    // Word turns the picture's own frame, and makes room on the line for the box it then fills.
-    let (w, h) = if turn == 0.0 { (w, h) } else { (im.size[0], im.size[1]) };
+    // Word turns the picture's own frame, and makes room on the line for the box it then fills. That
+    // box is `rect`, unless the page also slants the picture.
+    let (w, h, box_w, box_h) = if turn == 0.0 {
+        let (w, h) = ((im.rect[2] - im.rect[0]).max(1.0), (im.rect[3] - im.rect[1]).max(1.0));
+        (w, h, w, h)
+    } else {
+        let [w, h] = im.size;
+        let (sin, cos) = turn.to_radians().sin_cos();
+        (w, h, (w * cos.abs() + h * sin.abs()).max(1.0), (w * sin.abs() + h * cos.abs()).max(1.0))
+    };
+    let k = (text_w / box_w).min(text_h / box_h).min(1.0);
     let pic = InlineObject::Image {
         media,
         w: (w * k) as f32,
