@@ -608,7 +608,7 @@ pub fn use_form_date_language(code: &str) {
 /// at build time); anything else would become `?` (`ř` without a Latin fallback, Hindi, and the
 /// like).
 fn date_refusal_hint(bad: &str) -> String {
-    let needs_cjk = bad.chars().any(pdfcraft_fonts::shaped_text::cjk_fallback);
+    let needs_cjk = bad.chars().any(pdfcraft_fonts::shaped_text::is_cjk);
     let needs_thai = bad.chars().any(pdfcraft_fonts::shaped_text::is_thai);
     if (needs_cjk && pdfcraft_fonts::document_cjk_font().is_none()) || (needs_thai && pdfcraft_fonts::document_thai_font().is_none()) {
         "pick a numeric format such as dd.mm.yyyy, or rebuild with CRAFT_FONTS_DIR for CJK/Thai month and weekday names".into()
