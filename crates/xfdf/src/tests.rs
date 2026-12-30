@@ -879,6 +879,52 @@ fn csv_values_may_span_lines() {
     assert!(import(&mut blank(), b"Name,Agree\r\n\"Ada, Yes\r\n").is_ok());
 }
 
+/// A spreadsheet program set up for a decimal comma saves CSV with semicolons, and leaves a cell
+/// with a comma unquoted.
+#[test]
+fn csv_with_semicolons_imports_every_column() {
+    for (data, name) in [
+        ("\u{feff}Name;Agree;Pick\r\nHélène;Yes;A, C\r\n", "Hélène"),
+        ("Name;Agree;Pick\n12,5;Yes;A, C\n", "12,5"),
+        ("\r\n\"Name\";\"Agree\";\"Pick\"\r\n\"Nantes; 3 \"\"rue\"\"\";Yes;\"A, C\"\r\n", "Nantes; 3 \"rue\""),
+        ("Name;Agree;Pick\r\n'-12,5;Yes;A, C\r\n", "-12,5"),
+    ] {
+        let mut dst = blank();
+        let report = import(&mut dst, data.as_bytes()).unwrap_or_else(|e| panic!("{data:?}: {e}"));
+        assert_eq!((report.fields, report.rejected.len()), (3, 0), "{data:?}");
+        let got: Vec<_> = values(&dst).into_iter().map(|(_, v)| v).collect();
+        assert_eq!(got, [vec![name.to_string()], vec!["Yes".into()], vec!["A".into(), "C".into()]], "{data:?}");
+    }
+}
+
+/// A semicolon in a value or a field name of a comma-separated file stays text.
+#[test]
+fn csv_with_commas_keeps_its_semicolons() {
+    let mut dst = blank();
+    assert_eq!(import(&mut dst, b"Name,Agree\nNantes; Paris,Yes\n").unwrap().fields, 2);
+    assert_eq!(values(&dst)[0].1, ["Nantes; Paris"]);
+
+    // `Name;Agree` is a third field here, beside `Name` and `Agree`.
+    let mut src = blank();
+    add_field(&mut src, 0, [50.0, 500.0, 250.0, 520.0], &NewField::Text { multiline: false }, Some("Name;Agree")).unwrap();
+    set_value(&mut src, "Name;Agree", &FieldValue::Text("a;b".into())).unwrap();
+    let csv = export_data(&src, Format::Csv);
+    set_value(&mut src, "Name;Agree", &FieldValue::Text("replaced".into())).unwrap();
+    import(&mut src, csv.as_bytes()).unwrap();
+    assert!(values(&src).contains(&("Name;Agree".to_string(), vec!["a;b".to_string()])), "{csv:?}: {:?}", values(&src));
+}
+
+/// Saved in a legacy code page, the accented letters of a file with semicolons can't be read: the
+/// file is refused with the reason, and the form keeps its values.
+#[test]
+fn csv_with_semicolons_in_a_legacy_code_page_is_refused() {
+    let mut dst = filled();
+    let before = values(&dst);
+    let error = import(&mut dst, b"Name;Agree\r\nH\xe9l\xe8ne;Off\r\n").unwrap_err();
+    assert!(matches!(&error, DataError::Malformed(why) if why.contains("UTF-8")), "{error:?}");
+    assert_eq!(values(&dst), before);
+}
+
 /// One page with one text field, `Name`.
 fn one_field() -> Document {
     let mut doc = Document::new_empty();

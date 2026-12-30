@@ -294,6 +294,24 @@ fn has_tab_delimiter(text: &str) -> bool {
     quoted && text.lines().next().is_some_and(|line| line.contains('\t'))
 }
 
+/// The character between the cells of CSV `text`: a comma, unless a semicolon finds more of the
+/// form's fields in the first record. Spreadsheet programs set up for a decimal comma write CSV
+/// with semicolons.
+fn csv_delimiter(doc: &Document, text: &str) -> char {
+    let fields = pdfcraft_forms::fields(doc);
+    let known: HashSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    let found = |delimiter: char| {
+        let mut count = 0;
+        craft_csv::parse_records(text, delimiter, '"', usize::MAX, |head| {
+            let blank = matches!(head.as_slice(), [only] if only.is_empty());
+            count = head.into_iter().filter(|name| known.contains(csv_text(name.clone()).as_str())).count();
+            blank
+        });
+        count
+    };
+    if found(';') > found(',') { ';' } else { ',' }
+}
+
 /// Form data from XML, CSV or tab-delimited text.
 fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
     let mut report = Report::default();
@@ -311,7 +329,13 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
     } else if has_tab_delimiter(t) {
         tab_delimited(t)?
     } else {
-        // CSV with quotes: a quoted value may hold commas, doubled quotes and line breaks.
+        let delimiter = csv_delimiter(doc, t);
+        // Spreadsheet programs that write semicolons often save in the system's legacy code page,
+        // which `import` has read with U+FFFD in place of each accented letter.
+        if delimiter == ';' && t.contains('\u{fffd}') {
+            return Err(DataError::Malformed("it isn't UTF-8 text; save it again as CSV UTF-8".into()));
+        }
+        // CSV with quotes: a quoted value may hold delimiters, doubled quotes and line breaks.
         let mut records: Vec<(Vec<String>, bool)> = Vec::new();
         let mut record = Vec::new();
         let mut cur = String::new();
@@ -328,7 +352,7 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
                     quoted = !quoted;
                     has_quotes = true;
                 }
-                ',' if !quoted => record.push(std::mem::take(&mut cur)),
+                c if c == delimiter && !quoted => record.push(std::mem::take(&mut cur)),
                 '\r' if !quoted && chars.peek() == Some(&'\n') => {}
                 '\n' if !quoted => {
                     record.push(std::mem::take(&mut cur));
