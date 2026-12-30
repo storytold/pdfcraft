@@ -127,10 +127,17 @@ pub(super) fn query_of_lines(text: &str) -> String {
     for line in text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()) {
         if !query.is_empty() {
             let last = query.chars().rev().find(|&c| c == '\u{AD}' || !is_invisible(c));
+            // The page matcher uses the base preceding a variation selector to decide whether
+            // an unspaced script runs across the break. Keep those selectors in the query.
+            let last_base = if last.is_some_and(is_variation_selector) {
+                query.chars().rev().find(|&c| !is_invisible(c) && !is_variation_selector(c))
+            } else {
+                last
+            };
             let first = line.chars().find(|&c| !is_invisible(c));
             // A soft hyphen is where a word may divide, so its line runs on; and a line of Chinese
             // or Japanese runs on to the next with no word break between them.
-            if last != Some('\u{AD}') && !(last.is_some_and(unspaced) && first.is_some_and(unspaced)) {
+            if last != Some('\u{AD}') && !(last_base.is_some_and(unspaced) && first.is_some_and(unspaced)) {
                 query.push(' ');
             }
         }

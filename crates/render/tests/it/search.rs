@@ -461,6 +461,34 @@ fn the_query_of_copied_lines_finds_the_copied_text() {
     assert_eq!(query_of_lines(" \n "), "");
 }
 
+/// A variation selector at a wrapped line end picks a variant of the preceding character:
+/// the copied selection should generate the same search query as the page's text matcher.
+#[test]
+fn copied_lines_keep_the_word_join_after_a_variation_selector() {
+    use pdfcraft_render::text::query_of_lines;
+
+    for selector in ['\u{FE00}', '\u{E0100}'] {
+        let first = format!("葛{selector}");
+        let query = format!("{first}飾区");
+        let text = laid_out(&[(10.0, 10.0, &first), (10.0, 25.0, "飾区")], 10.0);
+        let copied = text.text_of(0..text.glyphs.len());
+        assert_eq!(copied, format!("{first}\n飾区"));
+        assert_eq!(text.find(&query), vec![0..4], "the page search already joins these lines");
+        let selected = query_of_lines(&copied);
+        assert_eq!(selected, query, "U+{:04X} must not create a word gap", selector as u32);
+        assert_eq!(text.find(&selected), vec![0..4]);
+
+        // Invisible characters after the selector do not change the base either, and
+        // a genuinely spaced script still keeps its line break as a space.
+        assert_eq!(query_of_lines(&format!("{first}\u{200B}\n飾区")), format!("{first}\u{200B}飾区"));
+        assert_eq!(query_of_lines(&format!("{first}\nabc")), format!("{first} abc"));
+        assert_eq!(query_of_lines(&format!("A{selector}\nB")), format!("A{selector} B"));
+    }
+    // A selector after a soft hyphen does not create a new hyphenation rule.
+    assert_eq!(query_of_lines("Mitar\u{AD}\u{FE00}\nbeiter"), "Mitar\u{AD}\u{FE00} beiter");
+    assert_eq!(query_of_lines("Mitar\u{AD}\u{200B}\nbeiter"), "Mitar\u{AD}\u{200B}beiter");
+}
+
 #[test]
 fn a_line_break_stays_a_space_beside_latin_or_hangul_and_between_side_by_side_text() {
     // Latin and Korean separate words with spaces: the line end is one.
