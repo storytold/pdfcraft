@@ -34,7 +34,8 @@ struct State {
     /// Fill opacity (`ca`), and whether a soft mask or a blend mode makes the fill other than a
     /// plain paint.
     alpha: f64,
-    plain: bool,
+    plain_blend: bool,
+    plain_mask: bool,
     /// The clip, as the rectangles it is the intersection of, in page space; `None` when a clip
     /// that isn't one rectangle was set (its area can't be told).
     clip: Option<Vec<Quad>>,
@@ -54,7 +55,15 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
 
-    let mut st = State { ctm: Matrix::IDENTITY, space: Space::Gray, fill: Some([0.0; 3]), alpha: 1.0, plain: true, clip: Some(Vec::new()) };
+    let mut st = State {
+        ctm: Matrix::IDENTITY,
+        space: Space::Gray,
+        fill: Some([0.0; 3]),
+        alpha: 1.0,
+        plain_blend: true,
+        plain_mask: true,
+        clip: Some(Vec::new()),
+    };
     let mut saved: Vec<State> = Vec::new();
     let mut lost_saves = 0usize;
     // The path being built: its rectangles in page space, and whether it has anything else.
@@ -129,7 +138,7 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
                 (rects, curved, clip_pending) = (Vec::new(), false, false);
             }
             b"f" | b"F" | b"f*" | b"B" | b"B*" => {
-                let opaque = st.plain && st.alpha >= 0.999;
+                let opaque = st.plain_blend && st.plain_mask && st.alpha >= 0.999;
                 // A second rectangle can cut a hole in the one that covers the page: under the
                 // even-odd rule any second one, under nonzero one wound the other way (a
                 // frame-style page border).
@@ -174,11 +183,11 @@ fn apply_gstate(doc: &Document, g: &Dict, st: &mut State) {
         st.alpha = if ca.is_finite() { ca } else { 0.0 };
     }
     if let Some(mask) = g.get(b"SMask") {
-        st.plain &= doc.resolve(mask).as_name() == Some(b"None");
+        st.plain_mask = doc.resolve(mask).as_name() == Some(b"None");
     }
     if let Some(bm) = g.get(b"BM") {
         let normal = |n: Option<&[u8]>| matches!(n, Some(b"Normal" | b"Compatible"));
-        st.plain &= match &*doc.resolve(bm) {
+        st.plain_blend = match &*doc.resolve(bm) {
             pdfcraft_cos::Object::Array(a) => a.first().is_some_and(|n| normal(doc.resolve(n).as_name())),
             other => normal(other.as_name()),
         };
