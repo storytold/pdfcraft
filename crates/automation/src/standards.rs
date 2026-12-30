@@ -16,6 +16,11 @@ impl Automation {
             return Err(ToolError::InvalidArgs("Only PDF/X-4 export is supported".into()));
         }
         let path = self.resolve(a.str("path")?, true)?;
+        // A folder is no place for the copy, and "." names the root itself: staging beside it
+        // would write outside the root.
+        if path.is_dir() {
+            return Err(failed(format!("{}: is a folder, not a file", path.display())));
+        }
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
         let condition = a.opt_str("condition")?;
         let loaded = match a.opt_str("profile")? {
