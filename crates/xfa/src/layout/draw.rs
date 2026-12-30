@@ -74,11 +74,11 @@ impl Layouter<'_> {
     }
 
     /// Fields in different rows share a template node but can print differently.
-    fn field_views(&self, field: &Field, ctx: &Ctx, sib: usize) -> super::Views {
+    fn field_views(&self, field: &Field, parent_som: &str, sib: usize) -> super::Views {
         let c = &field.common;
         let mut views = c.views();
         if let Some(ov) = self.overrides.filter(|ov| !ov.relevant.is_empty()) {
-            let som = crate::script::child_som(&ctx.som, c.name.as_deref().or(Some("field")), sib);
+            let som = crate::script::child_som(parent_som, c.name.as_deref().or(Some("field")), sib);
             views.print = ov.print_relevant(&som, c.relevant).unwrap_or(views.screen);
         }
         self.views.and(views)
@@ -94,7 +94,7 @@ impl Layouter<'_> {
         let c = node.common();
         self.warn_other_views(c);
         let views = match node {
-            Node::Field(f) => self.field_views(f, ctx, sib),
+            Node::Field(f) => self.field_views(f, &ctx.som, sib),
             _ => self.views.and(c.views()),
         };
         if !views.any() {
@@ -401,6 +401,9 @@ impl Layouter<'_> {
         if let Some(b) = &g.common.border {
             self.draw_border(b, rect)?;
         }
+        // Scripts name an anonymous exclusion group even though its
+        // widget and data paths skip that segment.
+        let fallback = g.common.name.is_none().then(|| crate::script::child_som(&ctx.som, Some("group"), sib));
         let ctx = ctx.with_som(&g.common, sib);
         // The group's data node holds the selected button's on value.
         let selected: Option<String> =
@@ -442,7 +445,7 @@ impl Layouter<'_> {
                 // Each button shows where it and the group say ([`Common::views`]), as any field
                 // drawn through [`Self::draw_node`] does.
                 self.warn_other_views(&f.common);
-                let views = self.field_views(f, &ctx, sibs.at(i));
+                let views = self.field_views(f, fallback.as_deref().unwrap_or(&ctx.som), sibs.at(i));
                 if !views.any() {
                     continue;
                 }
