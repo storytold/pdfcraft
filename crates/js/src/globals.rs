@@ -260,7 +260,20 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let name = arg(args, 0);
+    // Either parameter can be omitted. Resolve getters before borrowing the document.
+    let first = arg(args, 0);
+    let options = if args.len() == 1 {
+        match named_params(&first, "cBox", ctx)? {
+            Some(o) => Some(o),
+            None => named_params(&first, "nPage", ctx)?,
+        }
+    } else {
+        None
+    };
+    let (name, page_value) = match options {
+        Some(o) => (o.get(js_string!("cBox"), ctx)?, o.get(js_string!("nPage"), ctx)?),
+        None => (first, arg(args, 1)),
+    };
     let name = if name.is_undefined() {
         "Crop".to_string()
     } else {
@@ -274,7 +287,6 @@ fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         "Art" | "ArtBox" => 4,
         _ => return Err(error("getPageBox box name must be Media, Crop, Trim, Bleed, or Art")),
     };
-    let page_value = arg(args, 1);
     let page = if page_value.is_undefined() {
         0
     } else {
