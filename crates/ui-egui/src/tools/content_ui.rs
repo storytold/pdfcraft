@@ -888,6 +888,17 @@ struct BoxLayout {
     origin: Pos2,
 }
 
+/// Where the left edge of an open box `width` wide goes over a turned page, where the page's own edge
+/// does not bound it: at `x`, moved into `area` whole, or, when it is wider than that, as far as its
+/// caret needs, `caret` from the start of its text.
+fn in_sight(x: f32, width: f32, caret: f32, area: Rect) -> f32 {
+    if width <= area.width() {
+        x.min(area.right() - width).max(area.left())
+    } else {
+        x.min(area.right() - caret - INSET.x * 2.0).max(area.left() - caret)
+    }
+}
+
 /// The chars of each row of `galley` (without its line break) with its box, in the galley's space.
 fn rows_of(galley: &egui::Galley) -> Vec<(Range<usize>, Rect)> {
     let mut start = 0;
@@ -1123,10 +1134,6 @@ fn draft_session(
         _ => 0.0,
     };
     let mut at = r.min - egui::vec2((width - r.width()) * anchor, 0.0);
-    if frame.rotation != 0 {
-        // The page's own edge does not bound an upright box over a turned page: keep it in sight.
-        at.x = at.x.min(body.rect.right() - width).max(body.rect.left());
-    }
     let [cr, cg, cb] = draft.style.color.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
     let layout = BoxLayout {
         font,
@@ -1136,12 +1143,18 @@ fn draft_session(
         wrap: (width - INSET.x * 2.0).max(1.0),
         origin: at + INSET,
     };
-    let origin = layout.origin;
     // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
     // canvas background: that press is the one that opened it, not a click away from it.
     let fresh = if body.pass.is_some() { std::mem::replace(&mut draft.focus, false) } else { draft.focus };
     let mut selection = draft.selection.unwrap_or_else(|| TextSelection::caret_at(draft.text.chars().count()));
     let mut host = AddedTextHost { draft, ctx: ctx.clone(), view: body.view, layout, laid_out: None };
+    if frame.rotation != 0
+        && let Some(caret) = host.caret(selection.caret, selection.affinity)
+    {
+        at.x = in_sight(at.x, width, body.view.to_screen(caret.top).x - host.layout.origin.x, body.rect);
+        host.layout.origin = at + INSET;
+    }
+    let origin = host.layout.origin;
     let paper = Rect::from_min_size(at, egui::vec2(width, host.galley().rect.height() + INSET.y * 2.0));
     let editor = TextEditor::new(tl!("Added text"), &mut host, Bind::bound(&mut selection)).esc_commits(false).id(editor_id);
     let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, paper);
