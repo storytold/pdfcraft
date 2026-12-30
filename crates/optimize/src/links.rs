@@ -70,7 +70,7 @@ fn destination(doc: &Document, d: &Dict) -> Option<Object> {
         return Some(doc.resolve(dest).as_ref().clone());
     }
     let a = d.get(b"A").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned())?;
-    (a.name(b"S") == Some(b"GoTo")).then(|| a.get(b"D").map(|x| doc.resolve(x).as_ref().clone())).flatten()
+    (a.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GoTo"))).then(|| a.get(b"D").map(|x| doc.resolve(x).as_ref().clone())).flatten()
 }
 
 /// The name a destination refers to, if it is a named one.
@@ -201,7 +201,7 @@ fn referenced_names(doc: &Document) -> HashSet<Vec<u8>> {
                 if let Some(n) = named(d.get(b"Dest")) {
                     out.insert(n);
                 }
-                if d.name(b"S") == Some(b"GoTo")
+                if d.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GoTo"))
                     && let Some(n) = named(d.get(b"D"))
                 {
                     out.insert(n);
