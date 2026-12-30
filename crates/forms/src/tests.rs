@@ -344,6 +344,35 @@ fn document(objs: &[String]) -> Document {
 }
 
 #[test]
+fn validating_a_font_change_formats_only_the_accepted_value() {
+    struct Recorder(Vec<String>);
+    impl Scripts for Recorder {
+        fn run(&mut self, event: FieldEvent, _: &str, target: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let mut changes = Vec::new();
+            if event == FieldEvent::Validate {
+                changes.push(FieldChange { name: target.name.clone(), text_font: Some("Courier".into()), ..Default::default() });
+            } else if event == FieldEvent::Format {
+                self.0.push(value.into());
+            }
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes, message: None }
+        }
+    }
+    let mut doc = one_page();
+    add_field(&mut doc, 0, [40.0, 700.0, 200.0, 730.0], &NewField::Text { multiline: false }, Some("name")).unwrap();
+    set_value(&mut doc, "name", &FieldValue::Text("old".into())).unwrap();
+    for event in ["validate", "format"] {
+        set_field_script(&mut doc, "name", event, Some("event.value = event.value;")).unwrap();
+    }
+    let mut scripts = Recorder(Vec::new());
+    set_value_with(&mut doc, "name", &FieldValue::Text("accepted".into()), &mut scripts).unwrap();
+    assert_eq!(scripts.0, ["accepted"]);
+    assert_eq!(appearance::field_fonts(&doc, &fields(&doc)[0]).0.as_deref(), Some("Courier"));
+    let change = FieldChange { name: "name".into(), text_font: Some("Helvetica".into()), ..Default::default() };
+    apply_script_changes(&mut doc, &[change], &mut scripts).unwrap();
+    assert_eq!(scripts.0, ["accepted", "accepted"]);
+}
+
+#[test]
 fn script_fonts_read_the_widget_and_reject_a_broken_resource() {
     let mut doc = document(&[
         "<< /Type /Catalog /AcroForm << /Fields [2 0 R] /DA (/Helv 12 Tf) /DR << /Font << /Helv << /BaseFont /Helvetica >> /Alt << /BaseFont /Courier >> /Cour << >> >> >> >> >>".into(),
