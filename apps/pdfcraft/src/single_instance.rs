@@ -16,7 +16,12 @@
 //! one line each way, a JSON request naming absolute paths and `ok`, and the running app opens the
 //! paths exactly as File ▸ Open would. A `--combine` launch (File Explorer's "Combine files in
 //! PdfCraft", #585, one launch per selected file) hands them over the same way with
-//! `"combine": true`, and the running app adds them to its Combine files tab instead.
+//! `"combine": true`, and the running app adds them to its Combine files tab instead. The list
+//! follows the order the launches reach the first instance. Only a single `--combine a b c` fixes
+//! that order (the order given); with File Explorer's `MultiSelectModel=Document` each selected file
+//! starts its own process and the order in which they arrive is not defined, so a selection from
+//! Explorer is not guaranteed to be listed in the order it was selected (the list can be reordered
+//! on the tab).
 //!
 //! Every failure falls back to the old behaviour: a launch that can't hand its files over within
 //! a few seconds opens its own window. `--new-window`, any other option, or no files at all also
@@ -67,6 +72,9 @@ pub struct Server {
     ctx: Arc<OnceLock<egui::Context>>,
     /// Handed out once by [`Server::connect`].
     intake: Mutex<Option<FileIntake>>,
+    /// No window will open delivered files any more ([`Server::close`]). Shared with the socket
+    /// thread, which holds the lock while it queues a request, so none is queued after `close`.
+    closed: Arc<Mutex<bool>>,
 }
 
 impl Server {
@@ -81,7 +89,7 @@ impl Server {
             }
         });
         let (intake, sender) = FileIntake::new(wake);
-        (Self { ctx, intake: Mutex::new(Some(intake)) }, sender)
+        (Self { ctx, intake: Mutex::new(Some(intake)), closed: Arc::default() }, sender)
     }
 
     /// The intake the UI drains every frame. Files that arrived before the window existed are in
@@ -92,6 +100,21 @@ impl Server {
         let _ = self.ctx.set(ctx.clone());
         let taken = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take();
         taken.unwrap_or_else(|| FileIntake::new(Wake::none()).0)
+    }
+
+    /// Stop taking files: the window failed for good and the process only waits on the error
+    /// dialog (`start_failure`) before it exits. Later launches get no `ok`, so they fall back to
+    /// a window of their own as for any failed hand-off. Without this, a file double-clicked while
+    /// the dialog is up was confirmed and then never opened.
+    pub fn close(&self) {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = true;
+        // Still here only when no window ever took it.
+        let waiting = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take().map(|intake| intake.take()).unwrap_or_default();
+        if !waiting.is_empty() {
+            // No paths: the log is attached to bug reports.
+            log::warn!("single instance: files from {} hand-over(s) were never opened", waiting.len());
+        }
     }
 }
 
@@ -104,7 +127,12 @@ fn deliver(sender: &IntakeSender, paths: Vec<String>, combine: bool) {
     // `open` and `open_for` make each path absolute and sort the batch.
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
     if combine {
-        sender.open_for(paths, "combine");
+        // The intake sorts each batch, but takes the batches in the order they came: a single
+        // `--combine a b c` keeps the order given when each file is a batch of its own; the UI joins
+        // the consecutive combine batches into one list update, one undo step.
+        for path in paths {
+            sender.open_for(vec![path], "combine");
+        }
     } else {
         sender.open(paths);
     }
@@ -352,9 +380,10 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn serve(listener: UnixListener) -> Claim {
     let (server, sender) = Server::new();
+    let closed = Arc::clone(&server.closed);
     let started = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         for stream in listener.incoming() {
-            let result = stream.and_then(|s| receive(&s, &sender));
+            let result = stream.and_then(|s| receive(&s, &sender, &closed));
             if let Err(e) = result {
                 log::warn!("single instance: a launch's request failed ({e})");
                 // Don't spin if accepting keeps failing.
@@ -373,7 +402,7 @@ fn serve(listener: UnixListener) -> Claim {
 
 /// Read one launch's request, queue its files and confirm.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn receive(stream: &UnixStream, sender: &IntakeSender) -> std::io::Result<()> {
+fn receive(stream: &UnixStream, sender: &IntakeSender, closed: &Mutex<bool>) -> std::io::Result<()> {
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
@@ -384,7 +413,14 @@ fn receive(stream: &UnixStream, sender: &IntakeSender) -> std::io::Result<()> {
         return Ok(());
     }
     let (paths, combine) = parse_request(&line).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not an open request"))?;
-    deliver(sender, paths, combine);
+    {
+        let closed = closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            // Hang up without `ok`, so the launch opens its own window.
+            return Ok(());
+        }
+        deliver(sender, paths, combine);
+    }
     let mut writer = stream;
     writer.write_all(b"ok\n")
 }
@@ -517,9 +553,29 @@ mod tests {
         // A --combine launch hands its file over for the Combine files tab (#585).
         assert!(matches!(claim_at(&path, &[text("c.pdf")], true, true), Claim::HandedOff));
         assert_eq!(intake.take(), vec![Intake::OpenFor { paths: vec![file("c.pdf")], action: "combine".to_string() }]);
+        // Several files keep the order they were given in, not the intake's sorted order.
+        assert!(matches!(claim_at(&path, &[text("d.pdf"), text("c.pdf")], true, true), Claim::HandedOff));
+        let combine = |name: &str| Intake::OpenFor { paths: vec![file(name)], action: "combine".to_string() };
+        assert_eq!(intake.take(), vec![combine("d.pdf"), combine("c.pdf")]);
         // A launch with options keeps its own window and doesn't take over the socket.
         assert!(matches!(claim_at(&path, &[text("b.pdf")], false, false), Claim::Alone));
         assert!(intake.take().is_empty());
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn once_closed_a_launch_opens_its_own_window_and_its_files_are_not_taken() {
+        // The window failed and the error dialog is up: a file double-clicked now must not be
+        // confirmed and then lost.
+        let path = socket("closed");
+        let Claim::Primary(first) = claim_at(&path, &[], true, false) else { panic!("the first launch listens") };
+        let intake = first.connect(&egui::Context::default());
+        first.close();
+        let file = |name: &str| std::env::temp_dir().join(name).to_string_lossy().into_owned();
+        assert!(matches!(claim_at(&path, &[file("a.pdf")], true, false), Claim::Alone));
+        // A --combine launch (#585) is refused the same way.
+        assert!(matches!(claim_at(&path, &[file("c.pdf")], true, true), Claim::Alone));
+        assert!(intake.take().is_empty(), "nothing queued for a window that won't open it");
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
