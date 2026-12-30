@@ -38,17 +38,36 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
         return None;
     }
     let picture = f.picture.as_deref()?;
-    let reads = |pattern: &str| pattern_to_iso(text, pattern).filter(|iso| iso_to_pattern(iso, pattern).eq_ignore_ascii_case(text.trim()));
+    let reads = |clause: &str, pattern: &str| {
+        // British medium dates accept both spellings, while the shared month
+        // formatter uses Sep. Keep every other part of the round trip strict.
+        let mut input = std::borrow::Cow::Borrowed(text.trim());
+        if predefined_date(clause) == Some("d mmm yyyy")
+            && let Some((day, rest)) = text.trim().split_once(' ')
+            && let Some((month, year)) = rest.split_once(' ')
+            && month.eq_ignore_ascii_case("Sept")
+        {
+            input = std::borrow::Cow::Owned(format!("{day} Sep {year}"));
+        }
+        let iso = pattern_to_iso(&input, pattern)?;
+        (iso_to_pattern(&iso, pattern).eq_ignore_ascii_case(&input)
+            && (predefined_date(clause).is_none() || iso.parse::<chrono::NaiveDate>().is_ok()))
+        .then_some(iso)
+    };
     let mut alts = alternatives(picture).into_iter();
-    let first = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some()).map(|a| date_pattern(Some(a)))?;
-    if reads(&first).is_some() {
+    let clause = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some())?;
+    let first = date_pattern(Some(clause));
+    if reads(clause, &first).is_some() {
         return None;
     }
     // The first later date pattern that reads the text and gives a date the first pattern keeps:
     // written in the first, it must read back as the same date (a two-digit year can't hold 1901
     // or 1203), else the next pattern is tried.
-    alts.filter(|a| is_date_clause(a)).filter_map(date_letters).find_map(|p| {
-        let iso = reads(&p)?;
+    alts.filter(|a| is_date_clause(a)).find_map(|a| {
+        let iso = reads(a, &date_letters(a)?)?;
+        if predefined_date(clause).is_some() && iso.parse::<chrono::NaiveDate>().is_err() {
+            return None;
+        }
         let shown = iso_to_pattern(&iso, &first);
         (pattern_to_iso(&shown, &first).as_deref() == Some(iso.as_str())).then_some(shown)
     })
@@ -124,6 +143,17 @@ mod tests {
             assert_eq!(typed_date(&tpl, "form[0].in[0]", expected).as_deref(), Some("20060701"));
             assert_eq!(typed_date(&tpl, "form[0].out[0]", "20060701").as_deref(), Some(expected));
         }
+        for style in ["medium", "default"] {
+            let tpl = tpl_with_pictures(&[("in", &format!("date{{YYYYMMDD}}|date.{style}(en_GB){{}}"))]);
+            for input in ["1 Sep 2006", "1 Sept 2006"] {
+                assert_eq!(typed_date(&tpl, "form[0].in[0]", input).as_deref(), Some("20060901"));
+            }
+            assert_eq!(typed_date(&tpl, "form[0].in[0]", "31 Sept 2006"), None);
+        }
+        for invalid in ["2006-02-31", "1900-02-29", "2006-04-31"] {
+            assert_eq!(crate::formatted_value("date.full(en_GB){}", invalid), None);
+        }
+        assert!(crate::formatted_value("date.full(en_GB){}", "2000-02-29").is_some());
         for bad in ["date.long(xx_XX){}", "date.long(en_GB){} time{HH:MM}", "date.other(en_GB){}"] {
             assert_eq!(crate::formatted_value(bad, "2006-07-01"), None, "{bad}");
         }
