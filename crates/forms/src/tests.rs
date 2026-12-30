@@ -1719,6 +1719,35 @@ fn a_pdfa_form_keeps_the_value_without_asking_viewers_to_redraw() {
     assert!(!need_appearances(&doc), "PDF/A forbids /NeedAppearances");
 }
 
+/// A push button drawn for display because it has no appearance is marked with the caption
+/// character its font can't draw, with an icon beside the caption or without; one whose caption
+/// is drawable, or that shows its icon only, isn't.
+#[test]
+fn a_push_button_drawn_for_display_is_marked_with_what_its_font_cannot_draw() {
+    let icon = "/I << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>";
+    for (mk, mark) in [
+        ("/CA <FEFF7B7E>".to_string(), Some('签')),
+        (format!("/CA <FEFF7B7E> /TP 2 {icon}"), Some('签')),
+        ("/CA (Sign)".to_string(), None),
+        ("/CA <FEFF7B7E> /TP 1".to_string(), None),
+        (format!("/CA <FEFF7B7E> /TP 1 {icon}"), None),
+    ] {
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /DA (/Helv 10 Tf 0 g) /MK << {mk} >> /Rect [50 700 200 730] /P 3 0 R >>"
+            ),
+        ]);
+        let shown = with_field_appearances(&doc).expect("the button is drawn");
+        let w = fields(&shown)[0].widgets[0].obj;
+        assert_eq!(shown.get(w).as_dict().and_then(pdfcraft_fonts::undrawn_mark), mark, "{mk}");
+    }
+}
+
 /// A button caption Helvetica can't draw is kept and marked like a value; redrawing a value another
 /// program stored (a dynamic form's layout, a property change) draws and marks it rather than
 /// failing, and an edit to an unrelated field never fails because of it.
@@ -8945,6 +8974,75 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
 
+#[test]
+fn apply_script_changes_each_compares_each_change_against_current_value() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (A) /Rect [50 700 200 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (X) /Rect [50 660 200 680] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (Y) /Rect [50 620 200 640] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let results = apply_script_changes_each(
+        &mut doc,
+        &[
+            FieldChange { name: "f".into(), value: Some(vec!["B".into()]), ..Default::default() },
+            FieldChange { name: "f".into(), value: Some(vec!["A".into()]), ..Default::default() },
+        ],
+        &mut NoScripts,
+    )
+    .unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(field(&fields(&doc), "f").value, ["A"]);
+
+    let dup1 = pdfcraft_cos::ObjRef::new(6, 0);
+    let dup2 = pdfcraft_cos::ObjRef::new(7, 0);
+    let results = apply_script_changes_each(
+        &mut doc,
+        &[
+            FieldChange { name: "dup".into(), object: Some(dup1), value: Some(vec!["Z".into()]), ..Default::default() },
+            FieldChange { name: "dup".into(), object: Some(dup1), value: Some(vec!["X".into()]), ..Default::default() },
+        ],
+        &mut NoScripts,
+    )
+    .unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let all = fields(&doc);
+    assert_eq!(all.iter().find(|f| f.obj == dup1).unwrap().value, ["X"]);
+    assert_eq!(all.iter().find(|f| f.obj == dup2).unwrap().value, ["Y"]);
+}
+
+#[test]
+fn a_choice_option_with_an_empty_export_reads_as_selected_distinct_from_cleared() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (combo) /Opt [[() (None)] [(A) (Alpha)]] /V (A) /I [1] /Rect [50 700 200 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 0 /T (list) /Opt [[() (None)] [(A) (Alpha)]] /V (A) /I [1] /Rect [50 620 200 680] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    for name in ["combo", "list"] {
+        set_value(&mut doc, name, &FieldValue::Choice(vec![String::new()])).unwrap();
+        let reopened = reopen(&doc);
+        let all = fields(&reopened);
+        let f = field(&all, name);
+        assert_eq!(f.value, [String::new()], "{name}: selected empty export");
+        assert_eq!(f.selected, [0], "{name}: option 0 selected");
+
+        set_value(&mut doc, name, &FieldValue::Choice(Vec::new())).unwrap();
+        let reopened = reopen(&doc);
+        let all = fields(&reopened);
+        let f = field(&all, name);
+        assert!(f.value.is_empty(), "{name}: cleared value");
+        assert!(f.selected.is_empty(), "{name}: cleared selection");
+    }
+}
+
 /// #10370: Properties sets alignment on the field, and a kid widget's own `/Q`, which the drawing reads first, takes
 /// the new alignment too, so the text moves.
 #[test]
@@ -8968,4 +9066,25 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let doc = reopen(&doc);
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
+}
+
+/// A text field whose value its font cannot draw keeps the mark when its appearance is drawn
+/// again from the cache, not only when it is built.
+#[test]
+fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /NeedAppearances true /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (cn) /DA (/Helv 10 Tf 0 g) /V <FEFF7B7E> /Rect [50 600 200 615] /P 3 0 R >>".into(),
+    ];
+    let doc = document(&objs);
+    let mut cache = FieldAppearanceCache::default();
+    for round in 0..2 {
+        let copy = with_field_appearances_cached(&doc, &mut cache).expect("a field to draw");
+        assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+    }
+    assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
