@@ -1,7 +1,7 @@
 use super::scale::scale_pages;
 use super::{
     AddedContent, Arc, Edit, EditError, FieldValue, ImageEdit, NewAnnotation, Shape, a11y, copy_image, decode_data_file, embed_image, fit_picture,
-    image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
+    image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_import,
 };
 use crate::SourceProblem;
 use crate::sources::{comment_source, import_pdf_comments};
@@ -1043,7 +1043,6 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 };
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
                 share_xfa_picture(doc, cx, name, object, &XfaPicture { content_type, bytes: image, icon: img, size: px })?;
-                xfa_after_data_change(doc, cx, false)?;
             } else {
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
             }
@@ -1307,7 +1306,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
                     cx.xfa_out.errors.extend(r.warnings);
                     cx.xfa_out.console.push(format!("Imported XFA data: {} node(s)", r.nodes));
-                    xfa_after_data_change(doc, cx, true)?;
+                    xfa_after_import(doc, cx)?;
                 }
                 Some(Err(why)) if !bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => return Err(EditError::Invalid(why)),
                 _ => {

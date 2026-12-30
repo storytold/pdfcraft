@@ -560,20 +560,17 @@ impl Session {
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;
-            // Rebuilding from stale data would discard accepted widget values.
-            if xfa_notes.is_empty() {
-                let picture = cx.xfa_picture_chosen && !cx.xfa_relaid;
-                let reflow = guard(|| xfa::relayout_changed(&mut next, tpl, &doc.form, picture))
-                    .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
-                    .map_err(EditError::Write)
-                    .inspect_err(|_| discard_edit_callbacks(&cx))?;
-                if let Some(warnings) = reflow {
-                    xfa_notes.extend(warnings);
-                    // Layout replaces pages and widgets, even if the page count is unchanged.
-                    // Undo/redo must rebuild these too instead of refreshing only field values.
-                    scope = Scope::Full;
-                    rerun_layout_ready(&mut next, &mut cx);
-                }
+            let unwritten = !xfa_notes.is_empty();
+            let reflow = guard(|| xfa::relayout_changed(&mut next, tpl, &doc.form, cx.xfa_picture_chosen, unwritten))
+                .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
+                .map_err(EditError::Write)
+                .inspect_err(|_| discard_edit_callbacks(&cx))?;
+            if let Some(warnings) = reflow {
+                xfa_notes.extend(warnings);
+                // Layout replaces pages and widgets, even if the page count is unchanged.
+                // Undo/redo must rebuild these too instead of refreshing only field values.
+                scope = Scope::Full;
+                rerun_layout_ready(&mut next, &mut cx);
             }
         }
         keep_comments(comments_before, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;

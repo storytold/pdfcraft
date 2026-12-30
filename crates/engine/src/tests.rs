@@ -10489,20 +10489,32 @@ fn xfa_global_image_fields_share_a_chosen_picture() {
     }
 }
 
-/// Laying a form without scripts out for a picture keeps the values other edits of its step set.
+/// Laying a form out for a picture keeps the values other edits of its step set,
+/// also one that can't be written because its data node is a group. No old picture stays.
 #[test]
-fn xfa_picture_in_a_form_without_scripts_keeps_values_of_its_batch() {
+fn xfa_picture_keeps_values_of_its_batch() {
     let note = r#"<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#;
-    let mut s = Session::new().with_clock(|| 1_700_000_000);
-    let id = s.open("batch.pdf", None, Arc::new(image_fields_shell("", note, "")), None).unwrap();
-    let edits = vec![
-        Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("kept".into()) },
-        Edit::SetFieldImage { name: "photo".into(), image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) },
-    ];
-    s.apply(id, Edit::Batch { label: "both".into(), edits }).unwrap();
-    let doc = s.get(id).unwrap();
-    assert_eq!(doc.form.iter().find(|f| f.name == "note").unwrap().value, ["kept"]);
-    assert_eq!(doc.page_images(0).len(), 1);
+    let script = r#"<field name="n" w="1in" h="0.3in"><ui><textEdit/></ui><event activity="exit"><script contentType="application/x-javascript">1</script></event></field>"#;
+    let picture = |image: Vec<u8>| Edit::SetFieldImage { name: "photo".into(), image: Arc::new(image) };
+    let value = || Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("kept".into()) };
+    for (data, warned) in [("", false), ("<note>old</note>", false), ("<note><part/></note>", true)] {
+        for (picture_first, scripts) in [(true, ""), (false, ""), (true, script), (false, script)] {
+            let mut s = Session::new().with_clock(|| 1_700_000_000);
+            let id = s.open("batch.pdf", None, Arc::new(image_fields_shell("", &format!("{note}{scripts}"), data)), None).unwrap();
+            s.apply(id, picture(pdfcraft_xfa::fixtures::tiny_png())).unwrap();
+            let mut edits = vec![picture(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()), value()];
+            if !picture_first {
+                edits.reverse();
+            }
+            s.apply(id, Edit::Batch { label: "both".into(), edits }).unwrap();
+            let case = format!("data {data:?}, picture first {picture_first}, scripts {}", !scripts.is_empty());
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.form.iter().find(|f| f.name == "note").unwrap().value, ["kept"], "{case}");
+            assert_eq!(doc.xfa_warnings.is_empty(), !warned, "{case}: {:?}", doc.xfa_warnings);
+            assert_eq!(doc.page_images(0).len(), 1, "{case}");
+            assert_eq!(fields_with_icon(&doc.editor.as_ref().unwrap().cos), Vec::<String>::new(), "{case}");
+        }
+    }
 }
 
 /// A static form isn't laid out: there the copies take the picture as their icon.

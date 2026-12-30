@@ -1421,15 +1421,17 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
 /// group is embedded in rich text (a floating field, whose value that text shows) or shares its
 /// data with a field drawn as text. The datasets must already hold the final values, including
 /// calculation results. Fixed-height fields keep their existing geometry; forms without scripts
-/// parse their template only when needed.
+/// parse their template only when needed. With `unwritten`, the data lacks an accepted value: only
+/// a picture lays the form out then, and its fields keep their values.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
 pub(crate) fn relayout_changed(
     doc: &mut pdfcraft_cos::Document,
     cached: Option<&Template>,
     before: &[pdfcraft_forms::Field],
     picture: bool,
+    unwritten: bool,
 ) -> Result<Option<Vec<String>>, String> {
-    if pdfcraft_xfa::existing_layout(doc).is_none() {
+    if pdfcraft_xfa::existing_layout(doc).is_none() || (unwritten && !picture) {
         return Ok(None);
     }
     let changed = changed_soms(doc, before);
@@ -1443,8 +1445,10 @@ pub(crate) fn relayout_changed(
     if !picture && !values_change_layout(doc, &template, &changed) {
         return Ok(None);
     }
+    let accepted = if unwritten { crate::xfa_form::values_by_som(doc) } else { HashMap::new() };
     let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
     crate::xfa_redraw(doc)?;
+    crate::xfa_form::restore_values(doc, &accepted)?;
     Ok(Some(report.warnings))
 }
 
@@ -1696,14 +1700,11 @@ pub(crate) fn on_layout(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &
     r.finish().map(|_| ())
 }
 
-/// The form's data changed outside its scripts (a data file imported, a picture chosen): lay
-/// the form out again from the data, then, when `calculate`, run every calculation.
-pub(crate) fn on_data_replaced(doc: &mut pdfcraft_cos::Document, tpl: &Template, calculate: bool, run: &mut XfaRun) -> Result<(), String> {
+/// A data file was imported: lay the form out again from the data, then run every calculation.
+pub(crate) fn on_data_replaced(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     r.relayout()?;
-    if calculate {
-        r.calculates()?;
-    }
+    r.calculates()?;
     r.finish().map(|_| ())
 }
 
@@ -2204,9 +2205,9 @@ mod tests {
         let list = field_dict(&mut doc, Some(O::Array(vec![O::String(PdfString::text("a")), O::String(PdfString::text("b"))])));
         let check = field_dict(&mut doc, Some(O::name("Yes")));
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["a", "b"]), field(check, K::CheckBox, &["Yes"])];
-        assert_eq!(relayout_changed(&mut doc, None, &before, false), Ok(None));
+        assert_eq!(relayout_changed(&mut doc, None, &before, false, false), Ok(None));
         // A changed pick reaches the template, which this document doesn't have.
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
-        assert!(relayout_changed(&mut doc, None, &before, false).is_err());
+        assert!(relayout_changed(&mut doc, None, &before, false, false).is_err());
     }
 }

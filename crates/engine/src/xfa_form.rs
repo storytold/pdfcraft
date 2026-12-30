@@ -248,10 +248,9 @@ pub(crate) fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// After the XFA data changed outside the fields (an import, a picture): a laid-out form is
-/// laid out again from the data (then, when `calculate`, its calculations run), and the
-/// fields take the data's values.
-pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
+/// After an import replaced the XFA data: a laid-out form is laid out again from it, then its
+/// calculations run, and the fields take the data's values.
+pub(crate) fn xfa_after_import(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
@@ -265,7 +264,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             relaid: false,
             instances_removed: &mut cx.xfa_instances_removed,
         };
-        let r = guard(|| xfa::on_data_replaced(doc, &tpl, calculate, &mut run))
+        let r = guard(|| xfa::on_data_replaced(doc, &tpl, &mut run))
             .unwrap_or_else(|m| Err(format!("laying the form out again failed unexpectedly ({m})")));
         cx.xfa_datasets = run.datasets;
         cx.xfa_ran_away |= run.ran_away;
@@ -285,7 +284,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
     }
     // Not laid out again (a static form, or scripts off): fields the data no longer holds are
     // emptied, so the data replaced is the data shown.
-    if cx.xfa.is_none() && calculate {
+    if cx.xfa.is_none() {
         let tpl = pdfcraft_xfa::template_of(doc).ok();
         let DataTakers { editable, by_object, withheld } = data_takers(doc, tpl.as_ref(), xfa_field_data(doc));
         let apart: std::collections::HashSet<pdfcraft_cos::ObjRef> = by_object.iter().chain(&withheld).map(|f| f.obj).collect();
@@ -409,6 +408,26 @@ fn set_bound_values(doc: &mut pdfcraft_cos::Document, values: Vec<(pdfcraft_cos:
     let changes: Vec<pdfcraft_forms::FieldChange> = values.iter().filter_map(|(obj, value)| bound_change(by_obj.get(obj)?, value)).collect();
     let results = pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
     Ok(changes.into_iter().zip(results).filter(|(_, r)| r.is_ok()).map(|(c, _)| c.name).collect())
+}
+
+/// The values of the form's fields by SOM path, for [`restore_values`].
+pub(crate) fn values_by_som(doc: &pdfcraft_cos::Document) -> std::collections::HashMap<String, Vec<String>> {
+    pdfcraft_forms::fields(doc).into_iter().map(|f| (field_som(doc, f.obj, &f.name), f.value)).collect()
+}
+
+/// Give the fields of a form laid out again the `values` they had where the data gave others.
+pub(crate) fn restore_values(doc: &mut pdfcraft_cos::Document, values: &std::collections::HashMap<String, Vec<String>>) -> Result<(), String> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let changes: Vec<pdfcraft_forms::FieldChange> = pdfcraft_forms::fields(doc)
+        .into_iter()
+        .filter_map(|f| {
+            let value = values.get(&field_som(doc, f.obj, &f.name)).filter(|value| **value != f.value)?.clone();
+            Some(pdfcraft_forms::FieldChange { name: f.name, object: Some(f.obj), value: Some(value), bound: true, ..Default::default() })
+        })
+        .collect();
+    pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The change that gives `field` the `value` of its data node, whether it is read-only or not.
