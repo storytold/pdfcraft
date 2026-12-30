@@ -870,11 +870,11 @@ pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &s
     d.set(b"Name".to_vec(), PdfString::text(name));
     d.set(b"Measure".to_vec(), Object::Dict(scale.dictionary()?));
     list.push(Object::Dict(d));
-    // An indirect /VP array stays indirect (it may be shared); otherwise the page holds it.
-    match vp.and_then(Object::as_ref) {
-        Some(r) => doc.set(r, Object::Array(list)),
-        None => doc.update_dict(p.obj, |d| d.set(b"VP".to_vec(), Object::Array(list))).map_err(|e| invalid(&e.to_string()))?,
-    }
+    // A calibration belongs to this page. Copy even an indirect /VP array before appending,
+    // since another page may reference the same array.
+    let array = Object::Array(list);
+    let value = if vp.and_then(Object::as_ref).is_some() { Object::Ref(doc.add(array)) } else { array };
+    doc.update_dict(p.obj, |d| d.set(b"VP".to_vec(), value)).map_err(|e| invalid(&e.to_string()))?;
     Ok(())
 }
 pub fn csv(measurements: &[Measurement]) -> String {
