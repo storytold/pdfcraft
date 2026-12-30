@@ -417,7 +417,9 @@ update the numbers.
 - **Done:** `attachment_add` with `relationship` attaches a file that is also an associated file
   of the document (one file specification, named by the attachment list and by the catalog's
   `/AF`), and `attachment_delete` takes that association with the attachment and reports what
-  else still names the file. Headless only; the document's PDF version is not changed.
+  else still names the file. The association stays in the catalog for as long as one attachment
+  name still leads to the same file specification. Headless only; the document's PDF version is
+  not changed.
 - **Missing:** UTF-8 text strings; of associated files (`/AF`): listing and saving them,
   owners other than the document (pages, annotations, XObjects, structure elements, marked
   content, document parts), changing the relationship of a file already attached, the

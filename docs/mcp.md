@@ -270,10 +270,10 @@ attachment_delete {"doc":1,"name":"invoice.xml"}
 - `attachment_delete` removes the attachment and the document's association with it. When
   another attachment name leads to the same file specification, the association stays until the
   last of those names is deleted. `remaining_associations` lists what still names the file
-  (`attachment`, `document`, `page`, `annotation` or `object`); while it is not empty the file
-  stays in the document. It is left out when nothing does.
+  (`attachment`, `document`, `page`, `annotation`, `object` or `trailer`); while it is not empty
+  the file stays in the document. It is left out when nothing does.
   `remaining_associations_checked: false` means that could not be worked out: the document could
-  not be searched, or the file is still in it and nothing found among its objects names it.
+  not be searched, or the file is still in it and nothing that names it was found.
 - Not supported: a page, an annotation or another object as the owner; `EncryptedPayload` and
   relationship names of your own; changing the relationship of a file already attached; listing
   the associated files (`doc_info` lists the attachment like any other, without its relationship).

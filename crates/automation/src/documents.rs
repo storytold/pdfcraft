@@ -104,6 +104,7 @@ fn attachment_owner(owner: &pdfcraft_engine::AttachmentOwner) -> Value {
         Owner::Page(page) => json!({ "owner": "page", "page": page + 1 }),
         Owner::Annotation { page, object: r } => json!({ "owner": "annotation", "page": page + 1, "object": object(r) }),
         Owner::Object(r) => json!({ "owner": "object", "object": object(r) }),
+        Owner::Trailer => json!({ "owner": "trailer" }),
     }
 }
 

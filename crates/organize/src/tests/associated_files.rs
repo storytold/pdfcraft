@@ -345,6 +345,20 @@ fn every_attachment_that_keeps_the_embedded_file_is_reported() {
         let mut doc = save_and_reopen(&doc);
         let removal = delete_attachment(&mut doc, &key).unwrap();
         assert_eq!((removal.associations_removed, removal.checked), (1, true));
+        // Both kinds of save keep the one stream, and every name that stays still reads it.
+        for (how, saved) in [("incremental save", save_and_reopen(&doc)), ("full save", full_roundtrip(&doc))] {
+            let kept = tree(&saved);
+            assert!(!kept.is_empty() && kept.iter().all(|(name, _)| *name != key), "{how}: {kept:?}");
+            let mut streams = HashSet::new();
+            for (name, value) in &kept {
+                let spec = saved.resolve(value);
+                let file = spec.as_dict().and_then(|s| s.get(b"EF")).and_then(Object::as_dict).and_then(|ef| ef.reference(b"F")).expect("/EF /F");
+                let Object::Stream(stream) = saved.get(file).as_ref().clone() else { panic!("{how}: {name} has no embedded file") };
+                assert_eq!(stream.decoded().expect("decodes"), b"shared bytes", "{how}: {name}");
+                streams.insert(file);
+            }
+            assert_eq!(streams.len(), 1, "{how}: the names share one stream");
+        }
         assert_eq!(embedded_streams_saved(&doc), 1, "the file is still in the document");
         removal.remaining
     };
@@ -358,17 +372,56 @@ fn every_attachment_that_keeps_the_embedded_file_is_reported() {
     assert_eq!((two_keys, in_the_tree), (vec![attachment("b1.txt"), attachment("b2.txt")], vec![attachment("direct.txt")]));
 }
 
-/// The file's trailer can name the specification, and a full save keeps what it names. No
-/// object owns the file then, so the result says it is not known rather than that nothing is left.
+/// The file's trailer can name the specification, through an entry the standard does not define
+/// too, and both kinds of save keep what it names. The trailer is then reported as the owner,
+/// not "nothing left".
 #[test]
-fn a_file_only_the_trailer_still_names_is_not_reported_as_gone() {
+fn a_file_the_trailer_still_names_is_reported_with_the_trailer_as_its_owner() {
     let mut doc = open(fixture());
     let key = attach(&mut doc, &associated("a.txt", b"kept by the trailer", AfRelationship::Data)).unwrap().key;
     let spec = spec_of(&doc, &key);
-    doc.trailer_mut().set(b"Kept".to_vec(), Object::Ref(spec));
+    // Not the specification itself: an array of the trailer's own that leads to it.
+    let list = doc.add(Object::Array(vec![Object::Ref(spec)]));
+    doc.trailer_mut().set(b"VendorKept".to_vec(), Object::Ref(list));
     let mut doc = save_and_reopen(&doc);
 
     let removal = delete_attachment(&mut doc, &key).unwrap();
-    assert_eq!(embedded_streams_saved(&doc), 1, "the file is still in the document");
-    assert_eq!((removal.associations_removed, removal.remaining.len(), removal.checked), (1, 0, false));
+    assert_eq!((removal.associations_removed, removal.checked), (1, true));
+    assert_eq!(removal.remaining, [AttachmentOwner::Trailer]);
+    assert!(attachment_keys(&doc).is_empty());
+    for (how, saved) in [("incremental save", save_and_reopen(&doc)), ("full save", full_roundtrip(&doc))] {
+        let files = saved.scan_objects().filter(|(_, o)| matches!(&**o, Object::Stream(s) if s.dict.name(b"Type") == Some(b"EmbeddedFile"))).count();
+        assert_eq!(files, 1, "{how}: the file is still in the document");
+        assert!(saved.trailer().contains(b"VendorKept"), "{how}: the trailer's own entry is kept");
+        assert!(attachment_keys(&saved).is_empty(), "{how}");
+    }
+}
+
+/// A file ten thousand pages name, half of them through one shared array: every page is reported
+/// once, in page order, with the attachment that keeps the file and the trailer that names it.
+#[test]
+fn ten_thousand_owners_are_each_reported_once_and_in_order() {
+    const PAGES: usize = 10_000;
+    let first_page = 8;
+    let kids: String = (0..PAGES).map(|i| format!("{} 0 R ", first_page + i)).collect();
+    let spec = "<< /Type /Filespec /F (shared.txt) /UF (shared.txt) /EF << /F 5 0 R /UF 5 0 R >> /AFRelationship /Data >>";
+    let mut bodies: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> /AF [4 0 R] >>".into(), // 1
+        format!("<< /Type /Pages /Kids [{kids}] /Count {PAGES} /MediaBox [0 0 100 100] >>"),      // 2
+        "<< /Names [(other.txt) 6 0 R (shared.txt) 4 0 R] >>".into(),                             // 3
+        spec.into(),                                                                              // 4
+        "<< /Type /EmbeddedFile /Length 6 >>\nstream\nshared\nendstream".into(),                  // 5
+        spec.replace("shared.txt", "other.txt").replace("/AFRelationship /Data ", ""),            // 6: the same file under another name
+        "[4 0 R]".into(),                                                                         // 7: the array the odd pages share
+    ];
+    bodies.extend((0..PAGES).map(|i| format!("<< /Type /Page /Parent 2 0 R /AF {} >>", if i % 2 == 0 { "[4 0 R]" } else { "7 0 R" })));
+    let mut doc = open(build(&bodies, "/Root 1 0 R /Kept 4 0 R"));
+
+    let removal = delete_attachment(&mut doc, "shared.txt").unwrap();
+    let mut expected = vec![AttachmentOwner::Attachment("other.txt".into())];
+    expected.extend((0..PAGES).map(AttachmentOwner::Page));
+    expected.push(AttachmentOwner::Trailer);
+    assert_eq!((removal.associations_removed, removal.checked), (1, true));
+    assert_eq!(removal.remaining.len(), expected.len());
+    assert_eq!(removal.remaining, expected);
 }

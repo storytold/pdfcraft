@@ -264,6 +264,9 @@ pub enum AttachmentOwner {
     Annotation { page: usize, object: ObjRef },
     /// Any other object, by reference.
     Object(ObjRef),
+    /// The file's trailer: an entry of it, one the standard does not define included, leads to
+    /// the file, and a full save keeps what the trailer names.
+    Trailer,
 }
 
 impl std::fmt::Display for AttachmentOwner {
@@ -276,6 +279,7 @@ impl std::fmt::Display for AttachmentOwner {
                 write!(f, "an annotation on page {} (object {} {})", page.saturating_add(1), object.num, object.generation)
             }
             Self::Object(object) => write!(f, "object {} {}", object.num, object.generation),
+            Self::Trailer => write!(f, "the file's trailer"),
         }
     }
 }
@@ -289,9 +293,8 @@ pub struct AttachmentRemoval {
     /// a full save would write: while anything does, the file's bytes stay in the document.
     pub remaining: Vec<AttachmentOwner>,
     /// `false` when `remaining` could not be filled: the document could not be walked, or the
-    /// file is still in the document a full save would write and nothing that names it was found
-    /// among the objects (the file's trailer can name one). The entry is removed, and what else
-    /// still names the file is not known.
+    /// file is still in the document a full save would write and nothing that names it was
+    /// found. The entry is removed, and what else still names the file is not known.
     pub checked: bool,
 }
 
@@ -384,7 +387,7 @@ const MAX_OWNER_STEPS: usize = 4;
 /// What, in the document a full save would write, still refers to the file specifications
 /// `removed` (name-tree values taken out) or to the embedded file streams they name. `kept` is
 /// what the name tree still holds. `None` when the file is still in that document and no owner
-/// was found among its objects: something outside them names it (the file's trailer can).
+/// was found, among its objects or in the trailer.
 fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object)]) -> Result<Option<Vec<AttachmentOwner>>, OrganizeError> {
     let mut specs: HashSet<u32> = HashSet::new();
     let mut files: HashSet<u32> = HashSet::new();
@@ -416,7 +419,12 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
     let mut passed = wanted.clone();
     let mut found: Vec<ObjRef> = Vec::new();
     let mut seen: HashSet<ObjRef> = HashSet::new();
+    // The trailer is no object, so the scan does not reach it; a full save keeps what its
+    // entries name, the ones the standard does not define too.
+    let trailer = Object::Dict(doc.trailer().clone());
+    let mut trailer_owns = false;
     for step in 0..=MAX_OWNER_STEPS {
+        trailer_owns |= refers_to(&trailer, &wanted);
         let mut between: HashSet<u32> = HashSet::new();
         for (at, object) in doc.scan_objects_subset(order.clone()) {
             let Ok(object) = object else { continue };
@@ -452,6 +460,7 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
     let page_of: HashMap<u32, usize> = pages.iter().enumerate().map(|(index, page)| (page.obj.num, index)).collect();
     let mut annotations: Option<HashMap<u32, usize>> = None;
     let mut owners: Vec<AttachmentOwner> = Vec::new();
+    owners.extend(trailer_owns.then_some(AttachmentOwner::Trailer));
     for at in found {
         if Some(at) == tree {
             // The name tree itself: another key names a removed specification, or holds a
@@ -484,10 +493,11 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
         AttachmentOwner::Page(page) => (2, *page, 0),
         AttachmentOwner::Annotation { page, object } => (3, *page, object.num),
         AttachmentOwner::Object(object) => (4, 0, object.num),
+        AttachmentOwner::Trailer => (5, 0, 0),
     };
     owners.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| attachment_name(a).cmp(attachment_name(b))));
     owners.dedup();
-    // Still in the document, and nothing among its objects names it: not known.
+    // Still in the document, and nothing found names it: not known.
     Ok((!owners.is_empty()).then_some(owners))
 }
 
