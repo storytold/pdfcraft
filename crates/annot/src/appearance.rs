@@ -512,8 +512,13 @@ fn rg_stroke(c: Rgb) -> String {
     format!("{} {} {} RG\n", n(c[0]), n(c[1]), n(c[2]))
 }
 
-/// A FreeText's border colour where it has its own: the stroking colour in `/DA` (`RG`, or `G`
-/// for grey). `None`: the border takes the text colour.
+/// Convert DeviceCMYK components as annotation colour arrays do, clamped to their valid range.
+fn da_cmyk(c: f64, m: f64, y: f64, k: f64) -> Rgb {
+    let [c, m, y, k] = [c, m, y, k].map(|v| v.clamp(0.0, 1.0));
+    [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]
+}
+
+/// A FreeText's border colour where it has its own: the stroking colour in `/DA` (`RG`, `G` or `K`). `None`: the border takes the text colour.
 pub fn da_border(d: &Dict) -> Option<Rgb> {
     let da = d.get(b"DA").and_then(|o| o.as_string()).map(|s| String::from_utf8_lossy(&s.bytes).into_owned())?;
     let toks: Vec<&str> = da.split_whitespace().collect();
@@ -524,6 +529,11 @@ pub fn da_border(d: &Dict) -> Option<Rgb> {
             "RG" if i >= 3 => {
                 if let (Some(r), Some(g), Some(b)) = (num(i - 3), num(i - 2), num(i - 1)) {
                     col = Some([r, g, b].map(|x| x.clamp(0.0, 1.0)));
+                }
+            }
+            "K" if i >= 4 => {
+                if let (Some(c), Some(m), Some(y), Some(k)) = (num(i - 4), num(i - 3), num(i - 2), num(i - 1)) {
+                    col = Some(da_cmyk(c, m, y, k));
                 }
             }
             "G" if i >= 1 => {
@@ -553,6 +563,11 @@ pub fn parse_da(d: &Dict) -> (Rgb, f64) {
             "rg" if i >= 3 => {
                 if let (Some(r), Some(g), Some(b)) = (num(i - 3), num(i - 2), num(i - 1)) {
                     col = [r, g, b];
+                }
+            }
+            "k" if i >= 4 => {
+                if let (Some(c), Some(m), Some(y), Some(k)) = (num(i - 4), num(i - 3), num(i - 2), num(i - 1)) {
+                    col = da_cmyk(c, m, y, k);
                 }
             }
             "g" if i >= 1 => {
