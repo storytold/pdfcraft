@@ -133,21 +133,19 @@ impl Layouter<'_> {
             // template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
             let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
-            // A time's pattern, as its widget would show it: the display picture's, else the one
-            // it is typed in.
-            let time = crate::data::is_time_field(f).then(|| {
-                [&f.display_picture, &f.picture]
-                    .into_iter()
-                    .find_map(|p| p.as_deref().and_then(crate::data::display_time_letters))
-                    .unwrap_or_else(|| crate::data::time_pattern(f))
-            });
+            // A zone picture is usable only when the actual clock carries a zone.
+            let time = crate::data::is_time_field(f);
+            let clock = |value: &str| {
+                let picture = crate::data::time_display_picture(f, value);
+                Value::Text(crate::formatted_value(&picture, value).unwrap_or_else(|| value.to_owned()))
+            };
             let data_value = f
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
-                    Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::display_time(&v, pattern)),
+                    Ui::DateTimeEdit if time => clock(&v),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
@@ -162,7 +160,7 @@ impl Layouter<'_> {
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.value) {
                 (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
-                (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::display_time(v, pattern))),
+                (None, Value::Text(v)) if time => Some(clock(v)),
                 (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
                     .display_picture
                     .as_deref()

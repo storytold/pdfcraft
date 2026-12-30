@@ -2042,6 +2042,14 @@ fn xfa_clocks_label_explicit_offsets_in_gmt_without_guessing_a_zone() {
         .replace("<format><picture>time{HH:MM Z}</picture></format>", "")
         .replace("<dateTimeEdit/>", "<dateTimeEdit/><picture>time{HH:MM Z}</picture>");
     assert_eq!(texts(&layout_xml(&edit_only).unwrap().pages[0]), expected);
+    let fallback = xml.replace("<dateTimeEdit/>", "<dateTimeEdit/><picture>time{h:MM A}</picture>");
+    let unzoned = fallback.replace("14:05:29+05:45", "14:05:29");
+    assert_eq!(texts(&layout_xml(&unzoned).unwrap().pages[0])[0], "2:05 PM");
+    let (tpl, _) = parse(&fallback).unwrap();
+    for (value, shown) in [("14:05:29", "2:05 PM"), ("14:05:29+02:60", "14:05:29+02:60")] {
+        let data = parse_datasets(&template_with_data(1, &format!("<form><at>{value}</at></form>"))).unwrap();
+        assert_eq!(texts(&layout(&tpl, Some(&data)).unwrap().pages[0])[0], shown);
+    }
 }
 
 #[test]
