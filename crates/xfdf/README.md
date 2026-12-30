@@ -67,7 +67,7 @@ tables remains heuristic. Both write a cell that a spreadsheet would run as a fo
 or `+` or `-` when it isn't a plain number) with a leading `'`; CSV import takes off the `'` that
 export added, so exported data imports back unchanged.
 
-Import replaces comments with the same `/NM` (and drops the replaced comment's pop-up), keeps the
-appearance the file carries or draws one where PdfCraft can, and sets values through the form's own checks (formats,
-validation, recalculation); read-only fields take imported values, as in Acrobat. XML is read
-with `roxmltree`.
+Import replaces comments with the same `/NM` and removes the old pop-up. It keeps the supplied
+appearance or draws one if possible. Import uses the built-in format, range and option checks.
+It does not run custom JavaScript keystroke or validation scripts. It recalculates the form once
+after the batch. Read-only fields accept imported values. `roxmltree` reads the XML.
