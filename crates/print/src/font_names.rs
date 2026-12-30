@@ -221,7 +221,7 @@ fn subset_tag(name: &[u8]) -> Option<&[u8]> {
 enum Rewritten {
     /// The program stays as it is.
     No,
-    /// It was cut short and is completed, under its old name: it has no `name` table to rename.
+    /// It was cut short and is completed, under its old name: it has no whole `name` table to rename.
     Completed,
     /// It has its new name, and was completed first if it was cut short.
     Renamed,
@@ -235,7 +235,14 @@ fn rewrite_program(doc: &mut Document, program: ObjRef, about: &Program, budget:
     let Object::Stream(stream) = object.as_ref() else { return Rewritten::No };
     let Ok(bytes) = budget.decode_within(stream, MAX_PROGRAM) else { return Rewritten::No };
     let completed = completed_sfnt(&bytes);
-    let renamed = renamed_sfnt(completed.as_deref().unwrap_or(&bytes), &about.name);
+    let mut renamed = renamed_sfnt(&bytes, &about.name);
+    // Only a `name` table that is all there is renamed: completing one that is cut makes up its
+    // records, and the PDF would say a name the program doesn't have.
+    if renamed.is_some()
+        && let Some(whole) = &completed
+    {
+        renamed = renamed_sfnt(whole, &about.name);
+    }
     let rewritten = if renamed.is_some() { Rewritten::Renamed } else { Rewritten::Completed };
     let Some(program_data) = renamed.or(completed) else { return Rewritten::No };
     let mut dict = stream.dict.clone();

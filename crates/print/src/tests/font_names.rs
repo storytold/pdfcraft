@@ -254,6 +254,20 @@ fn a_program_cut_short_goes_to_windows_with_every_table_inside_it() {
 }
 
 #[test]
+fn a_program_whose_name_table_is_cut_is_completed_under_its_old_name() {
+    let end = table_end(INTER, b"name");
+    let start = end - FontRef::new(INTER).unwrap().name().unwrap().offset_data().len();
+    // The whole table missing, and only some of its strings.
+    let pdf = print_ready_with(&INTER[..start], &INTER[..end - 10]);
+    let fonts = true_type_fonts(&spooled_pdf(&pdf, true));
+    let names: Vec<_> = fonts.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect();
+    assert_eq!(names, [("AAAAAA+Arial-BoldMT", "AAAAAA+Arial-BoldMT"), ("AAAAAA+ArialMT", "AAAAAA+ArialMT")]);
+    for font in &fonts {
+        assert!(font.2.len() >= table_end(&font.2, b"prep"), "{} is completed", font.0);
+    }
+}
+
+#[test]
 fn a_whole_program_or_one_with_an_absurd_directory_is_not_completed() {
     assert_eq!(completed_sfnt(INTER), None);
     let nameless = nameless();
