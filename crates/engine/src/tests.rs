@@ -4762,6 +4762,40 @@ fn printing_lays_out_sheets_that_render() {
     assert_eq!(s4.print_pdf(id4, &print::Settings { pages: vec![0], ..Default::default() }), Err(EditError::NotPermitted("printing")));
 }
 
+#[test]
+fn xfa_script_can_exclude_a_field_from_print_and_restore_it_after_reopen() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="page"><contentArea w="7in" h="9in"/></pageArea></pageSet>
+ <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Draft</text></value></field>
+ <field name="omit" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">note.relevant = "-print"; console.println(note.relevant);</script></event>
+ </field>
+ <field name="include" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-formcalc">if (note.relevant == "-print") then note.relevant = "+print" endif</script></event>
+ </field>
+</subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("print.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let printed = |s: &mut Session, id| {
+        let bytes = s.print_pdf(id, &print::Settings { pages: vec![0], ..Default::default() }).unwrap();
+        let mut out = Session::new();
+        let id = out.open("sheet.pdf", None, Arc::new(bytes), None).unwrap();
+        page_texts(&out, id).join("\n").contains("Draft")
+    };
+    assert!(printed(&mut s, id));
+    let out = s.run_javascript(id, "", Some("omit")).unwrap();
+    assert!(out.console.iter().any(|line| line == "-print"), "{out:?}");
+    assert!(page_texts(&s, id).join("\n").contains("Draft"));
+    assert!(!printed(&mut s, id));
+    let bytes = s.save_bytes(id).unwrap();
+    let reopened = s.open("saved.pdf", None, bytes, None).unwrap();
+    assert!(!printed(&mut s, reopened));
+    let out = s.run_javascript(reopened, "", Some("include")).unwrap();
+    assert_eq!(out.error, None);
+    assert!(printed(&mut s, reopened));
+}
+
 /// A dynamic XFA form's screen-only and print-only objects (`relevant`): on screen, the
 /// screen-only field and draw show and the print-only ones don't; printed, the screen-only field
 /// is left off and the print-only one is on paper. (Draws follow the layers' state on screen

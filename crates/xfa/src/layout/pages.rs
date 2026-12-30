@@ -311,8 +311,10 @@ impl Layouter<'_> {
         // What scripts set on this page's master content (a button hidden on this page only) goes
         // on a copy of it for this page; other pages keep the template's.
         let prefix = format!("{}.", ctx.som);
-        let copy =
-            self.overrides.filter(|ov| !ctx.som.is_empty() && ov.presence.keys().chain(ov.access.keys()).any(|k| k.starts_with(&prefix))).map(|ov| {
+        let copy = self
+            .overrides
+            .filter(|ov| !ctx.som.is_empty() && ov.presence.keys().chain(ov.access.keys()).chain(ov.relevant.keys()).any(|k| k.starts_with(&prefix)))
+            .map(|ov| {
                 let mut copy = area.items.clone();
                 crate::script::apply_overrides_to(&mut copy, &ctx.som, ov, 1);
                 let copy = Rc::new(copy);

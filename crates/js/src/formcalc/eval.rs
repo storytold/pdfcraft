@@ -440,6 +440,7 @@ impl Interp<'_> {
                             self.h.set_state(i, XfaEffect::SetPresence { som, presence: p });
                         }
                     }
+                    "relevant" => self.h.set_relevant(i, &self.to_str(&v))?,
                     "access" => {
                         let a = self.to_str(&v);
                         if matches!(a.as_str(), "open" | "readOnly" | "protected" | "nonInteractive") {

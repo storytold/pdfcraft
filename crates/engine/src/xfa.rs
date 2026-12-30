@@ -278,6 +278,7 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         numeric: n.numeric,
         presence: n.presence.clone(),
         access: n.access.clone(),
+        print_relevant: n.print_relevant,
         repeatable: n.repeatable,
         occur_min: n.occur_min,
         occur_max: n.occur_max,
@@ -1060,6 +1061,14 @@ impl<'a, 'b> Runner<'a, 'b> {
                 }
                 XfaEffect::SetPresence { som, presence } => {
                     if self.ov.presence.insert(som.clone(), presence.clone()).as_ref() != Some(presence) {
+                        self.ov_dirty = true;
+                        self.changes.visibility += 1;
+                        self.invalidate();
+                        relayout = true;
+                    }
+                }
+                XfaEffect::SetRelevant { som, relevant } => {
+                    if self.ov.relevant.insert(som.clone(), relevant.clone()).as_ref() != Some(relevant) {
                         self.ov_dirty = true;
                         self.changes.visibility += 1;
                         self.invalidate();

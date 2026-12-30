@@ -244,6 +244,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "index" | "instanceIndex" => JsValue::from(index as f64),
         "presence" => s(&presence),
         "access" => s(&access),
+        "relevant" if kind == super::XfaKind::Field => s(host(ctx)?.borrow().nodes.get(idx).map_or("", |n| n.relevant.as_ref())),
         "isNull" => JsValue::from(value.is_empty()),
         "mandatory" => s(&props::node_mandatory(&host(ctx)?.borrow(), idx)),
         "fillColor" | "fontColor" | "borderColor" => {
@@ -337,6 +338,7 @@ fn node_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             };
             h.set_state(idx, XfaEffect::SetPresence { som, presence: p });
         }
+        "relevant" => h.set_relevant(idx, &value).map_err(super::error)?,
         "access" => {
             let a = match value.as_str() {
                 "open" | "readOnly" | "protected" | "nonInteractive" => value.clone(),

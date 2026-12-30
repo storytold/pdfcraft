@@ -40,6 +40,8 @@ pub struct XfaNode {
     pub presence: String,
     /// `open`, `readOnly`, `protected` or `nonInteractive`.
     pub access: String,
+    /// A field’s explicit print view, or None to follow screen visibility.
+    pub print_relevant: Option<bool>,
     /// Subforms: may have several instances (`occur max` other than 1).
     pub repeatable: bool,
     pub occur_min: usize,
@@ -101,6 +103,10 @@ pub enum XfaEffect {
     SetPresence {
         som: String,
         presence: String,
+    },
+    SetRelevant {
+        som: String,
+        relevant: String,
     },
     SetAccess {
         som: String,
@@ -231,6 +237,7 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
         XfaEffect::SetValue { som, .. } => Some((0, som.clone())),
         XfaEffect::SetPresence { som, .. } => Some((1, som.clone())),
         XfaEffect::SetAccess { som, .. } => Some((2, som.clone())),
+        XfaEffect::SetRelevant { som, .. } => Some((3, som.clone())),
         _ => None,
     }
 }
@@ -238,9 +245,10 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
 /// Bytes of text `e` holds.
 pub(super) fn payload(e: &XfaEffect) -> usize {
     match e {
-        XfaEffect::SetValue { som, value: s } | XfaEffect::SetPresence { som, presence: s } | XfaEffect::SetAccess { som, access: s } => {
-            som.len().saturating_add(s.len())
-        }
+        XfaEffect::SetValue { som, value: s }
+        | XfaEffect::SetPresence { som, presence: s }
+        | XfaEffect::SetAccess { som, access: s }
+        | XfaEffect::SetRelevant { som, relevant: s } => som.len().saturating_add(s.len()),
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
