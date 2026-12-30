@@ -535,3 +535,14 @@ fn review_clamping_must_leave_an_area() {
     }
     assert_eq!(outcome_of(&placed(179. + 5e-10, 90., 0.025, 0.1)), Some(Ok(())));
 }
+
+#[test]
+fn geotiff_tags_after_thousands_of_other_tags_are_still_read() {
+    // More entries than the TIFF reader takes from a directory by default, all before the
+    // GeoTIFF tags, in a directory the image codec still reads.
+    let mut tags: Vec<(u16, Value)> = (1000..10_000).map(|id| (id, Value::Short(vec![1]))).collect();
+    tags.extend(ROME.tags(&WGS_84_AREAS));
+    assert_eq!(outcome_of(&tags), Some(Ok(())), "the georeferencing is kept, not passed over in silence");
+    tags.push((MODEL_TRANSFORMATION, Value::Double(vec![0.; 16])));
+    assert_eq!(outcome_of(&tags), Some(Err(GeoUnsupported::Transformed)), "and one that is not carried says why");
+}

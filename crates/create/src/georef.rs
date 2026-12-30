@@ -167,8 +167,10 @@ const GEO_TAGS: [u16; 6] = [GEO_KEY_DIRECTORY, MODEL_TIEPOINT, MODEL_PIXEL_SCALE
 pub(crate) fn read(bytes: &[u8]) -> Option<Result<Raster, GeoUnsupported>> {
     let (order, bigtiff) = craft_tiff::Tiff::sniff(bytes)?;
     let info = craft_image_codecs::tiff_info(bytes).ok()?;
-    // One directory at a time, without its children: the tags are the directory's own.
-    let opts = craft_tiff::ParseOptions { follow_children: false, ..Default::default() };
+    // One directory at a time, without its children: the tags are the directory's own. All of
+    // it, as far as the image codec takes a directory (65 535 entries): GeoTIFF tags have high
+    // ids and come last, so a shorter walk would not see them and say nothing.
+    let opts = craft_tiff::ParseOptions { follow_children: false, max_entries: usize::from(u16::MAX), ..Default::default() };
     let pages = info.pages.iter().filter(|p| super::tiff_is_page(p));
     let multiple = pages.clone().nth(1).is_some();
     for page in pages {
