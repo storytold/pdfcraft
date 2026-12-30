@@ -234,6 +234,15 @@ impl Session {
         Some(pdfcraft_organize::outline_tree(&editor.cos, path))
     }
 
+    /// Copy the document-level attachment filed under `key` in document `id`, to paste into any
+    /// open document with [`crate::Edit::PasteAttachment`]. `None` when no document has `id`, or
+    /// its structure could not be read for editing; the error says why a file can't be carried
+    /// (not embedded, undecodable, too large, or encrypted and not unlocked).
+    pub fn attachment_clip(&self, id: DocId, key: &str) -> Option<Result<pdfcraft_organize::AttachmentClip, pdfcraft_organize::OrganizeError>> {
+        let editor = self.get(id)?.editor.as_ref()?;
+        Some(pdfcraft_organize::copy_attachment(&editor.cos, key))
+    }
+
     /// Top-level bookmarks as split points: (first page of each part, its bookmark's title).
     pub fn bookmark_splits(&self, id: DocId) -> Vec<(usize, String)> {
         let Some(doc) = self.get(id) else { return Vec::new() };

@@ -1,0 +1,188 @@
+//! Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+//! Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+//!
+//! Copying an attachment out of one document and pasting it into another.
+
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, Stream, write_full};
+use pdfcraft_organize::{AttachmentClip, add_attachment, attachment_keys, copy_attachment, delete_attachment, paste_attachment};
+
+const PLAIN: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+
+fn plain() -> Document {
+    Document::open(Arc::new(PLAIN.to_vec())).unwrap()
+}
+
+fn reopened(doc: &Document) -> Document {
+    Document::open(Arc::new(write_full(doc, &SaveOptions::default()).unwrap())).unwrap()
+}
+
+fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
+    let mut out = Dict::new();
+    for (key, value) in entries {
+        out.set(key.as_bytes().to_vec(), value);
+    }
+    out
+}
+
+fn text(s: &str) -> Object {
+    Object::String(PdfString::text(s))
+}
+
+/// A document with one attachment filed under `key`, whose embedded stream is `stream` and whose
+/// file specification carries `extra` beside its name and description.
+fn attached(key: &str, stream: Stream, extra: &[(&str, Object)]) -> Document {
+    let mut doc = plain();
+    let file = doc.add(Object::Stream(stream));
+    let mut spec = dict([
+        ("Type", Object::name("Filespec")),
+        ("F", text("notes.txt")),
+        ("UF", text("notes.txt")),
+        ("Desc", text("Revision C notes")),
+        ("EF", Object::Dict(dict([("F", Object::Ref(file))]))),
+    ]);
+    for (k, v) in extra {
+        spec.set(k.as_bytes().to_vec(), v.clone());
+    }
+    let spec = doc.add(spec);
+    let names = dict([("EmbeddedFiles", Object::Dict(dict([("Names", Object::Array(vec![text(key), Object::Ref(spec)]))])))]);
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    doc
+}
+
+fn stored(bytes: &[u8]) -> Stream {
+    let params = dict([("CreationDate", text("D:20250102030405Z")), ("ModDate", text("D:20260102030405Z"))]);
+    Stream::from_raw(
+        dict([("Type", Object::name("EmbeddedFile")), ("Subtype", Object::name("text/plain")), ("Params", Object::Dict(params))]),
+        bytes.to_vec(),
+    )
+}
+
+#[test]
+fn a_copy_carries_the_file_with_its_details_and_leaves_the_source_alone() {
+    let source = attached("notes.txt", stored(b"the revision C notes"), &[("AFRelationship", Object::name("Data"))]);
+    let before = write_full(&source, &SaveOptions::default()).unwrap();
+
+    let clip = copy_attachment(&source, "notes.txt").unwrap();
+    assert_eq!(clip.bytes, b"the revision C notes");
+    assert_eq!(clip.name, "notes.txt");
+    assert_eq!(clip.description.as_deref(), Some("Revision C notes"));
+    assert_eq!(clip.mime.as_deref(), Some("text/plain"));
+    assert_eq!(clip.created.as_deref(), Some("D:20250102030405Z"));
+    assert_eq!(clip.modified.as_deref(), Some("D:20260102030405Z"));
+    assert_eq!(clip.relationship.as_deref(), Some("Data"));
+    assert_eq!(attachment_keys(&source), ["notes.txt"], "a copy is not a move");
+    assert_eq!(write_full(&source, &SaveOptions::default()).unwrap(), before, "the source is not touched");
+}
+
+#[test]
+fn a_compressed_file_is_carried_decoded_and_survives_a_save_in_the_other_document() {
+    let mut source = plain();
+    add_attachment(&mut source, "table.csv", b"a,b\n1,2\n", Some("a table"), Some("text/csv"), Some("D:20260101000000Z")).unwrap();
+    let clip = copy_attachment(&source, "table.csv").unwrap();
+    assert_eq!(clip.bytes, b"a,b\n1,2\n");
+
+    let mut destination = plain();
+    let key = paste_attachment(&mut destination, &clip).unwrap();
+    assert_eq!(key, "table.csv");
+
+    let back = reopened(&destination);
+    assert_eq!(attachment_keys(&back), ["table.csv"]);
+    let again = copy_attachment(&back, "table.csv").unwrap();
+    assert_eq!(again.bytes, clip.bytes, "the bytes arrived, not only the entry");
+    assert_eq!(again.description, clip.description);
+    assert_eq!(again.mime, clip.mime);
+    assert_eq!(again.modified, clip.modified);
+}
+
+#[test]
+fn pasting_keeps_both_dates_and_does_not_write_the_association() {
+    let source = attached("notes.txt", stored(b"x"), &[("AFRelationship", Object::name("Source"))]);
+    let clip = copy_attachment(&source, "notes.txt").unwrap();
+    let mut destination = plain();
+    paste_attachment(&mut destination, &clip).unwrap();
+
+    let landed = copy_attachment(&reopened(&destination), "notes.txt").unwrap();
+    assert_eq!(landed.created, clip.created);
+    assert_eq!(landed.modified, clip.modified);
+    assert_eq!(landed.relationship, None, "pasting makes a plain attachment");
+}
+
+#[test]
+fn a_name_the_destination_already_holds_gets_a_number_and_both_files_survive() {
+    let source = attached("notes.txt", stored(b"from the source"), &[]);
+    let clip = copy_attachment(&source, "notes.txt").unwrap();
+    let mut destination = attached("notes.txt", stored(b"already here"), &[]);
+
+    let key = paste_attachment(&mut destination, &clip).unwrap();
+    assert_eq!(key, "notes.txt (2)");
+    let back = reopened(&destination);
+    assert_eq!(copy_attachment(&back, "notes.txt").unwrap().bytes, b"already here");
+    assert_eq!(copy_attachment(&back, "notes.txt (2)").unwrap().bytes, b"from the source");
+}
+
+#[test]
+fn a_clip_can_be_pasted_into_the_document_it_came_from() {
+    let mut doc = attached("notes.txt", stored(b"twice"), &[]);
+    let clip = copy_attachment(&doc, "notes.txt").unwrap();
+    paste_attachment(&mut doc, &clip).unwrap();
+    assert_eq!(attachment_keys(&doc), ["notes.txt", "notes.txt (2)"]);
+}
+
+#[test]
+fn an_attachment_that_is_not_there_is_refused_by_name() {
+    let doc = attached("notes.txt", stored(b"x"), &[]);
+    assert!(copy_attachment(&doc, "other.txt").is_err());
+    assert!(copy_attachment(&plain(), "notes.txt").is_err());
+}
+
+#[test]
+fn a_file_that_cannot_be_decoded_is_refused_so_a_cut_would_remove_nothing() {
+    let mut stream = stored(b"\xFF\xD8\xFF\xE0 not really a picture");
+    stream.dict.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+    let mut doc = attached("photo.jpg", stream, &[]);
+    assert!(copy_attachment(&doc, "photo.jpg").is_err());
+    assert_eq!(attachment_keys(&doc), ["photo.jpg"], "the failed copy left it in place");
+    // The cut the caller would have run: copy first, detach only on success.
+    if copy_attachment(&doc, "photo.jpg").is_ok() {
+        delete_attachment(&mut doc, "photo.jpg").unwrap();
+    }
+    assert_eq!(attachment_keys(&doc), ["photo.jpg"]);
+}
+
+#[test]
+fn a_file_that_is_not_embedded_is_refused() {
+    let mut doc = attached("link.txt", stored(b"x"), &[]);
+    let root = doc.root().unwrap();
+    let names = doc.get(root).as_dict().and_then(|c| c.get(b"Names").cloned()).unwrap();
+    let Object::Dict(names) = names else { panic!("names") };
+    let tree = names.get(b"EmbeddedFiles").and_then(Object::as_dict).unwrap();
+    let Some(Object::Array(pair)) = tree.get(b"Names") else { panic!("pair") };
+    let Object::Ref(spec) = pair[1] else { panic!("spec") };
+    doc.update_dict(spec, |s| {
+        s.remove(b"EF");
+    })
+    .unwrap();
+    let why = copy_attachment(&doc, "link.txt").unwrap_err().to_string();
+    assert!(why.contains("not an embedded file"), "{why}");
+}
+
+#[test]
+fn an_empty_file_is_carried_as_an_empty_file() {
+    let source = attached("marker", stored(b""), &[]);
+    let clip = copy_attachment(&source, "marker").unwrap();
+    assert!(clip.bytes.is_empty());
+    let mut destination = plain();
+    paste_attachment(&mut destination, &clip).unwrap();
+    assert!(copy_attachment(&reopened(&destination), "notes.txt").unwrap().bytes.is_empty());
+}
+
+#[test]
+fn a_clip_with_no_name_is_refused_on_paste() {
+    let clip = AttachmentClip { bytes: vec![1], ..AttachmentClip::default() };
+    let mut destination = plain();
+    assert!(paste_attachment(&mut destination, &clip).is_err());
+    assert!(attachment_keys(&destination).is_empty());
+}

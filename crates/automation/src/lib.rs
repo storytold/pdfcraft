@@ -60,6 +60,7 @@ pub use tools::{ToolDef, tools};
 use text_cache::TextCache;
 
 mod assemble;
+mod attachment_clip;
 mod bookmark_io;
 mod dispatch;
 mod documents;

@@ -823,6 +823,7 @@ impl Automation {
                 let key = document_attachment_keys(self.doc(&a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
                 json!({ "name": key, "document": out })
             }
+            "attachment_copy" => self.attachment_copy(&a)?,
             "attachment_delete" => {
                 let edit = Edit::DeleteAttachment { key: a.str("name")?.into() };
                 self.apply(&a, edit)?
@@ -830,44 +831,7 @@ impl Automation {
             "doc_convert_colours" => self.convert_colours(&a)?,
             "doc_convert_spots" => self.convert_spots(&a)?,
             "attachment_edit" => {
-                let key = a.opt_str("key")?;
-                let name = a.opt_str("name")?;
-                if key.is_some() == name.is_some() {
-                    return Err(ToolError::InvalidArgs("provide exactly one of key or name".into()));
-                }
-                let keys: Vec<String> = self
-                    .doc(&a)?
-                    .info
-                    .attachments
-                    .iter()
-                    .filter_map(|attachment| match &attachment.source {
-                        pdfcraft_render::AttachmentSource::Document { key: attachment_key }
-                            if key.is_some_and(|key| key == attachment_key) || name.is_some_and(|name| name == attachment.name) =>
-                        {
-                            Some(attachment_key.clone())
-                        }
-                        pdfcraft_render::AttachmentSource::Document { .. } => None,
-                        pdfcraft_render::AttachmentSource::Annotation { .. } => None,
-                    })
-                    .collect();
-                let key = match keys.as_slice() {
-                    [key] => key.clone(),
-                    [] if key.is_some() => {
-                        return Err(ToolError::InvalidArgs(format!("there is no document attachment with key {:?}", key.unwrap_or_default())));
-                    }
-                    [] => {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "there is no document attachment named {:?}; use a name from doc_info",
-                            name.unwrap_or_default()
-                        )));
-                    }
-                    _ => {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "more than one document attachment is named {:?}; provide its key from doc_info",
-                            name.unwrap_or_default()
-                        )));
-                    }
-                };
+                let key = crate::attachment_clip::document_attachment_key(self.doc(&a)?, a.opt_str("key")?, a.opt_str("name")?)?;
                 let edit = Edit::EditAttachmentDescription { key, description: Some(a.str("description")?.into()) };
                 self.apply(&a, edit)?
             }

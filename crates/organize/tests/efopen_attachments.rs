@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
-use pdfcraft_organize::{OrganizeError, combine};
+use pdfcraft_organize::{OrganizeError, combine, copy_attachment};
 
 /// The password values (`/O`, `/U`, `/OE`, `/UE`, `/Perms`) of an AES-256 (R6) protection with a
 /// user password, as a save writes them.
@@ -94,5 +94,16 @@ fn combining_does_not_copy_attachments_held_encrypted_through_the_tags() {
         Err(OrganizeError::Invalid(why)) => assert!(why.contains("password"), "{why}"),
         Err(other) => panic!("{other}"),
         Ok(_) => panic!("an encrypted attachment was copied as the file"),
+    }
+}
+
+#[test]
+fn copying_an_attachment_held_encrypted_is_refused() {
+    let src = Document::open(Arc::new(efopen_pdf())).unwrap();
+    assert!(src.embedded_files_locked());
+    match copy_attachment(&src, "note.txt") {
+        Err(OrganizeError::Invalid(why)) => assert!(why.contains("password"), "{why}"),
+        Err(other) => panic!("{other}"),
+        Ok(clip) => panic!("encrypted bytes were copied as the file: {:?}", clip.bytes),
     }
 }
