@@ -602,8 +602,9 @@ fn collect_page_labels_inner(
         *has_labels = true;
     }
     for r in &mut src_ranges {
-        // An empty prefix-only range shows each page's physical number in the source.
-        if r.style == LabelStyle::None && r.prefix.is_empty() {
+        // Copying retains the source viewer's physical-number fallback. Reordering
+        // preserves the explicit empty prefix-only PDF range itself.
+        if !split_unwritable && r.style == LabelStyle::None && r.prefix.is_empty() {
             r.style = LabelStyle::Decimal;
             r.first = u32::try_from(r.start.saturating_add(1)).unwrap_or(1);
         }

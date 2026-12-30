@@ -6009,3 +6009,32 @@ fn reorder_preserves_valid_roman_and_overflow_boundary_labels() {
         assert_eq!(crate::page_labels(&full_roundtrip(&d)).unwrap(), expected);
     }
 }
+
+#[test]
+fn reorder_preserves_explicit_empty_prefix_ranges_without_changing_extraction() {
+    use crate::{LabelRange, LabelStyle::*};
+    let mut d = flat_doc(4);
+    crate::set_page_label_ranges(
+        &mut d,
+        &[
+            LabelRange { start: 0, style: Decimal, prefix: "N-".into(), first: 5 },
+            LabelRange { start: 1, style: None, prefix: String::new(), first: 1 },
+            LabelRange { start: 3, style: None, prefix: "Back".into(), first: 1 },
+        ],
+    )
+    .unwrap();
+    let extract = full_roundtrip(&extract_pages(&d, &[2]).unwrap());
+    assert_eq!(crate::page_labels(&extract).unwrap(), ["3"]);
+    reverse_pages(&mut d, &[0, 1, 2, 3]).unwrap();
+    let back = full_roundtrip(&d);
+    assert_eq!(
+        crate::page_label_ranges(&back),
+        [
+            LabelRange { start: 0, style: None, prefix: "Back".into(), first: 1 },
+            LabelRange { start: 1, style: None, prefix: String::new(), first: 1 },
+            LabelRange { start: 3, style: Decimal, prefix: "N-".into(), first: 5 },
+        ]
+    );
+    // Viewer fallback remains physical numbering; the PDF range itself remains empty.
+    assert_eq!(crate::page_labels(&back).unwrap(), ["Back", "2", "3", "N-5"]);
+}
