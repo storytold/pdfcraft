@@ -134,7 +134,7 @@ pub(crate) fn read(doc: &mut Document, node: &craft_xml::El, budget: &mut Decode
         .decode_strict(doc, &Stream::from_raw(coded, raw))
         .map_err(|e| if budget.remaining() == 0 { too_large() } else { format!("its data can't be read: {e}") })?;
 
-    let name = node.attr("file").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("attachment");
+    let name = node.attr("file").filter(|n| !n.trim().is_empty()).unwrap_or("attachment");
     let mut params = Dict::new();
     // The size it has, not the one the file gives.
     params.set(b"Size".to_vec(), Object::Int(data.len() as i64));

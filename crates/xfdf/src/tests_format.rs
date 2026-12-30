@@ -1150,7 +1150,7 @@ fn an_attached_file_travels_with_its_comment() {
     file.set(b"Type".to_vec(), Object::name("EmbeddedFile"));
     file.set(b"Subtype".to_vec(), Object::name("text/csv"));
     file.set(b"Params".to_vec(), Object::Dict(params));
-    attach(&mut src, "fa", "relevé <1> & \"2\".csv", Stream::flate(file, &every_byte()));
+    attach(&mut src, "fa", " relevé <1> & \"2\".csv", Stream::flate(file, &every_byte()));
     let as_import = |bytes: &[u8]| {
         let mut dst = pages(1);
         let report = import(&mut dst, bytes).unwrap();
@@ -1171,7 +1171,7 @@ fn an_attached_file_travels_with_its_comment() {
         // As it is saved: the file is an object the document keeps.
         let dst = Document::open(Arc::new(write_full(&dst, &SaveOptions::default()).unwrap())).unwrap();
         let (name, data, stream) = attached_file(&dst, "fa").unwrap_or_else(|| panic!("{how}: the comment came without its file"));
-        assert_eq!((name.as_str(), data), ("relevé <1> & \"2\".csv", every_byte()), "{how}");
+        assert_eq!((name.as_str(), data), (" relevé <1> & \"2\".csv", every_byte()), "{how}");
         assert_eq!(stream.name(b"Subtype"), Some(b"text/csv".as_slice()), "{how}");
         assert_eq!(text(&dst, &sub_dict(&dst, &stream, b"Params"), b"ModDate").as_deref(), Some("D:20260102030405Z"), "{how}");
     }
