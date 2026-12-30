@@ -50,20 +50,27 @@ pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String
     let numeric = |s: &str| s.parse::<f64>().is_ok();
     if patch.font.is_some() || size.is_some() {
         let old = appearance::parse_da(da);
-        let font = patch.font.map_or_else(|| old.font.clone(), |f| f.resource().to_string());
+        let at = toks.iter().enumerate().rev().find(|(i, t)| t.as_str() == "Tf" && *i >= 2).map(|(i, _)| i);
+        // A `/DA` is a string: a selected font is written escaped, as `parse_da` reads it back.
+        let font = patch.font.map(|f| format!("/{}", appearance::name_token(f.resource().as_bytes())));
         // `parse_da` reads sizes up to 300 points; keep the same bound when writing.
         let size = appearance::fmt(size.unwrap_or(old.size).clamp(0.0, 300.0));
-        let at = toks.iter().enumerate().rev().find(|(i, t)| t.as_str() == "Tf" && *i >= 2).map(|(i, _)| i);
         match at {
             Some(i) => {
-                if let Some(slot) = toks.get_mut(i - 2) {
-                    *slot = format!("/{font}");
+                // A size-only edit keeps the font token as written. `parse_da` keeps a name whose
+                // bytes are not text (`/A#FF`) as written, so escaping it again would name
+                // `/A#23FF`, a different resource.
+                if let (Some(slot), Some(font)) = (toks.get_mut(i - 2), font) {
+                    *slot = font;
                 }
                 if let Some(slot) = toks.get_mut(i - 1) {
                     *slot = size;
                 }
             }
-            None => toks.extend([format!("/{font}"), size, "Tf".into()]),
+            None => {
+                let font = font.unwrap_or_else(|| format!("/{}", appearance::name_token(old.font.as_bytes())));
+                toks.extend([font, size, "Tf".into()]);
+            }
         }
     }
     if let Some(c) = patch.text {
@@ -314,7 +321,37 @@ pub fn redraw_field(doc: &mut Document, name: &str) -> Result<(), FormError> {
 /// other widgets' appearances as they are), or for every widget when `only` is `None`. Fails with
 /// `FormError::NoSuchField` when no field is named `name`.
 pub(super) fn redraw_widgets(doc: &mut Document, name: &str, only: Option<usize>) -> Result<(), FormError> {
-    let f = fields(doc).into_iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    redraw_widgets_target(doc, name, None, only)
+}
+
+pub(crate) fn redraw_field_object(doc: &mut Document, name: &str, object: ObjRef) -> Result<(), FormError> {
+    redraw_widgets_target(doc, name, Some(object), None)
+}
+
+pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Option<ObjRef>, only: Option<usize>) -> Result<(), FormError> {
+    let f = fields(doc)
+        .into_iter()
+        .find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj))
+        .ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    redraw_widgets_of(doc, &f, only)
+}
+
+/// [`redraw_field`] for each field [`fields`] lists that `keep` accepts. The form's fields are
+/// read once: drawing a field changes only its own widgets' appearances, so the list stays true
+/// for the rest. Looking each one up by name instead reads the whole form again for every field,
+/// which grows with the square of the field count (a laid out XFA form with a thousand rows holds
+/// thousands of fields). A failure names the field it stopped at.
+pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+    for f in fields(doc) {
+        if keep(doc, &f) {
+            redraw_widgets_of(doc, &f, None).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
+        }
+    }
+    Ok(())
+}
+
+/// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
+fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
         if only.is_some_and(|only| only != index) {
@@ -323,8 +360,10 @@ pub(super) fn redraw_widgets(doc: &mut Document, name: &str, only: Option<usize>
         let mut missing = None;
         let ap = match f.kind {
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {
-                let (s, m) = appearance::field_appearance_drawn(doc, &f, w, &f.value, true);
+                let (mut s, m) = appearance::field_appearance_drawn(doc, f, w, &f.value, true);
                 missing = m;
+                // Thai glyphs are streams of their own.
+                pdfcraft_fonts::shaped_text::store_streams(doc, &mut s.dict);
                 let r = doc.add(Object::Stream(s));
                 let mut d = Dict::new();
                 d.set(b"N".to_vec(), Object::Ref(r));
@@ -415,8 +454,12 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
             && x1 > x0
             && y1 > y0
         {
-            // Proportional, as large as fits (Acrobat's default icon placement), centred.
-            let k = ((width - 2.0) / (x1 - x0)).min((height - 2.0) / (y1 - y0)).max(0.0);
+            // /IF /FB fits the icon to the whole widget, including its border area.
+            let fit_bounds = mk.get(b"IF").is_some_and(|fit| {
+                doc.resolve(fit).as_dict().and_then(|fit| fit.get(b"FB")).is_some_and(|flag| matches!(&*doc.resolve(flag), Object::Bool(true)))
+            });
+            let inset = if fit_bounds { 0.0 } else { 2.0 };
+            let k = ((width - inset) / (x1 - x0)).min((height - inset) / (y1 - y0)).max(0.0);
             let (dx, dy) = ((width - (x1 - x0) * k) / 2.0 - x0 * k, (height - (y1 - y0) * k) / 2.0 - y0 * k);
             content.extend(format!("q {k:.6} 0 0 {k:.6} {dx:.3} {dy:.3} cm /Icon Do Q\n").bytes());
             xobjects.set(b"Icon".to_vec(), Object::Ref(icon));
@@ -429,7 +472,7 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
         let auto = ((height - 4.0) * 0.6).clamp(4.0, 14.0);
         let (ops, name, font, m) = appearance::button_caption(doc, da.as_deref().unwrap_or(field_da), &caption, width, height, auto);
         content.extend(ops);
-        fonts.set(name.into_bytes(), font);
+        fonts.set(name, font);
         missing = m;
     }
     let mut res = Dict::new();
@@ -443,7 +486,15 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
 /// Give a push button (an image field) the picture `image` (an image XObject of `px` pixels):
 /// it becomes the button's icon (`/MK /I`) and its appearance.
 pub fn set_button_icon(doc: &mut Document, name: &str, image: ObjRef, px: (u32, u32)) -> Result<(), FormError> {
-    let f = fields(doc).into_iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    set_button_icon_target(doc, name, None, image, px)
+}
+
+/// Give the exact field its image without changing another field with the same name.
+pub fn set_button_icon_target(doc: &mut Document, name: &str, object: Option<ObjRef>, image: ObjRef, px: (u32, u32)) -> Result<(), FormError> {
+    let f = fields(doc)
+        .into_iter()
+        .find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj))
+        .ok_or_else(|| FormError::NoSuchField(name.into()))?;
     if f.kind != FieldKind::PushButton {
         return invalid(format!("{name} is not a button or image field"));
     }
@@ -464,10 +515,27 @@ pub fn set_button_icon(doc: &mut Document, name: &str, image: ObjRef, px: (u32, 
         }
         doc.update_dict(wd.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
     }
-    redraw_field(doc, name)
+    redraw_field_object(doc, name, f.obj)
 }
 
 fn empty_box(doc: &Document, w: &Widget) -> Stream {
     let (c, place) = frame_only(doc, w);
     form_stream(place, c.into_bytes(), Dict::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A size-only edit keeps the font token as written: `parse_da` keeps a name whose bytes are
+    /// not text (`/A#FF`) as written, so escaping it again would name `/A#23FF`, another resource.
+    /// A selected font is still written escaped, as `parse_da` reads it back.
+    #[test]
+    fn a_size_only_edit_keeps_the_font_token_as_written() {
+        let size_only = LookPatch::default();
+        assert_eq!(patch_da("/A#FF 12 Tf 0 g", Some(14.0), &size_only), "/A#FF 14 Tf 0 g");
+        assert_eq!(patch_da("/F#20x_1 12 Tf 0 g", Some(9.0), &size_only), "/F#20x_1 9 Tf 0 g");
+        let courier = LookPatch { font: Some(FieldFont::Courier), ..Default::default() };
+        assert_eq!(patch_da("/A#FF 12 Tf 0 g", None, &courier), "/Cour 12 Tf 0 g");
+    }
 }

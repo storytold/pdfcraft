@@ -1,5 +1,6 @@
-//! `page_render` reports the renderer's warnings next to the PNG, so a headless caller can tell
-//! that a picture is incomplete or approximate, as `pdfcraft-cli render` can (#4340).
+//! `page_render` and `doc_compare_overlay` report the renderer's warnings next to the PNG, so a
+//! headless caller can tell that a picture is incomplete or approximate, as `pdfcraft-cli render`
+//! can (#4340).
 
 use std::path::PathBuf;
 
@@ -93,6 +94,98 @@ fn a_clean_page_renders_to_the_png_alone() {
     assert!(matches!(out[0], Content::Png { .. }));
     let again = a.call("page_render", &json!({ "doc": fallback, "page": 1, "dpi": 72 })).unwrap();
     assert_eq!(again.len(), 2, "a cached renderer still reports the page's warning: {again:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An image whose Indexed lookup table is too short (ISO 32000-2 §8.6.6.3) is drawn recovered, and
+/// `page_render` says so in the words `pdfcraft-cli render` prints.
+#[test]
+fn page_render_reports_a_recovered_malformed_indexed_image() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-render-warnings-indexed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let content = "q 200 0 0 200 0 0 cm /Im Do Q";
+    // hival 7 over DeviceRGB needs 24 bytes; the table holds 6.
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 7 <FF0000 00FF00>] /Filter /ASCIIHexDecode /Length 5 >> stream\n0001>\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    std::fs::write(dir.join("indexed.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = open(&mut a, "indexed.pdf");
+    let out = a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap();
+    let Some(Content::Json(report)) = out.get(1) else { panic!("expected the warnings as JSON: {out:?}") };
+    assert_eq!(report["warnings"], json!(["an image with a malformed Indexed colour table may be drawn wrongly or not at all"]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The warning a page left incomplete gives, worded as `pdfcraft-cli render` prints it.
+const INCOMPLETE: &str = "content past the page's safety budget, or a picture whose JBIG2 mask is past a decoder limit, was skipped";
+
+/// A PDF with the pages `kids`: object 3 draws a picture whose JBIG2 soft mask is past one of the
+/// decoder's limits, so it is left out (#6722), and object 7 is blank.
+fn incomplete_pdf(kids: &str) -> Vec<u8> {
+    // One JBIG2 segment (ISO 14492 §7.4.8): the information of a page 65,536 columns wide, a
+    // column past the decoder's bound on a side, as the mask's dictionary says too.
+    let mut mask = vec![0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19];
+    mask.extend_from_slice(&65536u32.to_be_bytes());
+    mask.extend_from_slice(&2u32.to_be_bytes());
+    mask.extend_from_slice(&[0; 11]); // resolution, flags, striping
+    let content = "q 200 0 0 200 0 0 cm /Im Do Q";
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [{kids}] /Count {} >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 6 0 R /Length 1 >> stream\n\0\nendstream endobj\n\
+         7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+         6 0 obj << /Type /XObject /Subtype /Image /Width 65536 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode /Length {} >> stream\n",
+        kids.matches('R').count(),
+        content.len(),
+        mask.len()
+    )
+    .into_bytes();
+    pdf.extend_from_slice(&mask);
+    pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF");
+    pdf
+}
+
+/// A picture left out for its JBIG2 mask is said by `page_render`, in the words
+/// `pdfcraft-cli render` prints.
+#[test]
+fn page_render_says_a_picture_was_left_out_for_its_jbig2_mask() {
+    let (dir, mut a) = setup("jbig2-mask");
+    std::fs::write(dir.join("mask.pdf"), incomplete_pdf("3 0 R")).unwrap();
+    let doc = open(&mut a, "mask.pdf");
+    let out = a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap();
+    let Some(Content::Json(report)) = out.get(1) else { panic!("expected the warnings as JSON: {out:?}") };
+    assert_eq!(report["warnings"], json!([INCOMPLETE]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An overlay with a page drawn incomplete says which revision and which page, since what is
+/// missing from one revision reads as a change.
+#[test]
+fn doc_compare_overlay_names_the_revision_and_page_drawn_incomplete() {
+    let (dir, mut a) = setup("overlay-incomplete");
+    std::fs::write(dir.join("mask.pdf"), incomplete_pdf("7 0 R 3 0 R")).unwrap();
+    let mask = open(&mut a, "mask.pdf");
+    let clean = open(&mut a, "clean.pdf");
+    let mut warnings = |new: u64, page: u64, old: u64, other_page: u64| {
+        let args = json!({ "doc": new, "page": page, "other": old, "other_page": other_page, "dpi": 72 });
+        let mut out = a.call("doc_compare_overlay", &args).unwrap();
+        let Some(Content::Json(report)) = out.pop() else { panic!("expected the report as JSON") };
+        assert!(matches!(out.first(), Some(Content::Png { .. })), "the image still comes");
+        report["warnings"].clone()
+    };
+    assert_eq!(warnings(clean, 1, mask, 2), json!([format!("old file, page 2: {INCOMPLETE}")]));
+    assert_eq!(warnings(mask, 2, clean, 1), json!([format!("new file, page 2: {INCOMPLETE}")]));
+    assert_eq!(warnings(clean, 1, mask, 1), json!([]), "a page drawn whole has nothing to say");
     let _ = std::fs::remove_dir_all(dir);
 }
 

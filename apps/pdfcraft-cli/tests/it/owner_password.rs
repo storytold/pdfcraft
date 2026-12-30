@@ -46,7 +46,7 @@ fn protected(algorithm: Algorithm) -> Vec<u8> {
 
 fn protected_with(algorithm: Algorithm, content: &str) -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(content))).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm,
         user_password: "user",
         owner_password: "owner",
@@ -104,14 +104,12 @@ fn text_accepts_the_owner_password() {
 /// Asserts that `data` is a PNG of the fixture's 200×300 pt page at `dpi` with the text drawn:
 /// a blank page of the right size fails too.
 fn assert_rendered_page(data: &[u8], dpi: u32, what: &str) {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(data)).read_info().unwrap_or_else(|e| panic!("{what}: {e}"));
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let frame = reader.next_frame(&mut buf).unwrap();
-    assert_eq!((frame.width, frame.height), (200 * dpi / 72, 300 * dpi / 72), "{what}");
+    let image = craft_image_codecs::decode(data).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!((image.width(), image.height()), (200 * dpi / 72, 300 * dpi / 72), "{what}");
     // A rendered page is opaque, so `render` writes it as 8-bit RGB (`pdfcraft_engine::export::encode_png`).
-    assert_eq!((frame.color_type, frame.bit_depth), (png::ColorType::Rgb, png::BitDepth::Eight), "{what}");
+    assert_eq!((image.layout(), image.sample_type()), (craft_image_codecs::ChannelLayout::Rgb, craft_image_codecs::SampleType::U8), "{what}");
     // Pixels with every colour channel below half intensity: ink, not white paper.
-    let inked = buf[..frame.buffer_size()].as_chunks::<3>().0.iter().filter(|px| px.iter().all(|c| *c < 128)).count();
+    let inked = image.data().as_chunks::<3>().0.iter().filter(|px| px.iter().all(|c| *c < 128)).count();
     assert!(inked > 100, "{what}: only {inked} inked pixels, the page is blank");
 }
 
@@ -130,6 +128,12 @@ fn render_accepts_the_owner_password() {
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
+            if pw == "user" {
+                // The user password opens it, but a page image is a copy the permissions forbid.
+                assert!(!out.status.success() && stderr.contains("don't allow copying"), "{alg:?} with {pw:?}: {stderr}");
+                assert!(!png.exists(), "{alg:?}: no image is written");
+                continue;
+            }
             assert!(out.status.success(), "{alg:?} with {pw:?}: {stderr}");
             assert_rendered_page(&std::fs::read(&png).unwrap(), DPI, &format!("{alg:?} with {pw:?}"));
         }
@@ -150,5 +154,34 @@ fn audit_places_findings_with_the_owner_password() {
         assert_eq!(report["findings"][0]["covered_text"], "Page 1", "{alg:?}");
         // Top-left points on the 300 pt high page: the box spans y 140–180 from the bottom.
         assert_eq!(report["findings"][0]["rect"], serde_json::json!([10.0, 120.0, 130.0, 160.0]), "{alg:?}");
+    }
+}
+
+/// `render` reports a missing or wrong password as `info` does (ISO 32000-2 §7.6.4.1), not as a
+/// document that could not be parsed, and writes no image.
+#[test]
+fn render_reports_a_missing_or_wrong_password_as_info_does() {
+    for alg in ALGORITHMS {
+        let path = tmp(&format!("render-password-{alg:?}.pdf"));
+        std::fs::write(&path, protected(alg)).unwrap();
+        let png = tmp(&format!("render-password-{alg:?}.png"));
+        for (password, expected) in [(None, "the document is protected by a password"), (Some("wrong"), "the password is incorrect")] {
+            let _ = std::fs::remove_file(&png);
+            let given: &[&str] = match password {
+                Some(pw) => &["--password", pw],
+                None => &[],
+            };
+            let info = Command::new(BIN).args(["info", path.to_str().unwrap()]).args(given).output().unwrap();
+            let render = Command::new(BIN)
+                .args(["render", path.to_str().unwrap(), "--page", "1", "--out", png.to_str().unwrap()])
+                .args(given)
+                .output()
+                .unwrap();
+            let (info, stderr) = (String::from_utf8_lossy(&info.stderr), String::from_utf8_lossy(&render.stderr));
+            assert!(!render.status.success(), "{alg:?} with {password:?}");
+            assert_eq!(stderr.trim(), format!("pdfcraft-cli: {expected}"), "{alg:?} with {password:?}");
+            assert_eq!(stderr, info, "{alg:?} with {password:?}: the same words as info");
+            assert!(!png.exists(), "{alg:?} with {password:?}: no image is written");
+        }
     }
 }
