@@ -728,6 +728,13 @@ pub struct OcrGuard {
     pub(crate) replaces_invisible_text: bool,
 }
 
+impl OcrGuard {
+    /// Whether the result takes the place of the pages' invisible text ([`OcrSettings::replace_invisible_text`]).
+    pub fn replaces_invisible_text(&self) -> bool {
+        self.replaces_invisible_text
+    }
+}
+
 /// Everything recognition needs from a document, detached from the session.
 pub struct OcrJob {
     bytes: Arc<Vec<u8>>,

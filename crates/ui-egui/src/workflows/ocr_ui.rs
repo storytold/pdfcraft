@@ -1114,8 +1114,13 @@ impl PdfCraftApp {
                 }
                 // Edit's own step is marked, by its identity in the history (a run that found
                 // nothing wrote no step). Marks of steps no document holds any more are let go.
+                // Recognize again isn't marked: the user asked for it, and its Undo brings the
+                // earlier layer back, a text Recognize Text passes over.
                 let step = self.session.get(doc).and_then(|d| d.undo_step()).filter(|s| Some(*s) != step_before);
-                if automatic && let Some(step) = step {
+                if automatic
+                    && !guard.replaces_invisible_text()
+                    && let Some(step) = step
+                {
                     let session = &self.session;
                     let held = |s: pdfcraft_engine::HistoryStep| self.views.iter().any(|v| session.get(v.id).is_some_and(|d| d.holds_step(s)));
                     self.auto_ocr_steps.retain(|&s| held(s));
@@ -1483,6 +1488,12 @@ mod tests {
     /// so each run adds a word of its own), as Edit (`automatic`) or the user started it, landed on
     /// the active document.
     fn finish_made_up_ocr(app: &mut PdfCraftApp, jobs: &ManualJobs, automatic: bool, n: u16) {
+        let run = run_of(app, automatic, false);
+        finish_made_up_run(app, jobs, run, n);
+    }
+
+    /// [`finish_made_up_ocr`] for a `run` already set up.
+    fn finish_made_up_run(app: &mut PdfCraftApp, jobs: &ManualJobs, run: OcrRun, n: u16) {
         let doc = app.active_ids().unwrap().1;
         let word = pdfcraft_engine::ocr::PlacedWord {
             text: format!("scanned{n}"),
@@ -1493,9 +1504,25 @@ mod tests {
             source: "ocrs".into(),
         };
         let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
-        app.ocr_run = Some(run_of(app, automatic, false));
+        app.ocr_run = Some(run);
         deliver(app, jobs, doc, Ok(vec![page]));
         app.poll_ocr(&egui::Context::default());
+    }
+
+    /// #9827: Undo of Recognize again says only what it undid. The earlier layer is back then, so
+    /// Recognize Text would pass the page over.
+    #[test]
+    fn undoing_recognize_again_says_only_what_it_undid() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        let id = app.active_ids().unwrap().1;
+        let settings = OcrSettings { replace_invisible_text: true, ..Default::default() };
+        let guard = app.session.ocr_job(id, &[0], settings).unwrap().guard;
+        let run = OcrRun { guard, ..run_of(&app, true, false) };
+        finish_made_up_run(&mut app, &jobs, run, 0);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        assert_eq!(said(&mut app, &ctx, true), "Undid Recognize text");
     }
 
     /// #6655: Edit's recognition is still known once the history is full and its oldest steps are
