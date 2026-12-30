@@ -2,7 +2,10 @@ use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, global_nodes_of, is_time_field, settle, time_letters};
+use crate::data::{
+    canonical_to_pattern, data_date_letters, data_to_iso, earlier_node, earlier_path, fields_with_ids, global_nodes_of, is_time_field, or_earlier,
+    settle, time_letters,
+};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -29,12 +32,13 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             labels,
             path,
             globals,
+            earlier: earlier_node(tpl, &som),
             default: f.value.plain().unwrap_or_default(),
             value: String::new(),
             picture,
             labelled: RefCell::new(None),
         };
-        src.value = src.shown(src.data_value(data, &settle(data, src.path.clone(), &src.globals)));
+        src.value = src.shown_in(tpl, data, "");
         out.insert(id.to_string(), src);
     }
     out
@@ -45,7 +49,9 @@ pub(crate) struct EmbedSource<'t> {
     pub(super) labels: Option<ChoiceLabels<'t>>,
     pub(super) path: DataPath,
     /// The global values it falls back to ([`global_nodes_of`]).
-    pub(super) globals: Vec<DataPath>,
+    globals: Vec<DataPath>,
+    /// Where an earlier version kept its value ([`earlier_node`]).
+    earlier: Option<DataPath>,
     pub(super) default: String,
     /// The value of its first instance, as shown.
     pub(super) value: String,
@@ -147,6 +153,18 @@ impl<'t> ChoiceLabels<'t> {
 }
 
 impl EmbedSource<'_> {
+    /// Whether text at `scope` (a SOM) shows the first instance's value.
+    pub(super) fn is_first_in(&self, tpl: &Template, scope: &str) -> bool {
+        instance_path(&self.path, &data_path(tpl, scope)) == self.path
+    }
+
+    /// The value of the instance text at `scope` is in, as shown.
+    pub(super) fn shown_in(&self, tpl: &Template, data: Option<&DataNode>, scope: &str) -> String {
+        let own = settle(data, instance_path(&self.path, &data_path(tpl, scope)), &self.globals);
+        let earlier = self.earlier.as_ref().map(|path| instance_path(path, &earlier_path(tpl, scope)));
+        self.shown(self.data_value(data, &or_earlier(data, own, earlier)))
+    }
+
     /// The first instance's value as a list shows it, cut to `max` bytes; `None` for a field
     /// that is not a list with saved values. What is kept is no more than the largest `max`
     /// asked so far, and all the fields' kept results together take at most
@@ -250,7 +268,7 @@ pub(super) fn collect_names(nodes: &[Node], out: &mut HashSet<String>, depth: us
 
 /// `path` with the instance numbers `scope` gives the same names, segment by segment from the
 /// root, up to where the two part: the instance of a repeating subform the text is laid out in.
-pub(super) fn instance_path(path: &DataPath, scope: &DataPath) -> DataPath {
+fn instance_path(path: &DataPath, scope: &DataPath) -> DataPath {
     let mut at = path.clone();
     for (seg, (name, index)) in at.iter_mut().zip(scope) {
         if seg.0 != *name {

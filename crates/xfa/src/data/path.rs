@@ -183,7 +183,8 @@ pub fn has_shared_bindings(tpl: &Template) -> bool {
                     any(&sf.children, depth + 1) || sf.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| any(&a.items, depth + 1)))
                 }
                 Node::Area(a) => any(&a.children, depth + 1),
-                Node::ExclGroup(_) | Node::Draw(_) => false,
+                Node::ExclGroup(g) => g.global,
+                Node::Draw(_) => false,
             })
     }
     !tpl.global_names.is_empty()
@@ -230,8 +231,13 @@ pub fn shared_bind_at(tpl: &Template, som: &str, path: &DataPath) -> Option<Opti
 /// all take the one the first value written makes. A node without a value gives way to
 /// [`earlier_value`].
 pub fn bound_path(tpl: &Template, data: Option<&DataNode>, som: &str) -> DataPath {
-    let own = own_node(tpl, data, som);
-    data.and_then(|d| earlier_value(tpl, d, som).filter(|_| !has_value(d, &own))).unwrap_or(own)
+    or_earlier(data, own_node(tpl, data, som), earlier_node(tpl, som))
+}
+
+/// `own`, or the `earlier` node ([`earlier_node`]) when only that one has a value.
+pub(crate) fn or_earlier(data: Option<&DataNode>, own: DataPath, earlier: Option<DataPath>) -> DataPath {
+    let Some(data) = data else { return own };
+    earlier.filter(|path| has_value(data, path) && !has_value(data, &own)).unwrap_or(own)
 }
 
 fn has_value(data: &DataNode, path: &DataPath) -> bool {
@@ -239,14 +245,19 @@ fn has_value(data: &DataNode, path: &DataPath) -> bool {
 }
 
 /// The node PdfCraft used to keep the value at `som` in and read it from ([`earlier_path`]), if
-/// it has a value and is no other object's.
-pub(super) fn earlier_value(tpl: &Template, data: &DataNode, som: &str) -> Option<DataPath> {
+/// it is no other object's.
+pub(crate) fn earlier_node(tpl: &Template, som: &str) -> Option<DataPath> {
     if tpl.bound_names.is_empty() || !was_written_elsewhere(som) {
         return None;
     }
     let path = earlier_path(tpl, som);
     let names: Vec<String> = path.iter().map(|(name, _)| name.clone()).collect();
-    (has_value(data, &path) && !is_bound(tpl, &names)).then_some(path)
+    (!is_bound(tpl, &names)).then_some(path)
+}
+
+/// [`earlier_node`] if it has a value.
+pub(super) fn earlier_value(tpl: &Template, data: &DataNode, som: &str) -> Option<DataPath> {
+    earlier_node(tpl, som).filter(|path| has_value(data, path))
 }
 
 /// [`bound_path`] by the name of the object at `som` alone: the node its value belongs in.
@@ -263,14 +274,14 @@ pub(super) fn was_written_elsewhere(som: &str) -> bool {
 }
 
 /// Where PdfCraft used to look for the value at `som`: a name was split at its dots.
-fn earlier_path(tpl: &Template, som: &str) -> DataPath {
+pub(crate) fn earlier_path(tpl: &Template, som: &str) -> DataPath {
     scoped_path(tpl, som.split('.').filter_map(path_step).map(|(name, index)| (name.to_string(), index)).collect())
 }
 
-/// The nodes that hold `text` where PdfCraft used to write the value at `som`: at its
-/// [`earlier_path`] with the names in ASCII, from the first one that changes in every node so
+/// The nodes where PdfCraft used to write the value at `som`, those whose value `is_wanted`: at
+/// its [`earlier_path`] with the names in ASCII, from the first one that changes in every node so
 /// named, as each save added one. None where another object binds.
-pub(super) fn earlier_nodes(tpl: &Template, data: &DataNode, som: &str, text: &str) -> Vec<DataPath> {
+pub(super) fn earlier_nodes(tpl: &Template, data: &DataNode, som: &str, is_wanted: impl Fn(&str) -> bool) -> Vec<DataPath> {
     let mut found = earlier_path(tpl, som);
     let mut names: Vec<String> = found.iter().map(|(name, _)| super::build::ascii_name(name)).collect();
     if is_bound(tpl, &names) {
@@ -279,7 +290,7 @@ pub(super) fn earlier_nodes(tpl: &Template, data: &DataNode, som: &str, text: &s
     let same = found.iter().zip(&names).take_while(|((name, _), written)| name == *written).count();
     found.truncate(same);
     let Some(node) = data.get(&found) else { return Vec::new() };
-    let holds = |path: &DataPath| node.value_at(path).as_deref() == Some(text);
+    let holds = |path: &DataPath| node.value_at(path).as_deref().is_some_and(&is_wanted);
     node.paths_named(&names.split_off(same), usize::MAX).into_iter().filter(holds).map(|path| [found.clone(), path].concat()).collect()
 }
 
@@ -318,7 +329,7 @@ pub(crate) fn settle(data: Option<&DataNode>, own: DataPath, globals: &[DataPath
     if at(&own).is_some() {
         return own;
     }
-    match globals.iter().find(|p| at(p).is_some_and(|n| n.children.is_empty() || n.holds_picks())) {
+    match globals.iter().find(|p| at(p).is_some_and(DataNode::can_hold_value)) {
         Some(found) => found.clone(),
         None if at(first).is_some() => own,
         None => first.clone(),
@@ -361,43 +372,59 @@ pub fn is_choice(tpl: &Template, path: &DataPath) -> bool {
     choice_at(tpl, path).is_some()
 }
 
-/// [`Template::global_names`]. A name the record holds a subform's data group under is left
-/// out: a value can't go there.
-pub(crate) fn global_names(tpl: &Template) -> std::collections::BTreeMap<String, GlobalName> {
-    /// Adds each name with whether any object of it binds global.
-    fn walk(nodes: &[Node], out: &mut std::collections::BTreeMap<String, (bool, GlobalName)>, depth: usize) {
-        if depth > MAX_DEPTH {
+/// The objects of one name that share its global value, for [`global_names`].
+#[derive(Default)]
+struct SharingObjects {
+    /// Whether every object of the name binds global.
+    always: bool,
+    passwords: usize,
+    others: usize,
+    /// Whether the value's node is also the one of a field with `match="none"`.
+    has_unbound: bool,
+    /// The on items of the global check boxes.
+    items: std::collections::BTreeSet<String>,
+}
+
+impl SharingObjects {
+    fn add(&mut self, object: &Node, is_global: bool) {
+        let Node::Field(f) = object else {
+            self.others += 1;
             return;
-        }
-        for n in nodes {
-            match n {
-                Node::Field(_) | Node::ExclGroup(_) => {
-                    if let Some(name) = &n.common().name {
-                        let (any, found) = out.entry(name.clone()).or_insert((false, GlobalName { always: true, ..Default::default() }));
-                        *any |= n.binds_global();
-                        found.always &= n.binds_global();
-                        if let Node::Field(f) = n
-                            && f.ui == Ui::CheckButton
-                            && n.binds_global()
-                        {
-                            found.items.insert(f.items.first().map(|on| on.trim().to_string()).unwrap_or_default());
-                        }
-                    }
-                }
-                Node::Subform(sf) => {
-                    walk(&sf.children, out, depth + 1);
-                    sf.page_set.iter().flat_map(|ps| &ps.areas).for_each(|a| walk(&a.items, out, depth + 1));
-                }
-                Node::Area(a) => walk(&a.children, out, depth + 1),
-                Node::Draw(_) => {}
-            }
+        };
+        self.has_unbound |= f.data_unbound;
+        *if f.ui == Ui::PasswordEdit { &mut self.passwords } else { &mut self.others } += 1;
+        if is_global && f.ui == Ui::CheckButton {
+            self.items.insert(f.items.first().map(|on| on.trim().to_string()).unwrap_or_default());
         }
     }
-    let mut names = std::collections::BTreeMap::new();
-    walk(&tpl.root.children, &mut names, 0);
-    tpl.root.page_set.iter().flat_map(|ps| &ps.areas).for_each(|a| walk(&a.items, &mut names, 0));
+
+    /// Not when a password would show in another field, nor when a field without data has the node.
+    fn may_share(&self) -> bool {
+        !self.has_unbound && (self.passwords == 0 || self.others == 0)
+    }
+}
+
+/// [`Template::global_names`]. Left out, so that its objects bind as if they weren't global, is a
+/// name whose objects can't share one value ([`SharingObjects::may_share`]), or that the record
+/// holds a subform's data group under.
+pub(crate) fn global_names(tpl: &Template) -> std::collections::BTreeMap<String, GlobalName> {
     let is_group = |name: &str| matches!(named(&tpl.root.children, name, 0), Some(Node::Subform(_)));
-    names.into_iter().filter(|(name, (any, _))| *any && !is_group(name)).map(|(name, (_, found))| (name, found)).collect()
+    let objects = objects_with_som(tpl);
+    let mut names = std::collections::BTreeMap::new();
+    for name in objects.iter().filter(|(_, object)| object.binds_global()).filter_map(|(_, object)| object.common().name.as_deref()) {
+        names.entry(name).or_insert_with(|| SharingObjects { always: true, ..Default::default() });
+    }
+    names.retain(|name, _| !is_group(name));
+    for (som, object) in &objects {
+        let Some((name, found)) = object.common().name.as_deref().and_then(|name| Some((name, names.get_mut(name)?))) else { continue };
+        let is_global = object.binds_global();
+        found.always &= is_global;
+        if is_global || global_nodes(tpl, name).contains(&data_path(tpl, som)) {
+            found.add(object, is_global);
+        }
+    }
+    names.retain(|_, found| found.may_share());
+    names.into_iter().map(|(name, found)| (name.to_string(), GlobalName { always: found.always, items: found.items })).collect()
 }
 
 /// The template object at `som`, in the form's own content or in a page area.

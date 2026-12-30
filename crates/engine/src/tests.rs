@@ -20031,3 +20031,184 @@ fn planning_unembed_fonts_on_a_signed_document_is_refused() {
     assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
     assert!(!s.get(id).expect("open").dirty);
 }
+
+/// Read-only copies of a global value, which refuse an edit, take it from the data the form is
+/// opened with, and from imported data, which empties them when it has none.
+#[test]
+fn xfa_read_only_global_copies_take_opened_and_imported_data() {
+    let copies = ["form1[0].#subform[0].client[0]", "form1[0].#subform[1].client[1]"];
+    let form = |data: &str| Arc::new(pdfcraft_xfa::fixtures::static_global_shell(&format!("<form1>{data}</form1>"), "sex", ["M", "F"], None));
+    let shown = |s: &Session, id: DocId| copies.map(|n| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.concat());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("filled.pdf", None, form("<client>Ann</client>"), None).unwrap();
+    assert_eq!(shown(&s, id), ["Ann"; 2], "opened");
+    let id = s.open("blank.pdf", None, form(""), None).unwrap();
+    for (data, value) in [("<client>Bob</client>", "Bob"), ("<client>Cy</client>", "Cy"), ("<sex>M</sex>", "")] {
+        s.apply(id, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(format!("<form1>{data}</form1>").into_bytes()) }).unwrap();
+        assert_eq!(shown(&s, id), [value; 2], "{data} imported");
+        assert_eq!(s.take_js_output(id).errors, [""; 0], "{data} imported");
+    }
+    let edit = Edit::SetFieldValue { name: copies[1].into(), value: FieldValue::Text("NO".into()) };
+    assert!(s.apply(id, edit).is_err(), "still read-only");
+}
+
+/// A read-only field with a data reference keeps its value: the reference isn't resolved, so the
+/// data under the field's name isn't known to be its own.
+#[test]
+fn xfa_read_only_fields_with_a_data_reference_keep_their_value() {
+    let name = "form1[0].#subform[1].client[1]";
+    let bound = |bytes: Vec<u8>, bind: &str| {
+        let mut cos = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        let packet = pdfcraft_cos::ObjRef { num: 5, generation: 0 };
+        let pdfcraft_cos::Object::Stream(stream) = &*cos.get(packet) else { panic!("the XDP is one stream") };
+        let xdp = String::from_utf8(stream.decoded_within(1 << 20).unwrap()).unwrap();
+        let at = xdp.rfind(r#"<bind match="global"/>"#).unwrap();
+        let xdp = format!("{}{bind}{}", &xdp[..at], &xdp[at + r#"<bind match="global"/>"#.len()..]);
+        cos.set(packet, pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), xdp.as_bytes())));
+        let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == name).unwrap().obj;
+        cos.update_dict(field, |d| d.set(b"V".to_vec(), pdfcraft_cos::PdfString::text("5"))).unwrap();
+        Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap())
+    };
+    let file = |data: &str| pdfcraft_xfa::fixtures::static_global_shell(&format!("<form1>{data}</form1>"), "sex", ["M", "F"], None);
+    let shown = |s: &Session, id: DocId| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.concat();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for (bind, opened) in [(r#"<bind match="dataRef" ref="$record.total"/>"#, "5"), (r#"<bind match="global"/>"#, "Ann")] {
+        let id = s.open("form.pdf", None, bound(file("<total>5</total><client>Ann</client>"), bind), None).unwrap();
+        assert_eq!(shown(&s, id), opened, "{bind}");
+    }
+}
+
+/// What is typed in a password field shows in no other field, even one with its global name, and is
+/// in no saved file, whether the template or only the field says that it is a password. Password
+/// fields still share it.
+#[test]
+fn xfa_global_passwords_are_shared_with_passwords_only() {
+    let bind = r#"<bind match="global"/>"#;
+    let pin = |ui: &str, extra: &str| format!(r#"<field name="pin" w="150pt" h="25pt"{extra}><ui><{ui}/></ui>{bind}</field>"#);
+    let group = |name: &str, field: String| format!(r#"<subform name="{name}" layout="tb">{field}</subform>"#);
+    let password = || group("one", pin("passwordEdit", ""));
+    let soms = ["form[0].one[0].pin[0]", "form[0].two[0].pin[0]"];
+    let mixed = password() + &group("two", pin("textEdit", "")) + &group("three", pin("textEdit", r#" access="nonInteractive""#));
+    let alike = password() + &group("two", pin("passwordEdit", ""));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for (inside, second) in [(mixed, ""), (alike, "hunter2")] {
+        let xdp = earlier_form(&(inside + &earlier_field("n", "", "")), "");
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        for (som, text) in [(soms[0], "hunter2"), ("form[0].n[0]", "X")] {
+            let name = xfa_field_name(&s, id, som);
+            s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text(text.into()) }).unwrap();
+            assert_eq!(xfa_shown(&s, id, &soms).iter().map(|v| v.concat()).collect::<Vec<_>>(), ["hunter2", second]);
+            assert!(!page_texts(&s, id)[0].contains("hunter2"));
+        }
+        for saved in [s.save_bytes(id).unwrap(), s.save_full_bytes(id).unwrap()] {
+            assert!(!appears_in_pdf(&saved, "hunter2"), "{second}");
+        }
+    }
+
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::static_global_shell("<form1/>", "sex", ["M", "F"], None))).unwrap();
+    let names = ["form1[0].#subform[0].client[0]", "form1[0].#subform[1].client[1]"];
+    let flagged = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == names[0]).unwrap().obj;
+    cos.update_dict(flagged, |d| d.set(b"Ff".to_vec(), pdfcraft_cos::Object::Int(i64::from(pdfcraft_forms::flags::PASSWORD)))).unwrap();
+    let file = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let id = s.open("static.pdf", None, file, None).unwrap();
+    let import = Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(b"<form1><client>hunter2</client></form1>".to_vec()) };
+    for edit in [import, Edit::SetFieldValue { name: names[0].into(), value: FieldValue::Text("hunter2".into()) }] {
+        s.apply(id, edit).unwrap();
+        let shown = names.map(|n| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.concat());
+        assert_eq!(shown, ["hunter2", ""], "static");
+    }
+    for saved in [s.save_bytes(id).unwrap(), s.save_full_bytes(id).unwrap()] {
+        assert!(!appears_in_pdf(&saved, "hunter2"), "static");
+    }
+}
+
+/// A script that resets one global copy, or empties it, does so in the data they all show: every
+/// copy follows. The boxes of a choice are one value too, whichever of them the script names.
+#[test]
+fn xfa_scripts_reset_and_empty_every_global_copy() {
+    let bind = r#"<bind match="global"/>"#;
+    let text = |default: &str| format!(r#"<field name="client" w="150pt" h="25pt"><ui><textEdit/></ui>{bind}{default}</field>"#);
+    let check = |on: &str, value: &str| {
+        format!(
+            r#"<field name="sex" w="20pt" h="20pt"><ui><checkButton/></ui>{bind}<items><text>{on}</text></items><value><text>{value}</text></value></field>"#
+        )
+    };
+    let group = |name: &str, inside: String| format!(r#"<subform name="{name}" layout="tb">{inside}</subform>"#);
+    let soms = ["form[0].one[0].client[0]", "form[0].also[0].client[0]", "form[0].one[0].sex[0]", "form[0].also[0].sex[0]"];
+    for (script, after) in [
+        ("xfa.host.resetData('form.one.client');", ["D", "D", "", "F"]),
+        ("xfa.host.resetData();", ["D", "D", "M", ""]),
+        ("xfa.host.resetData('form.one.sex');", ["Ann", "Ann", "M", ""]),
+        ("xfa.host.resetData('form.also.client');", ["E", "E", "", "F"]),
+        ("form.one.client.rawValue = null; form.one.sex.rawValue = null;", ["", "", "", ""]),
+    ] {
+        let default = |text: &str| format!("<value><text>{text}</text></value>");
+        let button = format!(
+            r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">{script}</script></event></field>"#
+        );
+        let xdp = earlier_form(
+            &(group("one", text(&default("D")) + &check("M", "M")) + &group("also", text(&default("E")) + &check("F", "")) + &button),
+            "",
+        );
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        for (som, value) in [(soms[1], FieldValue::Text("Ann".into())), (soms[3], FieldValue::Check(true))] {
+            let name = xfa_field_name(&s, id, som);
+            s.apply(id, Edit::SetFieldValue { name, value }).unwrap();
+        }
+        let shown = |s: &Session, id: DocId| xfa_shown(s, id, &soms).iter().map(|v| v.concat()).collect::<Vec<_>>();
+        assert_eq!(shown(&s, id), ["Ann", "Ann", "", "F"]);
+        let button = xfa_field_name(&s, id, "form[0].go[0]");
+        assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
+        assert_eq!(shown(&s, id), after, "{script}");
+        let saved = s.save_bytes(id).unwrap();
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(shown(&s, again), after, "{script} reopened");
+    }
+}
+
+/// A password field whose name holds a dot leaves no typed value in the saved data: neither in the
+/// node of its name nor under the parts of it, which it falls back to.
+#[test]
+fn xfa_passwords_are_not_saved_under_the_parts_of_a_name() {
+    let field = r#"<field name="a.b" w="150pt" h="25pt"><ui><passwordEdit/></ui><value><text>none</text></value></field>"#;
+    for data in ["<a.b>none</a.b><a><b>hunter2</b></a>", "<a.b/><a><b>hunter2</b></a>", "<a.b>hunter2</a.b><a><b>hunter2</b></a>"] {
+        let xdp = earlier_form(&(field.to_string() + &earlier_field("n", "", "")), data);
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let saved = s.save_full_bytes(id).unwrap();
+        assert!(!format!("{:?}", xfa_saved_data(&saved)).contains("hunter2"), "{data}");
+        assert!(!appears_in_pdf(&saved, "hunter2"), "{data}");
+    }
+}
+
+/// A value saved elsewhere stays there, and shown, when the node of the name can't take it.
+#[test]
+fn xfa_values_saved_elsewhere_stay_when_their_own_node_is_a_group() {
+    let xdp = earlier_form(&(earlier_field("a.b", "", "") + &earlier_field("n", "", "")), "");
+    let file = xfa_file_of_an_earlier_version(&xdp, &[("form[0].a.b[0]", "8")], "<a.b><x>1</x></a.b><a><b>8</b></a>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("earlier.pdf", None, file, None).unwrap();
+    let name = xfa_field_name(&s, id, "form[0].n[0]");
+    s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("X".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(xfa_saved_data(&saved).text_at(&pdfcraft_xfa::som_to_path("form[0].a[0].b[0]")), Some("8"));
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!([id, again].map(|id| xfa_shown(&s, id, &["form[0].a.b[0]"]).concat().concat()), ["8", "8"]);
+}
+
+/// Text that embeds a field shows a value an earlier version saved elsewhere, each row its own.
+#[test]
+fn xfa_text_embeds_values_an_earlier_version_wrote_elsewhere() {
+    let field = r##"<field name="a.b" id="f1" w="150pt" h="25pt"><ui><textEdit/></ui></field>"##;
+    let text = r##"<draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Is <span xfa:embed="#f1" xfa:embedType="uri" xfa:embedMode="raw"/> here</p></body></exData></value></draw>"##;
+    let rows = format!(r#"<subform name="r" layout="tb"><occur min="1" max="-1"/>{field}{text}</subform>"#);
+    let data = "<r><a><b>one</b></a></r><r><a.b>two</a.b><a><b>old</b></a></r><r><a><b>three</b></a></r>";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&earlier_form(&rows, ""))), None).unwrap();
+    s.apply(id, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(format!("<form>{data}</form>").into_bytes()) }).unwrap();
+    let page = page_texts(&s, id)[0].clone();
+    for value in ["one", "two", "three"] {
+        assert!(page.contains(&format!("Is {value} here")), "{value}: {page}");
+    }
+}

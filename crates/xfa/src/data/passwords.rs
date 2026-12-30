@@ -1,6 +1,6 @@
 use super::import::datasets_packet;
 use super::merge::Op;
-use super::path::{bound_path, data_path, parse_datasets_packet};
+use super::path::{data_path, earlier_nodes, parse_datasets_packet, was_written_elsewhere};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
 use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
@@ -92,6 +92,14 @@ fn acro_password_fields(doc: &Document) -> Option<Vec<(String, String)>> {
     (!incomplete).then_some(w.out)
 }
 
+/// The nodes that may hold the value of the password field at `som`: the one it is bound to, and
+/// those it falls back to ([`earlier_nodes`]).
+fn password_nodes(tpl: Option<&Template>, data: &DataNode, som: &str) -> Vec<DataPath> {
+    let earlier = tpl.filter(|_| was_written_elsewhere(som)).map(|t| earlier_nodes(t, data, som, |text| !text.is_empty()));
+    let earlier = earlier.unwrap_or_default();
+    std::iter::once(path_of(tpl, Some(data), som)).chain(earlier).filter(|path| !path.is_empty()).collect()
+}
+
 /// The `Want` entries needed to restore password fields in `doc`'s datasets packet to their
 /// defaults (or empty when they have no default).
 ///
@@ -166,10 +174,11 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                             }
                             Node::Field(f) if f.ui == Ui::PasswordEdit => {
                                 let som = Self::child_som(parent_som, f.common.name.as_deref().or(Some("field")), sib);
-                                let path = bound_path(self.tpl, Some(self.data), &som);
-                                if !path.is_empty() && self.seen.insert(path.clone()) {
-                                    let default = f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default();
-                                    self.out.push((som, path, default));
+                                let default = f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default();
+                                for path in password_nodes(Some(self.tpl), self.data, &som) {
+                                    if self.seen.insert(path.clone()) {
+                                        self.out.push((som.clone(), path, default.clone()));
+                                    }
                                 }
                             }
                             _ => {}
@@ -188,9 +197,10 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
             }
         }
         for (som, default) in acro_fields {
-            let path = path_of(tpl, Some(&data), &som);
-            if !path.is_empty() && seen.insert(path.clone()) {
-                candidates.push((som, path, default));
+            for path in password_nodes(tpl, &data, &som) {
+                if seen.insert(path.clone()) {
+                    candidates.push((som.clone(), path, default.clone()));
+                }
             }
         }
         candidates

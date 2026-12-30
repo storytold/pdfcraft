@@ -42,7 +42,8 @@ pub use path::{
     som_parent, som_to_path,
 };
 pub(crate) use path::{
-    bound_names, fields_with_ids, fields_with_som, global_names, global_nodes_of, settle, som_segments, template_field, template_object,
+    bound_names, earlier_node, earlier_path, fields_with_ids, fields_with_som, global_names, global_nodes_of, or_earlier, settle, som_segments,
+    template_field, template_object,
 };
 pub(crate) use times::{
     canonical_to_pattern, is_time_field, pattern_to_canonical, time_display_picture, time_letters, time_pattern, time_pattern_is_ambiguous,
@@ -137,6 +138,11 @@ impl DataNode {
             return Some(n.text.clone());
         }
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Whether a value can be written here: a data group other than a list's picks takes none.
+    pub(crate) fn can_hold_value(&self) -> bool {
+        self.children.is_empty() || self.holds_picks()
     }
 
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.

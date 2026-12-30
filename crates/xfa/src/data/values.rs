@@ -304,13 +304,17 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
 /// them in ([`earlier_nodes`]): their own nodes lack what they hold in the file. Those nodes tell,
 /// or an own node without a value; so does a `1` for a box that is on, where `1` is now the item
 /// of another one that is off. Copies of one global value that differ in the file are written each
-/// to its own node instead, so no copy's answer replaces another's.
+/// to its own node instead, so no copy's answer replaces another's. A field whose own node can't
+/// take a value is left as it is.
 pub(super) fn saved_elsewhere(doc: &Document, tpl: &Template, fields: &[FieldDatum]) -> (Vec<FieldDatum>, Vec<super::DataOp>) {
     let (mut saved, mut ops, mut for_one) = (std::collections::BTreeMap::new(), Vec::new(), std::collections::HashMap::new());
     let Some(data) = super::datasets_of(doc) else { return (Vec::new(), ops) };
     for f in fields {
         let som = som_of(doc, f);
         let path = own_node(tpl, Some(&data), &som);
+        if data.get(&path).is_some_and(|node| !node.can_hold_value()) {
+            continue;
+        }
         let held = data.value_at(&path).filter(|v| !v.trim().is_empty());
         if !was_written_elsewhere(&som) {
             let one = held.is_some_and(|v| v.trim() == "1") && choice_at(tpl, &path).is_some_and(|items| items.contains("1"));
@@ -324,7 +328,7 @@ pub(super) fn saved_elsewhere(doc: &Document, tpl: &Template, fields: &[FieldDat
         // What that version wrote for the field; for a box that is off now, when it was on.
         let on = FieldDatum { data: if f.data == FieldData::Check(false) { FieldData::Check(true) } else { f.data.clone() }, ..f.clone() };
         let Some(wrote) = own_text(doc, Some(tpl), &on, &som, || held.clone()).filter(|text| !text.is_empty()) else { continue };
-        let nodes = earlier_nodes(tpl, &data, &som, &wrote);
+        let nodes = earlier_nodes(tpl, &data, &som, |text| text == wrote);
         if held.is_none() || !nodes.is_empty() {
             let text = own_text(doc, Some(tpl), f, &som, || held.clone()).unwrap_or_default();
             saved.entry(path).or_insert_with(Vec::new).push((data_path(tpl, &som), text, f.clone()));

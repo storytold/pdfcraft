@@ -9776,3 +9776,39 @@ fn values_saved_elsewhere_are_looked_for_in_their_own_row() {
     let few = work(20);
     assert!(few > 0 && work(80) <= 4 * few, "{few}");
 }
+
+/// Names whose objects can't share one global value are not global: a field that takes no part in
+/// binding never becomes a copy, and a password's value never shows in another field. Copies of an
+/// exclusion group on master pages still share, whatever the record holds under their name.
+#[test]
+fn some_names_have_no_global_value() {
+    use crate::data::{has_shared_bindings, is_global_node, shared_bind_at, som_to_path};
+    let field = |ui: &str, bind: &str| format!(r#"<field name="x"><ui><{ui}/></ui><bind match="{bind}"/></field>"#);
+    let parsed = |head: &str, inside: &str| {
+        let form = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f"><pageSet><pageArea name="p"><contentArea/>{head}</pageArea></pageSet>{inside}</subform></template>"#
+        );
+        parse(&form).unwrap().0
+    };
+    let sub = |inside: &str| format!(r#"<subform name="a">{inside}</subform>"#);
+    let (global, password) = (field("textEdit", "global"), field("passwordEdit", "global"));
+    let node = som_to_path("f[0].x[0]");
+    for (inside, shared) in [
+        (field("textEdit", "once") + &sub(&global), true),
+        (field("textEdit", "none") + &sub(&global), false),
+        (format!("<subform>{}</subform>", field("textEdit", "none")) + &sub(&global), false),
+        (sub(&field("textEdit", "none")) + &format!(r#"<subform name="b">{global}</subform>"#), true),
+        (password.clone() + &sub(&global), false),
+        (sub(&global) + &format!(r#"<subform name="b">{}</subform>"#, field("passwordEdit", "once")), true),
+        (password.clone() + &sub(&password), true),
+    ] {
+        let tpl = parsed("", &inside);
+        assert_eq!(is_global_node(&tpl, &node), shared, "{inside}");
+        if inside.contains("none") {
+            assert_eq!(shared_bind_at(&tpl, "f[0].x[0]", &node).is_some(), shared, "{inside}");
+        }
+    }
+    let group = r#"<exclGroup name="x"><bind match="global"/><field name="b"/></exclGroup>"#;
+    assert!(has_shared_bindings(&parsed(group, r#"<subform name="x"/>"#)));
+    assert!(!has_shared_bindings(&parsed(&group.replace("global", "once"), "")));
+}
