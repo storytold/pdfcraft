@@ -96,6 +96,18 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let editable_get = getter!(ctx, n, |f, _c| if f.kind == FieldType::ComboBox { JsValue::from(f.editable) } else { JsValue::undefined() });
+    let editable_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if kind_of(c, name)? != FieldType::ComboBox {
+                return Err(error("editable applies only to combo boxes"));
+            }
+            let on = arg(args, 0).to_boolean();
+            write(c, name, |f| f.editable = on)?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let num_items = getter!(ctx, n, |f, _c| JsValue::from(f.options.len() as f64));
     let char_limit = getter!(ctx, n, |f, _c| JsValue::from(f.char_limit.unwrap_or(0) as f64));
     let export_values = getter!(ctx, n, |f, c| {
@@ -385,6 +397,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
+        .accessor(js_string!("editable"), Some(editable_get), Some(editable_set), rw)
         .accessor(js_string!("charLimit"), Some(char_limit), None, rw)
         .accessor(js_string!("exportValues"), Some(export_values), None, rw)
         .accessor(js_string!("currentValueIndices"), Some(indices), None, rw)
