@@ -478,3 +478,64 @@ fn a_find_arrow_steps_the_shown_tab_not_a_hidden_one() {
     assert_eq!(current(&h, hidden), before_hidden, "the hidden tab's match stays");
     assert_eq!(current(&h, shown), before_shown.map(|c| c + 1), "the shown tab's match moves on");
 }
+
+/// Find shortcuts belong to the active pane, not to the find bar under the pointer.
+#[test]
+fn find_shortcuts_step_the_active_pane_not_the_hovered_bar() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Backslash);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 2, "the document is split");
+    {
+        let v = &mut h.state_mut().views[1];
+        v.open_find();
+        v.find.as_mut().unwrap().query = NEEDLE.into();
+        v.rerun_find();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && h.state().views[1].find.as_ref().unwrap().matches.len() < needles() {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(h.state().views[1].find.as_ref().unwrap().matches.len(), needles());
+    settle(&mut h);
+    let current =
+        |h: &Harness<'static, PdfCraftApp>| [0, 1].map(|i| h.state().views[i].find.as_ref().unwrap().matches.current().expect("a current match"));
+    for active in [0, 1] {
+        let p = h.state().views[active].viewport_rect().center();
+        h.hover_at(p);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+        assert_eq!(h.state().active, Some(active), "clicking the canvas activates its pane");
+        let mut arrows: Vec<_> = h.query_all_by_label("Find Next").map(|n| n.rect().center()).collect();
+        arrows.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(arrows.len(), 2);
+        h.hover_at(arrows[1 - active]);
+        h.run_steps(2);
+        assert_eq!(h.state().active, Some(active), "hovering does not activate the other pane");
+        for (key, mods) in [(egui::Key::G, egui::Modifiers::COMMAND), (egui::Key::F3, egui::Modifiers::NONE)] {
+            let before = current(&h);
+            let mut expected = before;
+            expected[active] = (before[active] + 1) % needles();
+            h.key_press_modifiers(mods, key);
+            h.run_steps(3);
+            assert_eq!(current(&h), expected, "{key:?} must step only the active pane {active}");
+            h.key_press_modifiers(mods | egui::Modifiers::SHIFT, key);
+            h.run_steps(3);
+            assert_eq!(current(&h), before, "Shift+{key:?} must step only the active pane {active}");
+        }
+    }
+    assert_eq!(h.state().active, Some(1));
+    h.state_mut().views[1].find = None;
+    h.run_steps(3);
+    let before = h.state().views[0].find.as_ref().unwrap().matches.current();
+    for (key, mods) in [(egui::Key::G, egui::Modifiers::COMMAND), (egui::Key::F3, egui::Modifiers::NONE)] {
+        h.key_press_modifiers(mods, key);
+        h.run_steps(3);
+        assert_eq!(h.state().views[0].find.as_ref().unwrap().matches.current(), before, "the inactive search must not borrow {key:?}");
+    }
+}
