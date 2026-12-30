@@ -1025,7 +1025,8 @@ fn the_text_box_stays_in_sight_at_the_side_of_a_turned_page() {
     assert!((editor.width() - width).abs() < 2.0, "the box is {} wide, its text wraps at {width}", editor.width());
 }
 
-/// A box wider than the document area can't be in sight whole: its caret is, at either end of the line.
+/// A box wider than the document area can't be in sight whole: its caret is, at either end of the line, whether
+/// the text keeps the box's left edge or its right one.
 #[test]
 fn the_caret_of_a_wide_text_box_stays_in_sight_in_a_turned_view() {
     /// Where the start and the end of `text` are drawn, across the screen.
@@ -1033,43 +1034,50 @@ fn the_caret_of_a_wide_text_box_stays_in_sight_in_a_turned_view() {
         fn walk(shape: &egui::Shape, text: &str) -> Option<(f32, f32)> {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| walk(s, text)),
-                egui::Shape::Text(t) if t.galley.text() == text => Some((t.pos.x, t.pos.x + t.galley.rect.width())),
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let row = t.galley.rows.first()?;
+                    let start = t.pos.x + row.pos.x;
+                    Some((start, start + row.row.size.x))
+                }
                 _ => None,
             }
         }
         h.output().shapes.iter().find_map(|clipped| walk(&clipped.shape, text))
     }
-    let mut h = harness_bytes(marked_page(0));
-    h.set_option("rotate", "90").unwrap();
-    h.set_option("zoom", "800").unwrap();
-    h.run_steps(3);
-    let viewport = h.state().views[0].viewport_rect();
-    h.hover_at(viewport.center());
-    h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, 10_000.0),
-        modifiers: egui::Modifiers::NONE,
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Trackpad,
-    });
-    h.run_steps(6);
-    assert!(h.execute("edit.text"));
-    h.run_steps(2);
-    // The page's left edge is at the top of the screen, so the box has nearly the page's width.
-    let viewport = h.state().views[0].viewport_rect();
-    let p = pos2(viewport.center().x, viewport.top() + 100.0);
-    assert!(page_map(&h).rect.contains(p), "the click is on the page");
-    click(&mut h, p);
-    let text = "MMMMMMMMMMMMMM";
-    h.event(egui::Event::Text(text.into()));
-    h.run_steps(3);
-    let (start, end) = drawn(&h, text).expect("the typed text");
-    assert!(end - start > viewport.width(), "the line is wider than the document area: {start} to {end}");
-    assert!(end > viewport.left() && end <= viewport.right(), "the caret is at the end, {end}, outside {viewport:?}");
-    h.key_press(egui::Key::Home);
-    h.run_steps(3);
-    let (start, _) = drawn(&h, text).expect("the typed text");
-    assert!(start >= viewport.left() && start < viewport.right(), "the caret is at the start, {start}, outside {viewport:?}");
+    for align in [pdfcraft_engine::TextAlign::Right, pdfcraft_engine::TextAlign::Left] {
+        let mut h = harness_bytes(marked_page(0));
+        h.set_option("rotate", "90").unwrap();
+        h.set_option("zoom", "800").unwrap();
+        h.run_steps(3);
+        let viewport = h.state().views[0].viewport_rect();
+        h.hover_at(viewport.center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 10_000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        h.run_steps(6);
+        assert!(h.execute("edit.text"));
+        h.state_mut().text_style.align = align;
+        h.run_steps(2);
+        // The page's left edge is at the top of the screen, so the box has nearly the page's width.
+        let viewport = h.state().views[0].viewport_rect();
+        let p = pos2(viewport.center().x, viewport.top() + 100.0);
+        assert!(page_map(&h).rect.contains(p), "the click is on the page");
+        click(&mut h, p);
+        let text = "MMMMMMMMMMMMMM";
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        let (start, end) = drawn(&h, text).expect("the typed text");
+        assert!(end - start > viewport.width(), "{align:?}: the line is wider than the document area: {start} to {end}");
+        assert!(end > viewport.left() && end <= viewport.right(), "{align:?}: the caret is at the end, {end}, outside {viewport:?}");
+        h.key_press(egui::Key::Home);
+        h.run_steps(3);
+        let (start, _) = drawn(&h, text).expect("the typed text");
+        assert!(start >= viewport.left() && start < viewport.right(), "{align:?}: the caret is at the start, {start}, outside {viewport:?}");
+    }
 }
 
 /// The preview of a dragged text box shows the turned page and the text on it, before the release
