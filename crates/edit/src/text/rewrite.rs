@@ -12,7 +12,7 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step, validated_ranges,
 };
 
 /// What replacing a line did.
@@ -1147,6 +1147,8 @@ pub(crate) fn rewrite_block_from(
     let Some(composed) = text.and_then(|draft| ComposedDraft::of(draft, source)) else {
         return write_block(doc, page, lines, block, text, style, max_glyphs);
     };
+    // Ranges that split a character are refused here, before they move with their letters.
+    validated_ranges(text.unwrap_or_default(), style)?;
     // A document font chosen for the text shapes the accents as typed.
     if style.resource.is_some() {
         let mut shaped = doc.clone();

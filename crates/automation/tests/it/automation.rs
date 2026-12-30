@@ -18866,6 +18866,26 @@ fn an_accent_with_no_single_character_is_named_or_drawn_as_typed() {
     assert_eq!(checked, 7, "every named place is in the table");
 }
 
+/// An edit reports the text it wrote and keeps its paragraph's number, however the accents were typed.
+#[test]
+fn an_edit_with_separate_accents_finds_its_text_again() {
+    let dir = workdir("accents-edited");
+    std::fs::write(dir.join("a.pdf"), win_ansi_paragraph_pdf(DECOMPOSED_PAGE)).unwrap();
+    for typed in ["Café Müller", "Cafe\u{301} Mu\u{308}ller"] {
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].clone();
+        ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+        let r = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": typed }));
+        assert_eq!(r["paragraph"]["text"], "Café Müller", "{typed:?}: {r}");
+        assert!(r.get("stale_paragraphs").is_none(), "{typed:?}: {r}");
+        let r = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Again" }));
+        assert_eq!(r["paragraph"]["text"], "Again", "{typed:?}: {r}");
+        let r = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 1, "text": typed }));
+        assert_eq!(r["line"]["text"], "Café Müller", "{typed:?}: {r}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Only the drawing composes: a comment, a field's value and added text read back as typed.
 #[test]
 fn text_with_separate_accents_is_kept_as_typed() {

@@ -278,6 +278,11 @@ fn centred_text(cx: &craft::ui::primitives::ContentPainterCx<'_>, at: egui::Pos2
     cx.with_draw(|draw| draw.galley(pos, &layout));
 }
 
+/// Whether two texts show the same words: the page may write as one character an accent that was typed apart.
+fn same_words(a: &str, b: &str) -> bool {
+    pdfcraft_fonts::composed(a).split_whitespace().eq(pdfcraft_fonts::composed(b).split_whitespace())
+}
+
 /// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
 /// new text gets.
 fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
@@ -446,7 +451,7 @@ impl PdfCraftApp {
                 let kept = self
                     .session
                     .get(id)
-                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
+                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| same_words(&b.editor_text, &ed.text)))
                     .unwrap_or(false);
                 if kept {
                     ed.typing_applied();

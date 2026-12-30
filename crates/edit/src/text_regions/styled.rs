@@ -736,7 +736,7 @@ fn fit_to_phrase(calibration: &mut HashMap<usize, f64>, lines: &[TextLine], phra
     }
 }
 
-fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a RangeStyle>, EditError> {
+pub(crate) fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a RangeStyle>, EditError> {
     let mut ranges: Vec<_> = style.ranges.iter().collect();
     ranges.sort_by_key(|range| range.range.start);
     let invalid_range = ranges.iter().any(|range| {

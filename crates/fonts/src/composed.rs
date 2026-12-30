@@ -51,6 +51,20 @@ pub fn compositions(text: &str) -> impl Iterator<Item = (Range<usize>, String)> 
     })
 }
 
+/// `text` with only characters of WinAnsiEncoding: a letter it has without its accents alone (`ř`) is
+/// written so (`r`), and any other character it lacks is left out.
+pub fn win_ansi_letters(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in composed(text).chars() {
+        if crate::win_ansi_encodable(c) {
+            out.push(c);
+        } else if c.is_alphabetic() {
+            out.extend(std::iter::once(c).nfd().filter(|part| crate::win_ansi_encodable(*part)));
+        }
+    }
+    out
+}
+
 /// A mark or vowel that may compose with the letter before it: the combining diacritical marks,
 /// the kana voicing marks, and the Hangul vowels and final consonants.
 fn joins_letter(c: char) -> bool {
@@ -121,6 +135,18 @@ mod tests {
             }
         }
         assert!(checked > 0);
+    }
+
+    #[test]
+    fn letters_win_ansi_lacks_lose_only_their_accents() {
+        for (text, shown) in [
+            ("Dvořák.pdf", "Dvorák.pdf"),
+            ("Dvor\u{30C}a\u{301}k.pdf", "Dvorák.pdf"),
+            ("Vie\u{323}\u{302}t Š i\u{307}", "Viet Š i"),
+            ("a ≠ b Ж 한 café", "a  b   café"),
+        ] {
+            assert_eq!(win_ansi_letters(text), shown, "{text:?}");
+        }
     }
 
     #[test]

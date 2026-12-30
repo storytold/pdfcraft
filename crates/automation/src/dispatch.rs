@@ -711,7 +711,7 @@ impl Automation {
                 // Where the paragraph is drawn after the edit: moved by dx, dy (up is +dy).
                 let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
                 let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
-                let wanted: String = text.split_whitespace().collect();
+                let wanted = shown_characters(&text);
                 let own_text = a.get("text").is_none() && !self.doc(&a)?.allows_copying();
                 let edit = Edit::EditTextBlock { page, block: index, text, style };
                 let mut out = self.apply(&a, edit).map_err(|e| unnamed_character(e, own_text))?;
@@ -725,7 +725,7 @@ impl Automation {
                 // its number, and neither must a paragraph the edit merged it into: rewriting that
                 // one by this number would drop the neighbour's text.
                 let edited = block_overlapping(&after, moved)
-                    .filter(|&i| !wanted.is_empty() && after.get(i).is_some_and(|b| b.text.split_whitespace().collect::<String>() == wanted));
+                    .filter(|&i| !wanted.is_empty() && after.get(i).is_some_and(|b| shown_characters(&b.text) == wanted));
                 if let Some(b) = edited.and_then(|i| after.get(i)) {
                     out["paragraph"] = json!({ "lines": b.lines.len(), "font": b.base_font });
                     if copy {
@@ -1017,7 +1017,7 @@ impl Automation {
         let text = a.str("text")?.to_owned();
         // The information separators U+001C to U+001E are not white space to Rust, but the rewrite
         // turns them into spaces, so they count as blank here too.
-        let wanted: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{1c}'..='\u{1e}')).collect();
+        let wanted = shown_characters(&text.replace(|c| matches!(c, '\u{1c}'..='\u{1e}'), " "));
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
@@ -1031,17 +1031,14 @@ impl Automation {
         // logical reading of it), the line at the old box or number still gives its font and
         // index, without its text.
         let edited = before.get(line as usize - 1).map(|e| (e.rect[0], e.rect[1]));
-        let exact = after
-            .iter()
-            .enumerate()
-            .find(|(_, l)| edited == Some((l.rect[0], l.rect[1])) && l.text.split_whitespace().collect::<String>() == wanted)
-            .or_else(|| {
+        let exact =
+            after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1])) && shown_characters(&l.text) == wanted).or_else(|| {
                 let first_changed = before.iter().zip(&after).position(|(b, a)| b.text != a.text);
                 first_changed
                     .into_iter()
                     .chain([line as usize - 1])
                     .filter_map(|i| after.get(i).map(|l| (i, l)))
-                    .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
+                    .find(|(_, l)| shown_characters(&l.text) == wanted)
             });
         let shown = exact.is_some();
         // Empty edits report only a surviving blank line; never label a neighbour as the removed line.
@@ -1119,6 +1116,11 @@ impl Automation {
         out["script"] = json!(name);
         Ok(out)
     }
+}
+
+/// What `text` shows, to tell whether the page holds it: no white space, and accents typed apart as they are drawn.
+fn shown_characters(text: &str) -> String {
+    pdfcraft_engine::composed(text).split_whitespace().collect()
 }
 
 /// `text_script`'s optional `range`: a byte range of the paragraph's editor `text`, on

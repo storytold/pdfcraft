@@ -12946,6 +12946,33 @@ fn a_new_letter_with_a_separate_accent_is_written_as_one_character_and_the_pages
     }
 }
 
+/// A formatted range that starts or ends inside a character is refused, also when that character is an accent
+/// typed apart, which the page doesn't get; one of only the accent has nothing to format.
+#[test]
+fn a_range_that_splits_a_separate_accent_is_refused() {
+    for (range, written) in [(3..6, true), (4..6, true), (5..6, false), (4..5, false), (3..5, false), (6..9, false)] {
+        let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Coffee) Tj ET");
+        let before = page_content_bytes(&doc, 0);
+        let bold = text::RangeStyle {
+            range: range.clone(),
+            bold: Some(true),
+            family: None,
+            italic: None,
+            resource: None,
+            size: None,
+            color: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        };
+        let style = BlockStyle { ranges: vec![bold], ..Default::default() };
+        let edit = text::rewrite_block(&mut doc, 0, 0, Some("Cafe\u{301}"), &style);
+        assert_eq!(edit.is_ok(), written, "{range:?}: {edit:?}");
+        assert_eq!(page_content_bytes(&doc, 0) == before, !written, "{range:?}");
+    }
+}
+
 #[test]
 fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
