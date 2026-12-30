@@ -66,6 +66,9 @@ pub struct FieldState {
     pub page_rotation: i64,
     pub page_crop: [f64; 4],
     pub stroke_color: Option<std::sync::Arc<[String]>>,
+    /// PostScript name selected by a text field's default appearance.
+    pub text_font: Option<String>,
+    pub text_font_written: bool,
     pub text_size: f64,
     pub line_width: f64,
     pub border_style: String,
@@ -105,6 +108,8 @@ impl FieldState {
             page_rotation: 0,
             page_crop: [0.0; 4],
             stroke_color: None,
+            text_font: None,
+            text_font_written: false,
             text_size: 0.0,
             line_width: 1.0,
             border_style: "solid".into(),

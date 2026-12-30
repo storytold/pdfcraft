@@ -54,6 +54,7 @@ pub struct FieldChange {
     pub rect: Option<[f64; 4]>,
     pub stroke_color: Option<Vec<String>>,
     pub text_size: Option<f64>,
+    pub text_font: Option<String>,
     pub line_width: Option<f64>,
     pub border_style: Option<String>,
     pub user_name: Option<String>,
@@ -362,7 +363,23 @@ fn apply_one_change(
     if c.fill_color.is_some() || c.stroke_color.is_some() {
         protect_other_mk_owners(doc, f, mk_owners)?;
     }
+    let font = match c.text_font.as_deref() {
+        None => None,
+        Some(name) => {
+            let face = match name {
+                "Helvetica" => crate::FieldFont::Helvetica,
+                "Times-Roman" => crate::FieldFont::Times,
+                "Courier" => crate::FieldFont::Courier,
+                _ => return Err(FormError::Invalid("unsupported textFont".into())),
+            };
+            if f.kind != FieldKind::Text || crate::appearance::resource_font_name(doc, face.resource().as_bytes()).is_some_and(|base| base != name) {
+                return Err(FormError::Invalid("textFont cannot be applied to this field".into()));
+            }
+            Some(face)
+        }
+    };
     let appearance = crate::LookPatch {
+        font,
         text: c.text_color.as_deref().map(js_color).transpose()?.flatten(),
         fill: c.fill_color.as_deref().map(js_color).transpose()?,
         border: c.stroke_color.as_deref().map(js_color).transpose()?,
@@ -379,7 +396,6 @@ fn apply_one_change(
                 _ => Err(FormError::Invalid("unsupported borderStyle".into())),
             })
             .transpose()?,
-        ..Default::default()
     };
     if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
         crate::author::set_props_object(

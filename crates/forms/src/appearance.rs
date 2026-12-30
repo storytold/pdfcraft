@@ -396,6 +396,29 @@ impl FontText {
     }
 }
 
+/// Look up a font without cloning the form's entire Fields array for each field.
+pub(crate) fn resource_font_name(doc: &Document, resource: &[u8]) -> Option<String> {
+    fn lookup(doc: &Document, object: &Object, path: &[&[u8]]) -> Option<String> {
+        let (key, rest) = path.split_first()?;
+        let entry = object.as_dict()?.get(key)?;
+        if rest.is_empty() {
+            return doc.resolve(entry).as_name().map(crate::name_text);
+        }
+        match entry {
+            Object::Ref(r) => lookup(doc, &doc.get(*r), rest),
+            _ => lookup(doc, entry, rest),
+        }
+    }
+    lookup(doc, &doc.get(doc.root()?), &[b"AcroForm", b"DR", b"Font", resource, b"BaseFont"])
+}
+
+/// The PostScript name of a field's default font. A resource key such as F1 is local
+/// to the document and is not itself a font name.
+pub fn field_font_name(doc: &Document, field: &Field) -> Option<String> {
+    let resource = parse_da_raw(&field.da).font;
+    resource_font_name(doc, &resource)
+}
+
 /// The font resource for `name` from the form's `/DR`, if it is a font we can encode for.
 fn dr_font(doc: &Document, name: &[u8]) -> Option<(Object, FontText)> {
     let af = acroform(doc)?;

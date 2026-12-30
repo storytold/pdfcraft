@@ -7973,6 +7973,29 @@ fn calculation_order_cache_refreshes_after_inserting_pages() {
 }
 
 #[test]
+fn javascript_text_font_redraws_and_survives_save() {
+    let mut s = Session::new();
+    let id = s.open("font.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let read = "getField('price').textFont";
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("Helvetica"));
+    let change = "var f = getField('price'); f.textFont = 'Courier'; f.textSize = 12; f.textFont";
+    let out = s.run_javascript(id, change, None).unwrap();
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("Courier")));
+    let stored = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let fields = pdfcraft_forms::fields(&stored);
+    let price = fields.iter().find(|f| f.name == "price").unwrap();
+    assert_eq!(pdfcraft_forms::look(&stored, price).font, pdfcraft_forms::FieldFont::Courier);
+    assert_eq!(pdfcraft_forms::appearance::parse_da(&price.da).size, 12.0);
+    let widget = stored.get(price.widgets[0].obj);
+    assert!(widget.as_dict().unwrap().get(b"AP").is_some());
+    s.undo(id).unwrap();
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("Helvetica"));
+    let bad = s.run_javascript(id, "getField('price').textFont = 'UnknownFace';", None).unwrap();
+    assert!(bad.error.is_some_and(|e| e.contains("textFont")));
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("Helvetica"));
+}
+
+#[test]
 fn javascript_field_rect_moves_first_widget_and_undoes() {
     let mut s = Session::new();
     let id = s.open("rect.pdf", None, Arc::new(scripted_form()), None).unwrap();
