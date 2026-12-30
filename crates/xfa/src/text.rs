@@ -167,6 +167,8 @@ pub struct Span {
     /// Where the text links to (its run's `<a href>`), as the template writes it, shared with the
     /// link's other spans.
     pub link: Option<std::sync::Arc<str>>,
+    /// Shared by the spans of one paragraph that asks to avoid page breaks.
+    pub keep: Option<usize>,
 }
 
 /// A laid-out block of text.
@@ -273,7 +275,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     let hang = (-para.text_indent).min((rect.w - para.margin_right - widest).max(0.0));
     let (margin_left, first_indent) = indents(para, hang);
     let avail = (rect.w - margin_left - para.margin_right).max(1.0);
-    let mut lines: Vec<(Line, Option<HAlign>)> = Vec::new();
+    let mut lines = Vec::new();
     let mut total = 0.0;
     for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
         let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true };
@@ -288,7 +290,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             let fits = blank || line.width + ink <= avail - indent(line.first) || line.words.is_empty() && ink <= avail - indent(line.first);
             if !fits && !line.words.is_empty() {
                 let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
-                lines.push((done, p.h_align));
+                lines.push((done, p));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
                 // A word longer than a line: break it by character, a Thai vowel or tone mark
@@ -307,7 +309,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         line.width += width;
                         line.size = line.size.max(w.face.size);
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
-                        lines.push((done, p.h_align));
+                        lines.push((done, p));
                         piece.push_str(ch);
                         advance = ch_width;
                     }
@@ -327,7 +329,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             first_in_para = false;
         }
         if !line.words.is_empty() || first_in_para && pi + 1 < rich.paragraphs.len() {
-            lines.push((line, p.h_align));
+            lines.push((line, p));
         }
         total += para.space_above + para.space_below;
     }
@@ -340,7 +342,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     };
     let mut spans = Vec::new();
     let mut y = start_y + para.space_above;
-    for ((line, align), lh) in lines.into_iter().zip(heights) {
+    for ((line, paragraph), lh) in lines.into_iter().zip(heights) {
         let indent = if line.first { first_indent } else { 0.0 };
         // Trailing spaces don't count for alignment: those of the last word with ink, and any
         // words of spaces alone after it.
@@ -354,7 +356,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         }
         let used = (line.width - trailing).max(0.0);
         let mut x = rect.x + margin_left + indent;
-        x += match align.unwrap_or(para.h_align) {
+        x += match paragraph.h_align.unwrap_or(para.h_align) {
             HAlign::Left | HAlign::Justify => 0.0,
             HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
             HAlign::Right => (avail - indent - used).max(0.0),
@@ -371,7 +373,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         x += s.face.width(&s.text);
                         spans.push(s);
                     }
-                    run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link });
+                    run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link, keep: paragraph.keep });
                 }
             }
         }
@@ -446,7 +448,7 @@ pub fn plain(text: &str) -> RichText {
         paragraphs: text
             .replace("\r\n", "\n")
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
+            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], ..Default::default() })
             .collect(),
     }
 }

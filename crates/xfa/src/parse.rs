@@ -643,7 +643,18 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                         s.split(';')
                             .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
                     });
-                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
+                    let avoid = c.attribute("style").and_then(|s| {
+                        s.rsplit(';').find_map(|d| {
+                            let (key, value) = d.split_once(':')?;
+                            if !key.trim().eq_ignore_ascii_case("page-break-inside") {
+                                return None;
+                            }
+                            let value = value.trim();
+                            if value.eq_ignore_ascii_case("avoid") { Some(true) } else { value.eq_ignore_ascii_case("auto").then_some(false) }
+                        })
+                    });
+                    let keep = (avoid == Some(true)).then_some(out.paragraphs.len());
+                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align, keep });
                     explicit.push(false);
                     walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
                     // The next text starts a new paragraph.
@@ -651,7 +662,9 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                     explicit.push(false);
                 }
                 "br" => {
-                    out.paragraphs.push(Paragraph::default());
+                    // A forced line break still belongs to the same <p>.
+                    let keep = out.paragraphs.last().and_then(|p| p.keep);
+                    out.paragraphs.push(Paragraph { keep, ..Paragraph::default() });
                     explicit.push(true);
                 }
                 "span" | "b" | "i" | "u" | "a" | "div" | "font" => {

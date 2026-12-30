@@ -66,9 +66,8 @@ impl Layouter<'_> {
         let Some(page) = self.pages.last_mut().filter(|p| start < p.items.len()) else { return };
         let items = page.items.split_off(start);
         page.items.push(Item::Turned(Box::new(Turned { about, quarters, extent, items })));
-        // One item now, kept whole by what it is: the record of its items, the last one kept,
-        // would fall on the next.
-        if self.leaves.last().is_some_and(|leaf| leaf.0 == start) {
+        // One item now. Ranges for this draw and its paragraphs would fall on later siblings.
+        while self.leaves.last().is_some_and(|leaf| leaf.0 >= start) {
             self.leaves.pop();
         }
     }

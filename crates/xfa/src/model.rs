@@ -831,6 +831,8 @@ impl RichText {
 pub struct Paragraph {
     pub runs: Vec<Run>,
     pub h_align: Option<HAlign>,
+    /// The enclosing rich paragraph when its lines should stay together across a break.
+    pub keep: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
