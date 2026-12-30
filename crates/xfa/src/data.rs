@@ -40,6 +40,7 @@ pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template
 pub(crate) use times::{
     canonical_to_pattern, is_time_field, pattern_to_canonical, time_display_picture, time_letters, time_pattern, time_pattern_is_ambiguous,
 };
+pub(crate) use values::percent_edit_text;
 pub use values::{
     FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_field_values_with, read_values, read_values_with,
 };

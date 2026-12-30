@@ -199,11 +199,8 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
-/// Read an unsigned percentage in a fixed numeric edit picture (XFA 3.3, pp. 1177–1182).
-/// Shift the digits, so even long decimal rates keep their exact value in the data.
-fn edited_percent(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
-    let number = text.strip_suffix('%')?;
-    let field = super::template_field(tpl?, som)?;
+/// Minimum and maximum integer digits and the fixed fraction width (XFA 3.3, pp. 1177–1182).
+fn percent_widths(field: &super::Field) -> Option<(usize, usize, usize)> {
     if field.ui != crate::model::Ui::NumericEdit || field.data_picture.is_some() {
         return None;
     }
@@ -214,9 +211,38 @@ fn edited_percent(tpl: Option<&Template>, som: &str, text: &str) -> Option<Strin
     if required.is_empty() || !required.bytes().chain(decimals.bytes()).all(|b| b == b'9') || mask.ends_with('.') {
         return None;
     }
+    Some((required.len(), slots.len(), decimals.len()))
+}
+
+/// Move the decimal point without rounding. Leave a rate alone if the picture
+/// would lose any significant digits on a subsequent save.
+pub(crate) fn percent_edit_text(field: &super::Field, rate: &str) -> Option<String> {
+    let (min, max, places) = percent_widths(field)?;
+    let (whole, fraction) = rate.split_once('.').unwrap_or((rate, ""));
+    if whole.is_empty() || rate.ends_with('.') || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.len() > places + 2 {
+        return None;
+    }
+    let digits = format!("{whole}{fraction:0<width$}", width = places + 2);
+    let (units, rest) = digits.split_at(whole.len() + 2);
+    let units = units.trim_start_matches('0');
+    if units.len() > max {
+        return None;
+    }
+    let point = if places == 0 { "" } else { "." };
+    Some(format!("{units:0>min$}{point}{rest}%"))
+}
+
+/// Shift the digits, so even long decimal rates keep their exact value in the data.
+fn edited_percent(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
+    let number = text.strip_suffix('%')?;
+    let (min, max, places) = percent_widths(super::template_field(tpl?, som)?)?;
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
-    if !(required.len()..=slots.len()).contains(&whole.len())
-        || fraction.len() != decimals.len()
+    if !(min..=max).contains(&whole.len())
+        || fraction.len() != places
         || number.ends_with('.')
         || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
     {
@@ -304,7 +330,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
-                None => text.to_string(),
+                None => tpl.and_then(|t| super::template_field(t, &som)).and_then(|f| percent_edit_text(f, text)).unwrap_or_else(|| text.to_string()),
             }),
             FieldData::Check(_) => {
                 let (on, _) = items_of(doc, f);
