@@ -179,13 +179,18 @@ pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
 /// is only `match="global"`, kept as written and not resolved). Fields share a data node only
 /// when their data paths and these references are equal.
 pub fn shared_bind(tpl: &Template, som: &str) -> Option<Option<String>> {
+    bound_field(tpl, som).filter(|f| f.data_shared).map(|f| f.data_ref.clone())
+}
+
+/// The field to consult for binding rules, including a master page's content.
+pub(super) fn bound_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Field> {
     let segments = som_to_path(som);
     let field = match page_area_object(tpl, &segments) {
         Some(target) => target,
         None => template_object(tpl, som),
     };
     match field {
-        Some(Node::Field(f)) if f.data_shared => Some(f.data_ref.clone()),
+        Some(Node::Field(f)) => Some(f),
         _ => None,
     }
 }

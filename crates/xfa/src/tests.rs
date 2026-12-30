@@ -2369,6 +2369,20 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn french_master_page_numbers_use_their_own_binding() {
+    let field = r#"<field name="amount" locale="fr_FR" w="2in" h="0.3in"><ui><numericEdit/></ui></field>"#;
+    let xml = one_area_form("", "").replace("</pageArea>", &format!("{field}</pageArea>"));
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    fields.iter_mut().find(|f| f.name == "amount").unwrap().data = FieldData::Text("1 234,50".into());
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let data = crate::script::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("page.amount")), Some("1234.50"));
+    assert_eq!(read_values(&doc, &fields), [("amount".into(), FieldData::Text("1 234,50".into()))]);
+}
+
+#[test]
 fn french_numbers_without_pictures_are_saved_as_canonical_decimals() {
     let save = |ui: &str, locale: &str, picture: &str, value: &str| {
         let field = format!(

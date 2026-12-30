@@ -206,7 +206,7 @@ fn french_decimal(tpl: Option<&Template>, som: &str, text: &str) -> Option<Strin
     if !text.contains(',') && !text.contains(spaces) {
         return None;
     }
-    let field = super::template_field(tpl?, som)?;
+    let field = super::path::bound_field(tpl?, som)?;
     if field.ui != super::Ui::NumericEdit
         || !field.binds_data()
         || field.data_picture.is_some()
