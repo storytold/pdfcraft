@@ -464,7 +464,8 @@ impl Interp<'_> {
                 )
             }
             "timefmt" | "localtimefmt" => Val::Str("HH:MM:SS".into()),
-            "num2time" | "num2gmtime" => {
+            "num2gmtime" => Val::Str(super::dates::format_gmt_time(number(0), &string(1).unwrap_or_default(), &string(2).unwrap_or_default())?),
+            "num2time" => {
                 let ms = number(0);
                 if !ms.is_finite() || ms < 0.0 {
                     return Ok(Some(Val::Null));
