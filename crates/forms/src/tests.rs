@@ -3089,6 +3089,31 @@ fn a_calculation_counts_fields_sharing_a_name_once() {
     assert_eq!(values(&doc, "grand"), ["54", "54"]);
 }
 
+/// `/CO` can calculate a repeated name's second field, then a field that reads the name, and the
+/// name's first field only after that: the value read is the new one, not what the first field
+/// still held.
+#[test]
+fn a_calculation_reads_the_field_of_a_name_calculated_last() {
+    let widget = |name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>", y + 20)
+    };
+    let sum = |name: &str| format!("/AA << /C << /S /JavaScript /JS (AFSimple_Calculate\\(\"SUM\", \"{name}\"\\);) >> >>");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) /CO [7 0 R 8 0 R 6 0 R] >>".into(),
+        widget("qty", 700, "/V (3)"),
+        widget("total", 660, &format!("/V (3) {}", sum("qty"))),
+        widget("total", 620, &format!("/V (3) {}", sum("qty"))),
+        widget("grand", 580, &format!("/V (3) {}", sum("total"))),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "qty", &FieldValue::Text("4".into())).unwrap();
+    let values: Vec<(String, Vec<String>)> = fields(&reopen(&doc)).into_iter().map(|f| (f.name, f.value)).collect();
+    assert_eq!(values, ["qty", "total", "total", "grand"].map(|name| (name.to_string(), vec!["4".to_string()])));
+}
+
 /// Two calculated fields with one full name (a malformed form: a full name is one field). The
 /// order names them both, so a repeated name stands for the next of them in the current order:
 /// the current order sets back unchanged, and Fix order and moves work around them.

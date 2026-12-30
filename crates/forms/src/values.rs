@@ -219,6 +219,8 @@ fn recalculate_values(
     // By object: two fields can share a name in a malformed form, and each calculates.
     let order: Vec<ObjRef> = calc_order::run_order(doc, &all).0.into_iter().filter_map(|(i, _)| all.get(i)).map(|f| f.obj).collect();
     let mut changed = 0;
+    // The field of each name that this pass calculated last.
+    let mut latest: std::collections::HashMap<String, ObjRef> = std::collections::HashMap::new();
     for obj in order {
         if scripts.stopped() {
             break;
@@ -227,14 +229,20 @@ fn recalculate_values(
         let lookup = |n: &str| -> Vec<String> {
             let prefix = format!("{n}.");
             // Fields with one full name are one field (ISO 32000-2 §12.7.4.2), such as the copies
-            // Duplicate Pages adds: the value they share counts once.
-            let mut counted = std::collections::HashSet::new();
-            all.iter()
-                .filter(|x| x.name == n || x.name.starts_with(&prefix))
-                .filter_map(|x| Some((x.name.as_str(), x.value.first()?)))
-                .filter(|(name, _)| counted.insert(*name))
-                .map(|(_, value)| value.clone())
-                .collect()
+            // Duplicate Pages adds: the value they share counts once. When `/CO` calculates another
+            // of them before the first, that one has the new value.
+            let mut places = std::collections::HashMap::new();
+            let mut values: Vec<&String> = Vec::new();
+            for x in all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)) {
+                let Some(value) = x.value.first() else { continue };
+                let place = *places.entry(x.name.as_str()).or_insert(values.len());
+                match values.get_mut(place) {
+                    Some(counted) if latest.get(&x.name) == Some(&x.obj) => *counted = value,
+                    Some(_) => {}
+                    None => values.push(value),
+                }
+            }
+            values.into_iter().cloned().collect()
         };
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
@@ -298,6 +306,7 @@ fn recalculate_values(
             }
             changed += 1;
         }
+        latest.insert(f.name, obj);
     }
     Ok(changed)
 }
