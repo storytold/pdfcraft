@@ -13,6 +13,20 @@ pub use mime::mime_for_name;
 /// Attributes a page inherits from its ancestors (ISO 32000-2 §7.7.3.4).
 pub const INHERITABLE: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 
+/// `value`, or the last reference it leads to through others, whether or not its object can be read: the
+/// renderer finds a layer's state under the layer's own number. Unchanged where that takes more than 64 steps.
+pub fn last_reference(doc: &Document, value: &Object) -> Object {
+    let mut last = value.clone();
+    for _ in 0..64 {
+        let Object::Ref(r) = &last else { return last };
+        match &*doc.get(*r) {
+            next @ Object::Ref(_) => last = next.clone(),
+            _ => return last,
+        }
+    }
+    value.clone()
+}
+
 /// The largest `/UserUnit` honoured, as in Acrobat (a larger value counts as this one).
 pub const MAX_USER_UNIT: f64 = 75_000.0;
 

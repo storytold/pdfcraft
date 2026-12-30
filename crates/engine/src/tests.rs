@@ -2240,6 +2240,8 @@ fn a_link_border_prints_with_its_layer_and_never_stops_the_page() {
             ("/OC 7", true),
             ("/OC 99 0 R", true),
             ("/OC 10 0 R", true),
+            // What the other reference leads to can't be read.
+            ("/OC 13 0 R", true),
         ] {
             let pdf = format!(
                 "%PDF-1.7
@@ -2254,9 +2256,12 @@ fn a_link_border_prints_with_its_layer_and_never_stops_the_page() {
                  10 0 obj 10 0 R endobj
                  11 0 obj 12 0 R endobj
                  12 0 obj 6 0 R endobj
+                 13 0 obj 14 0 R endobj
+                 14 0 obj << /Type ) >> endobj
                  trailer << /Root 1 0 R >>
 %%EOF"
             );
+            assert!(pdfcraft_cos::Document::open(Arc::new(pdf.clone().into_bytes())).unwrap().try_get(14).is_err());
             let mut s = Session::new();
             let id = s.open("link.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
             let settings =

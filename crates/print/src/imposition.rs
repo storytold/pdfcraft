@@ -179,13 +179,6 @@ fn optional_object(doc: &Document, value: &Object) -> Result<(Option<ObjRef>, st
     Ok((reference, object))
 }
 
-/// The layer that `/OC` entry `value` leads to, as a renderer has to find it: it looks the state of a
-/// layer up under the reference written, so one through another reference would always show.
-fn named_layer(doc: &Document, value: &Object) -> Object {
-    let last = optional_object(doc, value).ok().and_then(|(reference, _)| reference);
-    last.map_or_else(|| value.clone(), Object::Ref)
-}
-
 /// Preserve the complete membership rather than evaluating visibility here. The reader owns
 /// policy/VE evaluation; the annotation and its appearance can have independent memberships.
 fn annotation_membership(doc: &mut Document, annotation: &Dict) -> Result<Option<ObjRef>, PrintError> {
@@ -317,7 +310,7 @@ pub(crate) fn page_form(
         };
         // An appearance that names the annotation's layer itself stays hidden with it, so it prints
         // where the page can't name the layer (the link borders `pdfcraft-annot` draws).
-        let names_its_layer = d.get(b"OC").is_some_and(|layer| form.get(b"OC") == Some(&named_layer(doc, layer)));
+        let names_its_layer = d.get(b"OC").is_some_and(|layer| form.get(b"OC") == Some(&pdfcraft_model::last_reference(doc, layer)));
         let membership = match nameable_membership(doc, &d, page_resources, &res, &mut properties) {
             Err(_) if names_its_layer => None,
             membership => membership?,

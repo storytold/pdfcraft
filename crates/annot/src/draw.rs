@@ -410,20 +410,6 @@ impl AppearanceCache {
     }
 }
 
-/// `value`, or the last reference it leads to through others: the renderer finds a layer's state under
-/// the layer's own number. Unchanged where that takes more than 64 steps.
-fn last_reference(doc: &Document, value: &Object) -> Object {
-    let mut last = value.clone();
-    for _ in 0..64 {
-        let Object::Ref(r) = &last else { return last };
-        match &*doc.get(*r) {
-            next @ Object::Ref(_) => last = next.clone(),
-            _ => return last,
-        }
-    }
-    value.clone()
-}
-
 /// A copy of `doc` in which every annotation without a normal appearance (`/AP /N`) has the one
 /// [`appearance::build`] draws from its dictionary, for displaying the document (`None` when no
 /// annotation needs one). Many files carry comments without appearances (FreeText, Ink, notes,
@@ -463,7 +449,7 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
             if has_normal {
                 continue;
             }
-            let layer = if link { d.get(b"OC").map(|layer| last_reference(doc, layer)) } else { None };
+            let layer = if link { d.get(b"OC").map(|layer| pdfcraft_model::last_reference(doc, layer)) } else { None };
             let d = if link {
                 let mut entries = appearance::border_entries(&d);
                 // Followed above: stored, so that a spent allowance can't leave the reference.
