@@ -2369,6 +2369,43 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn trailing_sign_edits_write_canonical_numbers_only_when_the_picture_matches() {
+    let cases = [
+        ("due", "zz9.99S", "12.30-", "-12.3"),
+        ("count", "zzzzzzzzzzzzzzzz9s", "9007199254740993+", "9007199254740993"),
+        ("zero", "9.99s", "0.00-", "0"),
+        ("short", "zz9.99S", "12.3-", "12.3-"),
+        ("wide", "z9S", "100-", "100-"),
+        ("extra", "zz9.99S", "-12.30-", "-12.30-"),
+        ("bound", "zz9.99S", "12.30-", "12.30-"),
+        ("old", "zz9.99S", "10.00-", "10.00-"),
+    ];
+    let mut body = String::new();
+    for (name, mask, _, _) in cases {
+        let bind = if name == "bound" { "<bind><picture>num{999.99}</picture></bind>" } else { "" };
+        body.push_str(&format!(
+            r#"<field name="{name}" w="3in" h="0.3in"><ui><numericEdit/><picture>num(en_US){{{mask}}}</picture></ui>{bind}</field>"#
+        ));
+    }
+    let xml = one_area_form(r#"layout="tb""#, &body).replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><old>10.00-</old></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    for (name, _, input, _) in cases {
+        fields.iter_mut().find(|f| f.name == name).unwrap().data = FieldData::Text(input.into());
+    }
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let data = parse_datasets(&read_packets(&saved).unwrap().unwrap().xdp).unwrap();
+    for (name, _, _, expected) in cases {
+        assert_eq!(data.text_at(&som_to_path(&format!("form[0].{name}[0]"))), Some(expected), "{name}");
+    }
+}
+
+#[test]
 fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     let mut doc = Document::open(Arc::new(shell(&template_with_data(1, DATA)))).unwrap();
     render_into(&mut doc).unwrap();
