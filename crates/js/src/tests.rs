@@ -625,6 +625,7 @@ fn app_alert_titles_are_clipped_and_charged() {
     // has no room for is left out and counted.
     let mut h = Host {
         event_name: "Open".into(),
+        rotation_budget: None,
         icons: Vec::new(),
         objects: Default::default(),
         field_keys: Default::default(),

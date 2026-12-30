@@ -8216,6 +8216,49 @@ fn automatic_print_suppression_preserves_document_errors() {
 }
 
 #[test]
+fn scripts_set_absolute_page_rotations_and_undo_them_with_field_edits() {
+    let mut s = Session::new();
+    let blank = s.create_blank(200.0, 300.0, 3).unwrap();
+    let id = s.open_new("turn.pdf", blank).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let rotations = |s: &Session| s.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>();
+    let out = s
+        .run_javascript(
+            id,
+            r#"
+        this.setPageRotations({nEnd:1, nRotate:270});
+        var box = this.getPageBox("Crop", 0);
+        console.println(box[2] - box[0]);
+        this.setPageRotations(1, 2, 180);
+    "#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert!(out.console.iter().any(|v| v == "300"), "{out:?}");
+    assert_eq!(rotations(&s), [270, 180, 180]);
+    s.undo(id).unwrap();
+    assert_eq!(rotations(&s), [0, 90, 0]);
+    for args in ["0,1,45", "2,1,90", "0,3,90", "0.1,1,90"] {
+        assert!(s.run_javascript(id, &format!("this.setPageRotations({args});"), None).unwrap().error.is_some());
+    }
+    assert_eq!(rotations(&s), [0, 90, 0]);
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let qty = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone();
+    let before = qty(&s);
+    let out = s.run_javascript(id, "this.setPageRotations(0,0,90);", Some("qty")).unwrap();
+    assert!(out.console.iter().any(|v| v.contains("setPageRotations")), "{out:?}");
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 0);
+    let out = s.run_javascript(id, "getField('qty').value = 7; this.setPageRotations({nStart:0,nRotate:90});", Some("go")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+    assert_ne!(qty(&s), before);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 0);
+    assert_eq!(qty(&s), before);
+}
+
+#[test]
 fn form_calculations_cannot_print_but_buttons_and_console_can() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

@@ -258,6 +258,50 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// Set absolute page orientations. The run's page boxes read this same snapshot.
+fn set_page_rotations(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    {
+        let mut h = host(ctx)?.borrow_mut();
+        if h.rotation_budget.is_none() || h.calculate_depth != 0 {
+            h.print("setPageRotations requires a button click or the JavaScript console".into());
+            return Ok(JsValue::undefined());
+        }
+    }
+    let first = arg(args, 0);
+    let named = first.as_object().filter(|o| !o.is_array());
+    let mut integer = |key: &str, index: usize| -> JsResult<Option<usize>> {
+        let v = match &named {
+            Some(o) => o.get(JsString::from(key), ctx)?,
+            None => arg(args, index),
+        };
+        if v.is_undefined() {
+            return Ok(None);
+        }
+        let Some(n) = v.as_number().filter(|n| n.is_finite() && *n >= 0.0 && *n < usize::MAX as f64 && n.fract() == 0.0) else {
+            return Err(error("setPageRotations requires non-negative integer arguments"));
+        };
+        Ok(Some(n as usize))
+    };
+    let start = integer("nStart", 0)?;
+    let end = integer("nEnd", 1)?;
+    let angle = integer("nRotate", 2)?.unwrap_or(0);
+    if !matches!(angle, 0 | 90 | 180 | 270) {
+        return Err(error("setPageRotations requires 0, 90, 180 or 270 degrees"));
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    let end = end.or(start).unwrap_or_else(|| h.doc.num_pages.saturating_sub(1));
+    let start = start.unwrap_or(0);
+    if start > end || end >= h.doc.num_pages || end >= h.doc.page_rotations.len() {
+        return Err(error("setPageRotations requires a valid page range"));
+    }
+    let remaining = h.rotation_budget.and_then(|n| n.checked_sub(end - start + 1)).ok_or_else(|| error("setPageRotations page limit exceeded"))?;
+    h.rotation_budget = Some(remaining);
+    if let Some(pages) = h.doc.page_rotations.get_mut(start..=end) {
+        pages.fill(angle as i64);
+    }
+    Ok(JsValue::undefined())
+}
+
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = arg(args, 0);
@@ -581,7 +625,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -589,6 +633,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
+        ("setPageRotations", 3, NativeFunction::from_fn_ptr(set_page_rotations)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
