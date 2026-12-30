@@ -286,7 +286,7 @@ fn has_tab_delimiter(text: &str) -> bool {
             }
             '\t' if !quoted => return true,
             '\r' | '\n' if !quoted => return false,
-            ',' if !quoted => cell_start = true,
+            ',' | ';' if !quoted => cell_start = true,
             _ => cell_start = false,
         }
     }
@@ -294,26 +294,29 @@ fn has_tab_delimiter(text: &str) -> bool {
     quoted && text.lines().next().is_some_and(|line| line.contains('\t'))
 }
 
-/// The character between the cells of CSV `text`: a comma, unless a semicolon finds more of the
-/// form's fields in the first record. Spreadsheet programs set up for a decimal comma write CSV
-/// with semicolons.
+/// The character between the cells of CSV `text`: a comma when every name it gives in the first
+/// record is one of the form's fields, else a semicolon if that finds more of them. Spreadsheet
+/// programs set up for a decimal comma write CSV with semicolons.
 fn csv_delimiter(doc: &Document, text: &str) -> char {
     let fields = pdfcraft_forms::fields(doc);
     let known: HashSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     let found = |delimiter: char| {
-        let mut count = 0;
+        let (mut count, mut all) = (0, 0);
         craft_csv::parse_records(text, delimiter, '"', usize::MAX, |head| {
             let blank = matches!(head.as_slice(), [only] if only.is_empty());
+            all = head.len();
             count = head.into_iter().filter(|name| known.contains(csv_text(name.clone()).as_str())).count();
             blank
         });
-        count
+        (count, all)
     };
-    if found(';') > found(',') { ';' } else { ',' }
+    let (commas, all) = found(',');
+    if commas < all && found(';').0 > commas { ';' } else { ',' }
 }
 
-/// Form data from XML, CSV or tab-delimited text.
-fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
+/// Form data from XML, CSV or tab-delimited text. `utf8` is false when the file isn't UTF-8 and
+/// `text` has U+FFFD for what couldn't be read.
+fn import_table(doc: &mut Document, text: &str, utf8: bool) -> Result<Report, DataError> {
     let mut report = Report::default();
     let t = text.trim_start_matches('\u{feff}');
     let values: Vec<(String, Vec<String>)> = if t.trim_start().starts_with('<') {
@@ -330,9 +333,8 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
         tab_delimited(t)?
     } else {
         let delimiter = csv_delimiter(doc, t);
-        // Spreadsheet programs that write semicolons often save in the system's legacy code page,
-        // which `import` has read with U+FFFD in place of each accented letter.
-        if delimiter == ';' && t.contains('\u{fffd}') {
+        // Spreadsheet programs that write semicolons often save in the system's legacy code page.
+        if delimiter == ';' && !utf8 {
             return Err(DataError::Malformed("it isn't UTF-8 text; save it again as CSV UTF-8".into()));
         }
         // CSV with quotes: a quoted value may hold delimiters, doubled quotes and line breaks.
@@ -401,14 +403,15 @@ fn import_into(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
         import_fdf(doc, bytes)?
     } else {
         let text = String::from_utf8_lossy(bytes);
+        let utf8 = matches!(text, std::borrow::Cow::Borrowed(_));
         let t = text.trim_start_matches('\u{feff}').trim_start();
         if t.starts_with("<?xml") || t.starts_with("<xfdf") || t.starts_with('<') {
             match import_xfdf(doc, t) {
-                Err(DataError::UnknownFormat) => import_table(doc, t)?,
+                Err(DataError::UnknownFormat) => import_table(doc, t, utf8)?,
                 other => other?,
             }
         } else {
-            import_table(doc, &text)?
+            import_table(doc, &text, utf8)?
         }
     };
     if report.comments == 0 && report.fields == 0 && report.rejected.is_empty() {

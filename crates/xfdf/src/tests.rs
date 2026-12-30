@@ -912,6 +912,27 @@ fn csv_with_commas_keeps_its_semicolons() {
     set_value(&mut src, "Name;Agree", &FieldValue::Text("replaced".into())).unwrap();
     import(&mut src, csv.as_bytes()).unwrap();
     assert!(values(&src).contains(&("Name;Agree".to_string(), vec!["a;b".to_string()])), "{csv:?}: {:?}", values(&src));
+
+    // Semicolons find `Name` more often in this header, but commas account for all of it.
+    let mut dst = blank();
+    let odd = "Name;Name;Name;Name";
+    add_field(&mut dst, 0, [50.0, 500.0, 250.0, 520.0], &NewField::Text { multiline: false }, Some(odd)).unwrap();
+    assert_eq!(import(&mut dst, format!("Name,{odd}\nAda,target\n").as_bytes()).unwrap().fields, 2);
+    assert!(values(&dst).contains(&(odd.to_string(), vec!["target".to_string()])), "{:?}", values(&dst));
+}
+
+/// A tab inside a quoted cell doesn't make a file with semicolons a tab-delimited one, and U+FFFD
+/// in a file that is UTF-8 is a character like any other.
+#[test]
+fn csv_with_semicolons_keeps_quoted_tabs_and_replacement_characters() {
+    let mut dst = blank();
+    add_field(&mut dst, 0, [50.0, 500.0, 250.0, 520.0], &NewField::Text { multiline: false }, Some("Other\tField")).unwrap();
+    assert_eq!(import(&mut dst, b"Name;\"Other\tField\"\nAda;Paris\n").unwrap().fields, 2);
+    assert!(values(&dst).contains(&("Other\tField".to_string(), vec!["Paris".to_string()])), "{:?}", values(&dst));
+
+    let mut dst = blank();
+    assert_eq!(import(&mut dst, "Name;Agree\nAda\u{fffd};Yes\n".as_bytes()).unwrap().fields, 2);
+    assert_eq!(values(&dst)[0].1, ["Ada\u{fffd}"]);
 }
 
 /// Saved in a legacy code page, the accented letters of a file with semicolons can't be read: the
