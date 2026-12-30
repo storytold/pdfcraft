@@ -118,13 +118,15 @@ impl RenderConfig {
     }
 
     /// Build interpreter settings with layer and comment preferences and a font resolver that
-    /// tries bundled Japanese faces, then opt-in installed CJK faces, then standard substitutes.
+    /// tries bundled Japanese faces and, for print, a bundled Simplified Chinese face before
+    /// opt-in installed CJK faces and standard substitutes.
     /// Passwords belong to parser construction; request-specific preview overrides are applied
     /// by `render_page`, which also preserves the caller's warning and cancellation hooks.
     fn settings(&self) -> InterpreterSettings {
         let defaults = InterpreterSettings::default();
         let standard = defaults.font_resolver.clone();
         let system_fonts = self.system_fonts;
+        let printing = self.for_print;
         InterpreterSettings {
             ocg_overrides: self.layers.clone(),
             view_auto_state: !self.for_print,
@@ -132,7 +134,10 @@ impl RenderConfig {
             annotation_overrides: self.annotations.clone(),
             appearance_overrides: self.appearances.clone(),
             font_resolver: Arc::new(move |query| {
-                japanese_fallback(query).or_else(|| system_fonts.then(|| system_fallback(query)).flatten()).or_else(|| standard(query))
+                japanese_fallback(query)
+                    .or_else(|| printing.then(|| chinese_print_face(query)).flatten())
+                    .or_else(|| system_fonts.then(|| system_fallback(query)).flatten())
+                    .or_else(|| standard(query))
             }),
             jbig2_work: self.jbig2_work.unwrap_or(defaults.jbig2_work),
             ..defaults
@@ -140,11 +145,20 @@ impl RenderConfig {
     }
 }
 
+/// Use the bundled OFL face for missing GB1 glyphs on paper, without enabling installed fonts.
+fn chinese_print_face(query: &FontQuery) -> Option<(FontData, u32)> {
+    let FontQuery::Fallback(f) = query else { return None };
+    if f.character_collection.as_ref()?.family != CidFamily::AdobeGB1 {
+        return None;
+    }
+    let face = pdfcraft_fonts::CRAFT_FONTS.iter().find(|face| face.has_script("Hans"))?;
+    Some((Arc::new(face.bytes), face.index))
+}
+
 /// A Japanese face from craft-fonts for a CID font of the Adobe-Japan1 collection that the PDF
 /// doesn't embed (`HeiseiMin-W3`, `KozGoPro-Medium`, …). hayro's own substitutes for fonts that
 /// aren't embedded are the Latin standard 14, so such text drew nothing. `None` for every other
-/// font, and when PdfCraft was built without craft-fonts. Only Japanese: no other CJK face is
-/// embedded whole.
+/// font, and when PdfCraft was built without craft-fonts.
 fn japanese_fallback(query: &FontQuery) -> Option<(FontData, u32)> {
     let FontQuery::Fallback(f) = query else { return None };
     if f.character_collection.as_ref()?.family != CidFamily::AdobeJapan1 {
@@ -167,9 +181,8 @@ fn japanese_fallback(query: &FontQuery) -> Option<(FontData, u32)> {
     Some((Arc::new(face.bytes), 0))
 }
 
-/// An installed face for a CID font of an Adobe CJK collection that the PDF doesn't embed and
-/// craft-fonts has no face for (Traditional and Simplified Chinese, Korean, and Japanese in a
-/// build without craft-fonts). `None` for every other font.
+/// An installed face for an unembedded Adobe CJK font in the viewer when no bundled
+/// fallback was selected. `None` for every other font.
 fn system_fallback(query: &FontQuery) -> Option<(FontData, u32)> {
     let FontQuery::Fallback(f) = query else { return None };
     crate::system_font::fallback(f)
@@ -413,9 +426,9 @@ fn render_page<'a>(
     let print = req.tag & PRINT_TAG != 0;
     let print_layers = config.print_layers.as_ref().filter(|_| print);
     let live = !settings.annotation_overrides.is_empty() || !settings.appearance_overrides.is_empty();
-    let (settings, cache) = if print && (config.system_fonts || print_layers.is_some() || live) {
+    let (settings, cache) = if print && (!config.for_print || config.system_fonts || print_layers.is_some() || live) {
         print_settings = InterpreterSettings {
-            font_resolver: RenderConfig { system_fonts: false, ..config.clone() }.settings().font_resolver,
+            font_resolver: RenderConfig { system_fonts: false, for_print: true, ..config.clone() }.settings().font_resolver,
             ocg_overrides: print_layers.cloned().unwrap_or_else(|| settings.ocg_overrides.clone()),
             annotation_overrides: Arc::default(),
             appearance_overrides: Arc::default(),
