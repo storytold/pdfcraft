@@ -2518,11 +2518,12 @@ fn split_keeps_cancel_before_the_action_on_windows() {
     assert!(cancel.right() <= split.left() && split.center().x > dialog.rect().center().x, "{cancel:?} {split:?}");
     dialog.get_by_label("File size").click();
     h.run_steps(2);
-    type_spin(&mut h, "At most", "0.05");
+    let limit = crate::support::typed_decimal(0.05, 2);
+    type_spin(&mut h, "At most", &limit);
     h.key_press(Key::Tab);
     h.run_steps(2);
     let size = h.get_by_role_and_label(Role::SpinButton, "At most").value().expect("the size limit is a number field");
-    assert!(size.contains("0.05") && size.contains("MB"), "the limit keeps its hundredths and its unit: {size}");
+    assert_eq!(size, format!("{limit} MB"), "the limit keeps its hundredths and its unit");
 }
 
 #[test]
