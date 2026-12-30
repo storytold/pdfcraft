@@ -602,8 +602,14 @@ pub fn stamp_with_fonts(
 
 /// [`stamp`] for the boxes of an applied redaction. The content under the marks is already gone,
 /// so a page too large to check for open marked content (see [`stamp`]) still takes the box, with
-/// the original content wrapped whole, rather than failing the whole redaction.
-pub fn stamp_redaction(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
+/// the original content wrapped whole, rather than failing the whole redaction. `fonts` are the
+/// fonts besides the standard ones the content draws with, by names free on the page.
+pub fn stamp_redaction(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>, fonts: &Dict) -> Result<ObjRef, EditError> {
+    if !fonts.is_empty() {
+        let all = page_list(doc);
+        check(&[page], all.len())?;
+        add_page_fonts(doc, &all[page], fonts)?;
+    }
     stamp_sized(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content, true)
 }
 

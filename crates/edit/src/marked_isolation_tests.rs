@@ -152,7 +152,7 @@ fn a_redaction_box_is_placed_on_content_too_large_to_read() {
     let mut big = b"/OC /Hidden BDC\n".to_vec();
     big.extend(b"0 g\n".repeat(1_000_001));
     let mut doc = fixture(&[&big]);
-    stamp_redaction(&mut doc, 0, "Redaction", b"q Q\n".to_vec()).unwrap();
+    stamp_redaction(&mut doc, 0, "Redaction", b"q Q\n".to_vec(), &Dict::new()).unwrap();
     let page = page_list(&doc).remove(0);
     let list = contents(&mut doc, &page).unwrap();
     assert_eq!(list.len(), 4, "open, content, close, box");

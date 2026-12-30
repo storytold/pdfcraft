@@ -82,8 +82,8 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   entry of `/Annots` that says it is something else (a `/Type` other than `/Annot` and no
   annotation `/Subtype`, such as a font a writer listed there) is not an annotation: it is kept
   and does not block Apply;
-- the marks themselves, replaced by boxes in their fill colour (and overlay text) drawn into the
-  page as a `/PCMark /Redaction` stream;
+- the marks themselves, replaced by boxes in their fill colour (and overlay text, its Thai from the
+  bundled Thai face) drawn into the page as a `/PCMark /Redaction` stream;
 - **page thumbnails** (`/Thumb`), which picture the page as it was (#6749): those of the pages with
   applied marks, whatever the marks cover, and of the other pages that lose an annotation or a
   field's widget with them; another page naming the same picture loses it too. Other pages keep

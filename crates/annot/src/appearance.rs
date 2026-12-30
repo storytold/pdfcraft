@@ -699,7 +699,7 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 /// text of a text box, callout or Fill & Sign text (whose Thai the Thai face draws, where this
 /// build has one), a line's caption, a measurement's label, a dynamic or custom stamp's text line
 /// (for what is drawn of it and neither the Thai nor the Inter face has), and a redaction mark's overlay text (drawn
-/// when it is applied). `None` when all of it can be drawn.
+/// when it is applied, its Thai too). `None` when all of it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
@@ -710,8 +710,8 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
             return Some(("the stamp's \"By\" line", undrawable_in_stamp(d, stamp_box(d, normalised_rect(d)?))?));
         }
-        // Drawn in Helvetica when the redaction is applied: refused when it is marked.
-        b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
+        // Drawn when the redaction is applied, its Thai too: refused when it is marked.
+        b"Redact" => return Some(("the redaction's overlay text", shaped_text::first_undrawable(&text(b"OverlayText")?)?)),
         _ => return None,
     };
     Some((what, first_undrawable(&text)?))

@@ -14326,6 +14326,38 @@ fn thai_text_through_tools_saves_reopens_extracts_and_renders() {
     assert!(page_text(&mut a, reopened)[0].contains("แก้ไข น้ำ"));
 }
 
+/// Thai in a redaction's overlay text, alone or mixed with Latin and numbers, is page text, read
+/// back and found as typed after a save, and renders. Letters its standard fonts lack are still
+/// refused beside it, and a build without a Thai face refuses the Thai, saying what to do.
+#[test]
+fn thai_in_redaction_overlays_is_drawn_and_found() {
+    let dir = workdir("thai-overlay");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({"from": "text", "text": "Secret"}))["doc"].as_u64().unwrap();
+    let overlays = ["บุญฤทธิ์ น้ำ ผู้ใช้", "ปกปิดPDFน้ำ (PDPA) 2569"];
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        let err = a.call("redact_mark", &json!({"doc": doc, "find": "Secret", "overlay": overlays[0]})).unwrap_err().to_string();
+        assert!(err.contains("CRAFT_FONTS_DIR"), "{err}");
+        return;
+    }
+    let refused = a.call("redact_mark", &json!({"doc": doc, "find": "Secret", "overlay": "ลับ Секрет"}));
+    assert!(refused.unwrap_err().to_string().contains("U+0421"));
+    for (overlay, y) in overlays.iter().zip([60, 400]) {
+        ok(&mut a, "redact_mark", json!({"doc": doc, "page": 1, "rect": [60, y, 400, y + 30], "overlay": overlay}));
+    }
+    ok(&mut a, "redact_apply", json!({"doc": doc}));
+    ok(&mut a, "doc_save", json!({"doc": doc, "path": "thai-overlay.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path": "thai-overlay.pdf"}))["doc"].as_u64().unwrap();
+    let text = page_text(&mut a, reopened).join("\n");
+    assert!(!text.contains("Secret"), "{text}");
+    for overlay in overlays {
+        assert!(text.lines().any(|l| l.trim() == overlay), "{overlay}: {text}");
+        assert_eq!(ok(&mut a, "text_find", json!({"doc": reopened, "query": overlay}))["count"], 1, "{overlay}");
+    }
+    let rendered = a.call("page_render", &json!({"doc": reopened, "page": 1, "dpi": 144})).unwrap();
+    assert!(rendered.iter().any(|c| matches!(c, Content::Png { data, .. } if !data.is_empty())));
+}
+
 /// Thai typed into Fill & Sign text, a text box, a form field, a footer and a watermark (#2354) is
 /// drawn from PdfCraft's Thai face, as Add text draws it: no tool warns of `?`, and after a save
 /// each one's text is found as typed and the page renders. A build without a Thai face refuses
