@@ -125,8 +125,33 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
     }
 }
 
-/// One undo/redo step: its label, the document state, its passwords, and what it changed.
-pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope);
+/// One undo/redo step: its label, the document state, its passwords, what it changed, the
+/// redaction lineage (the identities of the Apply redactions steps in that state), and which
+/// step it is.
+pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>, HistoryStep);
+
+/// Which step of a document's history an undo/redo entry is. It stays the same while the step
+/// moves between Undo and Redo, and when older steps are dropped past [`MAX_UNDO`] or a save
+/// reopens the document, so an interface can recognise one of its own steps later (a position
+/// in the history moves when older steps are dropped). No two steps share one, in any document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HistoryStep(u64);
+
+impl HistoryStep {
+    pub(crate) fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Whether this undoable edit includes an Apply redactions step.
+pub(crate) fn applies_redactions(edit: &Edit) -> bool {
+    match edit {
+        Edit::ApplyRedactions { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(applies_redactions),
+        _ => false,
+    }
+}
 
 /// Editing state of a document (absent when the document cannot be edited yet, e.g. encrypted).
 #[derive(Clone)]
@@ -148,6 +173,9 @@ pub(crate) struct Editor {
     pub(crate) unsaved_file: bool,
     pub(crate) undo: Vec<Snapshot>,
     pub(crate) redo: Vec<Snapshot>,
+    /// Identities of redaction edits present in the working state and the last saved base.
+    pub(crate) redaction_lineage: Arc<Vec<u64>>,
+    pub(crate) saved_redaction_lineage: Arc<Vec<u64>>,
     pub(crate) keys: Keys,
     /// Display appearances built for annotations without any, reused while no annotation edit
     /// runs (content edits leave every annotation dictionary alone). Cleared on any refresh
