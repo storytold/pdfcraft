@@ -8868,6 +8868,42 @@ fn a_kept_row_below_moved_rows_is_redrawn_with_them() {
     }
 }
 
+/// Guards the cap against a stated leading the reader ignores: rows positioned by Td at
+/// 12 pt steps under a 1 pt TL (below the reader's stated-leading threshold) keep their
+/// steps on a colour-only restyle, instead of being compressed toward the bogus leading.
+#[test]
+fn a_tiny_stated_leading_does_not_compress_unchanged_steps() {
+    let mut doc = text_page("BT /F1 10 Tf 1 TL 100 700 Td (One) Tj 0 -12 Td (Two) Tj 0 -12 Td (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    for step in row_steps(&blocks[0], &lines) {
+        assert!((step - 12.0).abs() < 0.5, "row step {step}, unchanged from the source");
+    }
+}
+
+/// Guards the cap against tightening a requested step: 12 pt rows under TL 14 rewritten at
+/// line spacing 2.0 keep the requested 24 pt first step, even though the reader's stated cap
+/// (1.5×14) would split there. The cap only ever undoes step the floor added.
+#[test]
+fn a_requested_wide_spacing_is_not_capped_back() {
+    let mut doc = text_page("BT /F1 12 Tf 14 TL 100 700 Td (One) Tj T* (Two) Tj T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style = text::BlockStyle {
+        line_spacing: Some(2.0),
+        width: Some(400.0),
+        ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }],
+        ..Default::default()
+    };
+    let (_, lines) = rewritten(&mut doc, Some(&draft), &style);
+    let baseline_of =
+        |word: &str| lines.iter().find(|l| l.text.contains(word)).unwrap_or_else(|| panic!("no line shows {word:?}: {lines:?}")).origin_baseline();
+    let first_step = baseline_of("One") - baseline_of("Two");
+    assert!((first_step - 24.0).abs() < 0.5, "first step {first_step}, the requested 2.0x12");
+}
+
 #[test]
 fn a_line_drawn_twice_is_replaced_everywhere() {
     // Fake bold: a line drawn twice at the same spot (each copy its own text object). The two

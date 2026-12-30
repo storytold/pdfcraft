@@ -1883,44 +1883,43 @@ impl<'a> RowSpacing<'a> {
         // Keep the row where the grouping will find it again (#11384). On reopen the first run's
         // rise lifts the row's frame, so compensation puts the unraised baseline the rise-shift
         // away, making the frame step the intended one; the floor then bounds the frame step
-        // itself at 0.9× the smaller adjacent drawn size — past the grouping's 0.8 lower bound —
-        // and the cap keeps it under the grouping's upper bound (1.5× the leading it measures
-        // from: the step into the row above, or that row's stated leading at the first
-        // boundary), so flooring a mixed-size paragraph cannot split a boundary that grouped
-        // before. Only drawn rows move: a kept row stays on its source operators, and a
-        // paragraph start keeps its break. Following the source, compensation is skipped —
-        // those rows keep the source baselines the raised-row tests pin — but the floor and
-        // cap still apply there.
+        // itself at 0.9× the smaller adjacent drawn size — past the grouping's 0.8 lower bound.
+        // The cap keeps a floored step under the grouping's upper bound (1.5× the leading it
+        // measures from: the step into the row above, or that row's stated leading at the first
+        // boundary, each only where the reader counts it), so flooring a mixed-size paragraph
+        // cannot split a boundary that grouped before — but it only ever undoes step the floor
+        // added, never tightening the intended step itself. Only drawn rows move: a kept row
+        // stays on its source operators, and a paragraph start keeps its break. Following the
+        // source, compensation is skipped — those rows keep the source baselines the
+        // raised-row tests pin — but the floor and cap still apply there.
         let non_empty = self.non_empty.get(row_index).copied().unwrap_or(false);
         let cur_size = self.first_sizes.get(row_index).copied().unwrap_or(self.first.size);
         let cur_rise = self.first_rises.get(row_index).copied().unwrap_or(0.0);
         let cur_wrap = self.first_wraps.get(row_index).copied().unwrap_or(0.0);
         let kept = self.kept.get(row_index).copied().unwrap_or(false);
         let prev_frame = self.last_placed_nonempty.zip(self.prev_first_rise).map(|(placed, rise)| placed + rise);
-        let mut adjusted = false;
+        let unadjusted = baseline;
         if non_empty && !kept && self.layout_upright {
             if !self.follow_source
                 && let Some(prev_rise) = self.prev_first_rise
             {
-                let shifted = baseline + (prev_rise - cur_rise);
-                adjusted |= shifted != baseline;
-                baseline = shifted;
+                baseline += prev_rise - cur_rise;
             }
+            let intended = baseline;
             if !starts_paragraph
                 && let (Some(placed), Some(prev_rise), Some(prev_size)) = (self.last_placed_nonempty, self.prev_first_rise, self.prev_first_size)
             {
                 let floor = prev_size.min(cur_size) * 0.9;
-                let floored = baseline.min(placed + prev_rise - cur_rise - floor);
-                adjusted |= floored != baseline;
-                baseline = floored;
-                let cap = self.prev_frame_step.or(self.prev_first_wrap).filter(|lead| *lead > 0.0).map(|lead| lead.abs() * 1.45);
-                if let Some(cap) = cap {
-                    let capped = baseline.max(placed + prev_rise - cur_rise - cap);
-                    adjusted |= capped != baseline;
-                    baseline = capped;
+                baseline = baseline.min(placed + prev_rise - cur_rise - floor);
+                let tol = prev_size.max(cur_size).max(1.0);
+                let lead =
+                    self.prev_frame_step.filter(|step| step.abs() > tol * 0.4).or_else(|| self.prev_first_wrap.filter(|wrap| *wrap > tol * 0.4));
+                if let Some(lead) = lead {
+                    baseline = baseline.max(placed + prev_rise - cur_rise - lead.abs() * 1.45).min(intended);
                 }
             }
         }
+        let adjusted = baseline != unadjusted;
         if non_empty {
             // A kept row was not drawn where `baseline` puts it (the caller leaves it on its
             // source operators), so the next row steps from where it actually is.
