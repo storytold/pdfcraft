@@ -3547,6 +3547,33 @@ fn page_master_content_repeated_on_each_page_has_its_own_som_index() {
 }
 
 #[test]
+fn single_page_retry_respects_explicit_breaks_nested_sets_and_overflowing_rows() {
+    let masters = r#"<pageSet relation="simplexPaginated">
+        <pageArea name="normal"><contentArea name="body" w="4in" h="100pt"/></pageArea>
+        <pageArea name="single" pagePosition="only"><contentArea w="4in" h="36pt"/></pageArea>
+        </pageSet>"#;
+    let field = r#"<field name="line" w="1in" h="20pt"><ui><textEdit/></ui></field>"#;
+    let select = |set: &str, body: &str| {
+        let xml = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="form" layout="tb">{set}{body}</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(form.pages.len(), 1);
+        assert_eq!(widgets(&form.pages[0]).len(), 1);
+        form.pages[0].area.clone().unwrap()
+    };
+    assert_eq!(select(masters, field), "single");
+    for (kind, name) in [("pageArea", "normal"), ("contentArea", "body")] {
+        let body = format!(r#"<subform layout="tb"><breakBefore targetType="{kind}" target="{name}"/>{field}</subform>"#);
+        assert_eq!(select(masters, &body), "normal");
+    }
+    let table = format!(r#"<subform layout="table" columnWidths="1in"><subform layout="row">{}</subform></subform>"#, field.replace("20pt", "60pt"));
+    assert_eq!(select(masters, &table), "normal");
+    assert_eq!(select(&format!("<pageSet>{masters}</pageSet>"), field), "normal");
+}
+
+#[test]
 fn single_page_master_reflows_only_when_the_body_still_fits() {
     let pages = |relation: &str, height: u32, rows: usize| {
         let blank = if relation == "orderedOccurrence" { "" } else { r#"<pageArea name="blank" pagePosition="only" blankOrNotBlank="blank"/>"# };

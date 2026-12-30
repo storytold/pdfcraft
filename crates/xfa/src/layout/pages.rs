@@ -538,6 +538,7 @@ impl Layouter<'_> {
     pub(super) fn overflowed(&mut self, bottom: f64) {
         let (rect, _, _) = self.cursor();
         if bottom > rect.bottom() + 0.01 {
+            self.refit_valid = false;
             for f in &mut self.frames {
                 f.lost = true;
             }

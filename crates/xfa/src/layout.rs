@@ -242,6 +242,8 @@ struct Layouter<'t> {
     /// An `overflow` target is installed only while its subform is laid out, then the previous
     /// selection returns unless a later explicit break replaced it (`preferred_epoch`).
     preferred_area: Option<usize>,
+    /// A single-page refit must satisfy every target and fit every content area.
+    refit_valid: bool,
     /// Bumped when an explicit break selects [`Self::preferred_area`].
     preferred_epoch: u64,
     /// What scripts set on page-master content, applied to each page's copy by its own SOM path.
@@ -305,7 +307,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         }
         areas.retain(|a| a.single_page == SinglePage::Regular);
     }
-    let regular = layout_pages(tpl, data, overrides, areas)?;
+    let (regular, _) = layout_pages(tpl, data, overrides, areas)?;
     // XFA 3.3, example 8.29. The master can have different margins and a smaller
     // content area. Try it once with fresh layout state and keep the original on overflow.
     if regular.pages.len() == 1
@@ -313,7 +315,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     {
         master.occur_min = 0;
         master.occur_max = None;
-        if let Ok(refit) = layout_pages(tpl, data, overrides, vec![master])
+        if let Ok((refit, true)) = layout_pages(tpl, data, overrides, vec![master])
             && refit.pages.len() == 1
         {
             return Ok(refit);
@@ -327,7 +329,7 @@ fn layout_pages(
     data: Option<&DataNode>,
     overrides: Option<&crate::script::Overrides>,
     areas: Vec<PageArea>,
-) -> Result<Form, XfaError> {
+) -> Result<(Form, bool), XfaError> {
     let values = collect_values(tpl, data);
     // One copy of the root for the whole layout: measurements are cached by node address.
     let root_node = Node::Subform(Box::new(tpl.root.clone()));
@@ -363,6 +365,7 @@ fn layout_pages(
         views: Views::ALL,
         frames: Vec::new(),
         preferred_area: None,
+        refit_valid: true,
         preferred_epoch: 0,
         overrides,
         master_copies: Vec::new(),
@@ -383,7 +386,7 @@ fn layout_pages(
     crate::traverse::order_widgets(&root_node, tpl, data, &mut l.pages);
     #[cfg(test)]
     LAID_OUT_ITEMS.with(|c| c.set(l.items));
-    Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings })
+    Ok((Form { pages: l.pages, fields: l.fields, warnings: l.warnings }, l.refit_valid))
 }
 
 /// Puts the page count, known once every page is, where `items` left room for it.
