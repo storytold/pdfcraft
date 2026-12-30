@@ -252,7 +252,7 @@ impl Layouter<'_> {
                 self.names.remove(&name);
             }
         }
-        self.new_page_of(idx)?;
+        self.start_break_page(idx)?;
         if content > 0 {
             self.enter_content(content);
         }
@@ -272,13 +272,29 @@ impl Layouter<'_> {
     /// Once the body has been laid out, give every page area that has been used fewer times than
     /// its `occur min` the pages it still needs, in template order, after the body's pages.
     pub(super) fn satisfy_page_area_minimums(&mut self) -> Result<(), XfaError> {
-        let areas = Rc::clone(&self.areas);
-        for (idx, area) in areas.iter().enumerate() {
-            while self.uses.get(idx).is_some_and(|u| *u < area.occur_min) {
-                self.new_page_of(idx)?;
-            }
+        for idx in 0..self.areas.len() {
+            self.complete_minimum(idx)?;
         }
         Ok(())
+    }
+
+    fn complete_minimum(&mut self, idx: usize) -> Result<(), XfaError> {
+        let minimum = self.areas.get(idx).map_or(0, |area| area.occur_min);
+        while self.uses.get(idx).is_some_and(|u| *u < minimum) {
+            self.new_page_of(idx)?;
+        }
+        Ok(())
+    }
+
+    /// Keep a master's required copies together when a named break leaves it. A break
+    /// within the same master already counts toward its minimum.
+    fn start_break_page(&mut self, idx: usize) -> Result<(), XfaError> {
+        if let Some(current) = self.cur.as_ref().map(|c| c.area)
+            && current != idx
+        {
+            self.complete_minimum(current)?;
+        }
+        self.new_page_of(idx)
     }
 
     /// Start a page from page area `idx`.
@@ -445,11 +461,11 @@ impl Layouter<'_> {
         match dest {
             Dest::Next => self.next_area(),
             Dest::Page => self.new_page(),
-            Dest::PageOf(idx) => self.new_page_of(idx),
+            Dest::PageOf(idx) => self.start_break_page(idx),
             Dest::Content(idx, i) => {
                 let later_here = self.cur.as_ref().is_some_and(|c| c.area == idx && i > c.content);
                 if !(later_here && self.enter_content(i)) {
-                    self.new_page_of(idx)?;
+                    self.start_break_page(idx)?;
                     // A page area's first content area is where a new page starts already.
                     if i > 0 {
                         self.enter_content(i);

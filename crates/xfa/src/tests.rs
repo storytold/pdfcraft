@@ -3546,6 +3546,27 @@ fn page_master_content_repeated_on_each_page_has_its_own_som_index() {
     assert_eq!(dp("Body[2].total[0]"), crate::som_to_path("Body[0].total[0]"), "a global field binds as instance 0 on each page");
 }
 
+#[test]
+fn named_break_keeps_required_pages_before_its_destination() {
+    for prefix in ["", r#"<field name="first" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#] {
+        let xdp = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet relation="orderedOccurrence">
+<pageArea name="cover"><occur min="2" max="3"/><contentArea/></pageArea>
+<pageArea name="body"><contentArea/></pageArea>
+</pageSet>{prefix}<subform name="details" layout="tb">
+<breakBefore target="body" targetType="pageArea"/>
+<field name="last" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></subform></template>"#
+        );
+        let doc = layout_xml(&xdp).unwrap();
+        let masters: Vec<_> = doc.pages.iter().map(|p| p.area.as_deref()).collect();
+        assert_eq!(masters, [Some("cover"), Some("cover"), Some("body")]);
+        assert!(doc.pages[1].items.is_empty());
+        assert!(doc.pages[2].items.iter().any(|i| matches!(i, Item::Widget(_))));
+    }
+}
+
 /// A page area's `occur min` is a page it must have even when the body never reaches it, and a
 /// body that already used it does not get another. An area with no `<occur>` needs none.
 #[test]
