@@ -3679,8 +3679,22 @@ fn the_first_signature_keeps_the_mark_of_an_appearance_it_keeps() {
     let id = s.open("form.pdf", None, marked, None).unwrap();
     let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
     let doc = pdfcraft_cos::Document::open(signed).unwrap();
-    assert!(normal_appearance(&doc, 6).contains("(Brno r) Tj"), "city keeps its own appearance");
-    assert_eq!(doc.get(city).as_dict().and_then(pdfcraft_fonts::undrawn_mark), Some('\u{7b7e}'));
+    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    let city_ap = normal_appearance(&doc, 6);
+    if has_cjk {
+        assert!(
+            city_ap.contains("(Brno ")
+                && city_ap.contains("/PCCj")
+                && city_ap.contains("Tj")
+                && !city_ap.contains("(Brno r) Tj")
+                && !city_ap.contains('?'),
+            "{city_ap}"
+        );
+        assert_eq!(doc.get(city).as_dict().and_then(pdfcraft_fonts::undrawn_mark), None);
+    } else {
+        assert!(city_ap.contains("(Brno r) Tj"), "city keeps its own appearance");
+        assert_eq!(doc.get(city).as_dict().and_then(pdfcraft_fonts::undrawn_mark), Some('\u{7b7e}'));
+    }
 }
 
 /// A later signature draws nothing and leaves the flag: either would be a change to what the
@@ -19363,6 +19377,7 @@ fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touch
 
 #[test]
 fn an_area_reports_a_field_value_or_button_caption_its_font_cannot_draw() {
+    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
     for field in ["/FT /Tx /T (name) /V <FEFF6B22>", "/FT /Btn /Ff 65536 /T (go) /MK << /CA <FEFF6B22> >>"] {
         let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
         let bytes = pdf_of_objects(&[
@@ -19376,7 +19391,13 @@ fn an_area_reports_a_field_value_or_button_caption_its_font_cannot_draw() {
         let mut s = Session::new();
         let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
         let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
-        assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{field}: {report:?}");
+        let text_field = field.contains("/FT /Tx");
+        if has_cjk && text_field {
+            assert_eq!(report.flatten_error, None, "{field}: plain text draws with craft-fonts: {report:?}");
+            assert!(report.flattened >= 1, "{field}: {report:?}");
+        } else {
+            assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{field}: {report:?}");
+        }
     }
 }
 

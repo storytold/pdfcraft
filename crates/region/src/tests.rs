@@ -8,6 +8,10 @@ use pdfcraft_testkit::Pdf;
 
 use super::{RegionError, extract_region};
 
+fn han_undrawable_in_helv() -> bool {
+    pdfcraft_fonts::document_cjk_font().is_none()
+}
+
 /// The kept area of the fixture: left of the 200 mark, between 20 and 380 up the page.
 const AREA: [f64; 4] = [20.0, 20.0, 200.0, 380.0];
 
@@ -209,10 +213,16 @@ fn a_refused_flatten_is_in_the_report_and_the_comment_is_not_in_the_page() {
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
     let saved = saved_text(&out);
-    assert!(!contains(&saved, "/Annots") && !contains(&saved, "FreeText") && !contains(&saved, "6B228FCE"), "the comment is not in the new page");
-    let why = report.flatten_error.expect("the refusal is reported");
-    assert!(why.contains("U+6B22"), "{why}");
-    assert_eq!(report.flattened, 0);
+    if han_undrawable_in_helv() {
+        assert!(!contains(&saved, "/Annots") && !contains(&saved, "FreeText") && !contains(&saved, "6B228FCE"), "the comment is not in the new page");
+        let why = report.flatten_error.expect("the refusal is reported");
+        assert!(why.contains("U+6B22"), "{why}");
+        assert_eq!(report.flattened, 0);
+    } else {
+        assert_eq!(report.flatten_error, None, "{report:?}");
+        assert_eq!(report.flattened, 1, "{report:?}");
+        assert!(!contains(&saved, "FreeText"), "the comment is flattened, not left as an annotation");
+    }
     let (_, clean) = extract_region(&open(fixture("")), 0, AREA).unwrap();
     assert_eq!(clean.flatten_error, None);
 }
@@ -329,10 +339,17 @@ fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (FIELDSECRET) /V <FEFF6B228FCE> /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
-    assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
+    if han_undrawable_in_helv() {
+        assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
+    } else {
+        assert_eq!(report.flatten_error, None, "{report:?}");
+        assert_eq!(report.flattened, 1, "{report:?}");
+    }
     let saved = saved_text(&out);
     assert!(contains(&saved, "30 100 40 40 re"), "the page's own content stays");
-    assert!(!contains(&saved, "FIELDSECRET") && !contains(&saved, "6B228FCE"), "the field is not in the new page");
+    if han_undrawable_in_helv() {
+        assert!(!contains(&saved, "FIELDSECRET") && !contains(&saved, "6B228FCE"), "the field is not in the new page");
+    }
 }
 
 #[test]
@@ -535,9 +552,14 @@ fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
-    let why = report.flatten_error.clone().expect("the comment is left out");
-    assert!(why.contains("comments") && !why.contains("form fields"), "only the comment is named: {why}");
-    assert_eq!((report.flattened, report.annotations_dropped), (1, 1), "{report:?}");
+    if han_undrawable_in_helv() {
+        let why = report.flatten_error.clone().expect("the comment is left out");
+        assert!(why.contains("comments") && !why.contains("form fields"), "only the comment is named: {why}");
+        assert_eq!((report.flattened, report.annotations_dropped), (1, 1), "{report:?}");
+    } else {
+        assert_eq!(report.flatten_error, None, "{report:?}");
+        assert_eq!((report.flattened, report.annotations_dropped), (2, 0), "{report:?}");
+    }
 }
 
 #[test]
@@ -552,7 +574,11 @@ fn a_hidden_form_field_is_dropped_not_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (H) /V (HIDDENWORD) /Rect [30 70 150 90] /F 2 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
-    assert_eq!((report.flattened, report.annotations_dropped), (1, 2), "{report:?}");
+    if han_undrawable_in_helv() {
+        assert_eq!((report.flattened, report.annotations_dropped), (1, 2), "{report:?}");
+    } else {
+        assert_eq!((report.flattened, report.annotations_dropped), (2, 1), "{report:?}");
+    }
 }
 
 #[test]
@@ -631,9 +657,14 @@ fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V <FEFF6B228FCE> /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
-    let why = report.flatten_error.clone().expect("the field is left out");
-    assert!(why.contains("form field") && !why.contains("comments"), "only the fields are named: {why}");
-    assert_eq!(report.flattened, 1, "{report:?}");
+    if han_undrawable_in_helv() {
+        let why = report.flatten_error.clone().expect("the field is left out");
+        assert!(why.contains("form field") && !why.contains("comments"), "only the fields are named: {why}");
+        assert_eq!(report.flattened, 1, "{report:?}");
+    } else {
+        assert_eq!(report.flatten_error, None, "{report:?}");
+        assert_eq!(report.flattened, 2, "{report:?}");
+    }
     assert!(contains(&saved_text(&out), "COMMENTWORD"), "the comment that could be drawn is in the new page");
 }
 
@@ -662,10 +693,17 @@ fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
         let text = saved_text(&out);
         assert!(contains(&text, "FIELDWORD") && contains(&text, "COMMENTWORD"), "{rect}: what is inside is in the new page");
     }
-    // Inside the area, or able to reach into it from outside, it is reported.
-    for (rect, flags) in [("[30 300 110 330]", "4"), ("[300 300 380 330]", "20")] {
-        let why = build(rect, flags).1.flatten_error.expect("what is left out is reported");
-        assert!(why.contains("form field") && why.contains("comments"), "{rect} {flags}: {why}");
+    // Inside the area, or able to reach into it from outside, it is reported when Han cannot draw.
+    if han_undrawable_in_helv() {
+        for (rect, flags) in [("[30 300 110 330]", "4"), ("[300 300 380 330]", "20")] {
+            let why = build(rect, flags).1.flatten_error.expect("what is left out is reported");
+            assert!(why.contains("form field") && why.contains("comments"), "{rect} {flags}: {why}");
+        }
+    } else {
+        for (rect, flags) in [("[30 300 110 330]", "4"), ("[300 300 380 330]", "20")] {
+            let report = build(rect, flags).1;
+            assert_eq!(report.flatten_error, None, "{rect} {flags}: {report:?}");
+        }
     }
 }
 
