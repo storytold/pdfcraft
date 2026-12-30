@@ -33,7 +33,7 @@ undrawn when every wide char is `cjk_has`, `/AP` contains `/PCCj` and no `?`.
 
 | Case | Result (reported 2026-12-30) |
 |------|------------------------------|
-| `form_fill` `签名测试` / `簽名測試臺灣` | PCCj, text OK |
+| `form_fill` `签名测试` / `簽名測試臺灣` | `/PCCj`, text OK |
 | `fill_sign_add` text | `????`, undrawn warning |
 | `comment_add` textbox | same |
 | `page_add_text` | refused |
