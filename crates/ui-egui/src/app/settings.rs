@@ -5,6 +5,7 @@
 //! clamps and refusals a value needs live in `PdfCraftApp::apply_settings`, so a hostile
 //! `config.toml` and a hostile legacy file reach the same code.
 
+use craft::settings::migrate::LegacyInput;
 use craft::settings::{LegacyFile, SectionError, Settings};
 use craft::theme::{ModeChoice, MotionChoice};
 use craft::ui::contract::ColumnLayout;
@@ -23,8 +24,11 @@ pub struct Layout {
     pub system_title_bar: Option<bool>,
     pub reload_changed_files: Option<bool>,
     pub update_check_at_start: Option<bool>,
+    pub last_update_prompt_day: Option<(i64, u32, u32)>,
     pub show_secured_notice: Option<bool>,
+    pub show_signature_badges: Option<bool>,
     pub text_links: Option<bool>,
+    pub selection_footer_percent: Option<u8>,
     /// JSON text: the pinned folders.
     pub pinned_folders: Option<String>,
     /// JSON text: which pinned folders are collapsed.
@@ -66,6 +70,7 @@ pub struct Print {
     pub comments_forms: Option<String>,
     pub binding: Option<String>,
     pub as_image: Option<bool>,
+    pub black_only: Option<bool>,
     pub dpi: Option<f64>,
 }
 
@@ -84,12 +89,16 @@ pub struct Behavior {
     /// Esc leaves full screen (off leaves it to âŒ˜L / Ctrl+L only).
     pub full_screen_escape_exits: Option<bool>,
     pub units: Option<crate::units::Unit>,
+    pub show_page_boxes: Option<bool>,
     pub always_default_view: Option<bool>,
+    pub show_form_field_reminder: Option<bool>,
     pub highlight_fields: Option<bool>,
     pub comments_panel_closed: Option<bool>,
     pub right_panel_closed: Option<bool>,
     /// JSON text: the Scan & OCR choices.
     pub ocr: Option<String>,
+    /// The last confirmed Reduce File Size quality.
+    pub reduce_quality: Option<String>,
     pub default_zoom: Option<String>,
     pub language: Option<String>,
     pub flatten_fill_sign: Option<bool>,
@@ -97,6 +106,7 @@ pub struct Behavior {
     pub fill_text_size: Option<f64>,
     pub fill_text_color: Option<[f64; 3]>,
     pub show_page_edge_shadows: Option<bool>,
+    pub show_rulers: Option<bool>,
     pub fill_text_border: Option<f64>,
     pub fill_text_border_shape: Option<String>,
     /// Absent is "the text's colour": TOML has no null.
@@ -115,6 +125,8 @@ impl Behavior {
 #[serde(default)]
 pub struct View {
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
+    /// The last custom reading colours, kept while a preset is chosen so Custom brings them back.
+    pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
     pub date_format: Option<String>,
@@ -169,7 +181,7 @@ impl Signature {
         if self.pad_coordinates != Some(true)
             && !is_nightly()
             && [&slots.signature, &slots.initials].into_iter().any(|s| matches!(s, Some(craft::review::SavedSignature::Drawn(_))))
-            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files())
+            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files(), &mut Vec::new())
             && let Some(source) = previous.signature.signatures
         {
             let mut repaired = slots;
@@ -190,6 +202,9 @@ pub struct Dock {
     /// JSON text: the dock workspace.
     pub dock: Option<String>,
     pub rail_side: Option<String>,
+    /// Whether the rail's view controls (page number, page stepping, zoom, page display) sit in a bar above the
+    /// document instead of in the rail.
+    pub rail_controls_top: Option<bool>,
 }
 
 impl Dock {
@@ -404,7 +419,10 @@ pub fn legacy_files_in(folders: &[PathBuf]) -> Vec<LegacyFile<PdfCraftSettings>>
         .iter()
         .flat_map(|folder| {
             let path = folder.join("app.ron");
-            [LegacyFile { path: path.clone(), parse: parse_app_ron_pdfcraft }, LegacyFile { path, parse: parse_app_ron_printcraft }]
+            [
+                LegacyFile { paths: vec![path.clone()], parse: parse_app_ron_pdfcraft },
+                LegacyFile { paths: vec![path], parse: parse_app_ron_printcraft },
+            ]
         })
         .collect()
 }
@@ -412,13 +430,22 @@ pub fn legacy_files_in(folders: &[PathBuf]) -> Vec<LegacyFile<PdfCraftSettings>>
 type Parsed = Result<(PdfCraftSettings, Vec<SectionError>), String>;
 
 /// An `app.ron` written by PdfCraft: the JSON string under `pdfcraft`.
-fn parse_app_ron_pdfcraft(bytes: &[u8]) -> Parsed {
-    parse_app_ron(bytes, "pdfcraft")
+fn parse_app_ron_pdfcraft(inputs: &[LegacyInput<'_>]) -> Parsed {
+    parse_app_ron(the_file(inputs)?, "pdfcraft")
 }
 
 /// An `app.ron` written by PrintCraft, PdfCraft's former name: the JSON string under `printcraft`.
-fn parse_app_ron_printcraft(bytes: &[u8]) -> Parsed {
-    parse_app_ron(bytes, "printcraft")
+fn parse_app_ron_printcraft(inputs: &[LegacyInput<'_>]) -> Parsed {
+    parse_app_ron(the_file(inputs)?, "printcraft")
+}
+
+/// The bytes of the one `app.ron` a legacy entry names; a file that could not be read is unusable.
+fn the_file<'a>(inputs: &[LegacyInput<'a>]) -> Result<&'a [u8], String> {
+    match inputs.first() {
+        Some(Ok(Some(bytes))) => Ok(bytes),
+        Some(Err(error)) => Err(error.to_string()),
+        Some(Ok(None)) | None => Err("no app.ron".to_owned()),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -610,8 +637,11 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             system_title_bar: r.bool("system_title_bar"),
             reload_changed_files: r.bool("reload_changed_files"),
             update_check_at_start: r.bool("update_check_at_start"),
+            last_update_prompt_day: None, // Older releases did not record when the prompt appeared.
             show_secured_notice: r.bool("show_secured_notice"),
+            show_signature_badges: r.bool("show_signature_badges"),
             text_links: r.bool("text_links"),
+            selection_footer_percent: r.typed("selection_footer_percent"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
@@ -649,6 +679,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             comments_forms: r.string("comments_forms"),
             binding: r.string("binding"),
             as_image: r.bool("as_image"),
+            black_only: r.bool("black_only"),
             dpi: r.f64("dpi"),
         }
     };
@@ -660,11 +691,14 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             full_screen_fill: r.bool("full_screen_fill"),
             full_screen_escape_exits: r.bool("full_screen_escape_exits"),
             units: r.typed("units"),
+            show_page_boxes: r.bool("show_page_boxes"),
             always_default_view: r.bool("always_default_view"),
+            show_form_field_reminder: r.bool("show_form_field_reminder"),
             highlight_fields: r.bool("highlight_fields"),
             comments_panel_closed: r.bool("comments_panel_closed"),
             right_panel_closed: r.bool("right_panel_closed"),
             ocr: r.text("ocr"),
+            reduce_quality: r.string("reduce_quality"),
             default_zoom: r.string("default_zoom"),
             language: r.string("language"),
             flatten_fill_sign: r.bool("flatten_fill_sign"),
@@ -672,6 +706,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             fill_text_size: r.f64("fill_text_size"),
             fill_text_color: r.typed("fill_text_color"),
             show_page_edge_shadows: r.bool("show_page_edge_shadows"),
+            show_rulers: r.bool("show_rulers"),
             fill_text_border: r.f64("fill_text_border"),
             fill_text_border_shape: r.string("fill_text_border_shape"),
             fill_text_border_color: r.typed("fill_text_border_color"),
@@ -683,6 +718,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let mut r = Reader::new(&root, View::KEY, &mut errors);
         View {
             reading_colors: r.typed("reading_colors"),
+            custom_reading_colors: r.typed("custom_reading_colors"),
             ui_scale: r.f64("ui_scale"),
             date_format: r.string("date_format"),
             date_language: r.string("date_language"),
@@ -725,17 +761,19 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     let hotbar = Hotbar { tools: hotbar_tools };
 
     let dock = {
-        let r = Reader::new(&root, Dock::KEY, &mut errors);
+        let mut r = Reader::new(&root, Dock::KEY, &mut errors);
         let saved_side = r.text("rail_side").and_then(|t| serde_json::from_str::<String>(&t).ok());
+        let controls_top = r.bool("rail_controls_top");
         match r.text("dock") {
-            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side },
+            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side, rail_controls_top: controls_top },
             // Settings from before the dock keep their panels in `side_panels` or `docking`.
             None => match crate::side_panels::migrate(&Value::Object(root.clone())) {
                 Some(m) => Dock {
                     dock: serde_json::to_string(&m.workspace).ok(),
                     rail_side: serde_json::to_value(m.rail_side).ok().and_then(|v| v.as_str().map(str::to_string)),
+                    rail_controls_top: controls_top,
                 },
-                None => Dock { dock: None, rail_side: saved_side },
+                None => Dock { dock: None, rail_side: saved_side, rail_controls_top: controls_top },
             },
         }
     };
