@@ -490,7 +490,7 @@ fn reads_for_shared_fields(count: usize, earlier: usize) -> (usize, usize) {
             .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
             .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>")
             .obj("<< /Type /Annot /Subtype /Widget /FT /Sig /T (s) /Rect [10 10 110 60] /P 3 0 R >>")
-            .objs(&shared.collect::<Vec<_>>());
+            .objs(shared.collect::<Vec<_>>());
         let unsigned = (0..earlier as i64).fold(Document::open(Arc::new(pdf.build())).unwrap(), with_an_edit);
         Document::open(Arc::new(sign(&unsigned, &id, &opts).unwrap())).unwrap()
     };

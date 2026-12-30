@@ -1446,7 +1446,7 @@ mod cache_tests {
         // Replace cached entry with a sentinel to prove the second call hits the cache.
         let mut sentinel = make_info();
         sentinel.status = Status::Valid;
-        sentinel.details.push(Detail::plain("cached"));
+        sentinel.signer = Some("cached".into());
         kept.values.insert((ts_ref, covered), ValueCheck::Early(Box::new(sentinel)));
 
         let mut second = make_info();
@@ -1465,6 +1465,6 @@ mod cache_tests {
             &ts,
         );
         assert_eq!(second.status, Status::Valid);
-        assert_eq!(second.details, vec![Detail::plain("cached")]);
+        assert_eq!(second.signer.as_deref(), Some("cached"));
     }
 }
