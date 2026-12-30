@@ -252,9 +252,35 @@ fn search(
     // and the like run their words together, so a character of theirs next to the match is no
     // reason to reject it: Acrobat finds 台北 inside 台北市 with Whole words only on. Digits still
     // bound, in any script: ๑ is not a whole word inside the number ๑๒.
-    let word = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| c.0.is_alphanumeric() && (c.0.is_numeric() || !unspaced_script(c.0)));
+    let word = |c: char| c.is_alphanumeric() && (c.is_numeric() || !unspaced_script(c));
+    // Nonspacing marks (including variation selectors) extend the preceding character. They
+    // must not make an accented letter or the rest of its word look like a whole word.
+    let mark = |c: char| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM;
     // A skipped zero width space before the first character or after the last is a boundary.
     let after_break = |i: usize| zero_width_space.get(i).copied().unwrap_or(false);
+    let left_boundary = |start: usize| {
+        if start == 0 || after_break(start) {
+            return true;
+        }
+        // Never start within an attached run of marks. For a match following a run, look
+        // through it to the base (or to an explicit zero width space within the run).
+        if chars.get(start).is_some_and(|&(c, _)| mark(c)) {
+            return false;
+        }
+        let mut i = start;
+        while let Some(previous) = i.checked_sub(1) {
+            let Some(&(c, _)) = chars.get(previous) else { break };
+            if !mark(c) {
+                return !word(c);
+            }
+            if after_break(previous) {
+                return true;
+            }
+            i = previous;
+        }
+        true
+    };
+    let right_boundary = |end: usize| after_break(end) || chars.get(end).is_none_or(|&(c, _)| !mark(c) && !word(c));
     let mut hits = Vec::new();
     for (i, &(c, owner)) in chars.iter().enumerate() {
         matched = advance(needle, prefix, matched, c);
@@ -263,7 +289,7 @@ fn search(
         }
         let end = i.saturating_add(1);
         let start = end.saturating_sub(needle.len());
-        let bounded = !whole_words || ((after_break(start) || !word(start.checked_sub(1))) && (after_break(end) || !word(Some(end))));
+        let bounded = !whole_words || (left_boundary(start) && right_boundary(end));
         if bounded {
             if let Some((_, first)) = chars.get(start)
                 && let Some(last) = owner.checked_add(1)

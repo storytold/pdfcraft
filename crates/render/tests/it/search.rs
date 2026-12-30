@@ -175,14 +175,37 @@ fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: 
         }
         // A neighbour bounds a word only in a script written with spaces between words, or when it
         // is a digit.
-        let word = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|&(c, ..)| c.is_alphanumeric() && (c.is_numeric() || !unspaced(c)));
+        let word = |c: char| c.is_alphanumeric() && (c.is_numeric() || !unspaced(c));
+        // The reference alphabet uses only these marks: the acute accent, variation
+        // selector, Hebrew sheva and Arabic fatha. They are named independently of the production bidi classifier.
+        let mark = |c: char| matches!(c, '\u{0301}' | '\u{E0100}' | '\u{05B0}' | '\u{064E}');
         // A word ends at a skipped zero width space as it does at a space.
         let edge = |i: usize| chars.get(i).is_some_and(|&(.., zwsp)| zwsp);
+        let before = |start: usize| {
+            if start == 0 || edge(start) {
+                return true;
+            }
+            if mark(chars[start].0) {
+                return false;
+            }
+            // Inspect the preceding characters in reverse order, stopping at a word break
+            // or at the first non-mark, whose script controls the boundary.
+            for &(c, _, zwsp) in chars[..start].iter().rev() {
+                if !mark(c) {
+                    return !word(c);
+                }
+                if zwsp {
+                    return true;
+                }
+            }
+            true
+        };
+        let after = |end: usize| edge(end) || chars.get(end).is_none_or(|&(c, ..)| !mark(c) && !word(c));
         let mut hits = Vec::new();
         let mut start = 0;
         while start + needle.len() <= chars.len() {
             let end = start + needle.len();
-            let bounded = (edge(start) || !word(start.checked_sub(1))) && (edge(end) || !word(Some(end)));
+            let bounded = before(start) && after(end);
             if (!whole || bounded) && chars[start..end].iter().map(|&(c, ..)| c).eq(needle.iter().copied()) {
                 hits.push(chars[start].1..chars[end - 1].1 + 1);
                 if hits.len() == limit {
@@ -846,4 +869,101 @@ fn reference_and_find_join_past_empty_and_invisible_glyphs_after_a_soft_hyphen()
     assert!(reference(&text, "Mitarbeiterinnen", false, false, usize::MAX).is_empty());
     assert_eq!(text.find("Mitarx beiterinnen"), vec![0..5]);
     assert_eq!(reference(&text, "Mitarx beiterinnen", false, false, usize::MAX), vec![0..5]);
+}
+
+/// Nonspacing marks belong to the preceding character, not to a word break. A literal
+/// whole-word query must not match only the base of an accented letter, or a suffix after it.
+#[test]
+fn whole_words_do_not_split_nonspacing_marks() {
+    for case_sensitive in [false, true] {
+        let accent = "\u{0301}";
+        let text = page(&["c", "a", "f", "e", accent, " ", "c", "a", "f", "e"]);
+        assert_eq!(text.find_opts("cafe", case_sensitive, true), vec![6..10]);
+        assert_eq!(text.find_opts("cafe", case_sensitive, false), vec![0..4, 6..10]);
+        assert_eq!(text.find_opts("cafe\u{0301}", case_sensitive, true), vec![0..5]);
+        // A mark cannot create a boundary before a suffix of the same word.
+        assert!(page(&["a", accent, "bar"]).find_opts("bar", case_sensitive, true).is_empty());
+        assert_eq!(page(&["a\u{0301}", "bar"]).find_opts("a\u{0301}bar", case_sensitive, true), vec![0..2]);
+        // A real boundary and the established policy for unspaced script letters still count.
+        assert_eq!(page(&["a", accent, " ", "bar"]).find_opts("bar", case_sensitive, true), vec![3..4]);
+        assert_eq!(page(&["a", accent, "\u{200B}", "bar"]).find_opts("bar", case_sensitive, true), vec![3..4]);
+        assert_eq!(page(&["葛", "\u{E0100}", "PDF"]).find_opts("PDF", case_sensitive, true), vec![2..3]);
+        assert!(page(&["葛", "\u{E0100}"]).find_opts("葛", case_sensitive, true).is_empty());
+        assert_eq!(page(&["葛", "\u{E0100}"]).find_opts("葛\u{E0100}", case_sensitive, true), vec![0..2]);
+    }
+}
+
+/// Find and Replace uses the same literal matching policy and must not leave a combining mark
+/// attached to the replacement when only the base of an accented word was requested.
+#[test]
+fn text_replacement_ranges_respect_nonspacing_marks() {
+    use pdfcraft_render::text::find_in_text;
+    let text = "cafe\u{0301} cafe";
+    for case_sensitive in [false, true] {
+        let hit = find_in_text(text, "cafe", case_sensitive, true, usize::MAX);
+        assert_eq!(hit, vec![7..11]);
+        assert_eq!(find_in_text(text, "cafe\u{0301}", case_sensitive, true, usize::MAX), vec![0..6]);
+        assert!(find_in_text("a\u{0301}bar", "bar", case_sensitive, true, usize::MAX).is_empty());
+        assert_eq!(find_in_text("a\u{0301} bar", "bar", case_sensitive, true, usize::MAX), vec![4..7]);
+        assert_eq!(find_in_text("cafe\u{0301} cafe", "cafe", case_sensitive, false, 1), vec![0..4]);
+    }
+}
+
+#[test]
+fn nonspacing_mark_boundaries_preserve_the_base_script_and_real_gaps() {
+    // All four marks are nonspacing: combining acute accent, Hebrew sheva, Arabic fatha,
+    // and a supplementary variation selector. Exercise the exact same glyph ownership
+    // and byte-range rules with each mark, separately and in runs.
+    for mark in ['\u{0301}', '\u{05B0}', '\u{064E}', '\u{E0100}'] {
+        for count in [1, 2, 8] {
+            let marks = mark.to_string().repeat(count);
+            for (base, whole_suffix) in [("a", false), ("1", false), ("界", true), ("ก", true), (" ", true), ("-", true)] {
+                let t = page(&[base, &marks, "PDF"]);
+                let expected = Vec::from_iter(whole_suffix.then_some(2..3));
+                assert_eq!(t.find_opts("PDF", true, true), expected, "{base:?} {mark:?} x {count}");
+                assert_eq!(t.find_opts("PDF", true, true), reference(&t, "PDF", true, true, usize::MAX));
+                let flat = format!("{base}{marks}PDF");
+                let start = base.len() + marks.len();
+                let expected_bytes = Vec::from_iter(whole_suffix.then_some(start..flat.len()));
+                assert_eq!(pdfcraft_render::text::find_in_text(&flat, "PDF", true, true, usize::MAX), expected_bytes);
+                let separated = page(&[base, &marks, "\u{200B}", "PDF"]);
+                assert_eq!(separated.find_opts("PDF", true, true), vec![3..4]);
+            }
+        }
+    }
+    // A long run does not cause a scan backwards for every candidate inside the run.
+    let marks = "\u{0301}".repeat(100_000);
+    let text = page(&["a", &marks, "bar"]);
+    assert!(text.find_opts("bar", true, true).is_empty());
+    assert!(text.find_opts("\u{0301}", true, true).is_empty());
+}
+
+/// An original, synthetic PDF maps its WinAnsi e-acute glyph to a base and combining mark in
+/// ToUnicode. The two words look distinct and whole-word search must distinguish them too.
+#[test]
+fn whole_words_distinguish_decomposed_accents_in_pdf_text() {
+    use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+    let to_unicode = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /TestUnicode def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 6 beginbfchar <20> <0020> <61> <0061> <63> <0063> <65> <0065> <66> <0066> <E9> <00650301> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let content = r"BT /F1 14 Tf 50 700 Td (caf\351 cafe) Tj ET";
+    let stream = |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 5 0 R >>".into(),
+        stream(to_unicode),
+        stream(content),
+    ]);
+    let mut renderer = PageRenderer::new(std::sync::Arc::new(bytes), RenderConfig::default());
+    let result = renderer.render(RenderRequest { page: 0, kind: RequestKind::Text, ..Default::default() });
+    assert!(result.error.is_none(), "{:?}", result.error);
+    let text = result.text.expect("text");
+    assert_eq!(text.plain_text(), "cafe\u{0301} cafe");
+    let plain = text.find_opts("cafe", true, true);
+    let accent = text.find_opts("cafe\u{0301}", true, true);
+    assert_eq!(plain.len(), 1);
+    assert_eq!(accent.len(), 1);
+    assert_eq!(text.text_of(plain[0].clone()), "cafe");
+    assert_eq!(text.text_of(accent[0].clone()), "cafe\u{0301}");
+    assert_eq!(text.find_opts("cafe", true, false).len(), 2);
 }
