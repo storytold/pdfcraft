@@ -179,7 +179,7 @@ fn listed_printers() -> Vec<spool::Printer> {
 fn offered_printers(list: &[spool::Printer]) -> Vec<craft::print::ui::Printer> {
     list.iter()
         .map(|p| {
-            let printer = craft::print::ui::Printer::new(p.name.clone()).label(printer_label(&p.name)).is_default(p.default);
+            let printer = craft::print::ui::Printer::new(p.name.clone()).label(printer_label(p)).is_default(p.default);
             if p.name == crate::web_print::BROWSER_PRINTER {
                 printer.own_dialog(tl!("The browser's print dialog decides copies, two-sided printing and colour."))
             } else {
@@ -197,9 +197,16 @@ fn still_looking(d: &PrintDraft, discovering: bool) -> bool {
     discovering && d.printer.is_none() && !d.printer_picked
 }
 
-/// A printer's name as the dialog shows it.
-fn printer_label(name: &str) -> String {
-    if name == crate::web_print::BROWSER_PRINTER { crate::web_print::browser_printer_label().to_string() } else { name.to_string() }
+/// A printer's name as the dialog shows it: the spooler's description (the name the user gave
+/// the printer) when it has one, else its queue name; the browser's print dialog has its own.
+fn printer_label(p: &spool::Printer) -> String {
+    if p.name == crate::web_print::BROWSER_PRINTER {
+        crate::web_print::browser_printer_label().to_string()
+    } else if !p.description.is_empty() {
+        p.description.clone()
+    } else {
+        p.name.clone()
+    }
 }
 
 /// The printer the dialog preselects: the one printed to last while it is listed (#2001), else
@@ -808,6 +815,22 @@ pub(crate) fn preview_rasters(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offered_printers_show_the_spoolers_description_when_it_has_one() {
+        let browser = crate::web_print::BROWSER_PRINTER;
+        let printers = [
+            spool::Printer { name: "_192_0_2_15".into(), default: true, two_sided: None, description: "Office printer".into() },
+            spool::Printer { name: "Queue_2".into(), default: false, two_sided: None, description: String::new() },
+            spool::Printer { name: browser.to_string(), default: false, two_sided: None, description: String::new() },
+        ];
+        let result = offered_printers(&printers);
+        assert_eq!(result[0].name, "_192_0_2_15");
+        assert_eq!(result[0].label, "Office printer", "the name the user gave the printer is shown");
+        assert!(result[0].default, "the default flag is kept");
+        assert_eq!(result[1].label, "Queue_2", "an empty description falls back to the queue name");
+        assert_eq!(result[2].label, crate::web_print::browser_printer_label().to_string(), "the browser printer keeps its own label");
+    }
 
     /// A paper box as the dialog might draw it.
     const PANE: Option<egui::Vec2> = Some(egui::vec2(296.0, 356.0));
