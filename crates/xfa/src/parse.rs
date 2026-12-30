@@ -555,12 +555,12 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
 /// looks like a bare field id. Only follow local fragments. Accept the older
 /// dot document marker as for template prototypes (p. 227).
 fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
-    let attr = node.attributes().find(|a| a.name() == "embed")?;
-    let kind = node.attributes().find(|a| a.name() == "embedType" && a.namespace() == attr.namespace());
-    if !kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("uri")) {
-        return Some(attr.value().trim_start_matches('#').to_string());
+    let reference = node.attribute((crate::data::XFA_DATA_NS, "embed"))?;
+    let kind = node.attribute((crate::data::XFA_DATA_NS, "embedType"));
+    if !kind.is_some_and(|s| s.trim().eq_ignore_ascii_case("uri")) {
+        return Some(reference.trim_start_matches('#').to_string());
     }
-    let id = attr.value().trim().split_once('#').and_then(|(doc, id)| {
+    let id = reference.trim().split_once('#').and_then(|(doc, id)| {
         (matches!(doc, "" | ".") && !id.is_empty() && !id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
     });
     if id.is_none() {

@@ -262,6 +262,21 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
 }
 
 #[test]
+fn rich_text_embeds_use_the_data_namespace_even_beside_other_embed_attributes() {
+    let body = r##"<field name="answer" id="answer" presence="hidden"><value><text>Yes</text></value></field>
+<field name="other" id="other" presence="hidden"><value><text>No</text></value></field>
+<draw w="5in" h="1in"><value><exData contentType="text/html">
+<body xmlns="http://www.w3.org/1999/xhtml" xmlns:data="http://www.xfa.org/schema/xfa-data/1.0/" xmlns:ext="urn:example:extension">
+<p>Answer <span ext:embed="#other" data:embedType="uri" data:embed="#answer"/>/<span data:embed="#answer" ext:embed="#other"/>.</p>
+<p><span ext:embed="#other">Unrelated</span></p></body></exData></value></draw>"##;
+    let xml = one_area_form(r#"layout="tb""#, body);
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(texts(&form.pages[0]).concat(), "Answer Yes/Yes.Unrelated");
+    let (tpl, _) = parse(&xml).unwrap();
+    assert!(!crate::script::field_is_embedded(&tpl, "form[0].other[0]"));
+}
+
+#[test]
 fn uri_embeds_only_read_fields_in_the_same_document() {
     let layout = |refs: &str| {
         let body = format!(
