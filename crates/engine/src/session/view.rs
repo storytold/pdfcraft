@@ -243,6 +243,14 @@ impl Session {
         Some(pdfcraft_organize::copy_attachment(&editor.cos, key))
     }
 
+    /// The name-tree keys of the document-level attachments of document `id`, read from the
+    /// structure being edited, so none is left out as the displayed listing may leave it. `None`
+    /// when no document has `id`, or its structure could not be read for editing.
+    pub fn attachment_keys(&self, id: DocId) -> Option<Vec<String>> {
+        let editor = self.get(id)?.editor.as_ref()?;
+        Some(pdfcraft_organize::attachment_keys(&editor.cos))
+    }
+
     /// Top-level bookmarks as split points: (first page of each part, its bookmark's title).
     pub fn bookmark_splits(&self, id: DocId) -> Vec<(usize, String)> {
         let Some(doc) = self.get(id) else { return Vec::new() };
