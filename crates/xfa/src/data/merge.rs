@@ -103,7 +103,7 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
-fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
+fn merge(text: &str, within: Within, packet_root: Option<&str>, op: Op, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
         Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
@@ -177,7 +177,13 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, datasets, w, &mut edits, warnings),
+            Op::Values(w) => {
+                let name = match within {
+                    Within::Xdp => template_name(parsed.root_element()),
+                    Within::Packet => packet_root,
+                };
+                merge_values(src, data, datasets, name, w, &mut edits, warnings);
+            }
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -312,6 +318,22 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 const DD: &str = "http://ns.adobe.com/data-description/";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
+/// The default description belongs to the root subform even for page-area
+/// fields whose data path starts with another record.
+fn template_name(root: crate::xml::Node<'_>) -> Option<&str> {
+    let template = root.children().find(|n| n.is_element() && n.tag_name().name() == "template")?;
+    template.children().find(|n| n.is_element() && n.tag_name().name() == "subform")?.attribute("name")
+}
+
+pub(super) fn packet_template_name(xdp: &str) -> Option<String> {
+    if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
+        return None;
+    }
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let xml = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
+    template_name(xml.root_element()).map(str::to_owned)
+}
+
 /// Direct unqualified paths in the default description for each record. Ambiguous
 /// siblings have no match. Index once, even when many rows use the same description.
 type Description<'a> = HashMap<(crate::xml::NodeId, &'a str), Option<NullRule>>;
@@ -326,7 +348,7 @@ fn descriptions(ds: crate::xml::Node<'_>) -> Description<'_> {
     let rule = |n: crate::xml::Node| NullRule { id: n.id(), use_xsi: n.attribute((DD, "nullType")).map(|t| t == "xsi") };
     let mut index = Description::new();
     for d in ds.children().filter(|n| n.tag_name().namespace() == Some(DD) && n.tag_name().name() == "dataDescription") {
-        let Some(name) = d.attribute("name") else { continue };
+        let Some(name) = d.attribute((DD, "name")).or_else(|| d.attribute("name")) else { continue };
         index.entry((ds.id(), name)).and_modify(|v| *v = None).or_insert(Some(rule(d)));
         for parent in d.descendants().filter(|n| n.is_element()) {
             for child in parent.children().filter(|n| n.is_element() && n.tag_name().namespace().is_none()) {
@@ -342,11 +364,13 @@ fn merge_values(
     src: &str,
     data: crate::xml::Node,
     datasets: Option<crate::xml::Node>,
+    template: Option<&str>,
     wants: &[Want],
     edits: &mut Vec<Edit>,
     warnings: &mut Vec<String>,
 ) {
     let rules = datasets.map(descriptions).unwrap_or_default();
+    let default = datasets.and_then(|ds| rules.get(&(ds.id(), template?)).copied().flatten());
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
@@ -358,7 +382,7 @@ fn merge_values(
         let mut node = data;
         let mut depth = 0;
         let mut have = 0;
-        let mut schema = datasets.and_then(|ds| rules.get(&(ds.id(), w.path.first()?.0.as_str())).copied().flatten());
+        let mut schema = default;
         let mut use_xsi = schema.and_then(|n| n.use_xsi).unwrap_or(false);
         for (name, idx) in &w.path {
             let kids = index.entry(node.id()).or_insert_with(|| {
@@ -442,11 +466,9 @@ fn merge_values(
             }
             // An empty string alone is not null under dd:nullType="xsi". Only
             // rewrite a changed plain leaf. Metadata children preclude a null value.
-            if schema.is_some()
-                && use_xsi
-                && node.attributes().all(|a| a.namespace() == Some(XSI) && a.name() == "nil")
-                && (w.text.is_empty() || node.attribute((XSI, "nil")).is_some())
-            {
+            if schema.is_some() && use_xsi && node.attributes().all(|a| a.namespace() == Some(XSI) && a.name() == "nil") {
+                // Both clears and replacements claim the same range, so sorting
+                // edits by position keeps the first field's value on a conflict.
                 let name = node.tag_name().name();
                 let reset = if depth == 1 && data.lookup_namespace_uri(None).is_some() { " xmlns=\"\"" } else { "" };
                 let text = if w.text.is_empty() {
@@ -506,8 +528,15 @@ fn merge_values(
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, removed: &mut Vec<DataPath>) -> Option<String> {
-    merge_all_within(text, within, ops, warnings, removed, MAX_MERGE_WORK)
+pub(super) fn merge_all(
+    text: &str,
+    within: Within,
+    packet_root: Option<&str>,
+    ops: &[Op],
+    warnings: &mut Vec<String>,
+    removed: &mut Vec<DataPath>,
+) -> Option<String> {
+    merge_all_within(text, within, packet_root, ops, warnings, removed, MAX_MERGE_WORK)
 }
 
 /// Bytes of packet all the merges of one [`merge_all`] may read in all: each op parses and copies
@@ -517,6 +546,7 @@ const MAX_MERGE_WORK: usize = 1 << 30;
 fn merge_all_within(
     text: &str,
     within: Within,
+    packet_root: Option<&str>,
     ops: &[Op],
     warnings: &mut Vec<String>,
     removed: &mut Vec<DataPath>,
@@ -533,7 +563,7 @@ fn merge_all_within(
                 break;
             }
         }
-        match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
+        match merge(current.as_deref().unwrap_or(text), within, packet_root, *op, warnings) {
             Merged::Changed(t) => {
                 if let Op::Remove(path) = *op {
                     removed.push(path.clone());
@@ -577,11 +607,11 @@ mod work_tests {
         let paths: Vec<DataPath> = ["a", "b", "c"].iter().map(|n| vec![((*n).to_string(), 0)]).collect();
         let ops: Vec<Op> = paths.iter().map(Op::Remove).collect();
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
-        let all = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 10 * text.len());
+        let all = merge_all_within(text, Within::Packet, None, &ops, &mut warnings, &mut removed, 10 * text.len());
         assert_eq!(removed.len(), 3, "{warnings:?}");
         assert!(all.is_some_and(|t| !t.contains("<a>") && !t.contains("<c>")));
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
-        let cut = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 2 * text.len());
+        let cut = merge_all_within(text, Within::Packet, None, &ops, &mut warnings, &mut removed, 2 * text.len());
         assert_eq!(removed.len(), 2, "the first two removals stay applied: {warnings:?}");
         assert!(
             cut.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && t.contains("<c>3</c>")),

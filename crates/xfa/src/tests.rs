@@ -2553,6 +2553,25 @@ fn cleared_data_uses_the_matching_descriptions_null_mode() {
     let mut saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
     assert!(write_data_value(&mut saved, &path, "A&B").unwrap().written);
     assert_eq!(read(&saved, "country"), (None, "A&B".into()));
+
+    let qualified = xdp.replace(r#"/" name="form">"#, r#"/" d:name="form">"#);
+    let mut doc = Document::open(Arc::new(shell(&qualified))).unwrap();
+    let field =
+        |value: &str| FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "form.page1.country".into(), data: FieldData::Text(value.into()) };
+    let report = write_datasets(&mut doc, &[field("FR"), field("")]).unwrap();
+    assert!(!report.warnings.is_empty());
+    assert_eq!(read(&doc, "country"), (None, "FR".into()));
+    assert!(write_data_value(&mut doc, &path, "").unwrap().written);
+    assert_eq!(read(&doc, "country").0.as_deref(), Some("true"));
+
+    let page_data = qualified
+        .replace("<form/>", r#"<master><stamp d:nullType="xsi"/></master>"#)
+        .replace(r#"name="other""#, r#"name="master""#)
+        .replace("<form><page1 d:nullType", r#"<master><stamp d:nullType="empty"/></master><form><page1 d:nullType"#)
+        .replace("<xfa:data>", "<xfa:data><master><stamp>old</stamp></master>");
+    let mut doc = Document::open(Arc::new(shell(&page_data))).unwrap();
+    assert!(write_data_value(&mut doc, &som_to_path("master.stamp"), "").unwrap().written);
+    assert_eq!(read(&doc, "stamp"), (None, String::new()));
 }
 
 /// Writing field values into the datasets keeps every data node no field binds to as written,
