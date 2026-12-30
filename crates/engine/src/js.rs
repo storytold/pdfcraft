@@ -472,7 +472,7 @@ pub struct JsRunner {
     #[cfg(not(target_arch = "wasm32"))]
     callback_started: Option<std::time::Instant>,
     /// Source/order cache for this edit only; each callback still snapshots current field values.
-    calculations: Option<Vec<(usize, String)>>,
+    calculations: Option<Vec<(usize, pdfcraft_js::Calculation)>>,
     // Cache at most 4,096 field identities in the current edit. Entries only survive value-only
     // callbacks. Appearance and structural edits clear them before the next snapshot.
     snapshot_fields: std::collections::HashMap<pdfcraft_cos::ObjRef, pdfcraft_js::FieldState>,
@@ -617,7 +617,7 @@ impl JsRunner {
 }
 
 /// Index calculation sources by PDF object identity, retaining their matching snapshot positions.
-pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]) -> Vec<(usize, String)> {
+pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]) -> Vec<(usize, pdfcraft_js::Calculation)> {
     #[cfg(test)]
     SNAPSHOT_WORK.with(|c| {
         let (g, p) = c.get();
@@ -631,7 +631,10 @@ pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]
             let (index, field) = by_object.get(&ordered.obj)?;
             let script = match &field.actions.scripts.calculate {
                 Some(js) => match pdfcraft_forms::af::mixed_calculation(js) {
-                    Some((rule, rest)) => format!("event.value = {}{rest}", pdfcraft_forms::af::calculate_js(&rule)?),
+                    Some((rule, rest)) => {
+                        let initial = pdfcraft_forms::af::calculate_js(&rule)?;
+                        return Some((*index, pdfcraft_js::Calculation { initial: Some(initial), script: rest.to_owned() }));
+                    }
                     None => js.clone(),
                 },
                 None => {
@@ -642,7 +645,7 @@ pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]
                     }
                 }
             };
-            Some((*index, script))
+            Some((*index, pdfcraft_js::Calculation { initial: None, script }))
         })
         .collect()
 }

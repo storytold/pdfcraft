@@ -87,7 +87,7 @@ pub fn run_shared_calculations(
     doc: &DocInfo,
     fields: Arc<Vec<FieldState>>,
     doc_scripts: &[String],
-    calculations: &[(usize, String)],
+    calculations: &[(usize, crate::Calculation)],
     limits: Limits,
 ) -> Outcome {
     #[cfg(not(target_arch = "wasm32"))]
@@ -116,7 +116,7 @@ pub(crate) fn run_shared_here(
     doc: &DocInfo,
     fields: Arc<Vec<FieldState>>,
     doc_scripts: &[String],
-    calculations: &[(usize, String)],
+    calculations: &[(usize, crate::Calculation)],
     limits: Limits,
 ) -> Outcome {
     let failed = |why: String| Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), error: Some(why), ..Default::default() };
@@ -199,7 +199,7 @@ fn doc_error(index: usize, error: &dyn std::fmt::Display) -> String {
 pub(crate) struct ScriptSetup<'a> {
     pub(crate) doc_scripts: &'a [(usize, &'a str)],
     pub(crate) skipped: &'a [(usize, String)],
-    pub(crate) calculations: &'a [(usize, String)],
+    pub(crate) calculations: &'a [(usize, crate::Calculation)],
     pub(crate) initialize: bool,
     pub(crate) reset_calls: usize,
     pub(crate) calculation_evaluations: usize,
@@ -346,6 +346,16 @@ pub(crate) fn run_in_context(
         out.calculation_limit_exceeded = h.calculation_limit_exceeded;
         if h.calculation_limit_exceeded && out.error.is_none() {
             out.error = Some("script calculation work limit exceeded".into());
+        }
+        // A Calculate action can assign its own field, even to its stored
+        // value. That result must survive the engine's no-op filtering.
+        if event.name == "Calculate"
+            && !out.value_set
+            && out.error.is_none()
+            && let Some(id) = event.target_id
+            && let Some(own) = h.formatted.iter().filter_map(|&i| h.fields.get(i)).find(|f| f.object_id == Some(id))
+        {
+            out.value = own.value.first().cloned().unwrap_or_default();
         }
         out.changed = h.changed.iter().filter_map(|i| h.fields.get(*i).cloned()).collect();
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();

@@ -340,7 +340,7 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         }
     };
     let result = (|| {
-        for (index, script) in calculations {
+        for (index, crate::Calculation { initial, script }) in calculations {
             let Some(field) = host(ctx)?.borrow().fields.get(index).cloned() else { continue };
             {
                 let shared = host(ctx)?;
@@ -350,7 +350,11 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                     return Err(error("script calculation work limit exceeded"));
                 }
                 h.calculation_evaluations += 1;
-                if let Some(why) = super::run::refuse(&script) {
+                if initial.as_ref().is_some_and(|s| s.len().saturating_add(script.len()) > super::run::MAX_SCRIPT_BYTES) {
+                    h.calculation_limit_exceeded = true;
+                    return Err(error("calculation script is too long"));
+                }
+                if let Some(why) = initial.as_deref().and_then(super::run::refuse).or_else(|| super::run::refuse(&script)) {
                     h.calculation_limit_exceeded = true;
                     return Err(error(why));
                 }
@@ -364,7 +368,18 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 let h = shared.borrow();
                 (Arc::clone(&h.fields), h.changed.clone(), h.formatted.clone())
             };
-            if let Err(err) = ctx.eval(Source::from_bytes(&script)) {
+            let mut native = None;
+            let result = (|| {
+                if let Some(source) = initial {
+                    let value = ctx.eval(Source::from_bytes(&source))?;
+                    // Seed the store without marking event.value as assigned.
+                    value_store.set(js_string!("value"), value.clone(), false, ctx)?;
+                    native = Some(value);
+                    host(ctx)?.borrow_mut().formatted.remove(&index);
+                }
+                ctx.eval(Source::from_bytes(&script))
+            })();
+            let value = if let Err(err) = result {
                 let shared = host(ctx)?;
                 let mut h = shared.borrow_mut();
                 if err.as_engine().is_some() || h.calculation_limit_exceeded || h.reset_limit_exceeded {
@@ -374,20 +389,31 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 h.changed = changed_before;
                 h.formatted = formatted_before;
                 h.print(format!("Calculate {}: {err}", field.name));
-                continue;
-            }
-            drop(fields_before);
-            if host(ctx)?.borrow().calculation_limit_exceeded {
-                return Err(error("script calculation work limit exceeded"));
-            }
-            let rc = object.get(js_string!("rc"), ctx)?;
-            if !rc.to_boolean() {
-                continue;
-            }
-            if !value_store.get(js_string!("set"), ctx)?.to_boolean() {
-                continue;
-            }
-            let value = object.get(js_string!("value"), ctx)?;
+                let Some(value) = native else { continue };
+                value
+            } else {
+                drop(fields_before);
+                let shared = host(ctx)?;
+                if shared.borrow().calculation_limit_exceeded {
+                    return Err(error("script calculation work limit exceeded"));
+                }
+                let wrote_own = shared.borrow().formatted.contains(&index);
+                if formatted_before.contains(&index) {
+                    shared.borrow_mut().formatted.insert(index);
+                }
+                if !object.get(js_string!("rc"), ctx)?.to_boolean() {
+                    continue;
+                }
+                if value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                    object.get(js_string!("value"), ctx)?
+                } else if let Some(value) = native
+                    && !wrote_own
+                {
+                    value
+                } else {
+                    continue;
+                }
+            };
             let value = text(&value, ctx)?;
             let shared = host(ctx)?;
             let mut h = shared.borrow_mut();

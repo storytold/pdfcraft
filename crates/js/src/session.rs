@@ -15,7 +15,7 @@ pub struct Job {
     pub fields: Arc<Vec<FieldState>>,
     pub doc_scripts: Vec<String>,
     /// Target positions in this job's field snapshot and their ordered script sources.
-    pub calculations: Vec<(usize, String)>,
+    pub calculations: Vec<(usize, crate::Calculation)>,
     /// Fire this timer of the realm (`app.setInterval`, `app.setTimeOut`) in place of `script`
     /// (#169). A timer the realm no longer has runs nothing; nor does any timer of a realm that
     /// has not started, or whose document scripts changed (its timers went with it).
