@@ -69,7 +69,10 @@ const FIND_PHRASE_MAX: usize = 200;
 /// none at a line end (between Chinese or Japanese characters, after a soft hyphen). `None` for
 /// nothing but white space, and for a selection too long to be a search (a Select All).
 pub(super) fn find_phrase(selected: &str) -> Option<String> {
-    let phrase = pdfcraft_render::text::query_of_lines(selected);
+    bounded_phrase(pdfcraft_render::text::query_of_lines(selected))
+}
+
+fn bounded_phrase(phrase: String) -> Option<String> {
     (!phrase.is_empty() && phrase.chars().count() <= FIND_PHRASE_MAX).then_some(phrase)
 }
 
@@ -96,7 +99,25 @@ impl DocView {
         // The search runs on each page alone, so a selection across pages is no phrase to find:
         // the bar opens with the last search, as for Select All.
         let selection = self.session.text.selection.filter(|s| !self.session.all_text && s.pages().start() == s.pages().end());
-        let phrase = selection.and_then(|_| self.selected_text().as_deref().and_then(find_phrase));
+        let phrase = selection.and_then(|_| {
+            let selected = self.selected_text()?;
+            // Most selections need no geometry. Avoid collecting every glyph of a long
+            // selection that cannot fit even after all whitespace has been removed.
+            if !selected.contains('\n') {
+                return find_phrase(&selected);
+            }
+            let non_space = selected.chars().filter(|c| !c.is_whitespace()).take(FIND_PHRASE_MAX + 1).count();
+            if non_space == 0 || non_space > FIND_PHRASE_MAX {
+                return None;
+            }
+            if let Some((_, text, glyphs)) = self.selected_glyphs() {
+                bounded_phrase(text.query_of_glyphs(&glyphs))
+            } else {
+                // A table's rows or a column selection use plain copied text, without
+                // assuming that a selector-ending line runs on to the next cell.
+                find_phrase(&selected)
+            }
+        });
         // The page of the selection, which in a two-page view or a scroll that shows two is not
         // always the one the view counts as current.
         let anchor = selection.map_or_else(|| self.current(), |s| s.page);

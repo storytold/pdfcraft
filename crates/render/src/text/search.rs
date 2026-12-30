@@ -121,15 +121,50 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
         .collect()
 }
 
-/// [`super::query_of_lines`]: `text`'s lines on one line, each break read as [`find`] reads it.
+/// [`super::query_of_lines`]: plain copied text on one line, without page geometry.
 pub(super) fn query_of_lines(text: &str) -> String {
+    // Without page geometry, keep the space after a selector-ending line: the next line
+    // may be a separate cell, not a continuation.
+    normalize_query(text, false)
+}
+
+/// The reading-order selection's query, using the same wrap geometry as the matcher.
+/// Copy still retains its original line breaks. Explicit spaces and non-contiguous
+/// selections are not joined across a line boundary.
+pub(super) fn query_of_glyphs(page: &PageText, glyphs: &[usize]) -> String {
+    let mut text = String::new();
+    let mut previous: Option<(usize, u32)> = None;
+    for &i in glyphs {
+        let Some((g, &line)) = page.glyphs.get(i).zip(page.line_of.get(i)) else { continue };
+        if let Some((before, previous_line)) = previous {
+            let space = page.space_before.get(i).copied().unwrap_or(false);
+            if previous_line != line {
+                let contiguous = before.checked_add(1) == Some(i);
+                let explicit =
+                    space || text.chars().next_back().is_some_and(char::is_whitespace) || g.text.chars().next().is_some_and(char::is_whitespace);
+                if explicit || !contiguous || !(wraps(page, i) || last_kept(page, i) == Some('\u{AD}')) {
+                    text.push(' ');
+                } else {
+                    text.push('\n');
+                }
+            } else if space {
+                text.push(' ');
+            }
+        }
+        text.push_str(&g.text);
+        previous = Some((i, line));
+    }
+    normalize_query(&text, true)
+}
+
+fn normalize_query(text: &str, join_selectors: bool) -> String {
     let mut query = String::new();
     for line in text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()) {
         if !query.is_empty() {
             let last = query.chars().rev().find(|&c| c == '\u{AD}' || !is_invisible(c));
             // The page matcher uses the base preceding a variation selector to decide whether
             // an unspaced script runs across the break. Keep those selectors in the query.
-            let last_base = if last.is_some_and(is_variation_selector) {
+            let last_base = if join_selectors && last.is_some_and(is_variation_selector) {
                 query.chars().rev().find(|&c| !is_invisible(c) && !is_variation_selector(c))
             } else {
                 last
