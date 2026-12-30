@@ -75,6 +75,45 @@ fn is_date_clause(clause: &str) -> bool {
     }
 }
 
+/// A numeric Gregorian date with an explicit locale and one era symbol (XFA 3.3, p. 1168).
+pub(crate) struct EraDate {
+    pattern: String,
+    era: String,
+    data_pattern: Option<String>,
+}
+
+impl EraDate {
+    pub(crate) fn for_field(tpl: &Template, f: &crate::model::Field) -> Option<Self> {
+        if f.ui != Ui::DateTimeEdit || crate::data::is_time_field(f) {
+            return None;
+        }
+        let (locale, body) = f.display_picture.as_deref()?.trim().strip_prefix("date(")?.split_once("){")?;
+        let era = tpl.gregorian_eras.get(locale)?;
+        let pattern = body.strip_suffix('}')?;
+        if pattern.len() > 128 || pattern.matches('G').count() != 1 || !pattern.chars().all(|c| "YMDG-/., :".contains(c)) {
+            return None;
+        }
+        let tokens = crate::data::date_tokens(pattern);
+        if !tokens.iter().any(|t| t == "yyyy" || t == "yy")
+            || tokens.iter().any(|t| t.starts_with(['d', 'm', 'y']) && !matches!(t.as_str(), "d" | "dd" | "m" | "mm" | "yy" | "yyyy"))
+        {
+            return None;
+        }
+        Some(Self { pattern: pattern.to_string(), era: era.clone(), data_pattern: crate::data::data_date_letters(f) })
+    }
+
+    pub(crate) fn shown(&self, value: &str, from_data: bool) -> String {
+        let bound = from_data.then(|| crate::data::data_to_iso(value.trim(), self.data_pattern.as_deref()));
+        let date = bound.as_deref().unwrap_or(value);
+        let Some(iso) = ["yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| pattern_to_iso(date, p)) else { return value.to_string() };
+        if iso.starts_with("0000-") {
+            return value.to_string();
+        }
+        // Insert the name last so letters in it never become day, month or year tokens.
+        iso_to_pattern(&iso, &self.pattern).replace('G', &self.era)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
