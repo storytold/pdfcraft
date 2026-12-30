@@ -46,8 +46,11 @@ impl PdfCraftApp {
                 self.close_tab(i);
             }
         }
-        let dirty = self.dirty_documents();
-        self.begin_close(ctx, CloseScope::Close, dirty);
+        // Once per tab, one after the other: split view shows a document in two, and both close.
+        // The second asks only for typing of its own (`run_guard_step`).
+        let tabs: Vec<DocId> = self.views.iter().map(|v| v.id).collect();
+        let unsaved = self.dirty_documents().into_iter().flat_map(|doc| tabs.iter().copied().filter(move |tab| *tab == doc)).collect();
+        self.begin_close(ctx, CloseScope::Close, unsaved);
     }
 
     /// File ▸ Revert on the active document: asks, and reverts it unless the user cancels.
@@ -243,6 +246,11 @@ impl PdfCraftApp {
                     }
                     let Some(guard) = self.close_guard.as_mut() else { return };
                     step = guard.discarded();
+                    // Close all: the document's other tab. Its changes were just answered for, so only
+                    // typing that tab holds of its own is asked about.
+                    if step == GuardStep::Ask(doc) && self.asking_tab(doc).is_none_or(|i| !self.has_unsaved_typing(i)) {
+                        step = GuardStep::Discard(doc);
+                    }
                 }
                 GuardStep::Cancelled => {
                     self.end_close_guard(ctx, false);
@@ -381,15 +389,22 @@ impl PdfCraftApp {
 mod tests {
     use std::sync::Arc;
 
-    use craft::host::{AppInfo, Host, ManualJobs, ScriptedFiles};
+    use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles};
+    use craft::quit::CloseAnswer;
     use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::shell::embed::CloseDecision;
+    use pdfcraft_engine::DocId;
 
     use crate::PdfCraftApp;
 
     fn app() -> PdfCraftApp {
+        app_over(Arc::new(ScriptedFiles::new()))
+    }
+
+    /// [`app`] whose file service answers the pickers.
+    fn app_over(files: Arc<ScriptedFiles>) -> PdfCraftApp {
         let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
-        let host = Host::builder(info).jobs(Arc::new(ManualJobs::new())).files(Arc::new(ScriptedFiles::new())).build();
+        let host = Host::builder(info).jobs(Arc::new(ManualJobs::new())).files(files).build();
         let wake = craft::host::Wake::none();
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new());
         let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
@@ -410,5 +425,83 @@ mod tests {
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Hold, "unsaved changes hold the close");
         assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "and the question is asked");
         assert_eq!(app.views.len(), 1);
+    }
+
+    /// Opens two edited documents, `a.pdf` in both panes of split view (the first and last tab), with
+    /// text being typed in the tabs `typed_in`. Returns their ids.
+    fn edited_and_split(app: &mut PdfCraftApp, ctx: &egui::Context, typed_in: &[usize]) -> [DocId; 2] {
+        use crate::content_ui::{TextDraft, default_style};
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        for name in ["a.pdf", "b.pdf"] {
+            app.open_bytes(ctx, name, None, bytes.to_vec()).unwrap();
+            assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 180 }));
+        }
+        app.active = Some(0);
+        app.toggle_split(ctx);
+        let (a, b) = (app.views[0].id, app.views[1].id);
+        assert_eq!(app.views.iter().map(|v| v.id).collect::<Vec<_>>(), [a, b, a]);
+        for &i in typed_in {
+            let top = if i == 0 { 20.0 } else { 80.0 };
+            app.views[i].session.content.draft = Some(TextDraft::new(0, None, [20.0, top, 120.0, top + 20.0], format!("Typed {i}"), default_style()));
+        }
+        [a, b]
+    }
+
+    /// Close all with an unsaved document in both panes of split view closes both of its tabs. It
+    /// used to close one and leave the document open. Its changes are asked about once; typing in the
+    /// tab that is left is never dropped without a question of its own.
+    #[test]
+    fn close_all_closes_a_document_shown_in_both_panes() {
+        let ctx = egui::Context::default();
+        for typed_in in [&[][..], &[0], &[2], &[0, 2]] {
+            let mut app = app();
+            let [a, b] = edited_and_split(&mut app, &ctx, typed_in);
+            app.close_all(&ctx);
+            assert_eq!(app.views.len(), 3, "nothing closes before the answer");
+            // The tab in use, the second pane's, is the first one closed.
+            let expected = if typed_in.contains(&0) { vec![a, a, b] } else { vec![a, b] };
+            let mut asked = Vec::new();
+            while let Some(doc) = app.close_guard.as_ref().and_then(|g| g.current().copied()) {
+                asked.push(doc);
+                assert!(asked.len() <= 3, "the questions end");
+                app.answer_close(&ctx, CloseAnswer::DontSave, false);
+            }
+            assert_eq!(asked, expected, "typing in {typed_in:?}");
+            assert!(app.views.is_empty(), "every tab closed, typing in {typed_in:?}");
+        }
+
+        let mut app = app();
+        edited_and_split(&mut app, &ctx, &[0, 2]);
+        app.close_all(&ctx);
+        app.answer_close(&ctx, CloseAnswer::Cancel, false);
+        assert_eq!(app.views.len(), 3, "Cancel closes nothing");
+        assert_eq!(app.views.iter().filter(|v| v.session.content.draft.is_some()).count(), 2);
+    }
+
+    /// Close all, then Save, with text being typed in both panes: one save writes both texts, and
+    /// both tabs close without another question about them.
+    #[test]
+    fn close_all_saves_the_typing_of_both_panes() {
+        let ctx = egui::Context::default();
+        let out = std::path::PathBuf::from("close-all.pdf");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
+        let mut app = app_over(files.clone());
+        let [_, b] = edited_and_split(&mut app, &ctx, &[0, 2]);
+        app.close_all(&ctx);
+        app.answer_close(&ctx, CloseAnswer::Save, false);
+        app.save_flow_pass(&ctx);
+        assert_eq!(app.views.iter().map(|v| v.id).collect::<Vec<_>>(), [b], "both tabs closed");
+        assert_eq!(app.close_guard.as_ref().and_then(|g| g.current()), Some(&b), "the next document is asked about");
+
+        let written = files.file(&out).expect("the file was written");
+        app.open_bytes(&ctx, "again.pdf", None, written).unwrap();
+        let mut texts: Vec<String> = Vec::new();
+        for added in app.session.docs().last().unwrap().added() {
+            if let pdfcraft_engine::AddedContent::Text(text) = &added.content {
+                texts.push(text.text.clone());
+            }
+        }
+        texts.sort();
+        assert_eq!(texts, ["Typed 0", "Typed 2"]);
     }
 }
