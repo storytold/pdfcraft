@@ -348,24 +348,37 @@ impl PdfCraftApp {
     }
 
     /// End split view: the second pane's tabs join the main strip, except second views of
-    /// documents the main pane has open already, which close.
+    /// documents the main pane has open already, which close ([`Self::close_one_view`]).
     pub fn unsplit(&mut self) {
         self.panes.split = None;
         for i in (0..self.views.len()).rev() {
-            let Some((id, place)) = self.views.get(i).map(|v| (v.id, v.pane.place)) else { continue };
+            let Some((id, key, place)) = self.views.get(i).map(|v| (v.id, v.pane.key, v.pane.place)) else { continue };
             if place != Place::Second {
                 continue;
             }
-            if self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main) {
-                self.drop_view(i);
-            } else if let Some(v) = self.views.get_mut(i) {
+            if let Some(main) = self.views.iter().position(|v| v.id == id && v.pane.place == Place::Main) {
+                self.close_one_view(i, main);
+            }
+            if let Some(v) = self.tab_with_key(key).and_then(|i| self.views.get_mut(i)) {
                 v.pane.place = Place::Main;
             }
         }
     }
 
+    /// Tabs `closing` and `other` show the same document and one of them is enough: `closing`
+    /// closes, or `other` when only `closing` holds typing that isn't in the document yet, which
+    /// would go with it. When both hold some, both stay.
+    fn close_one_view(&mut self, closing: usize, other: usize) {
+        if !self.has_unsaved_typing(closing) {
+            self.drop_view(closing);
+        } else if !self.has_unsaved_typing(other) {
+            self.drop_view(other);
+        }
+    }
+
     /// Move tab `index` to `place` and make it active. A pane that shows its document already
-    /// keeps the view it has, and the moving one closes. Returns the tab's index afterwards.
+    /// keeps the view it has, and the moving one closes, unless it holds typing
+    /// ([`Self::close_one_view`]). Returns the tab's index afterwards.
     pub fn move_tab_to(&mut self, index: usize, place: Place) -> Option<usize> {
         let (id, key, from) = self.views.get(index).map(|v| (v.id, v.pane.key, v.pane.place))?;
         if from == place {
@@ -377,10 +390,13 @@ impl PdfCraftApp {
         }
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
             let keep = self.views.get(there).map(|v| v.pane.key);
-            self.drop_view(index);
-            self.active = keep.and_then(|k| self.tab_with_key(k));
-            return self.active;
+            self.close_one_view(index, there);
+            if self.tab_with_key(key).is_none() {
+                self.active = keep.and_then(|k| self.tab_with_key(k));
+                return self.active;
+            }
         }
+        let index = self.tab_with_key(key)?;
         if let Some(v) = self.views.get_mut(index) {
             v.pane.place = place;
             v.pane.placed = true;
