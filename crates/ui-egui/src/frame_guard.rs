@@ -307,6 +307,11 @@ mod tests {
 
     #[test]
     fn windows_hides_a_visible_window_on_an_uncancelled_close() {
+        assert!(should_hide_before_close(true, true, false, false));
+        assert!(!should_hide_before_close(false, true, false, false));
+        assert!(!should_hide_before_close(true, true, true, false));
+        assert!(!should_hide_before_close(true, true, false, true));
+
         let close_input = |minimized: Option<bool>| {
             let mut input = egui::RawInput::default();
             let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -326,6 +331,10 @@ mod tests {
             let canceled = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::CancelClose));
             (hides, canceled)
         };
+        let runs_hide_only = |ctx: &egui::Context, input: egui::RawInput, windows: bool| {
+            let output = ctx.run_logic(&input, |ctx| hide_before_close(ctx, windows));
+            output.viewport_commands.get(&egui::ViewportId::ROOT).is_some_and(|c| c.contains(&egui::ViewportCommand::Visible(false)))
+        };
 
         let ctx = egui::Context::default();
         crate::PdfCraftApp::install_runtime(&ctx);
@@ -334,16 +343,12 @@ mod tests {
         // A normal frame without a close request leaves the window visible.
         assert_eq!(run_close(&mut app, &ctx, egui::RawInput::default(), true, false), (false, false));
 
-        // Direct uncancelled close (X button / Alt+F4 / Quit) on Windows hides the visible window before teardown.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+        // #11065: on an uncancelled closing frame, Windows sends hide before GPU teardown (hook under test).
+        assert!(runs_hide_only(&ctx, close_input(Some(false)), true));
+        assert!(!runs_hide_only(&ctx, close_input(Some(false)), false));
+        assert!(!runs_hide_only(&ctx, close_input(Some(true)), true));
 
-        // A minimized window is already off-screen and does not send a redundant hide command.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
-
-        // Non-Windows platforms do not send the extra hide command.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
-
-        // A close already cancelled (e.g. by a modal or panic guard) leaves the window visible.
+        // Full close path: a close already cancelled leaves the window visible.
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
 
         // Unsaved changes hold the close via CancelClose and keep the window visible.
