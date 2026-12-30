@@ -1121,6 +1121,40 @@ mod xfa_model {
     }
 
     #[test]
+    fn relative_som_matches_the_outer_occurrence_as_well_as_the_inner_row() {
+        let mut root = form();
+        let branches = &mut root.children[0].children;
+        for (name, index, value) in [("table", 1, ""), ("inputs", 0, "wrong branch"), ("inputs", 1, "matched")] {
+            let som = format!("form1[0].page1[0].{name}[{index}]");
+            let row = |index| {
+                let som = format!("{som}.row[{index}]");
+                XfaNode {
+                    children: vec![field("cost", &format!("{som}.cost[0]"), if index == 0 { "first row" } else { value }, true)],
+                    name: "row".into(),
+                    index,
+                    som,
+                    kind: Some(XfaKind::Subform),
+                    ..Default::default()
+                }
+            };
+            branches.push(XfaNode {
+                name: name.into(),
+                index,
+                children: vec![row(0), row(1)],
+                som,
+                kind: Some(XfaKind::Subform),
+                ..Default::default()
+            });
+        }
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].table[1].row[1].cost[0]".into(), ..Default::default() };
+        for (path, expected) in [("inputs.row.cost", "matched"), ("inputs[0].row.cost", "wrong branch")] {
+            let script = format!(r#"xfa.resolveNode("{path}").rawValue"#);
+            let out = run_xfa(&script, &event, &XfaDoc::default(), &root, Limits::default());
+            assert_eq!(out.result.as_deref(), Some(expected), "{path}");
+        }
+    }
+
+    #[test]
     fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();

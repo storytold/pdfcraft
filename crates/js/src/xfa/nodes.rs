@@ -118,6 +118,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     // When the first name takes us up to another branch, remember the levels
     // we left. On the way down, each corresponding level can supply an index
     // (XFA 3.3, Inferred Index for Ancestors of the Container).
+    let relative = from == h.current && !expr.starts_with(['$', '.']) && !expr.starts_with("this.");
     let mut parallel = Vec::new();
     let mut depth = 0;
     while !rest.is_empty() && depth < MAX_DEPTH {
@@ -146,7 +147,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         if descend || name == "parent" || index.as_deref() == Some("*") {
             parallel.clear();
         }
-        let inferred = parallel.pop().unwrap_or(0);
+        let mut inferred = parallel.pop().unwrap_or(0);
         let mut next = Vec::new();
         for &c in &cur {
             match name {
@@ -172,10 +173,12 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                             if !found.is_empty() {
                                 if found.contains(&child) || index.as_deref() == Some("*") {
                                     parallel.clear();
+                                } else if relative {
+                                    inferred = h.nodes.get(child).map_or(0, |node| node.index);
                                 }
                                 break;
                             }
-                            if from == h.current && !expr.starts_with(['$', '.']) && !expr.starts_with("this.") {
+                            if relative {
                                 parallel.push(h.nodes.get(child).map_or(0, |node| node.index));
                             }
                             child = p;
