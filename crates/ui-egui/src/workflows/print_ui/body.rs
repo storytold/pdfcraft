@@ -221,9 +221,12 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         .collect();
     // The line between the standard sizes and the custom ones falls before the first custom size.
     let mut separator = papers.len();
-    papers.extend(d.custom_papers.iter().enumerate().map(|(index, p)| {
-        (paper_choice_key(d, d.papers.len() + index), lbl(format!("{} ({})", p.name, units.size(p.width, p.height))))
-    }));
+    papers.extend(
+        d.custom_papers
+            .iter()
+            .enumerate()
+            .map(|(index, p)| (paper_choice_key(d, d.papers.len() + index), lbl(format!("{} ({})", p.name, units.size(p.width, p.height))))),
+    );
     if detecting {
         papers.insert(0, ("detecting".to_owned(), lbl(tl!("Detecting paper…"))));
         separator += 1;
