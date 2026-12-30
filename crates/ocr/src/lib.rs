@@ -224,11 +224,13 @@ pub struct RecognizeOptions {
     /// (Tesseract: `tesseract::language_code`, allow-listed before anything reaches a process);
     /// unknown codes fall back to the engine's default.
     pub language: String,
+    /// Ask Tesseract to skip its built-in dictionaries while keeping the selected character model.
+    pub disable_dictionaries: bool,
 }
 
 impl Default for RecognizeOptions {
     fn default() -> Self {
-        RecognizeOptions { language: "en".into() }
+        RecognizeOptions { language: "en".into(), disable_dictionaries: false }
     }
 }
 

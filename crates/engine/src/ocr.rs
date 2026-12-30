@@ -114,6 +114,8 @@ pub struct OcrSettings {
     pub dpi: f32,
     /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
     pub language: String,
+    /// Ask Tesseract to skip its built-in dictionaries while keeping the selected character model.
+    pub disable_dictionaries: bool,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
     /// also has text, #1028) and only the words that aren't already there are added.
@@ -203,6 +205,7 @@ impl Default for OcrSettings {
         OcrSettings {
             dpi: 300.0,
             language: "en".into(),
+            disable_dictionaries: false,
             skip_text_pages: true,
             native_text_only: false,
             skip_text_files: false,
@@ -222,6 +225,35 @@ impl Default for OcrSettings {
     }
 }
 
+/// A deliberate skip can leave the original in a searchable copy. A failed
+/// reading must stop publication, even when other pages yielded words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OcrSkip {
+    PageHasText,
+    FileHasText,
+    Failed(String),
+}
+
+impl OcrSkip {
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::PageHasText => "the page already contains text",
+            Self::FileHasText => "the file already contains text",
+            Self::Failed(reason) => reason,
+        }
+    }
+}
+
+/// Refuse the entire result before adding or exporting any of its words.
+fn check_readings(pages: &[OcrPage]) -> Result<(), String> {
+    for page in pages {
+        if let Some(OcrSkip::Failed(reason)) = &page.skipped {
+            return Err(format!("page {}: {reason}", page.page.saturating_add(1)));
+        }
+    }
+    Ok(())
+}
+
 /// What recognition found on one page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrPage {
@@ -230,7 +262,7 @@ pub struct OcrPage {
     /// Words recognised but left out because the page's own text already has them there.
     pub already_on_page: usize,
     /// Why the page was not read, if it was skipped.
-    pub skipped: Option<String>,
+    pub skipped: Option<OcrSkip>,
     /// Notes about a partial reading: the words stand, but something on the way did not (an
     /// ensemble partner failed and the page keeps the primary engine's reading alone).
     pub notes: Vec<String>,
@@ -282,6 +314,13 @@ pub fn install(ocr: Ocr) -> Arc<dyn Recognizer> {
 /// Whether an ocrs recogniser has been loaded (from the model files, or by [`install`]).
 fn ocrs_loaded() -> bool {
     ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.is_some())
+}
+
+/// Whether Automatic has a loaded built-in primary. A dialog must not wait
+/// for the models to load or assume that discovered files will load successfully.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn built_in_primary_ready() -> bool {
+    ENGINES.try_lock().is_ok_and(|slot| slot.as_ref().is_some_and(|cache| cache.ocrs.is_some()))
 }
 
 /// How long a negative engine probe (no program there) is remembered. A short TTL, not
@@ -842,7 +881,8 @@ impl OcrSteps {
 
     fn prepare(&mut self, page: usize, info: PageInfo) -> Result<OcrShot, OcrPage> {
         let settings = &self.job.settings;
-        let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), notes: Vec::new() };
+        let skip = |why| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why), notes: Vec::new() };
+        let failed = |why| skip(OcrSkip::Failed(why));
         let r = &mut self.renderer;
         // The boxes of all text on the page, in view space: an earlier OCR layer's, and words
         // only /ActualText names, so neither is read again.
@@ -852,16 +892,16 @@ impl OcrSteps {
             .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
             .unwrap_or_default();
         if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && has_own_text(r, page) {
-            return Err(skip("the page already contains text"));
+            return Err(skip(OcrSkip::PageHasText));
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.
         let scale = self.job.render_scale(page);
         let shot = r.render(RenderRequest { page, scale, ..Default::default() });
         if let Some(e) = shot.error {
-            return Err(skip(&e));
+            return Err(failed(e));
         }
-        let full = pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()).map_err(|e| skip(&e.to_string()))?;
+        let full = pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()).map_err(|e| failed(e.to_string()))?;
         // The optional region: crop the rendered page, clamped; an empty region skips the
         // page with a named reason (nothing was asked of it).
         let (image, offset) = match settings.region {
@@ -869,9 +909,9 @@ impl OcrSteps {
             Some(region) => match clamp_region(region, shot.width, shot.height) {
                 Some([x0, y0, x1, y1]) => match crop(&full, x0, y0, x1, y1) {
                     Some(c) => (c, [x0 as f32, y0 as f32]),
-                    None => return Err(skip("the selected region is empty")),
+                    None => return Err(failed("the selected region is empty".into())),
                 },
-                None => return Err(skip("the selected region is outside the page")),
+                None => return Err(failed("the selected region is outside the page".into())),
             },
         };
         // Preprocessing sits between the page raster and recognition; its word boxes come
@@ -890,7 +930,7 @@ impl OcrSteps {
                 binarize: settings.binarize,
             },
         )
-        .map_err(|e| skip(&e.to_string()))?;
+        .map_err(|e| failed(e.to_string()))?;
         Ok(OcrShot {
             page,
             image: Some(pre.image),
@@ -900,7 +940,7 @@ impl OcrSteps {
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone(), disable_dictionaries: settings.disable_dictionaries },
             output_mode: settings.output_mode,
         })
     }
@@ -960,7 +1000,7 @@ impl OcrShot {
         let page = self.page;
         let outcome = match outcome {
             Ok(o) => o,
-            Err(e) => return OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(e), notes: Vec::new() },
+            Err(e) => return OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(OcrSkip::Failed(e)), notes: Vec::new() },
         };
         let (info, inverse, offset, scale) = (&self.info, self.inverse, self.offset, self.pixels_per_point);
         let to_user = |x: f32, y: f32| {
@@ -1067,6 +1107,7 @@ impl Session {
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
     pub fn apply_ocr(&mut self, id: DocId, found: &[OcrPage]) -> Result<usize, EditError> {
+        check_readings(found).map_err(EditError::Invalid)?;
         let edits: Vec<Edit> =
             found.iter().filter(|p| !p.words.is_empty()).map(|p| Edit::AddOcrText { page: p.page, words: p.words.clone() }).collect();
         let words = found.iter().map(|p| p.words.len()).sum();
@@ -1124,6 +1165,7 @@ impl Session {
     /// touched; the caller chooses where the bytes are written. Refuses when there are no
     /// words at all (an empty document would silently lose the scan's content).
     pub fn editable_ocr_bytes(&self, id: DocId, found: &[OcrPage]) -> Result<Arc<Vec<u8>>, String> {
+        check_readings(found)?;
         let doc = self.get(id).ok_or("no such document")?;
         let words = layer::validate_words(found.iter().flat_map(|p| &p.words)).map_err(|e| e.to_string())?;
         if words == 0 {
@@ -1335,13 +1377,7 @@ impl FileJob {
             let pages = job
                 .pages
                 .iter()
-                .map(|&page| OcrPage {
-                    already_on_page: 0,
-                    page,
-                    words: Vec::new(),
-                    skipped: Some("the file already contains text".into()),
-                    notes: Vec::new(),
-                })
+                .map(|&page| OcrPage { already_on_page: 0, page, words: Vec::new(), skipped: Some(OcrSkip::FileHasText), notes: Vec::new() })
                 .collect();
             return Ok(Opened::Skipped(FileResult { bytes, pages, file_skipped: Some("the file already contains text".into()) }));
         }
@@ -1918,12 +1954,39 @@ mod tests {
         let (r, fake) = fake_recognizers();
         let out = recognize_file("t.pdf", bytes, None, OcrSettings::default(), &r, true, |_, _| true).unwrap();
         assert_eq!(fake.calls(), 0);
-        assert_eq!(out.pages[0].skipped.as_deref(), Some("the page already contains text"));
+        assert_eq!(out.pages[0].skipped.as_ref().map(OcrSkip::reason), Some("the page already contains text"));
         assert_eq!(out.words(), 0);
         // Second run over the same (already text-bearing) file: skipped pages again, no calls.
         let again = recognize_file("t.pdf", out.bytes, None, OcrSettings::default(), &r, true, |_, _| true).unwrap();
         assert_eq!(fake.calls(), 0);
-        assert_eq!(again.pages[0].skipped.as_deref(), Some("the page already contains text"));
+        assert_eq!(again.pages[0].skipped.as_ref().map(OcrSkip::reason), Some("the page already contains text"));
+    }
+
+    #[test]
+    fn failed_page_blocks_all_output_but_a_secondary_warning_keeps_the_reading() {
+        let bytes = Session::new().create_blank(100.0, 100.0, 2).unwrap();
+        let open = || {
+            let Opened::Read(file) = FileJob::open("scan.pdf", bytes.clone(), None, OcrSettings::default(), false).unwrap() else {
+                panic!("blank scan")
+            };
+            file
+        };
+        let mut file = open();
+        let mut steps = file.job.take().unwrap().steps();
+        let mut first = steps.next_page().unwrap().unwrap().read(&fake_recognizers().0);
+        first.notes.push("secondary unavailable".into());
+        let failed = steps.next_page().unwrap().unwrap().place(Err("dictionary option rejected".into()));
+        let pages = vec![first.clone(), failed];
+        let before = file.session.get(file.id).unwrap().bytes.clone();
+        let error = file.session.apply_ocr(file.id, &pages).unwrap_err().to_string();
+        assert!(error.contains("page 2") && error.contains("dictionary option rejected"), "{error}");
+        assert!(Arc::ptr_eq(&before, &file.session.get(file.id).unwrap().bytes));
+        let error = file.session.editable_ocr_bytes(file.id, &pages).unwrap_err();
+        assert!(error.contains("page 2") && error.contains("dictionary option rejected"), "{error}");
+        let error = file.finish(pages).err().unwrap();
+        assert!(error.contains("page 2") && error.contains("dictionary option rejected"), "{error}");
+        let result = open().finish(vec![first]).unwrap();
+        assert!(result.words() > 0 && !result.pages[0].notes.is_empty());
     }
 
     /// The web build prepares pages with [`OcrJob::steps`] and has a worker read each image,
@@ -1953,7 +2016,7 @@ mod tests {
         let mut steps = s.ocr_job(id, &[0], OcrSettings { force_ocr: true, ..Default::default() }).unwrap().steps();
         let mut shot = steps.next_page().unwrap().unwrap();
         let page = shot.place(Err("worker gone".into()));
-        assert_eq!(page.skipped.as_deref(), Some("worker gone"));
+        assert_eq!(page.skipped.as_ref().map(OcrSkip::reason), Some("worker gone"));
         // Once the image is handed on, it can't be read here as well.
         assert!(shot.take_image().is_some() && shot.image().is_none());
         assert!(shot.read(&r).skipped.is_some());
@@ -1969,7 +2032,7 @@ mod tests {
         let id = s.open("t.pdf", None, bytes, None).unwrap();
         let mut steps = s.ocr_job(id, &[], OcrSettings::default()).unwrap().steps();
         let Some(Err(page)) = steps.next_page() else { panic!("the text page should be skipped") };
-        assert_eq!(page.skipped.as_deref(), Some("the page already contains text"));
+        assert_eq!(page.skipped.as_ref().map(OcrSkip::reason), Some("the page already contains text"));
     }
 
     /// The web build has no model files: a recogniser loaded from downloaded bytes is installed
@@ -2033,7 +2096,7 @@ mod tests {
             already_on_page: 0,
             page: n,
             words: confs.iter().map(|c| word(*c)).collect(),
-            skipped: skipped.map(str::to_string),
+            skipped: skipped.map(|reason| OcrSkip::Failed(reason.into())),
             notes: Vec::new(),
         };
         let pages = vec![

@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
 use pdfcraft_engine::{AddedText, Edit, Session, export};
 use pdfcraft_ui_egui::PdfCraftApp;
@@ -27,8 +28,10 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
 
 /// Presses OK of the open Recognize Text dialog.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    // The dialog holds OK until the app has checked the settings and started the run.
+    let ok = h.get_by_role_and_label(Role::Button, "Recognize text");
+    assert!(!ok.accesskit_node().is_disabled(), "OK was enabled");
+    ok.click();
     h.run_steps(3);
 }
 
@@ -67,13 +70,37 @@ fn recognize_text_dialog_adds_searchable_text() {
     assert!(h.execute("ocr.recognize"));
     h.run_steps(2);
     h.get_by_label("Document language");
+    let dictionaries = "Turn off Tesseract dictionaries";
+    assert!(h.get_by_role_and_label(Role::CheckBox, dictionaries).accesskit_node().is_disabled());
+    let tesseract = pdfcraft_engine::ocr::engines_status().iter().any(|e| e.id == "tesseract" && e.available);
+    let built_in = pdfcraft_engine::ocr::recognizers(&OcrSettings { engine: pdfcraft_engine::ocr::EngineChoice::Ocrs, ..Default::default() }).is_ok();
     h.get_by_label("Output");
     if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+        // With neither reader installed the dialog must refuse Automatic and prevent a run.
+        let id = h.state().dialogs.open_dialogs().first().unwrap().id;
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().dialogs.set_json_field(&ctx, id, "engine", serde_json::json!("auto")).is_err());
+        assert!(h.get_by_role_and_label(Role::Button, "Recognize text").accesskit_node().is_disabled());
         return;
+    }
+    // Let the dialog pick up the completed engine probes before choosing Automatic.
+    h.run_steps(2);
+    set_field(&mut h, "engine", serde_json::json!("auto"));
+    set_field(&mut h, "strategy", serde_json::json!("primary"));
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, dictionaries).accesskit_node().is_disabled(), built_in || !tesseract);
+    set_field(&mut h, "strategy", serde_json::json!("confidence"));
+    let option = h.get_by_role_and_label(Role::CheckBox, dictionaries);
+    assert_eq!(option.accesskit_node().is_disabled(), !tesseract);
+    if tesseract {
+        option.click();
+        h.run_steps(2);
+    }
+    if built_in {
+        set_field(&mut h, "engine", serde_json::json!("ocrs"));
     }
     confirm_recognize(&mut h);
     h.run_steps(3);
+    assert_eq!(h.state().ocr_draft.settings().disable_dictionaries, tesseract);
     assert!(h.state().ocr_run.is_none(), "finished");
     let toast = notice(&h);
     assert!(toast.starts_with("Recognized ") && toast.contains("on 1 page"), "{toast}");

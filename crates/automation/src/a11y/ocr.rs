@@ -31,6 +31,7 @@ impl Automation {
             };
         }
         for (key, flag) in [
+            ("disable_dictionaries", &mut settings.disable_dictionaries),
             ("auto_rotate", &mut settings.auto_rotate),
             ("deskew", &mut settings.deskew),
             ("denoise", &mut settings.denoise),
@@ -86,7 +87,7 @@ impl Automation {
         found
             .iter()
             .map(|p| match &p.skipped {
-                Some(why) => json!({ "page": p.page + 1, "skipped": why }),
+                Some(why) => json!({ "page": p.page + 1, "skipped": why.reason() }),
                 None => {
                     let mut page = json!({ "page": p.page + 1, "words": p.words.len(), "already_on_page": p.already_on_page });
                     // The editable output's substitution warnings (characters no font could
@@ -187,6 +188,9 @@ impl Automation {
                     ok += 1;
                     words += r.words();
                     let mut entry = json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped_pages });
+                    if r.pages.iter().any(|page| !page.notes.is_empty()) {
+                        entry["pages"] = json!(Self::ocr_pages_json(&r.pages, false));
+                    }
                     // The batch's low-confidence note: at or under the settings' threshold (60
                     // by default), on 1-based sorted pages.
                     let threshold = settings.low_confidence_threshold;
@@ -356,7 +360,10 @@ impl Automation {
                 let mut page =
                     json!({ "page": p.page + 1, "already_on_page": p.already_on_page, "words": words, "mean_confidence": p.mean_confidence().map(|c| (c * 10.0).round() / 10.0) });
                 if let Some(why) = &p.skipped {
-                    page["skipped"] = json!(why);
+                    page["skipped"] = json!(why.reason());
+                }
+                if !p.notes.is_empty() {
+                    page["notes"] = json!(p.notes);
                 }
                 page
             })
