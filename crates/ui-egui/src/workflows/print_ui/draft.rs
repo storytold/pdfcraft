@@ -282,8 +282,8 @@ impl PrintDraft {
         // It is a choice, as one made in the dialog: the driver's default paper, read in the
         // background (#5861), must not replace it.
         self.paper_overridden = true;
-        // Another paper picked under Label stays this job's.
-        self.paper_picked &= self.paper_without_label() != paper;
+        // Only another paper picked under Label stays this job's.
+        self.paper_picked &= self.handling == Handling::Label && !self.on_label_stock();
     }
 
     /// Whether Label holds the label stock.

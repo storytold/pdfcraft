@@ -2471,6 +2471,18 @@ fn a_paper_picked_by_hand_is_this_jobs() {
             (office, on_label),
             (Layout("size"), "A4"),
         ],
+        // Also when that printer's own paper is the same one.
+        &[
+            (Pick("A5"), "A5"),
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("A5"), "Label: A5"),
+            (office, "Label: A5"),
+            (Cancel, "A5"),
+            (labels, "A5"),
+        ],
     ];
     walk(&(own.into(), (300.0, 500.0)), table);
 }
