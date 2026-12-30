@@ -2200,3 +2200,25 @@ fn checker_reports_each_untagged_annotation_without_copying_shared_dictionaries(
 }
 
 mod untagged;
+
+#[test]
+fn indirect_figure_roles_are_listed_checked_and_editable() {
+    let mut doc = figures_doc();
+    for (number, role) in [(7, "Figure"), (8, "Photo")] {
+        let name = doc.add(pdfcraft_cos::Object::name(role));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(number, 0), |d| d.set(b"S".to_vec(), pdfcraft_cos::Object::Ref(name))).unwrap();
+    }
+    let f = figures(&doc);
+    assert_eq!(f.len(), 2, "indirect Figure and role-mapped Photo");
+    assert_eq!((f[0].page, f[0].alt.as_deref(), f[0].bbox), (Some(0), None, Some([10.0, 150.0, 50.0, 170.0])));
+    assert_eq!((f[1].alt.as_deref(), f[1].bbox), (Some("A bar"), Some([100.0, 100.0, 150.0, 130.0])));
+    let options = Options { rules: [Rule::FiguresAltText].into(), pages: None };
+    let report = check(&doc, &options);
+    let findings = &report.result(Rule::FiguresAltText).unwrap().findings;
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].object, Some(f[0].obj));
+    set_alt(&mut doc, f[0].obj, Some("A rectangle")).unwrap();
+    assert_eq!(figures(&doc)[0].alt.as_deref(), Some("A rectangle"));
+    assert!(check(&doc, &options).result(Rule::FiguresAltText).unwrap().findings.is_empty());
+    assert!(doc.get(f[0].obj).as_dict().unwrap().reference(b"S").is_some());
+}

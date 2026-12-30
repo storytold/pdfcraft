@@ -647,7 +647,7 @@ pub fn figure_listing(doc: &Document) -> Listing<Figure> {
     let figures: Vec<(Element, Option<usize>, Vec<ContentRef>)> = walked
         .list
         .into_iter()
-        .filter(|e| e.dict.name(b"S").is_some_and(|s| standard(doc, &role_map, s) == b"Figure"))
+        .filter(|e| crate::tags::tag_type_name(doc, &e.dict).is_some_and(|s| standard(doc, &role_map, &s) == b"Figure"))
         .map(|e| {
             let marks = mcids(doc, &e.dict, e.page, &pages, &mut streams);
             // The first mark on a page of the document: an MCR whose `/Pg` names no page must not
@@ -682,8 +682,8 @@ fn check_figure(doc: &Document, obj: ObjRef) -> Result<Dict, AltError> {
     let root = tree_root(doc).ok_or(AltError::Untagged)?;
     let role_map = root.get(b"RoleMap").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let d = doc.get(obj).as_dict().cloned().ok_or(AltError::NotAFigure(obj.num))?;
-    match d.name(b"S") {
-        Some(s) if standard(doc, &role_map, s) == b"Figure" => Ok(d),
+    match crate::tags::tag_type_name(doc, &d) {
+        Some(s) if standard(doc, &role_map, &s) == b"Figure" => Ok(d),
         _ => Err(AltError::NotAFigure(obj.num)),
     }
 }

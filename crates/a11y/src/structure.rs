@@ -351,10 +351,10 @@ impl Walker<'_> {
             }
             _ => {}
         }
-        let Some(s) = d.name(b"S") else { return };
+        let Some(s) = crate::tags::tag_type_name(self.doc, d) else { return };
         let page = self.page_of(d).or(page);
         let alt = self.has_text(d, b"Alt") || self.has_text(d, b"ActualText");
-        let ty = self.standard(s);
+        let ty = self.standard(&s);
         let kind = kind_of(&ty);
         let attrs = if matches!(kind, Kind::Table | Kind::Td | Kind::Th) { self.attr_dicts(d) } else { Vec::new() };
         let frame = Frame {
