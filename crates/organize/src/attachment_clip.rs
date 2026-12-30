@@ -39,8 +39,9 @@ pub struct AttachmentClip {
 ///
 /// Refused, so a cut that copies first never removes a file that could not be carried: no such
 /// attachment, a file that is not embedded (an external reference), a stream whose filters
-/// cannot be decoded or that decodes past 256 MiB, a key shared by more than one entry, and a file the document holds encrypted
-/// because it was opened without the password its embedded files need (§7.6.6).
+/// cannot be decoded or that decodes past 256 MiB, a key shared by more than one entry, and a
+/// file the document holds encrypted because it was opened without the password its embedded
+/// files need (§7.6.6).
 pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, OrganizeError> {
     let (_, value) = find_unique(doc, key)?;
     let spec = doc.resolve(&value);

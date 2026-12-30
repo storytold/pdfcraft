@@ -236,12 +236,22 @@ fn a_key_two_attachments_share_is_refused_by_name_or_key_for_copy_and_cut_and_ch
     let (dir, mut auto, a, b) = pair();
     let shared = share_key(&mut auto, dir.path(), a, "shared.pdf");
     assert_eq!(attachments(&mut auto, shared).len(), 2, "both entries are listed");
-    for args in [json!({ "name": "other.txt" }), json!({ "key": "note.txt" }), json!({ "name": "other.txt", "cut": true }), json!({ "key": "note.txt", "cut": true })] {
+    for args in [
+        json!({ "name": "other.txt" }),
+        json!({ "key": "note.txt" }),
+        json!({ "name": "other.txt", "cut": true }),
+        json!({ "key": "note.txt", "cut": true }),
+    ] {
         let mut args = args;
         args["doc"] = json!(b);
         args["from"] = json!(shared);
         let why = fails(&mut auto, "attachment_copy", args.clone());
-        assert!(!why.is_empty(), "{args}");
+        let want = if args.get("key").is_some() {
+            "2 document attachments share the key \"note.txt\", so one cannot be picked out"
+        } else {
+            "attachment note.txt is the key of more than one attachment, so one cannot be picked out safely"
+        };
+        assert!(why.contains(want), "{args}: {why}");
         assert_eq!(attachments(&mut auto, shared).len(), 2, "the source keeps both files after {args}");
         assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted after {args}");
     }

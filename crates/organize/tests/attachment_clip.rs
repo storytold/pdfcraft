@@ -301,11 +301,8 @@ fn adding_an_attachment_still_trims_its_description() {
 fn a_key_that_two_entries_carry_is_refused_so_neither_is_taken_for_the_other() {
     let mut doc = attached("notes.txt", stored(b"x"), &[]);
     let second = doc.add(Object::Stream(stored(b"y")));
-    let spec = doc.add(dict([
-        ("Type", Object::name("Filespec")),
-        ("UF", text("other.txt")),
-        ("EF", Object::Dict(dict([("F", Object::Ref(second))]))),
-    ]));
+    let spec =
+        doc.add(dict([("Type", Object::name("Filespec")), ("UF", text("other.txt")), ("EF", Object::Dict(dict([("F", Object::Ref(second))])))]));
     let root = doc.root().unwrap();
     let catalog = doc.get(root).as_dict().cloned().unwrap();
     let names = doc.resolve(catalog.get(b"Names").unwrap()).as_dict().cloned().unwrap();

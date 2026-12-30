@@ -33,6 +33,11 @@ pub(crate) fn document_attachment_key(doc: &Document, key: Option<&str>, name: O
         [key] => Ok(key.clone()),
         [] if key.is_some() => Err(ToolError::InvalidArgs(format!("there is no document attachment with key {:?}", key.unwrap_or_default()))),
         [] => Err(ToolError::InvalidArgs(format!("there is no document attachment named {:?}; use a name from doc_info", name.unwrap_or_default()))),
+        _ if key.is_some() => Err(ToolError::InvalidArgs(format!(
+            "{} document attachments share the key {:?}, so one cannot be picked out",
+            keys.len(),
+            key.unwrap_or_default()
+        ))),
         _ => Err(ToolError::InvalidArgs(format!(
             "more than one document attachment is named {:?}; provide its key from doc_info",
             name.unwrap_or_default()
