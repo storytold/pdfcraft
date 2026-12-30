@@ -488,6 +488,27 @@ fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
 }
 
 #[test]
+fn explicit_dollar_pictures_show_the_same_exact_amount_in_text_and_scripts() {
+    let picture = "num(en_US){$z,zzz,zz9.99}";
+    let xml = format!(
+        r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+        <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+        <field name="cost" id="cost" w="3in" h="0.3in" access="nonInteractive"><ui><numericEdit/></ui>
+          <value><decimal>1234567.80</decimal></value><format><picture>{picture}</picture></format></field>
+        <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"
+          xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Due <span xfa:embed="#cost"/></p></body></exData></value></draw>
+    </subform></template>"##
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["$1,234,567.80", "Due $1,234,567.80"]);
+    assert_eq!(crate::formatted_value(picture, "000012.5").as_deref(), Some("$12.50"));
+    assert_eq!(crate::formatted_value(picture, "0").as_deref(), Some("$0.00"));
+    for raw in ["1.234", "12345678", "1.2.3", ""] {
+        assert_eq!(crate::formatted_value(picture, raw), None, "{raw}");
+    }
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
