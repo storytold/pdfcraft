@@ -1462,10 +1462,14 @@ fn xobject(
                 out.doomed.push(r);
                 return Some(None);
             }
-            match image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images) {
+            let cleared = image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images).and_then(|new| {
+                let Some(mut new) = new else { return Ok(None) };
+                crate::clean_parts::clean(doc, &mut new.dict, &mut scope.cleaned, &mut *scope.images).ok_or(())?;
+                Ok(Some(new))
+            });
+            match cleared {
                 Ok(None) => None,
-                Ok(Some(mut new)) => {
-                    crate::clean_parts::clean(doc, &mut new.dict, &mut scope.cleaned, &mut *scope.images);
+                Ok(Some(new)) => {
                     let nr = doc.add(Object::Stream(new));
                     let n = fresh_name(scope, xobjects);
                     xobjects.set(n.clone(), Object::Ref(nr));

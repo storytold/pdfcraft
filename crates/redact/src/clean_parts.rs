@@ -1,71 +1,90 @@
 //! The colour space and the layer of an image's cleared copy, without what they don't draw or show it
 //! by. An ICC profile's stream, a calibrated space's dictionary, a tint function or a layer's membership
 //! dictionary may hold any other entry, and one that leads to the image as it was (`/OriginalImage`,
-//! `/Metadata`) would keep that image in a full save. As for the image itself, only entries known to
-//! matter are copied. What holds nothing else stays the object it was, so the file still shares it.
+//! `/Metadata`) would keep that image in a full save. As for the image itself, only the entries each part
+//! is defined by are copied, and only data of its own kind and length. What holds nothing else stays the
+//! object it was, so the file still shares it.
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
 use crate::globals::followed;
-use crate::image::plain_value;
+use crate::image::{plain_value, space_components};
 
-/// The entries of an ICC profile, a calibrated or Lab space and a function whose values are numbers.
-const NUMBERS: [&[u8]; 16] = [
-    b"N",
-    b"Range",
-    b"WhitePoint",
-    b"BlackPoint",
-    b"Gamma",
-    b"Matrix",
-    b"FunctionType",
-    b"Domain",
-    b"Size",
-    b"BitsPerSample",
-    b"Order",
-    b"Encode",
-    b"Decode",
-    b"C0",
-    b"C1",
-    b"Bounds",
-];
+/// The entries that define an ICC profile, a calibrated or Lab space and a function, but for those that
+/// name other parts.
+const PROFILE_ENTRIES: [&[u8]; 2] = [b"N", b"Range"];
+const CALIBRATED_ENTRIES: [&[u8]; 5] = [b"WhitePoint", b"BlackPoint", b"Gamma", b"Matrix", b"Range"];
+const FUNCTION_ENTRIES: [&[u8]; 12] =
+    [b"FunctionType", b"Domain", b"Range", b"Size", b"BitsPerSample", b"Order", b"Encode", b"Decode", b"C0", b"C1", b"N", b"Bounds"];
 
 /// How deep a colour space or a visibility expression is followed.
 const MAX_DEPTH: usize = 64;
 
-/// The most values copied for one image: far past any real space or layer, and an end to parts that
+/// The most values copied for one colour space or layer: far past any real one, and an end to parts that
 /// name each other over and over.
 const MAX_VALUES: usize = 1 << 16;
 
 /// The most a profile, a function or a lookup table may decode to.
 const MAX_DECODED: usize = 16 << 20;
 
+/// What a stream in a colour space holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Role {
+    Profile,
+    /// A sampled function, of a table of this many bytes.
+    Samples(usize),
+    Calculator,
+    /// An Indexed space's colours, of this many bytes.
+    Lookup(usize),
+}
+
+impl Role {
+    /// How much of `data` is of this kind: a reader has no use for what follows. `None` when it is of another.
+    fn length_in(self, data: &[u8]) -> Option<usize> {
+        match self {
+            Self::Profile => {
+                // The size and the signature in the header (ICC.1:2022 §7.2.2 and §7.2.9).
+                let size = usize::try_from(u32::from_be_bytes(*data.first_chunk()?)).ok()?;
+                (data.get(36..40)? == b"acsp" && size >= 128).then_some(size.min(data.len()))
+            }
+            Self::Samples(size) | Self::Lookup(size) => Some(size.min(data.len())),
+            Self::Calculator => (data.trim_ascii_start().starts_with(b"{") && data.is_ascii()).then_some(data.len()),
+        }
+    }
+}
+
 /// What one run cleaned, so images that share a part share its copy.
 #[derive(Default)]
 pub(crate) struct Cleaned {
-    copies: HashMap<ObjRef, ObjRef>,
+    /// Each stream that was read, in the role it had there, and the one to use for it.
+    streams: HashMap<(ObjRef, Role), ObjRef>,
     /// The groups in the catalog's `/OCProperties`, once a layer was met.
     layers: Option<HashSet<ObjRef>>,
 }
 
-/// Cleans the `/ColorSpace` and `/OC` of a cleared copy's `dict`, as copied from the original.
-pub(crate) fn clean(doc: &mut Document, dict: &mut Dict, run: &mut Cleaned, images: &mut ImageBudget) {
+/// Cleans the `/ColorSpace` and `/OC` of a cleared copy's `dict`, as copied from the original. `None` when
+/// the colour space can't be read, so the image can't be drawn in it.
+pub(crate) fn clean(doc: &mut Document, dict: &mut Dict, run: &mut Cleaned, images: &mut ImageBudget) -> Option<()> {
     let mut parts = Parts { doc, run, images, room: MAX_VALUES };
     if let Some(space) = dict.remove(b"ColorSpace") {
-        dict.set(b"ColorSpace".to_vec(), parts.space(&space, 0));
+        dict.set(b"ColorSpace".to_vec(), parts.space(&space, 0)?);
     }
+    parts.room = MAX_VALUES;
     if let Some(layer) = dict.remove(b"OC").map(|oc| parts.layer(&oc)).filter(|oc| *oc != Object::Null) {
         dict.set(b"OC".to_vec(), layer);
     }
+    Some(())
 }
 
-/// Every method gives the clean form of the value it is named for, null for one of another kind.
+/// Every method gives the clean form of the value it is named for. For one of another kind, those of a
+/// colour space give `None`, and those of a layer null.
 struct Parts<'a> {
     doc: &'a mut Document,
     run: &'a mut Cleaned,
     images: &'a mut ImageBudget,
-    /// How many more values this image may copy.
+    /// How many more values this colour space or layer may copy.
     room: usize,
 }
 
@@ -83,101 +102,162 @@ impl Parts<'_> {
     }
 
     /// A colour space (ISO 32000-2 §8.6). What follows the name of a device space means nothing.
-    fn space(&mut self, o: &Object, depth: usize) -> Object {
-        if !self.enter(1, depth) {
-            return Object::Null;
-        }
+    fn space(&mut self, o: &Object, depth: usize) -> Option<Object> {
+        self.enter(1, depth).then_some(())?;
         let at = followed(self.doc, o);
         let clean = match &*at {
             Object::Name(_) => (*at).clone(),
+            Object::Array(a) if a.first()?.as_name()? == b"ICCBased" => return self.icc_based(o, a),
             Object::Array(a) => {
-                let Some(family) = a.first().and_then(Object::as_name) else { return Object::Null };
-                let parts: &[fn(&mut Self, &Object, usize) -> Object] = match family {
-                    b"ICCBased" | b"CalGray" | b"CalRGB" | b"Lab" => &[Self::definition],
-                    b"Indexed" | b"I" => &[Self::space, Self::number, Self::lookup],
-                    b"Separation" | b"DeviceN" => &[Self::names, Self::space, Self::definition],
-                    _ => &[],
-                };
-                let rest = a.iter().skip(1).zip(parts).map(|(o, part)| part(self, o, depth + 1));
-                Object::Array(a.iter().take(1).cloned().chain(rest).collect())
+                let mut clean = vec![Object::Name(a.first()?.as_name()?.into())];
+                match a.first()?.as_name()? {
+                    b"CalGray" | b"CalRGB" | b"Lab" => clean.push(self.calibrated(a.get(1)?)?),
+                    b"Indexed" | b"I" => clean.extend(self.indexed(a, depth)?),
+                    b"Separation" | b"DeviceN" => {
+                        clean.extend([self.names(a.get(1)?)?, self.space(a.get(2)?, depth + 1)?, self.function(a.get(3)?, depth + 1)?]);
+                    }
+                    _ => {}
+                }
+                Object::Array(clean)
             }
-            _ => return Object::Null,
+            _ => return None,
         };
-        self.shared(o, clean)
+        Some(self.shared(o, clean))
     }
 
-    /// The dictionary or stream that defines a calibrated space, an ICC profile or a function.
-    fn definition(&mut self, o: &Object, depth: usize) -> Object {
-        if !self.enter(1, depth) {
-            return Object::Null;
+    /// The base, the highest index and the table of the Indexed space `a`.
+    fn indexed(&mut self, a: &[Object], depth: usize) -> Option<[Object; 3]> {
+        let base = self.space(a.get(1)?, depth + 1)?;
+        let highest = plain_value(self.doc, a.get(2)?).filter(|n| n.as_f64().is_some())?;
+        let colours = highest.as_f64()?.clamp(0.0, 255.0) as usize + 1;
+        let size = colours.checked_mul(self.base_components(&base)?)?;
+        let table = match &*followed(self.doc, a.get(3)?) {
+            Object::String(table) => {
+                let mut table = table.clone();
+                table.bytes.truncate(size);
+                self.shared(a.get(3)?, Object::String(table))
+            }
+            _ => self.stream(a.get(3)?, Dict::new(), Role::Lookup(size))?,
+        };
+        Some([base, highest, table])
+    }
+
+    /// How many components a colour of an Indexed space's table has.
+    fn base_components(&self, base: &Object) -> Option<usize> {
+        match followed(self.doc, base).as_array().map(Vec::as_slice) {
+            Some([family, names, ..]) if family.as_name() == Some(b"DeviceN") => followed(self.doc, names).as_array().map(Vec::len),
+            _ => space_components(self.doc, base),
+        }
+    }
+
+    /// The ICCBased space `a`, which `o` refers to. One whose profile can't be used becomes the space a
+    /// reader falls back to (ISO 32000-2 §8.6.5.5): the profile's `/Alternate`, or the device space of `/N`.
+    fn icc_based(&mut self, o: &Object, a: &[Object]) -> Option<Object> {
+        let at = followed(self.doc, a.get(1)?);
+        let profile = at.as_dict()?;
+        let alternate = profile.get(b"Alternate").and_then(|a| self.alternate(a));
+        let part = alternate.clone().map(|space| (b"Alternate".as_slice(), space));
+        let clean = self.defined_by(profile, &PROFILE_ENTRIES, part);
+        if let Some(stream) = self.stream(a.get(1)?, clean, Role::Profile) {
+            return Some(self.shared(o, Object::Array(vec![Object::name("ICCBased"), stream])));
+        }
+        let (components, device) = match profile.int(b"N")? {
+            1 => (1, "DeviceGray"),
+            3 => (3, "DeviceRGB"),
+            4 => (4, "DeviceCMYK"),
+            _ => return None,
+        };
+        alternate.filter(|space| space_components(self.doc, space) == Some(components)).or_else(|| Some(Object::name(device)))
+    }
+
+    /// A profile's `/Alternate`: a device or calibrated space, as another profile is no use there.
+    fn alternate(&mut self, o: &Object) -> Option<Object> {
+        let at = followed(self.doc, o);
+        let family = at.as_array().and_then(|a| a.first()).unwrap_or(&at).as_name()?;
+        let fits = matches!(family, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"G" | b"RGB" | b"CMYK" | b"CalGray" | b"CalRGB" | b"Lab");
+        if fits { self.space(o, 0) } else { None }
+    }
+
+    /// The dictionary of a calibrated or Lab space.
+    fn calibrated(&mut self, o: &Object) -> Option<Object> {
+        let clean = self.defined_by(followed(self.doc, o).as_dict()?, &CALIBRATED_ENTRIES, None);
+        Some(self.shared(o, Object::Dict(clean)))
+    }
+
+    /// A tint function (ISO 32000-2 §7.10).
+    fn function(&mut self, o: &Object, depth: usize) -> Option<Object> {
+        self.enter(1, depth).then_some(())?;
+        let at = followed(self.doc, o);
+        let dict = at.as_dict()?;
+        let clean = self.defined_by(dict, &FUNCTION_ENTRIES, None);
+        match clean.int(b"FunctionType")? {
+            0 => {
+                let size = table_size(&clean)?;
+                self.stream(o, clean, Role::Samples(size))
+            }
+            2 => Some(self.shared(o, Object::Dict(clean))),
+            3 => {
+                let functions = followed(self.doc, dict.get(b"Functions")?);
+                let functions: Option<Vec<Object>> = functions.as_array()?.iter().map(|f| self.function(f, depth + 1)).collect();
+                let part = Some((b"Functions".as_slice(), Object::Array(functions?)));
+                Some(self.shared(o, Object::Dict(self.defined_by(dict, &FUNCTION_ENTRIES, part))))
+            }
+            4 => self.stream(o, clean, Role::Calculator),
+            _ => None,
+        }
+    }
+
+    /// The stream `o` refers to, with only the entries `clean` and the data of its `role`: `o` itself when
+    /// it has nothing else, else a copy, one a run for all that refer to it.
+    fn stream(&mut self, o: &Object, clean: Dict, role: Role) -> Option<Object> {
+        let r = o.as_ref()?;
+        if let Some(clean) = self.run.streams.get(&(r, role)) {
+            return Some(Object::Ref(*clean));
         }
         let at = followed(self.doc, o);
-        let Some(dict) = at.as_dict() else { return Object::Null };
-        let mut clean = Dict::new();
-        for (key, value) in dict.iter() {
-            let value = match key.as_slice() {
-                b"Alternate" => self.space(value, depth + 1),
-                b"Functions" => self.list(value, depth + 1, Self::definition),
-                key if NUMBERS.contains(&key) => self.number(value, depth),
-                _ => continue,
-            };
-            if value != Object::Null {
-                clean.set(key.clone(), value);
-            }
+        let Object::Stream(s) = &*at else { return None };
+        // An image, which may be the original itself, is no part of a colour space.
+        if s.dict.contains(b"Width") || s.dict.contains(b"Height") {
+            return None;
         }
-        match &*at {
-            Object::Stream(s) => self.stream(o, s, clean),
-            _ => self.shared(o, Object::Dict(clean)),
-        }
-    }
-
-    /// Stream `s`, which `o` refers to, with only the entries `clean`: `o` itself when it has no others,
-    /// else a copy, one a run for all that refer to it. Data that can't be read is left out.
-    fn stream(&mut self, o: &Object, s: &Stream, clean: Dict) -> Object {
-        let Some(r) = o.as_ref() else { return Object::Null };
+        let data = self.images.decode(self.doc, s, MAX_DECODED).ok()?;
+        let kept = data.get(..role.length_in(&data)?)?;
         let as_written = s.dict.iter().all(|(key, value)| match key.as_slice() {
             b"Length" => value.as_int().is_some(),
             b"Filter" => is_names(value),
             key => clean.get(key) == Some(value),
         });
-        if as_written {
-            return o.clone();
-        }
-        if let Some(copy) = self.run.copies.get(&r) {
-            return Object::Ref(*copy);
-        }
-        let data = self.images.decode(self.doc, s, MAX_DECODED).unwrap_or_default();
-        let copy = self.doc.add(Object::Stream(Stream::flate(clean, &data)));
-        self.run.copies.insert(r, copy);
-        Object::Ref(copy)
+        let clean = if as_written && kept.len() == data.len() { r } else { self.doc.add(Object::Stream(Stream::flate(clean, kept))) };
+        self.run.streams.insert((r, role), clean);
+        Some(Object::Ref(clean))
     }
 
-    /// The table of an Indexed space, a string or a stream.
-    fn lookup(&mut self, o: &Object, depth: usize) -> Object {
-        match &*followed(self.doc, o) {
-            table @ Object::String(..) => self.shared(o, table.clone()),
-            _ => self.definition(o, depth),
+    /// `dict` with only its entries `keys` that are numbers, or arrays of them, and with `part` for the
+    /// entry of that name.
+    fn defined_by(&self, dict: &Dict, keys: &[&[u8]], part: Option<(&[u8], Object)>) -> Dict {
+        let mut clean = Dict::new();
+        for (key, value) in dict.iter() {
+            let value = match &part {
+                Some((name, part)) if *name == key.as_slice() => Some(part.clone()),
+                _ if keys.contains(&key.as_slice()) => plain_value(self.doc, value),
+                _ => None,
+            };
+            if let Some(value) = value {
+                clean.set(key.clone(), value);
+            }
         }
+        clean
     }
 
-    /// A number, or an array of them.
-    fn number(&mut self, o: &Object, depth: usize) -> Object {
-        let Some(value) = plain_value(self.doc, o) else { return Object::Null };
-        let count = value.as_array().map_or(1, Vec::len);
-        if self.enter(count, depth) { value } else { Object::Null }
-    }
-
-    /// A colorant's name, or an array of them.
-    fn names(&mut self, o: &Object, depth: usize) -> Object {
+    /// A name, or an array of them.
+    fn names(&self, o: &Object) -> Option<Object> {
         let at = followed(self.doc, o);
-        if is_names(&at) && self.enter(at.as_array().map_or(1, Vec::len), depth) { self.shared(o, (*at).clone()) } else { Object::Null }
+        is_names(&at).then(|| self.shared(o, (*at).clone()))
     }
 
-    /// An array, each item cleaned as `item` does.
-    fn list(&mut self, o: &Object, depth: usize, item: fn(&mut Self, &Object, usize) -> Object) -> Object {
-        let at = followed(self.doc, o);
-        let Object::Array(a) = &*at else { return Object::Null };
-        let clean = Object::Array(a.iter().map(|o| item(self, o, depth)).collect());
+    /// An array of groups.
+    fn groups(&mut self, o: &Object, a: &[Object]) -> Object {
+        let clean = Object::Array(a.iter().map(|o| self.group(o, 0)).collect());
         self.shared(o, clean)
     }
 
@@ -189,9 +269,11 @@ impl Parts<'_> {
         let mut clean = Dict::new();
         for (key, value) in dict.iter() {
             let value = match key.as_slice() {
-                b"Type" | b"P" => self.names(value, 0),
-                b"OCGs" if followed(self.doc, value).as_array().is_some() => self.list(value, 0, Self::group),
-                b"OCGs" => self.group(value, 0),
+                b"Type" | b"P" => self.names(value).unwrap_or(Object::Null),
+                b"OCGs" => match followed(self.doc, value).as_array() {
+                    Some(groups) => self.groups(value, groups),
+                    None => self.group(value, 0),
+                },
                 b"VE" => self.expression(value, 0),
                 _ => continue,
             };
@@ -234,6 +316,16 @@ impl Parts<'_> {
         });
         o.as_ref().is_some_and(|r| layers.contains(&r))
     }
+}
+
+/// The bytes in the table of a sampled function (ISO 32000-2 §7.10.2), as its entries `dict` say.
+fn table_size(dict: &Dict) -> Option<usize> {
+    let whole = |n: &Object| usize::try_from(n.as_int()?).ok();
+    let outputs = dict.get(b"Range")?.as_array()?.len() / 2;
+    let size = dict.get(b"Size")?;
+    let inputs = size.as_array().map_or(std::slice::from_ref(size), Vec::as_slice);
+    let samples = inputs.iter().try_fold(outputs, |n, side| n.checked_mul(whole(side)?))?;
+    Some(samples.checked_mul(whole(dict.get(b"BitsPerSample")?)?)?.div_ceil(8))
 }
 
 /// Whether `o` is a name or an array of names, none by reference.

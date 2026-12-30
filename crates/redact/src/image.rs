@@ -294,9 +294,14 @@ fn pay_indirect_size(budget: &mut ImageBudget, s: &Stream, held: usize, w: usize
     budget.pay_pixels((w as u64).saturating_mul(h as u64).min(held))
 }
 
-/// The components of image `s`'s colour space, through any references (`None` when unknown).
+/// The components of image `s`'s colour space (`None` when unknown).
 pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
-    let cs = crate::globals::followed(doc, s.dict.get(b"ColorSpace")?);
+    space_components(doc, s.dict.get(b"ColorSpace")?)
+}
+
+/// The components of colour space `space`, through any references (`None` when unknown).
+pub(crate) fn space_components(doc: &Document, space: &Object) -> Option<usize> {
+    let cs = crate::globals::followed(doc, space);
     let cs = &*cs;
     let name = match cs {
         Object::Name(n) => n.as_slice(),

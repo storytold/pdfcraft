@@ -358,3 +358,112 @@ fn a_cleared_images_colour_space_that_names_itself_ends() {
         assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{space}");
     }
 }
+
+/// Whether a stream of `doc` holds `part`, as stored or decoded.
+fn a_stream_holds(doc: &Document, part: &[u8]) -> bool {
+    let holds = |data: &[u8]| data.windows(part.len()).any(|w| w == part);
+    doc.scan_objects().any(|(_, object)| matches!(&*object, Object::Stream(s) if holds(&s.raw) || s.decoded().is_ok_and(|d| holds(&d))))
+}
+
+/// What a part of a colour space holds may be the original too, or end with it: the image itself, or a
+/// copy, as a profile, a lookup table or a function. Only data of the part's own kind and length is kept,
+/// and an image whose space needs another is removed whole.
+#[test]
+fn a_cleared_images_colour_space_does_not_hold_the_original() {
+    let samples: Vec<u8> = (1..=32 * 32).map(|k: u32| (k * k).wrapping_mul(0x9E37_79B1).to_be_bytes()[0]).collect();
+    let with_samples = |part: &[u8]| [part, &samples].concat();
+    let table: Vec<u8> = (0..=255).collect();
+    let profile = icc_profile(b"GRAY");
+    let sampled = "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [256] /BitsPerSample 8";
+    let calculator = "/FunctionType 4 /Domain [0 1] /Range [0 1]";
+    let stitched = "[/Separation /Spot /DeviceGray << /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Functions [8 0 R] >>]";
+    let kept = [
+        ("[/ICCBased 8 0 R]", stream("/N 1 /Functions [7 0 R]", &profile)),
+        ("[/ICCBased 8 0 R]", stream("/N 1 /Functions [9 0 R]", &profile)),
+        ("[/ICCBased 8 0 R]", stream("/N 1 /Alternate [/Indexed /DeviceGray 255 9 0 R]", &profile)),
+        ("[/ICCBased 8 0 R]", stream("/N 1", with_samples(&profile))),
+        ("[/ICCBased 8 0 R]", stream("/N 1", &samples)),
+        ("[/CalGray << /WhitePoint [1 1 1] /Functions [9 0 R] >>]", b"null".to_vec()),
+        ("[/Lab << /WhitePoint [1 1 1] /Functions [9 0 R] >>]", b"null".to_vec()),
+        ("[/Indexed /DeviceGray 255 8 0 R]", stream("", with_samples(&table))),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(sampled, with_samples(&table))),
+        (stitched, stream(sampled, with_samples(&table))),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(&format!("{calculator} /Functions [9 0 R]"), "{ 1 exch sub }")),
+        ("[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /Functions [9 0 R] >>]", b"null".to_vec()),
+    ];
+    let removed = [
+        ("[/ICCBased 7 0 R]", b"null".to_vec()),
+        ("[/Indexed /DeviceGray 255 7 0 R]", b"null".to_vec()),
+        ("[/Indexed /DeviceGray /Many 9 0 R]", b"null".to_vec()),
+        ("[/Separation /Spot /DeviceGray 7 0 R]", b"null".to_vec()),
+        ("[/Separation /Spot /DeviceGray 9 0 R]", b"null".to_vec()),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples(b"{ }"))),
+        (stitched, stream(calculator, &samples)),
+    ];
+    let cases = kept.iter().map(|case| (case, 1)).chain(removed.iter().map(|case| (case, 0)));
+    for ((space, part), cleared) in cases {
+        let components = if space.contains("/Lab") { 3 } else { 1 };
+        let image = format!("/Type /XObject /Subtype /Image /Width {} /Height 32 /BitsPerComponent 8 /ColorSpace {space}", 32 / components);
+        let picture = samples.get(..32 / components * components * 32).unwrap();
+        let mut doc = one_page(
+            b"q 300 0 0 300 0 0 cm /Im0 Do Q",
+            "/XObject << /Im0 7 0 R >>",
+            vec![stream(&image, picture), part.clone(), stream("", &samples)],
+        );
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let case = format!("{space} {}", String::from_utf8_lossy(part.split(|&b| b == b'\n').next().unwrap()));
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed_whole), (cleared, 1 - cleared), "{case}: {report:?}");
+        let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        // From under the mark, so the cleared copy itself doesn't hold them.
+        assert!(!a_stream_holds(&saved, &picture[14 * 32 + 14..][..4]), "{case}: the original's samples are in the file");
+    }
+}
+
+/// A space too large to copy takes its image with it, and nothing half copied is left for the next image.
+#[test]
+fn a_colour_space_past_the_limit_does_not_spoil_a_shared_part() {
+    let samples = [200; 16 * 16];
+    let image =
+        |space: &str| stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {space}"), samples);
+    let many = format!("<< /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Functions [{}] >>", "10 0 R ".repeat(70_000));
+    let function = b"<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_vec();
+    let mut doc = one_page(
+        b"q 300 0 0 300 0 0 cm /Im0 Do /Im1 Do Q",
+        "/XObject << /Im0 7 0 R /Im1 8 0 R >>",
+        vec![
+            image("[/Separation /Spot [/ICCBased 11 0 R] 9 0 R]"),
+            image("[/ICCBased 11 0 R]"),
+            many.into_bytes(),
+            function,
+            stream("/N 1 /Metadata 7 0 R", icc_profile(b"GRAY")),
+        ],
+    );
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_cleared, report.images_removed_whole), (1, 1), "{report:?}");
+    let space = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"ColorSpace").map(|cs| in_full(&doc, cs));
+    let profile = &space.as_ref().unwrap().as_array().unwrap()[1].as_array().unwrap()[0];
+    assert_eq!(profile.as_dict().unwrap().int(b"N"), Some(1));
+}
+
+/// An image whose profile can't be read is still cleared in place, in the space readers fall back to: the
+/// profile's `/Alternate` when it has as many components, else the device space.
+#[test]
+fn a_cleared_image_with_a_damaged_profile_falls_back_as_readers_do() {
+    let lab = "[/Lab << /WhitePoint [1 1 1] >>]";
+    for (n, alternate, expected) in [(1, "/DeviceGray", None), (3, lab, Some("Lab")), (3, "/DeviceGray", None), (4, "/Missing", None)] {
+        for damaged in [stream("/Filter /FlateDecode @", "not Flate"), stream("@", ""), stream("@", [7; 200])] {
+            let entries = format!("/N {n} /Alternate {alternate} /Metadata 7 0 R");
+            let part = String::from_utf8(damaged).map_or_else(|e| e.into_bytes(), |text| text.replace('@', &entries).into_bytes());
+            let image = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace [/ICCBased 8 0 R]";
+            let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(image, vec![200; n * 16 * 16]), part]);
+            mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+            assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{entries}");
+            let space = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"ColorSpace").cloned().unwrap();
+            let family = space.as_array().map_or(&space, |a| &a[0]).as_name().unwrap().to_vec();
+            let device = ["DeviceGray", "", "DeviceRGB", "DeviceCMYK"][n - 1];
+            assert_eq!(String::from_utf8(family).unwrap(), expected.unwrap_or(device), "{entries}");
+        }
+    }
+}

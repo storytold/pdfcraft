@@ -7412,6 +7412,7 @@ fn jpeg_colorspaces_that_are_not_gray_or_rgb_are_removed_whole() {
 /// The start of an ICC profile for colours in `space`, a signature of its header.
 fn icc_profile(space: &[u8; 4]) -> Vec<u8> {
     let mut profile = vec![0u8; 128];
+    profile[..4].copy_from_slice(&128u32.to_be_bytes());
     profile[16..20].copy_from_slice(space);
     profile[36..40].copy_from_slice(b"acsp");
     profile
