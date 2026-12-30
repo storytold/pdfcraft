@@ -830,8 +830,13 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// that data node (each valued by its own kind: a check box by its on state, a list box by
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
-        use pdfcraft_forms::FieldKind as K;
         let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
+        self.set_value_at(path, som, value)
+    }
+
+    /// [`Self::set_value`] for the data node at `path`, one of those the object at `som` shows.
+    fn set_value_at(&mut self, path: pdfcraft_xfa::DataPath, som: &str, value: &str) -> bool {
+        use pdfcraft_forms::FieldKind as K;
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
@@ -1004,7 +1009,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.fields = None;
         let infos = self.fields().clone();
         let listed: Option<HashSet<&String>> = listed.as_ref().map(|l| l.iter().collect());
-        // What each value goes back to, widgets before the copies without one.
+        // What each value goes back to: widgets first, then the copies without one, then the
+        // floating fields.
         let mut defaults = ResetDefaults::default();
         let mut widget_soms: Vec<(&String, &String)> = by_som.iter().filter(|_| widgets).collect();
         widget_soms.sort_by_key(|(som, name)| (infos.get(*name).map(|info| info.position), *som));
@@ -1028,13 +1034,6 @@ impl<'a, 'b> Runner<'a, 'b> {
             let Some(default) = pdfcraft_xfa::reset_default(self.tpl, som) else { continue };
             defaults.add(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som), som, default);
         }
-        for (path, som, default) in defaults.values {
-            self.reset_data(path.clone(), default.clone());
-            // The widgets not named here that show the value too.
-            if !self.widgets_at(&path).is_empty() {
-                self.set_value(&som, &default);
-            }
-        }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
         for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
@@ -1052,12 +1051,13 @@ impl<'a, 'b> Runner<'a, 'b> {
             {
                 paths.push(bound);
             }
-            for path in paths {
-                if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
-                    self.embedded_changed = true;
-                    self.data_op(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
-                    self.changes.values += 1;
-                }
+            paths.into_iter().for_each(|path| defaults.add(path, &som, default.clone()));
+        }
+        for (path, som, default) in defaults.values {
+            self.reset_data(path.clone(), default.clone());
+            // The widgets not named here that show the value too.
+            if !self.widgets_at(&path).is_empty() {
+                self.set_value_at(path, &som, &default);
             }
         }
         self.invalidate();
