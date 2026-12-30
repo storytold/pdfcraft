@@ -818,6 +818,7 @@ impl DocView {
         let mut v = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
         v.set_redaction_state(self.redaction_state());
         v.session.selection_footer_percent = self.session.selection_footer_percent;
+        v.session.compare_marks = self.session.compare_marks.clone();
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
         v.group = self.group;

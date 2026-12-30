@@ -541,6 +541,7 @@ mod tests {
         compare_with(&mut app, 0);
         app.split_tab(&ctx, 1, false);
         assert_eq!((app.views.len(), app.active), (3, Some(2)), "a second view of the new file, active");
+        assert_eq!(shaded(&app), [true, true, true], "a view opened after the comparison is shaded too");
         app.compare_action(&ctx, 2, PanelAction::Show { text: false, visual: false });
         assert_eq!(shaded(&app), [false, false, false]);
         app.compare_action(&ctx, 2, PanelAction::Show { text: true, visual: true });
