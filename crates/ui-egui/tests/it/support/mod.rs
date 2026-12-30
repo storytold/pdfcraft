@@ -81,6 +81,26 @@ pub fn wait_until(h: &mut Harness<'static, PdfCraftApp>, what: &str, ready: impl
     );
 }
 
+/// The revision of the picture tab `view` shows of page 1; `None` while a new one is on its way.
+pub fn picture_revision(app: &PdfCraftApp, view: usize) -> Option<(u64, u64)> {
+    let placed = app.views[view].session.placed.iter().find(|p| p.page == 0)?;
+    placed.picture_revision.map(|r| (r.document, r.page))
+}
+
+/// Shows the open document in both panes of split view, runs `change` with the second pane in use, and waits until
+/// both panes have drawn the page again.
+pub fn redrawn_in_both_panes(h: &mut Harness<'static, PdfCraftApp>, change: impl FnOnce(&mut Harness<'static, PdfCraftApp>)) {
+    let ctx = h.ctx.clone();
+    h.state_mut().toggle_split(&ctx);
+    wait_until(h, "the page in both panes", |app| app.views.len() == 2 && (0..2).all(|i| picture_revision(app, i).is_some()));
+    assert_eq!(h.state().active, Some(1), "the second pane is in use");
+    let before = [0, 1].map(|i| picture_revision(h.state(), i));
+    change(h);
+    for (i, old) in before.into_iter().enumerate() {
+        wait_until(h, &format!("a new picture in pane {}", i + 1), |app| picture_revision(app, i).is_some_and(|r| Some(r) != old));
+    }
+}
+
 /// Fire `command` as a menu row does, through the board, and run a frame. For a command with
 /// parameters (`window.document`), pass a `CommandRef` with them.
 pub fn fire_menu(h: &mut Harness<'static, PdfCraftApp>, command: impl Into<CommandRef>) {
