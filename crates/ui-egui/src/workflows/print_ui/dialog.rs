@@ -71,6 +71,7 @@ impl PdfCraftApp {
         let current = self.views[i].current();
         let selected: Vec<usize> = self.views[i].selected.items.to_vec();
         let mut keep = std::mem::take(&mut self.print_draft);
+        let closed_on_label = keep.picked_label();
         // Leaving Label gives back the paper it replaced (#3564), before the layout resets below.
         if keep.handling == Handling::Label {
             keep.set_handling(Handling::Size);
@@ -81,8 +82,7 @@ impl PdfCraftApp {
         let printer = if picked { keep.printer.clone() } else { default };
         // A printer other than last time's brings back what it was last printed with (#2001);
         // the same one keeps this session's choices.
-        let old = keep.printer.take();
-        let changed = printer != old;
+        let changed = printer != keep.printer;
         // Picked pages are what Print is for (Acrobat's "Selected pages"); without any, the whole document.
         let which = if selected.is_empty() { Which::All } else { Which::Selected };
         // Copies, pages, the layout with its own options and orientation are this job's, and start from the defaults
@@ -128,11 +128,11 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
-            self.print_draft.change_printer(old.as_deref());
+            self.print_draft.change_printer();
         } else {
             // The pages' order is the printer's (it stacks them face up or down), and so is the label
             // stock it was printed on: they come back even when the other choices are this session's.
-            self.print_draft.apply_setup_after_reopening();
+            self.print_draft.apply_setup_after_reopening(closed_on_label);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
@@ -253,7 +253,7 @@ impl PdfCraftApp {
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
-            d.change_printer(before.as_deref());
+            d.change_printer();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
@@ -380,15 +380,14 @@ impl PdfCraftApp {
             "paper.remove" => {
                 d.remove_custom_paper();
                 d.paper_overridden = true;
+                d.paper_picked = true;
             }
             "paper.match" => {
                 if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
-                    d.pending_setup_paper = None;
-                    d.paper = paper;
-                    d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.
                     d.paper_before_label = None;
                     d.handling = Handling::Size;
+                    d.pick_paper(paper);
                     d.size = print::SizeMode::Actual;
                     d.orientation = print::Orientation::Auto;
                     d.sheet = 0;

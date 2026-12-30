@@ -536,13 +536,11 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(p) = text("paper").and_then(|t| d.paper_index(t))
         && p != d.paper
     {
-        d.pending_setup_paper = None;
         if p == print::LABEL_PAPER && d.which != Which::Area {
             d.pick_label_stock();
         } else {
-            d.paper = p;
+            d.pick_paper(p);
         }
-        d.paper_overridden = true;
     }
     if on("custom_scale")
         && let Some(v) = num("custom_scale")

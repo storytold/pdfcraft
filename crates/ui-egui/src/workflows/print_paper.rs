@@ -107,15 +107,13 @@ impl PrintDraft {
 
     /// Add (or replace, by name) a custom paper and choose it.
     pub fn add_custom_paper(&mut self, paper: CustomPaper) {
-        self.pending_setup_paper = None;
         self.custom_papers.retain(|p| p.name != paper.name);
         if self.custom_papers.len() >= MAX_CUSTOM {
             self.custom_papers.remove(0);
         }
         self.custom_papers.push(paper);
         // Add is an explicit choice too: an outstanding driver read must not replace it.
-        self.paper_overridden = true;
-        self.paper = self.papers.len() + self.custom_papers.len() - 1;
+        self.pick_paper(self.papers.len() + self.custom_papers.len() - 1);
     }
 
     /// Take the chosen custom paper off the list; the dialog goes back to the first size.

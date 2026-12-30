@@ -176,6 +176,7 @@ impl PdfCraftApp {
             print_paper: (paper < d.paper_count()).then(|| d.paper_name_at(paper)),
             print_paper_size: Some([size.0, size.1]),
             print_paper_overridden: Some(d.paper_overridden),
+            print_paper_picked: Some(d.paper_picked),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
             duplex: Some(print_names::duplex(d.duplex).to_string()),
             grayscale: Some(d.grayscale),
@@ -460,12 +461,14 @@ impl PdfCraftApp {
         }
         if let Some(setups) = parsed(&p.print_printers).and_then(|v| crate::print_ui::setups_from_json(&v)) {
             self.print_draft.setups = setups;
-            self.print_draft.release_printers_paper();
         }
+        let draft = &mut self.print_draft;
+        // An older file doesn't say: a paper no printer was last printed on was picked.
+        let picked = p.print_paper_picked.unwrap_or_else(|| draft.setups.iter().all(|(_, setup)| setup.paper != draft.paper_name()));
+        draft.paper_picked = draft.paper_overridden && picked;
         // The Print dialog's remembered choices (#2001). Settings are untrusted: an unknown name
         // or a scale outside the dialog's range keeps the default. The scale is applied before the
         // size mode, which carries it.
-        let draft = &mut self.print_draft;
         if let Some(duplex) = p.duplex.as_deref().and_then(print_names::parse_duplex) {
             draft.duplex = duplex;
         }
