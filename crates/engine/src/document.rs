@@ -1,8 +1,10 @@
 //! An open document: its working file, view data and edit state.
 
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, OnceLock};
 
-use pdfcraft_cos::{SaveOptions, write_incremental};
+use pdfcraft_cos::{ObjRef, SaveOptions, write_incremental};
 use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 
 use crate::history::Editor;
@@ -460,24 +462,41 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::user_to_view(&e.cos, page, point).map_err(|e| e.to_string())
     }
+    /// The geometry of `page` a measurement snaps to: what is drawn on the layers shown now.
     pub fn measurement_paths(&self, page: usize) -> Result<measure::snap::Geometry, String> {
-        let e = self.editor.as_ref().ok_or("the document can't be read")?;
-        measure::snap::geometry(&e.cos, page).map_err(|e| e.to_string())
+        self.measurement_paths_within(page, measure::snap::Limits::DEFAULT)
+    }
+
+    /// The layers that aren't shown now.
+    fn hidden_layers(&self) -> HashSet<ObjRef> {
+        self.info.layers.iter().filter(|l| !l.visible).map(|l| ObjRef::new(l.id.0, l.id.1)).collect()
+    }
+
+    /// Changes when [`Self::measurement_paths`] may: with an edit, and with a layer shown or
+    /// hidden, which isn't one.
+    pub fn measurement_paths_key(&self) -> u64 {
+        let mut key = DefaultHasher::new();
+        self.generation.hash(&mut key);
+        for layer in &self.info.layers {
+            (layer.id, layer.visible).hash(&mut key);
+        }
+        key.finish()
     }
 
     /// [`Self::measurement_paths`] within `limits`.
     pub fn measurement_paths_within(&self, page: usize, limits: measure::snap::Limits) -> Result<measure::snap::Geometry, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
-        measure::snap::geometry_with_limits(&e.cos, page, limits).map_err(|e| e.to_string())
+        measure::snap::geometry_shown(&e.cos, page, limits, &self.hidden_layers()).map_err(|e| e.to_string())
     }
 
     /// [`Self::measurement_paths`] as work to run away from the UI: a heavy drawing takes
     /// seconds to read (millions of segments). It works on a copy of the document as it is now.
     pub fn measurement_paths_job(&self, page: usize) -> impl FnOnce() -> Result<measure::snap::Geometry, String> + Send + 'static {
         let cos = self.editor.as_ref().map(|e| e.cos.clone());
+        let hidden = self.hidden_layers();
         move || {
             let cos = cos.ok_or("the document can't be read")?;
-            measure::snap::geometry(&cos, page).map_err(|e| e.to_string())
+            measure::snap::geometry_shown(&cos, page, measure::snap::Limits::DEFAULT, &hidden).map_err(|e| e.to_string())
         }
     }
 

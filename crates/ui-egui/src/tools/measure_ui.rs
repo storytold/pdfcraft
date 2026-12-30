@@ -58,7 +58,7 @@ impl Tool {
         }
     }
 }
-/// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
+/// The snapping geometry of one page read by a queued job: (page, [`Document::measurement_paths_key`], geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
 
 pub struct MeasureView {
@@ -87,13 +87,13 @@ pub struct MeasureView {
     pub rect: [f64; 4],
     pub label: String,
     seeded_page: Option<usize>,
-    /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
-    /// repeated on every hover frame.
+    /// Snapping geometry (or why it failed) per (page, [`Document::measurement_paths_key`]):
+    /// extraction is not repeated on every hover frame.
     paths: Option<PathsRead>,
     /// The queue that reads snapping geometry away from the window: a heavy drawing takes
     /// seconds, which would freeze it. The tool builds it from the host on first use.
     reads: Option<JobQueue<(), PathsRead>>,
-    /// The (page, edit generation) whose snapping geometry `reads` is reading.
+    /// The (page, [`Document::measurement_paths_key`]) whose snapping geometry `reads` is reading.
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
@@ -286,7 +286,7 @@ const SNAP_SMALL_FILE: usize = 8 * 1024 * 1024;
 /// Whether the snapping geometry of `page` as it is now is at hand, starting (on the queue) or
 /// collecting the read when it isn't.
 fn load_paths(state: &mut MeasureView, doc: &Document, page: usize) -> bool {
-    let generation = doc.edit_generation();
+    let generation = doc.measurement_paths_key();
     let current = |p: usize, g: u64| p == page && g == generation;
     if state.paths.as_ref().is_some_and(|(p, g, _)| current(*p, *g)) {
         return true;
@@ -1135,6 +1135,48 @@ mod tests {
         let geometry = state.paths.as_ref().and_then(|(_, _, g)| g.as_ref().ok()).expect("read");
         assert_eq!(geometry.segment_count(), lines);
         assert!(!geometry.truncated);
+    }
+
+    /// A layer turned off or on by hand is no edit, yet what a point can snap to changes with it: also
+    /// when the drawing was being read as the layer changed.
+    #[test]
+    fn a_layer_turned_off_or_on_changes_what_a_point_snaps_to() {
+        let page = |padding: usize| {
+            let pdf = pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /Order [5 0 R] >> >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Properties << /L 5 0 R >> >> >>")
+                .stream("", "10 10 m 200 10 l S /OC /L BDC 10 100 m 200 100 l S EMC")
+                .obj("<< /Type /OCG /Name (Setting out) >>")
+                .stream("", "x".repeat(padding));
+            Arc::new(pdf.build())
+        };
+        let on_layer = |state: &mut MeasureView, doc: &Document| {
+            if !load_paths(state, doc, 0) {
+                assert_eq!(state.reads.as_ref().map(|q| q.run_inline(1)), Some(1));
+                assert!(load_paths(state, doc, 0));
+            }
+            snap_to_content(state, doc, 0, [11.0, 199.0], 1.0, [11.0, 101.0]).is_some()
+        };
+        for padding in [0, SNAP_SMALL_FILE] {
+            let mut session = pdfcraft_engine::Session::new();
+            let id = session.open_new("layers.pdf", page(padding)).unwrap();
+            let mut state = MeasureView { reads: Some(manual_reads()), ..MeasureView::default() };
+            assert!(on_layer(&mut state, session.get(id).unwrap()), "{padding}: shown");
+            for shown in [false, true] {
+                assert!(session.set_layer_visible(id, 0, shown));
+                assert_eq!(on_layer(&mut state, session.get(id).unwrap()), shown, "{padding}: shown {shown}");
+            }
+        }
+        // The answer read for the layers as they were is dropped.
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open_new("layers.pdf", page(SNAP_SMALL_FILE)).unwrap();
+        let mut state = MeasureView { reads: Some(manual_reads()), ..MeasureView::default() };
+        assert!(!load_paths(&mut state, session.get(id).unwrap(), 0), "started");
+        assert!(session.set_layer_visible(id, 0, false));
+        assert_eq!(state.reads.as_ref().map(|q| q.run_inline(1)), Some(1));
+        assert!(!load_paths(&mut state, session.get(id).unwrap(), 0), "read again");
+        assert!(!on_layer(&mut state, session.get(id).unwrap()));
     }
 
     /// A read of another page is let finish before the next starts, and only then is it dropped.

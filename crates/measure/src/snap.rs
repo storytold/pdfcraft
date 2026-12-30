@@ -1,9 +1,10 @@
 //! Bounded path extraction and snapping in PDF user space, including nested Form XObjects.
 use crate::{Point, Result, check_points, distance, invalid};
-use pdfcraft_content::{Matrix, ops};
+use pdfcraft_content::{Matrix, Op, ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Open subpaths remembered for a fill, which closes each of them.
 const MAX_OPEN_SUBPATHS: usize = Limits::DEFAULT.segments;
@@ -270,8 +271,95 @@ struct Walker<'a> {
     budget: DecodeBudget,
     streams: usize,
     limits: Limits,
+    /// The layers (optional content groups) that aren't shown.
+    hidden: &'a HashSet<ObjRef>,
+    /// Membership dictionaries already read: whether each hides its content.
+    memberships: HashMap<ObjRef, bool>,
+}
+/// The marked content open in one content stream.
+#[derive(Default)]
+struct Marks {
+    /// How many sequences are open.
+    open: usize,
+    /// Which of them, counted from the outermost, is on a layer that isn't shown.
+    concealed: Option<usize>,
+    /// The stream's `/Properties`, read on the first layer mark and kept.
+    properties: Option<Option<Arc<Object>>>,
+}
+/// Whether the optional content membership dictionary `membership` hides its content while the
+/// groups in `hidden` are off (ISO 32000-2 §8.11.2.2). One that can't be told, a visibility
+/// expression (`/VE`) included, counts as shown.
+fn membership_hides(doc: &Document, membership: ObjRef, hidden: &HashSet<ObjRef>) -> bool {
+    let o = doc.resolve(&Object::Ref(membership));
+    let Some(d) = o.as_dict() else { return false };
+    if d.name(b"Type") != Some(b"OCMD") || d.contains(b"VE") {
+        return false;
+    }
+    let Some(listed) = d.get(b"OCGs") else { return false };
+    let resolved = doc.resolve(listed);
+    // An array of groups, or one group.
+    let groups: Vec<ObjRef> = match resolved.as_array() {
+        Some(a) => a.iter().filter_map(Object::as_ref).collect(),
+        None => listed.as_ref().into_iter().collect(),
+    };
+    if groups.is_empty() {
+        return false;
+    }
+    let any_off = groups.iter().any(|g| hidden.contains(g));
+    let all_off = groups.iter().all(|g| hidden.contains(g));
+    let policy = d.get(b"P").map(|p| doc.resolve(p));
+    match policy.as_deref().and_then(Object::as_name) {
+        None | Some(b"AnyOn") => all_off,
+        Some(b"AllOn") => any_off,
+        Some(b"AnyOff") => !any_off,
+        Some(b"AllOff") => !all_off,
+        Some(_) => false,
+    }
 }
 impl Walker<'_> {
+    /// Whether content marked with `oc`, a layer or a membership dictionary, isn't shown.
+    fn conceals(&mut self, oc: ObjRef) -> bool {
+        if self.hidden.contains(&oc) {
+            return true;
+        }
+        let (doc, hidden) = (self.doc, self.hidden);
+        *self.memberships.entry(oc).or_insert_with(|| membership_hides(doc, oc, hidden))
+    }
+    /// Whether the marked-content operator `op` opens a layer's content that isn't shown.
+    fn mark_hides(&mut self, op: &Op, resources: &Dict, marks: &mut Marks) -> bool {
+        // The tag and the property list are the last two operands, as the renderer reads them.
+        if !op.is("BDC") || op.name_back(1) != Some(b"OC") {
+            return false;
+        }
+        let Some(name) = op.last_name() else { return false };
+        let doc = self.doc;
+        let read = marks.properties.get_or_insert_with(|| resources.get(b"Properties").map(|o| doc.resolve(o)));
+        let layer = read.as_ref().and_then(|o| o.as_dict()).and_then(|d| d.get(name)).and_then(Object::as_ref);
+        layer.is_some_and(|oc| self.conceals(oc))
+    }
+    /// What `op` does to the page as shown, keeping `marks` up to date: on a layer that isn't shown,
+    /// a painted path ends as `n` ends one and `Do` draws nothing.
+    fn shown_operator<'o>(&mut self, op: &'o Op, resources: &Dict, marks: &mut Marks) -> &'o str {
+        let operator = std::str::from_utf8(&op.op).unwrap_or_default();
+        match operator {
+            "BMC" | "BDC" => {
+                marks.open = marks.open.saturating_add(1);
+                if marks.concealed.is_none() && self.mark_hides(op, resources, marks) {
+                    marks.concealed = Some(marks.open);
+                }
+            }
+            "EMC" => {
+                if marks.concealed == Some(marks.open) {
+                    marks.concealed = None;
+                }
+                marks.open = marks.open.saturating_sub(1);
+            }
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" if marks.concealed.is_some() => return "n",
+            "Do" if marks.concealed.is_some() => return "",
+            _ => {}
+        }
+        operator
+    }
     fn walk(&mut self, object: &Object, resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
         if depth >= 32 || self.streams >= 4096 || self.geometry.truncated {
             self.geometry.truncated = true;
@@ -331,6 +419,7 @@ impl Walker<'_> {
         let mut path = Geometry::with_limits(self.limits);
         // Read on the first `Do` and kept: resolving a direct dictionary copies it.
         let mut xobjects = None;
+        let mut marks = Marks::default();
         let point = |m: Matrix, x: f64, y: f64| {
             let (x, y) = m.apply(x, y);
             [x, y]
@@ -343,7 +432,7 @@ impl Walker<'_> {
                 self.geometry.truncated = true;
                 break;
             }
-            match String::from_utf8_lossy(&op.op).as_ref() {
+            match self.shown_operator(&op, resources, &mut marks) {
                 "q" => {
                     if stack.len() < 256 {
                         stack.push(matrix);
@@ -478,6 +567,7 @@ impl Walker<'_> {
                             let form = self.doc.resolve(o);
                             if let Object::Stream(s) = form.as_ref()
                                 && s.dict.name(b"Subtype") == Some(b"Form")
+                                && !s.dict.get(b"OC").and_then(Object::as_ref).is_some_and(|oc| self.conceals(oc))
                             {
                                 let m = s
                                     .dict
@@ -523,6 +613,12 @@ pub fn geometry(doc: &Document, page_index: usize) -> Result<Geometry> {
 
 /// The page's geometry for snapping, within `limits`.
 pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -> Result<Geometry> {
+    geometry_shown(doc, page_index, limits, &HashSet::new())
+}
+
+/// [`geometry_with_limits`] without what is drawn on the layers (optional content groups) in
+/// `hidden`, which the reader can't see.
+pub fn geometry_shown(doc: &Document, page_index: usize, limits: Limits, hidden: &HashSet<ObjRef>) -> Result<Geometry> {
     let limits = limits.indexable();
     let p = crate::page(doc, page_index)?;
     let resources = p.dict.get(b"Resources").map(|o| doc.resolve(o));
@@ -535,6 +631,8 @@ pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -
         budget: DecodeBudget::new(limits.bytes, usize::MAX),
         streams: 0,
         limits,
+        hidden,
+        memberships: HashMap::new(),
     };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
