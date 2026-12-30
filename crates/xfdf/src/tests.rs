@@ -3377,3 +3377,28 @@ fn a_check_box_group_value_selects_its_own_box_on_import() {
         assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
     }
 }
+
+/// Original synthetic line, with its two ending names stored in indirect objects.
+#[test]
+fn xfdf_round_trips_indirect_line_ending_names() {
+    let mut doc = blank();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    let open = doc.add(Object::name("OpenArrow"));
+    let closed = doc.add(Object::name("ClosedArrow"));
+    let mut line = Dict::new();
+    line.set(b"Subtype".to_vec(), Object::name("Line"));
+    line.set(b"NM".to_vec(), PdfString::text("arrows"));
+    line.set(b"Rect".to_vec(), Object::Array(vec![10.into(), 20.into(), 100.into(), 70.into()]));
+    line.set(b"L".to_vec(), Object::Array(vec![10.into(), 20.into(), 100.into(), 70.into()]));
+    line.set(b"LE".to_vec(), Object::Array(vec![Object::Ref(open), Object::Ref(closed)]));
+    let line = doc.add(line);
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(line)]))).unwrap();
+    let xml = export_xfdf(&doc, true, false, "form.pdf");
+    let parsed = common::parse_form_xml(&xml).unwrap();
+    let el = parsed.descendants().find(|n| n.local() == "line").unwrap();
+    assert_eq!((el.attr("head"), el.attr("tail")), (Some("OpenArrow"), Some("ClosedArrow")));
+    let mut dst = blank();
+    assert_eq!(import(&mut dst, xml.as_bytes()).unwrap().comments, 1);
+    let arrow = dst.get(find_by_name(&dst, "arrows").unwrap());
+    assert_eq!(arrow.as_dict().unwrap().get(b"LE"), Some(&Object::Array(vec![Object::name("OpenArrow"), Object::name("ClosedArrow")])));
+}
