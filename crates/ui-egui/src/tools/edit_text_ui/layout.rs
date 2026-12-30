@@ -93,7 +93,7 @@ impl SourceFace {
 /// without its layout tables would draw a tone mark over the vowel under it, or not at all (#10957).
 pub(super) fn run_face<'a>(faces: &'a BTreeMap<String, SourceFace>, resource: &str, text: &str) -> Option<&'a FontRef> {
     let own = faces.get(resource)?;
-    if own.thai.places(text) {
+    if !own.thai.has_thai || own.thai.places(text) {
         return Some(&own.font);
     }
     faces.values().find(|other| other.face == own.face && other.thai.places(text)).map(|other| &other.font)
@@ -194,6 +194,14 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
 /// The letter spacing, in points, a run is laid out with once more to count the gaps it widens.
 const GAP_PROBE: f32 = 64.0;
 
+fn source_spacing(before: &str, run: &str, target: f32, native: f32, probe: f32) -> f32 {
+    let mut gaps = ((probe - native) / GAP_PROBE).round();
+    if !before.is_empty() && !before.ends_with('\n') && !run.starts_with('\n') {
+        gaps += 1.0;
+    }
+    (target - native) / gaps.max(1.0)
+}
+
 pub(super) fn editor_job(
     ctx: &egui::Context,
     ed: &LineEditor,
@@ -248,7 +256,8 @@ pub(super) fn editor_job(
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = run_face(faces, &line.font, text.get(range.clone()).unwrap_or_default()).filter(|_| original_face);
+            let run = text.get(range).unwrap_or_default();
+            let source_face = run_face(faces, &line.font, run).filter(|_| original_face);
             let embedded = source_face.is_some();
             if let Some(face) = source_face {
                 font.family = face.family();
@@ -262,10 +271,9 @@ pub(super) fn editor_job(
             // Letter spacing goes between clusters, never between a letter and its marks: a Thai
             // run has far fewer gaps than characters, so spread over every character the run came
             // out narrower or wider than the page's and rewrapped (#10957). Measure the gaps.
-            let gaps = ((spaced(GAP_PROBE) - native_width) / GAP_PROBE).round().max(1.0);
-            let spacing = if original_face { (target_width - native_width) / gaps } else { 0.0 };
+            let spacing = if original_face { source_spacing(&job.text, run, target_width, native_width, spaced(GAP_PROBE)) } else { 0.0 };
             job.append(
-                text.get(range).unwrap_or_default(),
+                run,
                 0.0,
                 egui::TextFormat {
                     font_id: font,
@@ -508,5 +516,28 @@ fn place_on_source_words(g: &mut egui::Galley, block: &pdfcraft_engine::TextBloc
             }
         }
         row.size.x = row.glyphs.iter().map(|g| g.pos.x + g.advance_width).fold(row.size.x.min(0.0), f32::max);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_latin_run_keeps_its_face_when_thai_text_is_added() {
+        let font = FontRef::named("Latin subset");
+        let source = SourceFace { font: font.clone(), face: "Latin".into(), thai: Default::default() };
+        let faces = BTreeMap::from([("F1".into(), source)]);
+        assert_eq!(run_face(&faces, "F1", "Latin กิ"), Some(&font));
+    }
+
+    #[test]
+    fn a_later_section_counts_the_gap_before_its_first_cluster() {
+        let width = 12.0;
+        let probe = width + GAP_PROBE;
+        assert_eq!(source_spacing("", "กิข", 16.0, width, probe), 4.0);
+        assert_eq!(source_spacing("A", "กิข", 16.0, width, probe), 2.0);
+        assert_eq!(source_spacing("A\n", "กิข", 16.0, width, probe), 4.0);
+        assert_eq!(source_spacing("A", "\nกิข", 16.0, width, probe), 4.0);
     }
 }
