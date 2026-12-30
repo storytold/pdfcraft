@@ -538,6 +538,20 @@ fn pdfx4_export_selects_x4_even_for_an_earlier_print_standard() {
     assert_eq!(doc.pdfx_declared(), Some(pdfcraft_engine::pdfx::Level::X1a2003));
 }
 
+/// A text box still open when the copy is asked for is in the document the export reads (#10895).
+#[test]
+fn pdfx4_export_takes_the_text_being_typed() {
+    let mut h = pdfx_harness("en", pdfx1a());
+    let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 135.0, 140.0, 155.0], "On the sheet".into(), Default::default());
+    h.state_mut().views[0].session.content.draft = Some(draft);
+    assert!(h.execute("standards.pdfx-save"));
+    h.run_steps(3);
+    h.get_by_label("Save PDF/X-4 with the existing output intent…").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
+    assert_eq!(doc.added().len(), 1, "the typed text is in the document");
+}
+
 #[test]
 fn pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy() {
     use craft::host::{ManualJobs, Picked, ScriptedFiles};

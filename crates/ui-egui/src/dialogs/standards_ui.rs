@@ -336,11 +336,18 @@ impl PdfCraftApp {
     }
 
     /// Runs what the open PDF/X dialog asked for and refreshes what it shows of the document.
-    pub(crate) fn pdfx_pass(&mut self) {
+    pub(crate) fn pdfx_pass(&mut self, ctx: &egui::Context) {
         let Some((level, verify, export)) =
             self.dialogs.get_mut::<PdfxDialog>().map(|d| (d.form.level, std::mem::take(&mut d.verify), d.export.take()))
         else {
             return;
+        };
+        let asked = verify || export.is_some();
+        // What's typed in an open text box is part of the document (#10895). When it can't be
+        // put there, neither action runs: the reason is on screen.
+        let (verify, export) = match self.active_ids() {
+            Some((_, id)) if asked && !self.commit_typing_in(ctx, id) => (false, None),
+            _ => (verify, export),
         };
         if let Some(export) = export
             && let Some((_, id)) = self.active_ids()
