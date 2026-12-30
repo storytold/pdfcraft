@@ -14335,6 +14335,38 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
 }
 
 #[test]
+fn xfa_change_listeners_follow_the_edited_row_or_stop_when_it_is_removed() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"<subform name="table" layout="table" columnWidths="3in 2in">"#,
+        r#"<subform name="table" layout="table" columnWidths="3in 2in">
+        <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+            this._row.removeInstance(0);
+        </script></event>
+        <event activity="change" listen="refAndDescendents"><script contentType="application/x-javascript">
+            console.println("seen " + xfa.event.target.rawValue);
+        </script></event>"#,
+    );
+    for index in [0, 1] {
+        let mut s = Session::new();
+        let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let path = format!("form[0].page1[0].table[0].row[{index}].item[0]");
+        let name = pdfcraft_xfa::field_objects_by_som(cos)[&path].0.clone();
+        s.take_js_output(id);
+        s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("bolt".into()) }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!(s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("item")).count(), 1);
+        if index == 0 {
+            assert!(out.console.is_empty(), "{out:?}");
+        } else {
+            assert_eq!(out.console, ["seen bolt"], "{out:?}");
+        }
+    }
+}
+
+#[test]
 fn xfa_change_listeners_see_the_changed_descendant_in_document_order() {
     let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">

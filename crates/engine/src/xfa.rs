@@ -1263,6 +1263,24 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.live().events.iter().filter(|e| e.listens_to(som, activity)).cloned().collect()
     }
 
+    /// Follow the edited occurrence through earlier listeners, including removals
+    /// waiting for the final layout. A replacement at the old index is a different node.
+    fn current_target(&self, som: &str, since: usize) -> Option<String> {
+        let removed = self.run.instances_removed.iter().chain(self.pending_removals.iter().map(|(_, som)| som));
+        som_after_removals(som, removed.skip(since))
+    }
+
+    fn deliver(&mut self, som: &str, events: Vec<ScriptEvent>, value: &str) -> Result<(), String> {
+        let since = self.run.instances_removed.len() + self.pending_removals.len();
+        for mut ev in events {
+            let Some(source) = self.current_target(som, since) else { break };
+            let Some(owner) = self.current_target(&ev.som, since) else { continue };
+            ev.som = owner;
+            self.run_from(&ev, value, &source)?;
+        }
+        Ok(())
+    }
+
     /// Every script of `activity`, in document order (parents before their children).
     fn events_named(&mut self, activity: &str) -> Vec<ScriptEvent> {
         self.live().events.iter().filter(|e| e.activity == activity).cloned().collect()
@@ -1606,22 +1624,24 @@ pub(crate) fn on_changes(
         // A radio group's button now on runs each activity's scripts after the group's, and
         // its exit scripts before the group's, as when leaving it.
         let button = clicked.as_deref().filter(|b| *b != som);
+        let since = r.run.instances_removed.len() + r.pending_removals.len();
         for activity in steps.iter().copied() {
             for at in [Some(som.as_str()), button].into_iter().flatten() {
-                for ev in r.events_of(at, activity) {
-                    r.run_from(&ev, &value, at)?;
-                }
+                let Some(at) = r.current_target(at, since) else { continue };
+                let events = r.events_of(&at, activity);
+                r.deliver(&at, events, &value)?;
             }
         }
-        if let Some(b) = button {
+        if let Some(b) = button.and_then(|b| r.current_target(b, since)) {
             let mut ran_exit = false;
-            for ev in r.events_of(b, "exit") {
+            for ev in r.events_of(&b, "exit") {
                 ran_exit |= r.run(&ev, &value)?.is_some();
             }
             if ran_exit {
-                exited.push(b.to_string());
+                exited.push(b);
             }
         }
+        let Some(som) = r.current_target(&som, since) else { continue };
         // Noted only when an exit script ran, whether it succeeded or failed: it has run for this
         // focus loss, and a failed script keeps what it changed before its error, so running it
         // again would repeat that and the error. One the event's budget skipped, or one never
@@ -1696,9 +1716,7 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
-    for ev in events {
-        r.run_from(&ev, "", som)?;
-    }
+    r.deliver(som, events, "")?;
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
