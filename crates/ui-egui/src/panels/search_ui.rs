@@ -20,7 +20,7 @@ use pdfcraft_render::PageInfo;
 
 use super::right::PanelResult;
 use crate::PdfCraftApp;
-use crate::canvas::Revealed;
+use crate::canvas::{Revealed, find_failure_notice};
 
 /// Glyphs of context shown on each side of a match.
 const CONTEXT: usize = 36;
@@ -113,6 +113,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     if !status.is_empty() {
         Text::new(status).show(ui);
     }
+    find_failure_notice(ui, &view.session.text_failed, &find.query);
     limit_notice(ui, matches.len());
     let mut rows = Vec::new();
     let mut last_page = None;

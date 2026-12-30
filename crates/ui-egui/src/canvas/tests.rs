@@ -919,6 +919,123 @@ fn native_text_layers_still_submit_all_find_demand_to_workers() {
     assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "the lanes' layers reach Find");
 }
 
+/// A failed text layer is a completed attempt, not a fully searched page. Both search surfaces
+/// distinguish that from an empty successful extraction without losing a readable page's hits.
+fn check_find_reports_incomplete_results(in_panel: bool) {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|cc| {
+        PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "fox.pdf", None, fox_pages_pdf()).unwrap();
+        // Supply deterministic completed layers, including a successfully read blank page.
+        let view = &mut app.views[0];
+        view.session.texts = text_view("fox").session.texts.clone();
+        view.session.texts.insert(2, Arc::new(PageText::default()));
+        view.open_find();
+        app
+    });
+    h.run_steps(3);
+    if in_panel {
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "edit.advanced_search"));
+    }
+    {
+        let view = &mut h.state_mut().views[0];
+        view.find.as_mut().unwrap().query = "absent".into();
+        view.rerun_find();
+    }
+    h.run_steps(3);
+    let empty = if in_panel { "0 instances" } else { "No matches" };
+    h.get_by_label(empty);
+    assert!(h.query_by_label_contains("Search incomplete").is_none(), "a blank page is not a failure");
+    let saved = {
+        let view = &mut h.state_mut().views[0];
+        let saved = view.session.texts.remove(&1).unwrap();
+        view.session.text_failed.insert(1);
+        saved
+    };
+    h.run_steps(3);
+    h.get_by_label_contains("Search incomplete: text could not be read on page 2.");
+    assert!(h.query_by_label_contains("Searching…").is_none(), "all pages have been attempted");
+    // Another failed read updates the notice in reading order, not HashSet order.
+    let blank = {
+        let view = &mut h.state_mut().views[0];
+        let blank = view.session.texts.remove(&2).unwrap();
+        view.session.text_failed.insert(2);
+        blank
+    };
+    h.run_steps(3);
+    h.get_by_label_contains("Search incomplete: text could not be read on pages 2, 3.");
+    {
+        let view = &mut h.state_mut().views[0];
+        view.session.text_failed.remove(&2);
+        view.session.texts.insert(2, blank);
+        view.find.as_mut().unwrap().query.clear();
+        view.rerun_find();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Search incomplete").is_none(), "there is no active search");
+    {
+        let view = &mut h.state_mut().views[0];
+        view.find.as_mut().unwrap().query = "fox".into();
+        view.rerun_find();
+    }
+    h.run_steps(3);
+    h.get_by_label_contains("Search incomplete: text could not be read on page 2.");
+    {
+        let view = &mut h.state_mut().views[0];
+        let found = view.find.as_ref().unwrap().matches.matches();
+        assert_eq!(found.len(), 1, "the incomplete search keeps readable hits");
+        assert_eq!(found[0].page, 0);
+        view.go_to_match(0);
+        assert_eq!(view.current(), 0, "the readable hit remains navigable");
+        // Recovered text clears the failure and contributes its own match.
+        view.session.text_failed.remove(&1);
+        view.session.texts.insert(1, saved);
+        view.rerun_find();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Search incomplete").is_none(), "the notice clears after recovery");
+    assert_eq!(h.state().views[0].find.as_ref().unwrap().matches.len(), 2);
+}
+
+#[test]
+fn find_reports_incomplete_results_in_bar() {
+    check_find_reports_incomplete_results(false);
+}
+
+#[test]
+fn find_reports_incomplete_results_in_panel() {
+    check_find_reports_incomplete_results(true);
+}
+
+/// Many failed pages must not make the compact find bar grow without bound. It names the first
+/// pages in document order and accounts for the rest, even when no matches can be found.
+#[test]
+fn find_reports_incomplete_results_with_a_bounded_page_list() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|cc| {
+        PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        let bytes = app.session.create_blank(300.0, 400.0, 5).unwrap();
+        app.open_bytes(&cc.egui_ctx, "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        let view = &mut app.views[0];
+        view.session.texts.insert(0, Arc::new(PageText::default()));
+        view.session.text_failed.extend([4, 2, 1, 3]);
+        view.open_find();
+        view.find.as_mut().unwrap().query = "absent".into();
+        view.rerun_find();
+        app
+    });
+    h.run_steps(3);
+    h.get_by_label_contains("Search incomplete: text could not be read on pages 2, 3, 4 and 1 more.");
+    assert!(h.query_by_label_contains("Searching…").is_none());
+}
+
 /// The fox document's app as on the web (text layers and copies run by the app, a page per pass), with what reaches
 /// its clipboard.
 fn web_copy_app() -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {

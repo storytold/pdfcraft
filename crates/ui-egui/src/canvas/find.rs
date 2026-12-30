@@ -4,9 +4,13 @@ use craft::behavior::overlay::Align;
 use craft::pages::ui::{PageTexts as _, TextMark, TextSelection};
 use craft::text::find::{FindMatch, FindMatches, FindOptions};
 use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
+use craft::theme::variant::Tone;
 use craft::ui::canvas_controls::TaskBar;
+use craft::ui::contract::{Politeness, Show as _};
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::{focus, keys};
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use super::{DocView, Rect, ViewAction};
@@ -254,11 +258,41 @@ impl DocView {
     }
 }
 
+/// A failed text read finishes that page's attempt, but cannot establish whether it has a match.
+/// Keep the result count and progress intact, and say which pages could not be searched. Bound the
+/// displayed list so a document with many failed pages cannot grow the find bar without limit.
+pub(crate) fn find_failure_notice(ui: &mut egui::Ui, failed: &HashSet<usize>, query: &str) {
+    const MAX_SHOWN: usize = 3;
+    if failed.is_empty() || query.trim().is_empty() {
+        return;
+    }
+    let mut pages: Vec<_> = failed.iter().copied().collect();
+    let total = pages.len();
+    if total > MAX_SHOWN {
+        pages.select_nth_unstable(MAX_SHOWN);
+        pages.truncate(MAX_SHOWN);
+    }
+    pages.sort_unstable();
+    let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ");
+    let warning = if total == 1 {
+        crate::i18n::fmt(tl!("Search incomplete: text could not be read on page {p}."), &[("p", &list)])
+    } else if total > MAX_SHOWN {
+        crate::i18n::fmt(
+            tl!("Search incomplete: text could not be read on pages {pages} and {n} more."),
+            &[("pages", &list), ("n", &(total - MAX_SHOWN).to_string())],
+        )
+    } else {
+        crate::i18n::fmt(tl!("Search incomplete: text could not be read on pages {pages}."), &[("pages", &list)])
+    };
+    Notice::new(Tone::Warn, warning).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+}
+
 /// The find bar at the page view's top edge, end-aligned. In Edit text mode (`editing`) it offers a
 /// Replace row: Replace changes the highlighted match, Replace all every match, each inside its own
 /// paragraph.
 pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bool, ui: &mut egui::Ui) {
-    let searched = view.session.texts.len() + view.session.text_failed.len();
+    let failed = &view.session.text_failed;
+    let searched = view.session.texts.len() + failed.len();
     let key = view.pane.key;
     let Some(find) = view.find.as_mut() else { return };
     // The Search panel shows this search.
@@ -289,6 +323,9 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
                     find_bar = find_bar.replace(replacement, replacing);
                 }
                 let out = find_bar.show(ui);
+                if !out.closed {
+                    find_failure_notice(ui, failed, query);
+                }
                 let cleared_by_escape = had_query
                     && query.is_empty()
                     && escape.is_some_and(|id| !keys::intents_of(ui.ctx(), Some(id), false).untaken(&keys::Intent::Cancel));
