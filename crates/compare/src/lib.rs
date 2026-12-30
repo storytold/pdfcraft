@@ -48,6 +48,8 @@ pub struct Side {
     /// The page its last word is on: words changed across a page break are one change.
     pub last_page: usize,
     pub rects: Vec<[f64; 4]>,
+    /// The page each of `rects` is on, in the same order.
+    pub rect_pages: Vec<usize>,
     /// For an empty side (the other side's words were inserted or deleted): the box of the
     /// word next to where they would be.
     pub near: Option<[f64; 4]>,
@@ -229,30 +231,48 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
-/// Merge word boxes on the same page and line into one rectangle per line.
-fn rects(words: &[&Word]) -> Vec<[f64; 4]> {
-    let mut out: Vec<[f64; 4]> = Vec::new();
+/// Merge word boxes on the same page and line into one rectangle per line, each with its page.
+fn rects(words: &[&Word]) -> Vec<([f64; 4], usize)> {
+    let mut out: Vec<([f64; 4], usize)> = Vec::new();
     for w in words {
         let r = w.rect;
         match out.last_mut() {
-            Some(l) if (l[1] - r[1]).abs() < (r[3] - r[1]).max(1.0) * 0.5 && r[0] - l[2] < (r[3] - r[1]).max(4.0) * 2.0 && r[0] >= l[0] - 1.0 => {
+            Some((l, page))
+                if *page == w.page
+                    && (l[1] - r[1]).abs() < (r[3] - r[1]).max(1.0) * 0.5
+                    && r[0] - l[2] < (r[3] - r[1]).max(4.0) * 2.0
+                    && r[0] >= l[0] - 1.0 =>
+            {
                 l[0] = l[0].min(r[0]);
                 l[1] = l[1].min(r[1]);
                 l[2] = l[2].max(r[2]);
                 l[3] = l[3].max(r[3]);
             }
-            _ => out.push(r),
+            _ => out.push((r, w.page)),
         }
     }
     out
 }
 
+/// Where a change of one document alone, `run` of its words `changed`, sits in the other document:
+/// its word at `at`, which follows the change, or the word before that one when the change ends its
+/// page and only the word before it is on that page.
+fn neighbour<'a>(words: &'a [Word], at: usize, changed: &[Word], run: std::ops::Range<usize>) -> Option<&'a Word> {
+    let after = words.get(at);
+    let before = at.checked_sub(1).and_then(|i| words.get(i));
+    let on_page = |i: usize| changed.get(i).zip(changed.get(run.start)).is_some_and(|(w, first)| w.page == first.page);
+    let ends_page = !on_page(run.end) && run.start.checked_sub(1).is_some_and(on_page);
+    if ends_page { before.or(after) } else { after.or(before) }
+}
+
 fn side(words: &[&Word], neighbour: Option<&Word>) -> Side {
+    let (rects, rect_pages) = rects(words).into_iter().unzip();
     Side {
         text: words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
         page: words.first().or(neighbour.as_ref()).map_or(0, |w| w.page),
         last_page: words.last().or(neighbour.as_ref()).map_or(0, |w| w.page),
-        rects: rects(words),
+        rects,
+        rect_pages,
         near: if words.is_empty() { neighbour.map(|w| w.rect) } else { None },
     }
 }
@@ -274,6 +294,7 @@ pub fn compare(old: &[Word], new: &[Word]) -> Comparison {
             k += 1;
             continue;
         }
+        let (old_start, new_start) = (i, j);
         let (mut del, mut ins): (Vec<&Word>, Vec<&Word>) = (Vec::new(), Vec::new());
         while k < ops.len() && ops[k] != Op::Equal {
             match ops[k] {
@@ -294,8 +315,8 @@ pub fn compare(old: &[Word], new: &[Word]) -> Comparison {
             _ => Kind::Inserted,
         };
         // Where a one-sided change sits in the other document: next to the neighbouring word.
-        let old_near = old.get(i).or_else(|| old.last());
-        let new_near = new.get(j).or_else(|| new.last());
+        let old_near = neighbour(old, i, new, new_start..j);
+        let new_near = neighbour(new, j, old, old_start..i);
         changes.push(Change { kind, old: side(&del, old_near), new: side(&ins, new_near) });
     }
     Comparison { changes, old_words: old.len(), new_words: new.len() }
@@ -380,6 +401,39 @@ mod tests {
         assert_eq!(c.changes[1].new.page, 1);
         let r = report(&c, "v1.pdf", "v2.pdf");
         assert!(r.contains("2 changes: 0 replaced, 0 inserted, 2 deleted.") && r.contains("Old: epsilon"), "{r}");
+    }
+
+    /// The first word of a page starts right of the last one of the page before, at the same height:
+    /// the two boxes would make one line if they were on the same page.
+    #[test]
+    fn a_change_across_a_page_break_has_rectangles_on_both_pages() {
+        let at = |text: &str, page, x: f64| Word { text: text.into(), page, rect: [x, 700.0, x + 35.0, 710.0] };
+        let old = [at("keep", 0, 10.0), at("tail", 1, 90.0)];
+        let new = [at("keep", 0, 10.0), at("end", 0, 50.0), at("start", 1, 90.0), at("next", 1, 130.0), at("tail", 1, 170.0)];
+        let c = compare(&old, &new);
+        assert_eq!(c.changes.len(), 1);
+        assert_eq!(c.changes[0].new.rects, [[50.0, 700.0, 85.0, 710.0], [90.0, 700.0, 165.0, 710.0]]);
+        assert_eq!(c.changes[0].new.rect_pages, [0, 1]);
+        assert_eq!((c.changes[0].old.page, c.changes[0].old.near), (0, Some(old[0].rect)), "it starts after the last word of page 1");
+    }
+
+    /// Words taken off or added at the end of a page point to the end of that page in the other
+    /// document, not to the top of the next one, also when the pages have other numbers there.
+    #[test]
+    fn a_change_at_the_end_of_a_page_stays_on_that_page_in_the_other_document() {
+        let two_pages = |first: &str, second: &str, from: usize| [words(first, from), words(second, from + 1)].concat();
+        let long = two_pages("alpha beta gamma", "delta epsilon", 1);
+        let short = two_pages("alpha beta", "delta epsilon", 0);
+        let beta = Some(short[1].rect);
+        let deleted = compare(&long, &short).changes;
+        assert_eq!(deleted.iter().map(|c| (c.kind, c.old.page, c.new.page, c.new.near)).collect::<Vec<_>>(), [(Kind::Deleted, 1, 0, beta)]);
+        let inserted = compare(&short, &long).changes;
+        assert_eq!(inserted.iter().map(|c| (c.kind, c.old.page, c.new.page, c.old.near)).collect::<Vec<_>>(), [(Kind::Inserted, 0, 1, beta)]);
+
+        // At the start of a page, the word after it is the one on its page.
+        let start = two_pages("alpha beta", "zero delta epsilon", 0);
+        let c = compare(&start, &short).changes;
+        assert_eq!(c.iter().map(|c| (c.new.page, c.new.near)).collect::<Vec<_>>(), [(1, Some(short[2].rect))]);
     }
 
     #[test]

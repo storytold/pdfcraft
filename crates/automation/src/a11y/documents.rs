@@ -249,8 +249,10 @@ impl Automation {
         let c = self.session.compare_pages(old, new, &pages).map_err(failed)?;
         let limit = a.opt_int("limit")?.unwrap_or(500).max(1) as usize;
         let r2 = |r: &[f64; 4]| r.map(|v| (v * 100.0).round() / 100.0);
-        let side =
-            |s: &pdfcraft_engine::compare::Side| json!({ "text": s.text, "page": s.page + 1, "rects": s.rects.iter().map(r2).collect::<Vec<_>>() });
+        let side = |s: &pdfcraft_engine::compare::Side| {
+            let rect_pages: Vec<usize> = s.rect_pages.iter().map(|p| p + 1).collect();
+            json!({ "text": s.text, "page": s.page + 1, "rects": s.rects.iter().map(r2).collect::<Vec<_>>(), "rect_pages": rect_pages })
+        };
         let list: Vec<Value> = c
             .changes
             .iter()

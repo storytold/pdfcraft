@@ -17964,6 +17964,20 @@ fn doc_compare_mark_places_marks_on_their_pages() {
 }
 
 #[test]
+fn doc_compare_gives_the_page_of_each_rectangle() {
+    let dir = workdir("compare-rect-pages");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha beta\x0Cgamma delta" }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha one\x0Ctwo delta" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_compare", json!({ "doc": v2, "other": v1 }));
+    assert_eq!(r["changes"].as_array().unwrap().len(), 1, "{r}");
+    for side in ["old", "new"] {
+        assert_eq!(r["changes"][0][side]["rects"].as_array().unwrap().len(), 2, "{r}");
+        assert_eq!(r["changes"][0][side]["rect_pages"], json!([1, 2]), "{r}");
+    }
+}
+
+#[test]
 fn doc_compare_mark_does_not_place_repeated_text_on_an_earlier_page() {
     let dir = workdir("compare-mark-repeated-text");
     let mut a = auto(&dir);

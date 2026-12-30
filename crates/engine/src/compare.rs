@@ -178,11 +178,10 @@ impl Session {
                     ch.new.near = b.info.pages.get(page).map(|info| info.crop.map(f64::from));
                 }
             }
-            if ch.old.rects.is_empty() {
+            // An insertion likewise keeps the older document's own anchor when it has one.
+            if ch.old.rects.is_empty() && ch.old.near.is_none() {
                 ch.old.page = ch.new.page;
-                if ch.old.near.is_none() {
-                    ch.old.near = ch.new.rects.first().copied();
-                }
+                ch.old.near = ch.new.rects.first().copied();
             }
         }
         Ok(c)
@@ -385,8 +384,7 @@ impl Session {
             // the rectangles from the change's words so later-page rectangles are not attached to
             // the first page or lost.
             let (rects, rect_pages) = rects_for_words(new_slice);
-            let (rects, rect_pages) =
-                if rects.is_empty() { (ch.new.rects.clone(), vec![ch.new.page; ch.new.rects.len()]) } else { (rects, rect_pages) };
+            let (rects, rect_pages) = if rects.is_empty() { (ch.new.rects.clone(), ch.new.rect_pages.clone()) } else { (rects, rect_pages) };
             let mut pages_in_order: Vec<usize> = Vec::new();
             for page in &rect_pages {
                 if !pages_in_order.contains(page) {
@@ -619,6 +617,23 @@ impl crate::Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The older file starts with a cover page, so its pages have other numbers: text added at the
+    /// end of a page still points to the end of the same page there.
+    #[test]
+    fn an_insertion_points_to_its_own_place_in_an_older_file_with_other_page_numbers() {
+        let mut session = Session::new();
+        let old_bytes = session.create_from_text("t", "cover\u{c}alpha beta\u{c}delta").unwrap();
+        let new_bytes = session.create_from_text("t", "alpha beta gamma\u{c}delta").unwrap();
+        let old = session.open("old.pdf", None, old_bytes, None).unwrap();
+        let new = session.open("new.pdf", None, new_bytes, None).unwrap();
+        let beta = session.get(old).unwrap().words().into_iter().find(|w| w.text == "beta").unwrap();
+        let changes = session.compare(old, new).unwrap().changes;
+        let inserted = changes.iter().find(|c| c.kind == Kind::Inserted).unwrap();
+        assert_eq!((inserted.new.text.as_str(), inserted.new.page), ("gamma", 0));
+        assert_eq!((inserted.old.page, inserted.old.near), (beta.page, Some(beta.rect)));
+        assert_eq!(beta.page, 1);
+    }
 
     #[test]
     fn mark_differences_marks_each_occurrence() {
