@@ -69,13 +69,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; Linux a11y stack via accesskit_unix" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; Linux a11y stack via accesskit_unix" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; Linux a11y stack via accesskit_unix" },
-    # zbus before 6.9.0 stops reading a connection after a message with an unknown header field, so
-    # another program on the user's session bus can cut PdfCraft off from D-Bus (denial of service
-    # only, on a bus that forwards such fields). On Linux the screen-reader bridge, desktop theme
-    # following and portal dialogs use that bus. No upgrade exists: the newest accesskit_unix
-    # (0.24.2) and atspi (0.30) require zbus 5. Remove when accesskit_unix and atspi accept zbus 6.9
-    # or a fixed 5.x ships, and move pdfcraft-platform's exact zbus pins to the fixed version too.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5 D-Bus disconnect (local DoS); accesskit_unix and atspi require zbus 5" },
     # chrono is unmaintained (no vulnerability, every version affected, no release to move to).
     # The Rust house rules require time to go through chrono, and craft-libs (craft-pdf,
     # craft-pkcs7, craft-mime, craft-update) depend on it, so a successor is chosen in
