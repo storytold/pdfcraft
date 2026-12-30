@@ -214,39 +214,45 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
     let mut out = Vec::new();
     for run in runs {
         let face = base.with_run(run);
-        let text: String = match &run.embed {
-            Some(_) if *embed_left == 0 => String::new(),
+        let value;
+        let text = match &run.embed {
+            Some(_) if *embed_left == 0 => continue,
             Some(id) => {
                 let mut v = embed(id, *embed_left);
                 if v.len() > *embed_left {
                     v = prefix(&v, *embed_left).to_string();
                 }
                 *embed_left = embed_left.saturating_sub(v.len());
-                v
+                value = v;
+                value.as_str()
             }
-            None => run
-                .text
+            None => run.text.as_str(),
+        };
+        // Choose breaks before substituting characters for the fallback font. In particular,
+        // zero-width spaces disappear and narrow no-break spaces become ordinary spaces.
+        let mut start = 0;
+        for (end, _) in unicode_linebreak::linebreaks(text) {
+            let word: String = text
+                .get(start..end)
+                .unwrap_or_default()
                 .chars()
                 .filter_map(|c| match c {
-                    '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' | '\u{2009}' | '\u{202F}' | '\u{3000}' => Some(' '),
-                    '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' => None,
+                    '\u{200B}' => None,
+                    '\u{202F}' => Some(' '),
+                    // Embedded field data keeps its original punctuation and line endings.
+                    _ if run.embed.is_some() => Some(c),
+                    '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' | '\u{2009}' | '\u{3000}' => Some(' '),
+                    '\u{00AD}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' => None,
                     '\u{2010}'..='\u{2013}' => Some('-'),
                     '\u{2018}' | '\u{2019}' => Some('\''),
                     _ => Some(c),
                 })
-                .collect(),
-        };
-        let mut cur = String::new();
-        for ch in text.chars() {
-            cur.push(ch);
-            if ch == ' ' {
-                let width = face.width(&cur);
-                out.push(Word { text: std::mem::take(&mut cur), face: face.clone(), width, link: run.link.clone() });
+                .collect();
+            start = end;
+            if !word.is_empty() {
+                let width = face.width(&word);
+                out.push(Word { text: word, face: face.clone(), width, link: run.link.clone() });
             }
-        }
-        if !cur.is_empty() {
-            let width = face.width(&cur);
-            out.push(Word { text: cur, face, width, link: run.link.clone() });
         }
     }
     out
@@ -448,6 +454,24 @@ pub fn plain(text: &str) -> RichText {
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
             .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
             .collect(),
+    }
+}
+
+#[test]
+fn unicode_wrap_keeps_punctuation_and_nonbreaking_separators_with_their_text() {
+    let face = Face::of(&Font { typeface: "Courier".into(), ..Font::default() });
+    let wrap = |text: &str, fit: &str, embedded: bool| {
+        let mut rich = plain(text);
+        if embedded {
+            rich.paragraphs[0].runs[0].embed = Some("label".into());
+        }
+        let rect = Rect::new(0.0, 0.0, face.width(fit) + 0.01, 200.0);
+        layout(&rich, rect, &Para::default(), &face, &|_, _| text.to_string()).spans.into_iter().map(|s| s.text).collect::<Vec<_>>()
+    };
+    for embedded in [false, true] {
+        assert_eq!(wrap("ab\u{200b}cdef", "abcd", embedded), ["ab", "cdef"]);
+        assert_eq!(wrap("a 2\u{202f}kg", "a 2 ", embedded), ["a ", "2 kg"]);
+        assert_eq!(wrap("中文，例", "中文", embedded), ["中", "文，", "例"]);
     }
 }
 
