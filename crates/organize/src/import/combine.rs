@@ -239,8 +239,34 @@ impl Combiner {
 
     /// [`Combiner::finish`] reporting what the combine renamed.
     pub fn finish_with_renames(self) -> Result<CombineOutcome, OrganizeError> {
+        self.finish_with_runs(None)
+    }
+
+    /// Interleave the added pages according to a permutation of their zero-based indices.
+    /// Keep each file's bookmark and links, but split its tags where another file intervenes.
+    pub fn finish_interleaved(self, order: &[usize]) -> Result<CombineOutcome, OrganizeError> {
+        let pages = crate::pages(&self.out)?;
+        let mut runs = HashMap::with_capacity(pages.len());
+        // Consecutive pages in the original order can stay together, as when only
+        // one file has pages left. Run zero is reserved for content without a page.
+        let mut run = 0usize;
+        let mut next = None;
+        for &index in order {
+            let page = pages.get(index).ok_or(OrganizeError::NoSuchPage(index))?;
+            if next != Some(index) {
+                run = run.saturating_add(1);
+            }
+            runs.insert(page.obj, run);
+            next = index.checked_add(1);
+        }
+        let mut joined = self.finish_with_runs(Some(&runs))?;
+        crate::reorder_pages(&mut joined.doc, order)?;
+        Ok(joined)
+    }
+
+    fn finish_with_runs(self, runs: Option<&HashMap<ObjRef, usize>>) -> Result<CombineOutcome, OrganizeError> {
         let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, tags, .. } = self;
-        let ua = tags.finish(&mut out, None)?;
+        let ua = tags.finish(&mut out, runs)?;
         match standard.filter(|_| agreed) {
             Some(first) => crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects, ua.as_ref())?,
             None => identify_ua(&mut out, ua.as_ref())?,

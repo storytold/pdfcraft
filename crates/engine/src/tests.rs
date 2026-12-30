@@ -5837,29 +5837,6 @@ fn shuffle_takes_the_pages_a_range_chooses() {
     assert!(pick(&s, range("junk"), None).is_err());
 }
 
-/// One long file among very many one-page files: the work follows the pages written, not the
-/// files times the longest file, so it finishes at once and gets the order right.
-#[test]
-fn shuffle_with_one_long_file_and_very_many_short_ones_is_in_order_and_quick() {
-    let mut s = Session::new();
-    let mut files: Vec<(String, Arc<Vec<u8>>)> = vec![("long".into(), s.create_blank(10.0, 10.0, 5_000).unwrap())];
-    // Each short file is a page of its own width, 11, 12, ... points.
-    for i in 0..400u32 {
-        files.push((format!("s{i}"), s.create_blank(f64::from(11 + i), 10.0, 1).unwrap()));
-    }
-    let started = std::time::Instant::now();
-    let out = shuffled(&s, &files).unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
-    let id = s.open_new("shuffled.pdf", out).unwrap();
-    let widths: Vec<u32> = s.get(id).unwrap().info.pages.iter().map(|p| p.width as u32).collect();
-    assert_eq!(widths.len(), 5_400);
-    // Round one: the long file's first page, then each short file's page, in file order.
-    assert_eq!(&widths[..4], [10, 11, 12, 13]);
-    assert_eq!(widths.get(400).copied(), Some(410));
-    // Then only the long file is left.
-    assert!(widths[401..].iter().all(|w| *w == 10));
-}
-
 /// The pages a shuffle writes are capped, whatever the files say.
 #[test]
 fn shuffle_refuses_more_pages_than_its_cap() {

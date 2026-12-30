@@ -410,6 +410,7 @@ pub fn tools() -> Vec<ToolDef> {
             "Shuffle (interleave) files",
             "Interleave the pages of two or more files, as pdftk's shuffle does: page 1 of each file in turn, then page 2 of each, and so on. A file that runs out drops out and the longer ones carry on, so a front.pdf of five pages and a back.pdf of five give front 1, back 1, front 2, back 2 ...; for a double-sided scan made in two passes. Images (PNG, JPEG, TIFF, GIF, BMP, JPEG 2000) and .txt files are made into PDFs first. passwords, in step with paths, opens encrypted files (null for none; never echoed back). pages optionally chooses each file's pages, in step with paths (a range such as \"1-3, 6\" or null for all); the shuffle takes those pages in that order. Each file keeps one bookmark at its first page. When two files' forms name the same field the later one is renamed, as in doc_combine, and the result lists renamed_fields as [[old, new], …]. At most 50000 pages in all. The result is not encrypted.",
         )
+        .destructive()
         .with(schema(
             json!({
                 "paths": { "type": "array", "items": { "type": "string" }, "minItems": 2 },

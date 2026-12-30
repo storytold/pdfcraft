@@ -1633,6 +1633,12 @@ fn combine_takes_images_and_text_files() {
     }
 }
 
+#[test]
+fn shuffle_warns_clients_that_out_can_replace_a_file() {
+    let tool = pdfcraft_automation::tools().into_iter().find(|t| t.name == "doc_shuffle").unwrap();
+    assert!(tool.destructive);
+}
+
 /// #4922: doc_shuffle interleaves the pages of its files, takes images and text files, writes
 /// to `out` inside the root, and refuses what it can't shuffle.
 #[test]

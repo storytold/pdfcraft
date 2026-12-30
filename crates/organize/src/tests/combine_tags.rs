@@ -337,8 +337,52 @@ fn combine_grouped_claims_pdfua_only_when_each_files_tags_follow_its_pages() {
     assert!(ua_claim(&out).is_some_and(|x| x.contains("<pdfuaid:part>1</pdfuaid:part>")));
 }
 
+fn interleaved(a: &Document, b: &Document, second: Option<&[usize]>, order: &[usize]) -> Document {
+    let mut combiner = Combiner::new();
+    combiner.add("a", a, None).unwrap();
+    combiner.add("b", b, second).unwrap();
+    full_roundtrip(&combiner.finish_interleaved(order).unwrap().doc)
+}
+
 #[test]
-fn grouped_runs_split_a_single_element_with_content_on_both_pages() {
+fn interleaving_orders_tags_and_their_parent_entries_by_page() {
+    let (a, b) = (doc_tagged("A", "en-US", "H1", true), doc_tagged("B", "en-US", "H1", true));
+    let out = interleaved(&a, &b, None, &[0, 2, 1, 3]);
+    assert_eq!(labels(&out), ["A1", "B1", "A2", "B2"]);
+    let parts = kids(&out, &document_element(&out));
+    assert_eq!(parts.len(), 4);
+    for (page, part) in parts.iter().enumerate() {
+        let mut expected = vec![owner_of_content(&out, page, 0)];
+        if page < 2 {
+            expected.push(owner_of_annot(&out, page, 0));
+        }
+        assert_eq!(kids(&out, part), expected);
+    }
+}
+
+#[test]
+fn interleaving_drops_the_pdfua_claim_even_if_both_sources_have_it() {
+    let (a, b) = (doc_tagged("A", "en-US", "H1", true), doc_tagged("B", "en-US", "H1", true));
+    assert!(ua_claim(&combine(&[("a", &a), ("b", &b)]).unwrap()).is_some());
+    assert_eq!(ua_claim(&interleaved(&a, &b, None, &[0, 2, 1, 3])), None);
+}
+
+#[test]
+fn interleaving_splits_a_paragraph_around_a_shorter_untagged_file() {
+    let out = interleaved(&spanning_paragraph(), &doc_b(), Some(&[0]), &[0, 2, 1]);
+    assert_eq!(labels(&out), ["A1", "B1", "A2"]);
+    assert!(!page_dict(&out, 1).contains(b"StructParents"));
+    let parts = kids(&out, &document_element(&out));
+    assert_eq!(parts.len(), 2);
+    assert_eq!(kids(&out, &parts[0]), [owner_of_content(&out, 0, 0)]);
+    let last = owner_of_content(&out, 2, 0);
+    assert_eq!(last, owner_of_content(&out, 2, 1));
+    assert_eq!(last, owner_of_annot(&out, 2, 0));
+    assert!(!last.contains(b"ID"));
+    assert_eq!(kids(&out, &parts[1]), [last]);
+}
+
+fn spanning_paragraph() -> Document {
     // One paragraph owns content on two pages. Only its first fragment may keep its ID.
     let mut objs = tagged_objects("A", "fr-FR", "H1", None);
     objs[2] = objs[2].replace(" /Annots [8 0 R]", "");
@@ -347,7 +391,12 @@ fn grouped_runs_split_a_single_element_with_content_on_both_pages() {
     objs[10] = "<< /Type /StructElem /S /P /ID (h-A) /P 10 0 R /Pg 3 0 R /K [0 \
         << /Type /MCR /Pg 4 0 R /MCID 0 >> << /Type /MCR /Pg 4 0 R /MCID 1 >> << /Type /OBJR /Pg 4 0 R /Obj 8 0 R >>] >>"
         .into();
-    let a = build_tagged(&objs);
+    build_tagged(&objs)
+}
+
+#[test]
+fn grouped_runs_split_a_single_element_with_content_on_both_pages() {
+    let a = spanning_paragraph();
     let b = doc_tagged("B", "en-US", "H1", false);
     let runs: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
     let out = full_roundtrip(&combine_grouped(&runs).unwrap());

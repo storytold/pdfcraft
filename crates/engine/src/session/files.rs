@@ -570,48 +570,35 @@ impl Session {
         if files.len() < 2 {
             return Err(EditError::Invalid("a shuffle needs at least two files".into()));
         }
-        // How many pages each file contributes, by its range.
+        // Check the total before copying pages. Keep the selections so each file is opened once.
+        let mut sources = Vec::with_capacity(files.len());
         let mut counts = Vec::with_capacity(files.len());
+        let mut total = 0usize;
         for (i, (name, bytes, range)) in files.iter().enumerate() {
             let doc = open_source_with(name, bytes, passwords.get(i).copied().flatten())?;
             let n = pdfcraft_organize::page_count(&doc)?;
-            counts.push(match range.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-                Some(r) => pdfcraft_print::select_pages(n, Some(r), &[], pdfcraft_print::Subset::All, false)
-                    .map_err(|e| EditError::Print(format!("{name}: {e}")))?
-                    .len(),
-                None => n,
-            });
-        }
-        let total = counts.iter().try_fold(0usize, |sum, n| sum.checked_add(*n)).filter(|n| *n <= Self::MAX_SHUFFLE_PAGES);
-        let Some(total) = total else {
-            return Err(EditError::Invalid(format!("a shuffle writes at most {} pages", Self::MAX_SHUFFLE_PAGES)));
-        };
-        // The files' pages one file after the other, then moved once into their shuffled places.
-        let joined = self.combine_unlocked_reporting(files, passwords, pdfcraft_organize::FieldConflicts::Rename)?;
-        // Where each file's first page is in the joined document.
-        let starts: Vec<usize> = counts
-            .iter()
-            .scan(0usize, |next, count| {
-                let start = *next;
-                *next = next.saturating_add(*count);
-                Some(start)
-            })
-            .collect();
-        // Each round takes one page from every file that has one left, in file order; a file that
-        // has run out leaves the list, so the work follows the pages, not the files times the longest.
-        let mut active: Vec<usize> = (0..counts.len()).filter(|f| counts.get(*f).is_some_and(|c| *c > 0)).collect();
-        let mut order = Vec::with_capacity(total);
-        let mut round = 0usize;
-        while !active.is_empty() {
-            for &file in &active {
-                order.push(starts.get(file).copied().unwrap_or(0).saturating_add(round));
+            let pages = match range.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => Some(
+                    pdfcraft_print::select_pages(n, Some(r), &[], pdfcraft_print::Subset::All, false)
+                        .map_err(|e| EditError::Print(format!("{name}: {e}")))?,
+                ),
+                None => None,
+            };
+            let count = pages.as_ref().map_or(n, Vec::len);
+            total = total.saturating_add(count);
+            if total > Self::MAX_SHUFFLE_PAGES {
+                return Err(EditError::Invalid(format!("a shuffle writes at most {} pages", Self::MAX_SHUFFLE_PAGES)));
             }
-            round = round.saturating_add(1);
-            active.retain(|f| counts.get(*f).is_some_and(|c| *c > round));
+            counts.push(count);
+            sources.push((name, doc, pages));
         }
-        let mut doc = open_source("Shuffled", &joined.bytes)?;
-        pdfcraft_organize::reorder_pages(&mut doc, &order)?;
-        Ok(Combined { bytes: self.write_new(&doc)?, renamed_fields: joined.renamed_fields })
+        let mut combiner = pdfcraft_organize::Combiner::new();
+        for (name, doc, pages) in sources {
+            combiner.add(name, &doc, pages.as_deref())?;
+        }
+        let order = shuffle_order(&counts);
+        let joined = combiner.finish_interleaved(&order)?;
+        Ok(Combined { bytes: self.write_new(&joined.doc)?, renamed_fields: joined.renamed_fields })
     }
 
     /// [`Self::combine_unlocked`] where sources with the same `groups` key (by position) are one
@@ -777,5 +764,52 @@ impl Session {
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
         let doc = writable(doc)?;
         write_full(&doc, &opts).map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+    }
+}
+
+/// Indices in the combined document, given each file's page count after the total was checked.
+fn shuffle_order(counts: &[usize]) -> Vec<usize> {
+    let mut active = Vec::with_capacity(counts.len());
+    let mut total = 0usize;
+    for &count in counts {
+        let end = total.saturating_add(count);
+        if count > 0 {
+            active.push(total..end);
+        }
+        total = end;
+    }
+    let mut order = Vec::with_capacity(total);
+    // Take one page from each remaining file per round. Retiring a file with its
+    // last page keeps the work proportional to the pages written.
+    while !active.is_empty() {
+        active.retain_mut(|pages| {
+            if let Some(page) = pages.next() {
+                order.push(page);
+            }
+            pages.start < pages.end
+        });
+    }
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shuffle_order_at_the_page_limit_drops_exhausted_files() {
+        let half = Session::MAX_SHUFFLE_PAGES / 2;
+        let mut counts = vec![1; half + 1];
+        counts[0] = half;
+
+        let start = std::time::Instant::now();
+        let order = shuffle_order(&counts);
+        let elapsed = start.elapsed();
+        assert_eq!(order.len(), Session::MAX_SHUFFLE_PAGES);
+        assert_eq!(order[0], 0);
+        assert!(order[1..=half].iter().copied().eq(half..Session::MAX_SHUFFLE_PAGES));
+        assert!(order[half + 1..].iter().copied().eq(1..half));
+        // Scanning all 25,001 files in each round would visit over 625 million entries.
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
     }
 }
