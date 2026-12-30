@@ -1801,6 +1801,9 @@ fn the_scale_fields_keep_what_is_typed_when_the_scale_stays() {
     let m = &mut h.state_mut().views[0].session.measure;
     (m.drawing_points, m.page_unit, m.real_distance, m.unit) = typed.clone();
     h.run_steps(2);
+    // Another display unit is no other scale, though the page, without one, now measures in it.
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Millimetres;
+    h.run_steps(2);
     for applied in [false, true] {
         if applied {
             h.get_by_label("Apply scale").click_accesskit();

@@ -294,12 +294,13 @@ impl MeasureView {
     /// Redo, or when another page took its place. They would go on naming a scale the page doesn't measure with, and
     /// picking that scale again would do nothing. A change that leaves the scale alone leaves the fields alone too, with
     /// what is typed there and not applied yet.
-    fn follow_scale(&mut self, doc: &Document, page: usize, units: crate::units::Unit) {
+    fn follow_scale(&mut self, doc: &Document, page: usize) {
         let generation = doc.edit_generation();
         if self.followed.as_ref().is_some_and(|(p, g, _)| (*p, *g) == (page, generation)) {
             return;
         }
-        let scale = page_scale(doc, page, units).map(|(_, scale)| words_of(&scale));
+        // Always in points: in the display unit, a page without a scale would seem to change scale with that preference.
+        let scale = page_scale(doc, page, crate::units::Unit::Points).map(|(_, scale)| words_of(&scale));
         let applied = self.applied.take();
         if self.followed.as_ref().is_some_and(|(p, _, before)| *p == page && *before != scale) && applied != scale {
             self.seeded_page = None;
@@ -731,7 +732,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some(doc) = app.session.get(id) else { return };
     let units = app.units;
     let page = app.views[index].current();
-    app.views[index].session.measure.follow_scale(doc, page, units);
+    app.views[index].session.measure.follow_scale(doc, page);
     let info = doc.info.pages.get(page).cloned();
     let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
