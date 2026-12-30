@@ -212,19 +212,22 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     let mut removed = Vec::new();
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
-            let groups = items
-                .chunks_exact(2)
-                .find(|pair| pair[0].as_string().is_some_and(|s| s.to_text() == "config"))
-                .and_then(|pair| packet_text(doc, &pair[1], &mut Vec::new()))
-                .and_then(|(text, _)| {
-                    if crate::xml_nesting_depth(&text) > crate::MAX_XML_DEPTH {
-                        return None;
-                    }
-                    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: super::MAX_NODES };
-                    let config = crate::xml::Document::parse_with_options(&text, opts).ok()?;
-                    Some(empty_groups(config.root_element()))
-                })
-                .unwrap_or_default();
+            // The config packet can use prefixes declared by the XDP preamble.
+            // Use the reader's bounded assembly so it sees the same namespaces.
+            let groups = if items.chunks_exact(2).any(|p| p[0].as_string().is_some_and(|s| s.to_text() == "config")) {
+                crate::read_packets(doc)?
+                    .and_then(|packets| {
+                        if crate::xml_nesting_depth(&packets.xdp) > crate::MAX_XML_DEPTH {
+                            return None;
+                        }
+                        let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: super::MAX_NODES };
+                        let xml = crate::xml::Document::parse_with_options(&packets.xdp, opts).ok()?;
+                        Some(empty_groups(xml.root_element()))
+                    })
+                    .unwrap_or_default()
+            } else {
+                EmptyGroups::new()
+            };
             let mut items = items.clone();
             let at = (0..items.len())
                 .step_by(2)

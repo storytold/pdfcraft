@@ -9292,11 +9292,38 @@ fn configured_empty_groups_take_structured_picks_in_memory_and_on_save() {
     assert_eq!(reopened.value_at(&path), tree.value_at(&path));
     assert_eq!(reopened.text_at(&som_to_path("form.options[1]")), Some("existing"));
 
+    // A remove flushes queued values but must not reinterpret a temporarily
+    // empty scalar. Removing an earlier sibling shifts the remaining path.
+    use crate::data::DataOp;
+    for remove in [None, Some("form.missing"), Some("form.options")] {
+        let mut batch = Document::open(Arc::new(shell(xml))).unwrap();
+        let mut memory = crate::script::data_of(&batch).unwrap();
+        let scalar = som_to_path("form.options[1]");
+        let mut ops = vec![DataOp::Value { path: scalar.clone(), text: String::new() }];
+        if let Some(name) = remove {
+            ops.push(DataOp::Remove(som_to_path(name)));
+        }
+        let target = if remove == Some("form.options") { path.clone() } else { scalar };
+        ops.push(DataOp::Value { path: target.clone(), text: picks.into() });
+        for op in &ops {
+            memory.apply(op);
+        }
+        crate::data::write_data_ops(&mut batch, &ops, None).unwrap();
+        let saved = crate::script::data_of(&batch).unwrap();
+        assert_eq!(memory.text_at(&target), Some(picks));
+        assert_eq!(saved.text_at(&target), memory.text_at(&target));
+        assert_eq!(saved.count(&target, "value"), 0);
+    }
+
     // In a packet array the writer receives only the datasets stream for editing.
+    let xml = xml
+        .replace("<xdp:xdp ", r#"<xdp:xdp xmlns:xci="http://www.xfa.org/schema/xci/3.0/" "#)
+        .replace("<config>", "<xci:config>")
+        .replace("</config>", "</xci:config>");
     let mut parts = Vec::new();
-    let mut rest = xml;
+    let mut rest = xml.as_str();
     for (name, end) in
-        [("preamble", ">"), ("template", "</template>"), ("config", "</config>"), ("datasets", "</xfa:datasets>"), ("postamble", "</xdp:xdp>")]
+        [("preamble", ">"), ("template", "</template>"), ("config", "</xci:config>"), ("datasets", "</xfa:datasets>"), ("postamble", "</xdp:xdp>")]
     {
         let (part, tail) = rest.split_at(rest.find(end).unwrap() + end.len());
         let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), part.as_bytes())));

@@ -104,7 +104,34 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
-fn merge(text: &str, within: Within, groups: &EmptyGroups, op: Op, warnings: &mut Vec<String>) -> Merged {
+/// An ifEmpty rule describes the input, not intermediate XML between two
+/// writes. A scalar cleared during this batch stays scalar, as in DataNode::apply.
+#[derive(Default)]
+struct ClearedScalars(std::collections::HashSet<DataPath>);
+
+impl ClearedScalars {
+    fn removed(&mut self, path: &DataPath) {
+        let Some(((name, index), parent)) = path.split_last() else { return };
+        self.0 = std::mem::take(&mut self.0)
+            .into_iter()
+            .filter_map(|mut field| {
+                if field.starts_with(path) {
+                    return None;
+                }
+                if field.starts_with(parent)
+                    && let Some((sibling, i)) = field.get_mut(parent.len())
+                    && sibling == name
+                    && *i > *index
+                {
+                    *i -= 1;
+                }
+                Some(field)
+            })
+            .collect();
+    }
+}
+
+fn merge(text: &str, within: Within, groups: &EmptyGroups, cleared: &mut ClearedScalars, op: Op, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
         Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
@@ -186,7 +213,7 @@ fn merge(text: &str, within: Within, groups: &EmptyGroups, op: Op, warnings: &mu
                 } else {
                     groups
                 };
-                merge_values(src, data, w, groups, &mut edits, warnings)
+                merge_values(src, data, w, groups, cleared, &mut edits, warnings)
             }
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
@@ -320,7 +347,15 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 }
 
 /// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], groups: &EmptyGroups, edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+fn merge_values(
+    src: &str,
+    data: crate::xml::Node,
+    wants: &[Want],
+    groups: &EmptyGroups,
+    cleared: &mut ClearedScalars,
+    edits: &mut Vec<Edit>,
+    warnings: &mut Vec<String>,
+) {
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
@@ -362,7 +397,8 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], groups: &Empt
             // A multi-select choice list is bound to a data group of `value` elements, one per
             // pick, and its value is theirs joined by newlines (XFA 3.3 p. 198); a new pick
             // replaces them all, as in Acrobat (p. 199).
-            if is_value_group(node, current.is_empty() && groups.contains(node.tag_name().name())) {
+            let configured = groups.contains(node.tag_name().name());
+            if is_value_group(node, current.is_empty() && configured && !cleared.0.contains(&w.path)) {
                 // Every text segment of each `value`, as `current` reads a leaf (a comment may
                 // split or lead it).
                 let held: Vec<String> = node
@@ -410,7 +446,12 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], groups: &Empt
                 continue;
             }
             match replace_edit(src, node, &escaped) {
-                Some(e) => edits.push(e),
+                Some(e) => {
+                    if configured && escaped.is_empty() {
+                        cleared.0.insert(w.path.clone());
+                    }
+                    edits.push(e);
+                }
                 None => skipped(warnings, STRUCTURED, &w.som),
             }
         } else {
@@ -479,6 +520,7 @@ fn merge_all_within(
     removed: &mut Vec<DataPath>,
     mut work: usize,
 ) -> Option<String> {
+    let mut cleared = ClearedScalars::default();
     let mut current: Option<String> = None;
     for op in ops {
         let size = current.as_deref().unwrap_or(text).len();
@@ -490,9 +532,10 @@ fn merge_all_within(
                 break;
             }
         }
-        match merge(current.as_deref().unwrap_or(text), within, groups, *op, warnings) {
+        match merge(current.as_deref().unwrap_or(text), within, groups, &mut cleared, *op, warnings) {
             Merged::Changed(t) => {
                 if let Op::Remove(path) = *op {
+                    cleared.removed(path);
                     removed.push(path.clone());
                 }
                 current = Some(t);
