@@ -110,7 +110,7 @@ pub(crate) fn body_size(pages: &[Page]) -> f64 {
             by.len() - 1
         });
         if let Some(e) = by.get_mut(i) {
-            e.1 = e.1.saturating_add(b.text.len());
+            e.1 = e.1.saturating_add(b.text.chars().count());
         }
     }
     by.into_iter().max_by_key(|e| e.1).map_or(11.0, |e| e.0 as f64 / 2.0)
@@ -118,10 +118,11 @@ pub(crate) fn body_size(pages: &[Page]) -> f64 {
 
 /// Heading level for a block: 1 for ≥ 1.6× the body size, 2 for ≥ 1.25×, 0 for body text.
 fn level(b: &Block, body: f64) -> u8 {
-    let short = b.text.len() < 200;
+    let chars = b.text.chars().count();
+    let short = chars < 200;
     if short && b.size >= body * 1.6 {
         1
-    } else if short && (b.size >= body * 1.25 || (b.bold && b.size >= body && b.text.len() < 80 && !b.text.ends_with('.'))) {
+    } else if short && (b.size >= body * 1.25 || (b.bold && b.size >= body && chars < 80 && !b.text.ends_with('.'))) {
         2
     } else {
         0
