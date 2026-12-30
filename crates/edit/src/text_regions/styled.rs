@@ -1740,6 +1740,10 @@ struct RowSpacing<'a> {
     /// reader then takes no stated cap): the cap source for the first boundary's step,
     /// where there is no step above to measure.
     first_wraps: Vec<f64>,
+    /// Drawn size most of each row is set in, by drawn width (count × size as its proxy):
+    /// what the reader's heading check compares, where a row's first character may be a
+    /// drop capital or a footnote mark rather than the row's body size.
+    first_dominants: Vec<f64>,
     /// Whether each row draws anything. Blank rows are placed but never compensate or floor,
     /// and never anchor the row below them via the fields below (`previous` still updates).
     non_empty: Vec<bool>,
@@ -1755,11 +1759,12 @@ struct RowSpacing<'a> {
     prev_first_size: Option<f64>,
     prev_first_rise: Option<f64>,
     prev_first_wrap: Option<f64>,
-    /// Size of the row above the previous one, and whether the previous row started a
-    /// paragraph: with those, a heading-shaped size pattern (a large row over two similar
+    /// Dominant size of the row above the previous one, and whether the previous row started
+    /// a paragraph: with those, a heading-shaped size pattern (a large row over two similar
     /// smaller ones) whose steps the floor would pull apart can be kept within the reader's
     /// heading tolerance, which joins on adjacent steps staying alike.
-    prev_prev_first_size: Option<f64>,
+    prev_dominant: Option<f64>,
+    prev_prev_dominant: Option<f64>,
     prev_starts_paragraph: bool,
     /// Whether the step into the previous row was raised above its intended step by the
     /// floor or the heading guard. Normalizing this step to match is only warranted then:
@@ -1806,27 +1811,61 @@ impl<'a> RowSpacing<'a> {
         let mut first_sizes = Vec::with_capacity(row_ranges.len());
         let mut first_rises = Vec::with_capacity(row_ranges.len());
         let mut first_wraps = Vec::with_capacity(row_ranges.len());
+        let mut first_dominants = Vec::with_capacity(row_ranges.len());
         let mut non_empty = Vec::with_capacity(row_ranges.len());
         for (r, range) in row_ranges.iter().enumerate() {
             non_empty.push(!range.is_empty());
+            let kept_row = kept.get(r).copied().unwrap_or(false);
             let first_item = rows.get(r).and_then(|row| row.first());
             let source = block.rows.get(r).and_then(|row| row.first()).and_then(|i| lines.get(*i));
             let wrap_of = |line: &TextLine| if line.origin.state.leading > 0.0 { line.wrap_leading() } else { 0.0 };
-            let (size, rise, wrap) = if kept.get(r).copied().unwrap_or(false) {
+            // Drawn size of the styled line `index`, in points, mirroring `size_of` without
+            // its `/k` (a kept row's line is its source line, drawn at its own size).
+            let size_at = |index: usize| {
+                let line = lines.get(index).unwrap_or(first);
+                if kept_row {
+                    line.size.max(MIN_SIZE)
+                } else {
+                    overrides.get(&index).and_then(|o| o.size).or(style.size).or(phrase_size).unwrap_or(line.size).max(MIN_SIZE)
+                }
+            };
+            let (size, rise, wrap) = if kept_row {
                 let line = source.unwrap_or(first);
                 (line.size.max(MIN_SIZE), line.rise(), wrap_of(line))
             } else if let Some(item) = first_item
                 && let Some(line) = lines.get(item.1)
             {
-                // Mirrors `size_of` at the caller, without its `/k`: sizes here are in points.
-                let size = overrides.get(&item.1).and_then(|o| o.size).or(style.size).or(phrase_size).unwrap_or(line.size).max(MIN_SIZE);
-                (size, line.rise(), wrap_of(line))
+                (size_at(item.1), line.rise(), wrap_of(line))
             } else {
                 (first.size.max(MIN_SIZE), first.rise(), wrap_of(first))
+            };
+            // The size most of the row is drawn in, mirroring the reader's dominant size
+            // (widest coverage wins) with character count × size standing in for width.
+            let dominant = {
+                let mut buckets: Vec<(f64, f64)> = Vec::new();
+                let mut sized: Vec<(usize, f64)> = Vec::new();
+                if let Some(row_items) = rows.get(r) {
+                    for item in row_items {
+                        let s = match sized.iter().find(|(idx, _)| *idx == item.1) {
+                            Some((_, s)) => *s,
+                            None => {
+                                let s = size_at(item.1);
+                                sized.push((item.1, s));
+                                s
+                            }
+                        };
+                        match buckets.iter_mut().find(|(bs, _)| (bs - s).abs() < 0.01) {
+                            Some((_, weight)) => *weight += s,
+                            None => buckets.push((s, s)),
+                        }
+                    }
+                }
+                buckets.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(size, |(s, _)| s)
             };
             first_sizes.push(size);
             first_rises.push(rise);
             first_wraps.push(wrap);
+            first_dominants.push(dominant);
         }
         Ok(Self {
             block,
@@ -1842,6 +1881,7 @@ impl<'a> RowSpacing<'a> {
             first_sizes,
             first_rises,
             first_wraps,
+            first_dominants,
             non_empty,
             kept: kept.to_vec(),
             layout_upright,
@@ -1849,7 +1889,8 @@ impl<'a> RowSpacing<'a> {
             prev_first_size: None,
             prev_first_rise: None,
             prev_first_wrap: None,
-            prev_prev_first_size: None,
+            prev_dominant: None,
+            prev_prev_dominant: None,
             prev_starts_paragraph: false,
             prev_raised: false,
             prev_frame_step: None,
@@ -1909,6 +1950,7 @@ impl<'a> RowSpacing<'a> {
         let cur_size = self.first_sizes.get(row_index).copied().unwrap_or(self.first.size);
         let cur_rise = self.first_rises.get(row_index).copied().unwrap_or(0.0);
         let cur_wrap = self.first_wraps.get(row_index).copied().unwrap_or(0.0);
+        let cur_dom = self.first_dominants.get(row_index).copied().unwrap_or(self.first.size);
         let kept = self.kept.get(row_index).copied().unwrap_or(false);
         let prev_frame = self.last_placed_nonempty.zip(self.prev_first_rise).map(|(placed, rise)| placed + rise);
         let unadjusted = baseline;
@@ -1934,8 +1976,9 @@ impl<'a> RowSpacing<'a> {
                 if self.follow_source
                     && self.prev_raised
                     && !self.prev_starts_paragraph
-                    && prev_size < self.prev_prev_first_size.unwrap_or(f64::INFINITY) * 0.9
-                    && prev_size.min(cur_size) >= prev_size.max(cur_size) * 0.9
+                    && let (Some(above_dom), Some(prev_dom)) = (self.prev_prev_dominant, self.prev_dominant)
+                    && prev_dom < above_dom * 0.9
+                    && prev_dom.min(cur_dom) >= prev_dom.max(cur_dom) * 0.9
                     && let Some(prev_step) = self.prev_frame_step
                 {
                     let target = prev_step.abs() * 0.93 - 0.5;
@@ -1962,7 +2005,8 @@ impl<'a> RowSpacing<'a> {
                 self.prev_frame_step = Some(prev_frame - (effective + cur_rise));
             }
             self.last_placed_nonempty = Some(effective);
-            self.prev_prev_first_size = self.prev_first_size;
+            self.prev_prev_dominant = self.prev_dominant;
+            self.prev_dominant = Some(cur_dom);
             self.prev_first_size = Some(cur_size);
             self.prev_first_rise = Some(cur_rise);
             self.prev_first_wrap = Some(cur_wrap);
@@ -2723,9 +2767,18 @@ pub(crate) fn rewrite_styled_block(
     })?;
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
-    let largest =
-        block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).chain(style.ranges.iter().filter_map(|r| r.size)).fold(first.size, f64::max);
+    let largest = block
+        .lines
+        .iter()
+        .filter_map(|i| lines.get(*i))
+        .map(|l| l.size)
+        .chain(style.ranges.iter().filter_map(|r| r.size))
+        .chain(style.size)
+        .chain(block.phrase_size())
+        .fold(first.size, f64::max);
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
+    // The 1.2 line height also covers steps the floor opens to 0.9x the largest drawn size, so
+    // the reach extends past the lowest row actually emitted.
     const LINE_EM: f64 = 1.2;
     let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);

@@ -8945,6 +8945,26 @@ fn unchanged_source_steps_are_not_normalized_by_the_heading_guard() {
     }
 }
 
+/// Guards the heading guard's size comparison against first-character sizes: row 1 opens
+/// with a 40 pt `X` but is mostly 60 pt (` Heading`), so the dominant sizes are [60, 40, 36]
+/// while the first sizes are [40, 40, 36]. The floors make steps 36/32.4; the guard must
+/// still recognize the heading pattern (by dominant size) and keep the steps within the
+/// reader's tolerance, or the recolour splits the paragraph it started from.
+#[test]
+fn a_heading_pattern_by_dominant_size_keeps_its_steps_together() {
+    let mut doc = text_page("BT /F1 40 Tf 32.1 TL 100 700 Td (X) Tj /F1 60 Tf ( Heading) Tj /F1 40 Tf T* (Two) Tj /F1 36 Tf T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    assert!((steps[0] - 36.0).abs() < 0.5, "first step {}, floored at 0.9x40", steps[0]);
+    let scale = steps[0].abs().max(steps[1].abs());
+    assert!((steps[1] - steps[0]).abs() <= scale * 0.08 + 0.5, "steps {} and {}, within the heading tolerance", steps[0], steps[1]);
+}
+
 #[test]
 fn a_line_drawn_twice_is_replaced_everywhere() {
     // Fake bold: a line drawn twice at the same spot (each copy its own text object). The two
@@ -11241,6 +11261,29 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         let shows = ["Tj", "TJ", "'", "\""];
         assert!(ops.iter().skip(scan_at).any(|o| shows.iter().any(|s| o.is(s))), "{edit:?}: the rewrite is drawn over the scan");
     }
+}
+
+/// The reach pitch must cover steps the floor opens, not only the requested spacing:
+/// invisible 10 pt text enlarged to 40 pt at spacing 0.5 wraps to rows 36 pt apart (the
+/// 0.9 floor), far below where a pitch from the 10 pt source predicted; a scan image over
+/// those lower rows still lifts the revealed rewrite on top of it.
+#[test]
+fn a_floored_enlargement_still_goes_on_top_of_a_later_scan() {
+    let scan = "q 200 0 0 50 100 300 cm /Im0 Do Q";
+    let content = format!("BT /F1 10 Tf 3 Tr 100 500 Td (One two three four five six) Tj ET {scan}");
+    let mut doc = image_page_with(&content);
+    let style = text::BlockStyle {
+        size: Some(40.0),
+        line_spacing: Some(0.5),
+        width: Some(100.0),
+        ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..3) }],
+        ..Default::default()
+    };
+    text::rewrite_block(&mut doc, 0, 0, Some("One two three four five six"), &style).unwrap();
+    let ops = pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops;
+    let scan_at = ops.iter().position(|o| o.is("Do")).unwrap();
+    let shows = ["Tj", "TJ", "'", "\""];
+    assert!(ops.iter().skip(scan_at).any(|o| shows.iter().any(|s| o.is(s))), "the floored rows are drawn over the scan");
 }
 
 /// [`crate::Reach`] grows the old box to the move, the width either way and the lines below.
