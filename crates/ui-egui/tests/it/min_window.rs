@@ -20,14 +20,20 @@ fn harness(size: egui::Vec2) -> Harness<'static, PdfCraftApp> {
 }
 
 #[test]
-fn the_all_tools_heading_aligns_with_its_list_on_home() {
+fn the_all_tools_header_aligns_with_its_list_and_fits_its_title_on_home() {
     let h = harness(egui::vec2(1400.0, 900.0));
-    let panel = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
+    let group = h.get_by_role_and_label(Role::TabPanel, "All tools");
     // The panel's title is its tab, as the mode above it is one of the same name.
-    let title = h.get_by_role_and_label(Role::TabPanel, "All tools").get_by_role_and_label(Role::Tab, "All tools").rect();
+    let title = group.get_by_role_and_label(Role::Tab, "All tools").rect();
+    let [action, close] = ["Expand all tools", "Close All tools"].map(|name| group.get_by_role_and_label(Role::Button, name).rect());
     let list = h.get_by_role_and_label(Role::List, "All tools").rect();
-    assert!(title.left() > panel.left(), "the heading touches the panel edge: {title:?}, {panel:?}");
-    assert!((title.left() - list.left()).abs() <= 1.0, "the heading and list have different insets: {title:?}, {list:?}");
+    assert!(action.left() > group.rect().left(), "the header touches the panel edge: {action:?}, {:?}", group.rect());
+    assert!((action.left() - list.left()).abs() <= 1.0, "the header and list have different insets: {action:?}, {list:?}");
+    assert!(action.right() <= title.left() && title.right() <= close.left(), "action, title, Close: {action:?} {title:?} {close:?}");
+    let whole = h.output().shapes.iter().any(
+        |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "All tools" && title.contains(text.visual_bounding_rect().center())),
+    );
+    assert!(whole, "the panel cuts its own title short: {title:?}");
 }
 
 #[test]
