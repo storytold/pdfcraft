@@ -25,11 +25,15 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog.
+/// Presses OK of the open Recognize Text dialog. The dialog holds its OK (`held_ok`): the press files the answer
+/// and `confirm` returns `false`; the app's next pass starts recognition and accepts the answer, which closes it.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
     let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    let id = craft::ui::dialog::dialog_id("ocr.recognize");
+    h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx);
+    assert!(matches!(h.state().dialogs.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting)), "OK was enabled");
     h.run_steps(3);
+    assert!(matches!(h.state().dialogs.held_state(id), None | Some(craft_ui::dialog::HeldOk::Accepted)), "the app took the answer");
 }
 
 /// The text of the notice on screen.
