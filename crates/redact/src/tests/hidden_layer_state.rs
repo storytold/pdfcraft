@@ -59,6 +59,9 @@ fn what_follows_a_removed_layer_looks_the_same() {
         // Nor when a `Q` in the layer undoes what came with that paint.
         "10 10 30 30 re /OC /L BDC f Q EMC 1 0 0 rg 100 100 30 30 re f",
         "10 10 30 30 re /OC /L BDC q f Q EMC 1 0 0 rg 100 100 30 30 re f",
+        // A `Q` gives back the place in the text, whichever text objects the layer ended and began.
+        "BT /F1 20 Tf 20 100 Td /OC /L BDC q ET BT Q EMC (AB) Tj ET 20 20 40 40 re f",
+        "BT /F1 20 Tf 20 100 Td /OC /L BDC q ET BT 9 9 Td (SECRET) Tj ET BT Q EMC (AB) Tj ET 20 20 40 40 re f",
     ] {
         removed(content);
     }
@@ -82,7 +85,7 @@ fn a_layer_that_restores_its_state_goes_whole() {
 #[test]
 fn a_restore_across_a_text_object_leaves_it_balanced() {
     for (block, left) in
-        [("BT q ET Q", "BT ET"), ("q BT Q ET", ""), ("BT q ET BT Q ET", "BT ET"), ("BT q ET BT ET Q", "BT ET"), ("BT Q ET Q", "BT Q ET Q")]
+        [("BT q ET Q", "BT ET"), ("q BT Q ET", ""), ("BT q ET BT Q ET", ""), ("BT q ET BT ET Q", "BT ET"), ("BT Q ET Q", "BT Q ET Q")]
     {
         let after = removed(&format!("/OC /L BDC {block} EMC 20 20 40 40 re f"));
         assert_eq!(after.split_whitespace().collect::<Vec<_>>().join(" "), format!("{left} 20 20 40 40 re f").trim_start(), "{block}");

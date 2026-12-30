@@ -332,11 +332,13 @@ fn sets_state(op: &[u8]) -> bool {
 
 /// What a `Q` doesn't undo of the operators since its `q`: the end of the path begun before the
 /// block (`path_end`), and the `ET` of a text object begun before the `q` or the `BT` of one still
-/// open. Whole text objects between them count for nothing.
+/// open. Whole text objects between them count for nothing, and neither do that `ET` and that `BT`
+/// together: the text object goes on, at the place the `Q` gives back.
 fn outlive_restore(undone: Vec<Op>, path_end: Option<usize>) -> impl Iterator<Item = Op> {
     let text = |op: &Op| op.is("BT") || op.is("ET");
     let closes = undone.iter().position(text).filter(|&i| undone[i].is("ET"));
     let opens = undone.iter().rposition(text).filter(|&i| undone[i].is("BT"));
+    let (closes, opens) = if closes.is_some() && opens.is_some() { (None, None) } else { (closes, opens) };
     undone
         .into_iter()
         .enumerate()
