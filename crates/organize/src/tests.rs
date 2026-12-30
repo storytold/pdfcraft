@@ -3563,6 +3563,33 @@ fn replace_pages_swaps_content_but_keeps_annotations() {
     assert!(replace_pages(&mut doc, &[0, 1], &src, &[0]).is_err(), "counts must match");
 }
 
+/// A replaced page has the size its replacement has in its own file, whichever of the two has a
+/// `/UserUnit`, and the page beside it keeps its own.
+#[test]
+fn replace_pages_takes_the_replacement_user_unit() {
+    let file = |unit: &str, text: &str| {
+        let b: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {unit} >>"),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {unit} >>"),
+            body(text),
+        ];
+        open(build(&b, "/Root 1 0 R"))
+    };
+    let sizes = |doc: &Document| pdfcraft_model::pages(doc).iter().map(|p| p.display_size(doc)).collect::<Vec<_>>();
+    for (old, new) in [("", "/UserUnit 2"), ("/UserUnit 2", ""), ("/UserUnit 2", "/UserUnit 3")] {
+        let (mut doc, src) = (file(old, "old"), file(new, "new"));
+        let (before, wanted) = (sizes(&doc), sizes(&src));
+        assert_ne!(before[0], wanted[0], "the two files differ in size");
+        replace_pages(&mut doc, &[0], &src, &[0]).unwrap();
+        for saved in [save_and_reopen(&doc), full_roundtrip(&doc)] {
+            assert_eq!(labels(&saved), ["new", "old"]);
+            assert_eq!(sizes(&saved), [wanted[0], before[1]], "{old:?} replaced by {new:?}");
+        }
+    }
+}
+
 /// Replace Pages takes only what the replacement page shows: none of the replacement file's
 /// fields joins the form, not one with a widget on no page, nor one reached only through a page
 /// key other than /Annots, even when they reuse the form's field names (#7920).

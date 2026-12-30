@@ -1940,6 +1940,31 @@ fn pages_under_the_same_protection_are_inserted_without_page_extraction() {
     }
 }
 
+/// Enhance ▸ Camera image keeps the page's displayed size on a page with a `/UserUnit`, however
+/// many times it is run: the picture put in the page's place is made in points.
+#[test]
+fn enhancing_a_camera_image_twice_keeps_the_size_of_a_user_unit_page() {
+    let drawing = "0.2 g 5 5 30 50 re f";
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 60] /UserUnit 2 /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{drawing}\nendstream", drawing.len()),
+    ]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("photo.pdf", None, Arc::new(bytes), None).unwrap();
+    for pass in 1..=2 {
+        let page = &s.get(id).unwrap().info.pages[0];
+        let (w, h) = (page.width, page.height);
+        // The whole page, corner by corner.
+        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|[x, y]| page.view_to_user(x, y).map(f64::from));
+        s.enhance_camera_page(id, 0, corners).unwrap();
+        let page = &s.get(id).unwrap().info.pages[0];
+        // The picture is a whole number of pixels, so a size may differ by a fraction of a point.
+        assert!((page.width - 80.0).abs() < 1.0 && (page.height - 120.0).abs() < 1.0, "pass {pass}: {} x {}", page.width, page.height);
+    }
+}
+
 /// Taking pages out also needs copying (bit 5, #5081): a document that withholds only copying
 /// refuses Extract, Split and being a page source, on a revision-2 handler too, whose reserved
 /// bit 11 is always set. The owner password still lifts it.
