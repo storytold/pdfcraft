@@ -433,8 +433,17 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     }
     let mut values = names
         .iter()
-        .flat_map(|name| fields.iter().filter(move |f| f.name == *name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'))))
-        .filter_map(|field| field.value.first())
+        .flat_map(|name| {
+            // Fields that repeat a name with its value are one field (ISO 32000-2 §12.7.4.2), such
+            // as the copies Duplicate Pages adds: the value counts once for each name listed.
+            let mut counted = std::collections::HashSet::new();
+            fields
+                .iter()
+                .filter(move |f| f.name == *name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')))
+                .filter_map(|f| Some((f.name.as_str(), f.value.first()?)))
+                .filter(move |field| counted.insert(*field))
+                .map(|(_, value)| value)
+        })
         .map(|v| make_number(v).unwrap_or(0.0))
         .peekable();
     let result = match op.as_str() {

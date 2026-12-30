@@ -3706,6 +3706,29 @@ fn af_simple_calculate_expands_groups_and_duplicate_names() {
         assert!((out.result.unwrap().parse::<f64>().unwrap() - expected).abs() < 1e-10, "{script}");
     }
 }
+
+/// Fields that repeat a name and its value are one field, as Duplicate Pages leaves them: the
+/// value counts once for each time the name is listed.
+#[test]
+fn af_simple_calculate_counts_a_repeated_field_once() {
+    let field = |name: &str, value: &str| FieldState::new(name, FieldType::Text, vec![value.into()]);
+    // `row.b` holds the same value as `row.a` under another name, so it still counts.
+    let fields = vec![field("row.a", "10"), field("row.b", "10"), field("row.a", "10"), field("row.b", "10")];
+    for (op, names, expected) in [
+        ("SUM", "['row']", "20"),
+        ("PRD", "['row']", "100"),
+        ("AVG", "['row']", "10"),
+        ("SUM", "['row.a']", "10"),
+        ("SUM", "['row.a','row.b']", "20"),
+        ("SUM", "['row.a','row.a']", "20"),
+    ] {
+        let script = format!("event.value=AFSimple_Calculate('{op}',{names});event.value;");
+        let out = run(&script, &Event::field("Calculate", "out", ""), &Default::default(), &fields, &[], Default::default());
+        assert_eq!(out.error, None, "{script}");
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}");
+    }
+}
+
 #[test]
 fn af_simple_calculate_bounds_selector_work_before_expansion() {
     let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];

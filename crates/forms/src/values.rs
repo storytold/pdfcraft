@@ -226,7 +226,15 @@ fn recalculate_values(
         let Some(f) = all.iter().find(|f| f.obj == obj).cloned() else { continue };
         let lookup = |n: &str| -> Vec<String> {
             let prefix = format!("{n}.");
-            all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
+            // Fields with one full name are one field (ISO 32000-2 §12.7.4.2), such as the copies
+            // Duplicate Pages adds: the value they share counts once.
+            let mut counted = std::collections::HashSet::new();
+            all.iter()
+                .filter(|x| x.name == n || x.name.starts_with(&prefix))
+                .filter_map(|x| Some((x.name.as_str(), x.value.first()?)))
+                .filter(|(name, _)| counted.insert(*name))
+                .map(|(_, value)| value.clone())
+                .collect()
         };
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
