@@ -4192,8 +4192,8 @@ milestone = "M5"
 status = "shipped"
 commands = []
 tools = ["comment_edit"]
-evidence = ["crates/ui-egui/tests/it/comments.rs::arrow_keys_nudge_all_selected_comments_as_one_undo_step"]
-notes = "With a comment selected (Select tool, or a Fill & Sign mark picked up), an arrow key moves it a screen pixel and ⌘/Ctrl or Shift and an arrow ten, up being up on screen whatever the zoom and rotation; each press is one undo step, and the arrows scroll and turn pages again once nothing is selected. Text markup stays with its text and a locked comment where it is. Headless, comment_edit's `move` takes the offset in points."
+evidence = ["crates/ui-egui/tests/it/comments.rs::arrow_keys_nudge_all_selected_comments_as_one_undo_step", "crates/annot/tests/it/move_path.rs::a_moved_polygon_polyline_or_drawing_takes_every_point_and_curve_of_its_path_along", "crates/automation/tests/it/comment_move_path.rs::comment_edit_move_takes_the_polygons_path_along_through_undo_redo_and_both_saves"]
+notes = "With a comment selected (Select tool, or a Fill & Sign mark picked up), an arrow key moves it a screen pixel and ⌘/Ctrl or Shift and an arrow ten, up being up on screen whatever the zoom and rotation; each press is one undo step, and the arrows scroll and turn pages again once nothing is selected. Text markup stays with its text and a locked comment where it is. Headless, comment_edit's `move` takes the offset in points. A move, by keys, drag or comment_edit, also moves the PDF 2.0 /Path of a polygon, connected lines or a drawing (ISO 32000-2 Tables 181 and 185), every point and curve of it, with /Vertices or /InkList; a /Path that is not points and curves refuses the move and the comment stays as it was. Not yet: resizing, reshaping and the eraser leave /Path as it was, and PdfCraft neither writes /Path nor draws a comment from it."
 
 [[feature]]
 id = "comment.reshape"

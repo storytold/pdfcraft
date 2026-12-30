@@ -695,6 +695,46 @@ fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<
     }
 }
 
+/// A PDF 2.0 `/Path` (ISO 32000-2 Tables 181 and 185) moved by `(dx, dy)`: an array of arrays, each
+/// one point (two numbers: where the outline starts, or where a straight segment ends) or one
+/// cubic Bézier curve (six: its two control points, then where it ends). Every coordinate moves
+/// alike, so curves stay the curves they were.
+///
+/// The array, an entry and a number may each be an indirect object, listed once, several times or
+/// by other comments too. The moved path is built from what they hold and returned as direct
+/// arrays for the comment's own dictionary, so the objects it was read from stay as they were.
+///
+/// An entry that is not two or six numbers refuses the move, as does a coordinate that is not
+/// finite once moved: what such an entry's numbers stand for is not known, and moving the rest
+/// would leave part of the outline behind. The order of the entries is not judged: whichever
+/// operator an entry stands for, its numbers are points. A path holds at most
+/// [`MAX_STORED_INK_POINTS`] points, the budget for stored drawings, charged before an entry is
+/// copied.
+fn shifted_path(doc: &Document, path: &Object, dx: f64, dy: f64) -> Result<Object, AnnotError> {
+    let broken = || AnnotError::Invalid("the comment's /Path is not a list of points and curves".into());
+    let Some(entries) = path.as_array() else { return Err(broken()) };
+    let mut points = 0usize;
+    let mut moved = Vec::with_capacity(entries.len().min(MAX_STORED_INK_POINTS));
+    for e in entries {
+        let entry = doc.resolve(e);
+        let Some(numbers) = entry.as_array().filter(|a| matches!(a.len(), 2 | 6)) else { return Err(broken()) };
+        points = points.saturating_add(numbers.len() / 2);
+        if points > MAX_STORED_INK_POINTS {
+            return Err(AnnotError::Invalid(format!("the comment's /Path has more than {MAX_STORED_INK_POINTS} points")));
+        }
+        let mut out = Vec::with_capacity(numbers.len());
+        for (i, v) in numbers.iter().enumerate() {
+            let at = doc.resolve(v).as_f64().ok_or_else(broken)? + if i % 2 == 0 { dx } else { dy };
+            if !at.is_finite() {
+                return Err(AnnotError::Invalid("the comment's /Path has a coordinate that is not a finite number".into()));
+            }
+            out.push(Object::Real(at));
+        }
+        moved.push(Object::Array(out));
+    }
+    Ok(Object::Array(moved))
+}
+
 /// Move a comment (and its pop-up) by `(dx, dy)` points. The appearance moves with `/Rect`.
 pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, dy: f64, meta: &Meta) -> Result<(), AnnotError> {
     if !finite(&[dx, dy]) {
@@ -759,6 +799,15 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
             strokes.push(v);
         }
         moved.push((b"InkList", Object::Array(strokes)));
+    }
+    // PDF 2.0 gives a polygon, a polyline or a drawing its outline in `/Path` as well, and a reader
+    // that knows `/Path` ignores `/Vertices` and `/InkList` for it (ISO 32000-2 Tables 181 and
+    // 185), so the path moves with them. On any other comment `/Path` is not this entry and stays.
+    if matches!(annot.name(b"Subtype"), Some(b"Polygon" | b"PolyLine" | b"Ink"))
+        && let Some(path) = annot.get(b"Path")
+        && let Some(resolved) = resolve_present(doc, path, "the comment's /Path")?
+    {
+        moved.push((b"Path", shifted_path(doc, &resolved, dx, dy)?));
     }
     // The pop-up's `/Rect` moves with the comment. Read and check it before either dictionary is
     // updated, so a broken one refuses the whole move.
