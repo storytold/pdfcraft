@@ -7612,6 +7612,29 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn simple_calculation_runs_the_following_cap_and_keeps_a_native_fallback() {
+    let mut s = Session::new();
+    let id = s.open("capped.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = "/* price */ AFSimple_Calculate('PRD', 'price, qty'); // discount\nif (event.value > 9) event.value = 9;";
+    s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some(script.into()) }).unwrap();
+    let qty = |n: &str| Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text(n.into()) };
+    let total = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value.clone();
+    s.apply(id, qty("4")).unwrap();
+    assert_eq!(total(&s), ["9"]);
+    let stored = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let field = pdfcraft_forms::fields(&stored).into_iter().find(|f| f.name == "total").unwrap();
+    assert_eq!(field.actions.scripts.calculate.as_deref(), Some(script));
+    let out = s.run_javascript(id, "getField('qty').value = 8; calculateNow(); getField('total').value;", None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("9"));
+    s.apply(id, qty("2")).unwrap();
+    assert_eq!(total(&s), ["5"]);
+    s.set_javascript(false);
+    s.apply(id, qty("6")).unwrap();
+    assert_eq!(total(&s), ["15"]);
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]

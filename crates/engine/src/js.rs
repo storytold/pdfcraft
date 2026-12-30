@@ -629,13 +629,19 @@ pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]
         .iter()
         .filter_map(|ordered| {
             let (index, field) = by_object.get(&ordered.obj)?;
-            let script = field.actions.scripts.calculate.clone().or_else(|| {
-                let source = pdfcraft_forms::af::calculate_js(&field.actions.calculate)?;
-                Some(match &field.actions.calculate {
-                    pdfcraft_forms::af::Calculate::Simple { .. } => format!("event.value = {source}"),
-                    _ => source,
-                })
-            })?;
+            let script = match &field.actions.scripts.calculate {
+                Some(js) => match pdfcraft_forms::af::mixed_calculation(js) {
+                    Some((rule, rest)) => format!("event.value = {}{rest}", pdfcraft_forms::af::calculate_js(&rule)?),
+                    None => js.clone(),
+                },
+                None => {
+                    let source = pdfcraft_forms::af::calculate_js(&field.actions.calculate)?;
+                    match &field.actions.calculate {
+                        pdfcraft_forms::af::Calculate::Simple { .. } => format!("event.value = {source}"),
+                        _ => source,
+                    }
+                }
+            };
             Some((*index, script))
         })
         .collect()

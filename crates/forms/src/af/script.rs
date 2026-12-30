@@ -351,7 +351,43 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
     {
         return Some(Calculate::Notation(notation_text(js.get(range)?).to_string()));
     }
-    let args = call(js, "AFSimple_Calculate")?;
+    if mixed_calculation(js).is_some() {
+        return None;
+    }
+    simple_rule(&call(js, "AFSimple_Calculate")?)
+}
+
+/// A complete native statement followed by executable code. Keep the original
+/// action as custom JavaScript, but expose the first result to the rest of the
+/// script and retain the same calculation with scripting disabled.
+pub fn mixed_calculation(js: &str) -> Option<(Calculate, &str)> {
+    let mut p = Parser { s: js.as_bytes(), i: 0, depth: 0 };
+    p.ws();
+    if !p.ident(b"AFSimple_Calculate") {
+        return None;
+    }
+    p.ws();
+    if p.s.get(p.i) != Some(&b'(') {
+        return None;
+    }
+    p.i += 1;
+    let args = p.list(b')')?;
+    p.ws();
+    let end = p.i;
+    if p.s.get(end) != Some(&b';') {
+        return None;
+    }
+    while p.s.get(p.i) == Some(&b';') {
+        p.i += 1;
+        p.ws();
+    }
+    if p.i == p.s.len() {
+        return None;
+    }
+    Some((simple_rule(&args)?, js.get(end..)?))
+}
+
+fn simple_rule(args: &[Arg]) -> Option<Calculate> {
     if args.len() != 2 {
         return None;
     }

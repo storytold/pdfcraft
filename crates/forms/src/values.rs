@@ -230,7 +230,15 @@ fn recalculate_values(
         };
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
-            let r = scripts.run(FieldEvent::Calculate, js, &f, &current, &all, doc);
+            // NoScripts returns its input unchanged, preserving the leading
+            // calculation when the custom statements cannot run.
+            let (initial, source) = if let Some((rule, rest)) = af::mixed_calculation(js) {
+                let Some(value) = af::calculate(&rule, &lookup) else { continue };
+                (value, rest)
+            } else {
+                (current.clone(), js.as_str())
+            };
+            let r = scripts.run(FieldEvent::Calculate, source, &f, &initial, &all, doc);
             // A script may set its own field through the field object (`getField("Total").value
             // = …`) rather than through `event.value`. `apply_changes` leaves the event's own
             // field to the event, so that value is the result unless the script also assigned
