@@ -1,5 +1,6 @@
 # Where PdfCraft falls short of Acrobat Pro
 
+> **Last reviewed:** 2026-11-27 | **Last updated:** 2026-11-27 | **Change:** minor (gap 3: #1756 a heading over smaller body lines is its own paragraph; estimates unchanged)
 > **Last reviewed:** 2026-11-11 | **Last updated:** 2026-11-11 | **Change:** minor (gap 8: known residual risk for the LibreOffice sidecar, sandbox tracked in #6953; estimates unchanged)
 > **Last reviewed:** 2026-10-28 | **Last updated:** 2026-10-28 | **Change:** minor (M10, #4119 partial: Enhance scanned file cleans scanned pages in place: background removal, edge shadow removal, despeckle; estimates unchanged)
 > **Last reviewed:** 2026-10-25 · **Last updated:** 2026-10-25 · **Change:** minor (gaps 5 and 14 current state: native release Hans face via LXGW WenKai Lite; Arabic logical catalog, explicit RTL direction and mirrored stock chrome, with native/browser/IME workflows unqualified; no readiness re-estimate)
@@ -111,8 +112,10 @@ update the numbers.
   one does not absorb that paragraph (#2517). A partial rewrite of the last paragraph keeps a
   source row inside that paragraph, and does not close a following marked region early. Two
   paragraphs that share one text object keep that boundary when the first is rewritten. A heading
-  and smaller body lines (#1756) and cells in different columns (#1680, #2478) are still grouped
-  by the same geometry. A row that a list item wraps onto stays with that item. Estimates are unchanged.
+  over smaller body lines at their own leading is its own paragraph, so editing it leaves the body
+  in place (#1756); a title block at one even step stays one region. Cells in different columns
+  (#1680, #2478) are still grouped by the same geometry. A row that a list item wraps onto stays
+  with that item. Estimates are unchanged.
 
 - **Missing:** robust in-place editing of text PdfCraft didn't write: subset fonts without the
   needed glyphs, CJK and right-to-left text, rotated text, lists, superscript/subscript, keeping
@@ -171,7 +174,7 @@ update the numbers.
   and read-only automation regressions cover the change; per-glyph validation and the
   separate embedded-font extraction gap remain open. No readiness or backlog re-count.
 - **Impact:** every one is a user who lost trust. Crash reports outrank feature work
-  (`AGENTS.md` §4).
+  (app-agents.md rule 13).
 - **Estimate:** 45–80 h (≈ 0.2–0.4 h per issue). **Doc:** this file.
 
 ### 7. OCR reads only unaccented Latin
@@ -250,7 +253,8 @@ update the numbers.
   Read Out Loud; full keyboard operation of PdfCraft itself and a screen-reader audit.
 - **Evidence:** all 32 checker rules, figure alt text, tag property and sibling order edits, and
   a bounded auto-tag preview exist. Apply writes valid structure and parent-tree links for
-  text-only files; it refuses mixed content and existing tags;
+  text-only files, tagging headings by size and weight and marking running headers and footers
+  as pagination artifacts; it refuses mixed content and existing tags;
   `a11y.keyboard-only` (P0) planned, `a11y.app-screen-reader` partial.
 - **Impact:** most untagged files still need another editor to build their structure; PdfCraft itself is
   not yet usable without a mouse.
@@ -305,7 +309,7 @@ update the numbers.
   first reading has not been taken yet.
 - **Evidence:** text extraction (word-F1 0.98 against `pdftotext`) and now rendering (above); qpdf
   checks written output on every CI run since `PDFCRAFT_ORACLES_REQUIRED`. Acrobat captures must
-  stay local in `plan/acrobat/` (clean-room, `AGENTS.md` §1.1).
+  stay local in `plan/acrobat/` (clean-room, clean-room.md).
 - **Still missing:** Acrobat itself as the reference rather than other open renderers; form
   calculation and signature validation; the interop suite that opens every kind of output we write
   (encrypted ones above all, after #774) in pdf.js and MuPDF; and 15 of those 250 files could not
@@ -433,6 +437,7 @@ update the numbers.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-27 | minor | Gap 3: a row distinctly smaller than the one above, opening rows of its own size at their own leading, starts a new paragraph, so editing a heading no longer rewrites the body under it (#1756). A title block at one even step stays one region. Estimates unchanged. |
 | 2026-11-11 | minor | Gap 8: known residual risk for the LibreOffice sidecar (Impress has no link-update setting; the soffice process isn't network-sandboxed). Sandboxing tracked in #6953. Estimates unchanged. |
 | 2026-10-26 | minor | Gap 8: the LibreOffice profile never updates Writer or Calc linked content on load; Impress has no such setting and the process's network access isn't sandboxed. Estimates unchanged. |
 | 2026-10-25 | minor | Gaps 5 and 14 current state: native release builds embed LXGW WenKai Lite for Simplified Chinese, while the web build has no Hans face; Arabic catalogs stay logical with explicit RTL label direction and mirrored stock chrome, while native/browser RTL input, IME and complex workflows remain unqualified. Estimates unchanged. |

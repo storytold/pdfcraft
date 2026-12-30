@@ -336,9 +336,11 @@ impl Session {
     }
 
     /// How the document's pages are drawn for viewing: its password and view settings (layer
-    /// visibility, hidden comments, reading colours). `None` when no such document is open.
+    /// visibility, hidden comments, reading colours), and the fields as its page actions and
+    /// timers show them (#169). `None` when no such document is open.
     pub fn render_config(&self, id: DocId) -> Option<RenderConfig> {
-        Some(self.get(id)?.config.clone())
+        let doc = self.get(id)?;
+        Some(crate::live_scripts::with_live_view(doc, doc.config.clone()))
     }
 
     /// Acrobat's Summarize Comments ("Comments only" layout): a new PDF listing every comment
@@ -359,12 +361,12 @@ impl Session {
         self.docs.iter().find(|d| d.id == id)
     }
 
-    /// Read document `id`'s font list again if content edits since the last full inspection may
-    /// have changed it (Document Properties ▸ Fonts, `doc_info`). A no-op otherwise.
+    /// Read document `id`'s whole font list, form XObjects included, if that was not done since it
+    /// was opened or last edited (Document Properties ▸ Fonts, `doc_info`). A no-op otherwise.
     pub fn refresh_fonts(&mut self, id: DocId) {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id && d.fonts_stale) else { return };
-        if let Ok(info) = pdfcraft_render::inspect(doc.bytes.clone(), doc.password.as_deref()) {
-            doc.info.fonts = info.fonts;
+        if let Some(fonts) = pdfcraft_render::inspect_fonts(doc.bytes.clone(), doc.password.as_deref(), doc.info.pages.len()) {
+            doc.info.fonts = fonts;
         }
         doc.fonts_stale = false;
     }
