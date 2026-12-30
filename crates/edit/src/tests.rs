@@ -20860,3 +20860,40 @@ fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
         assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
     }
 }
+
+#[test]
+fn new_marks_do_not_overwrite_existing_opacity_resources() {
+    // Synthetic page using a pre-existing, legitimate resource named /PCGS30.
+    let mut d = fixture_with_content("q /PCGS30 gs 0 0 1 rg 10 10 20 20 re f Q");
+    let mut original = Dict::new();
+    original.set(b"Type".to_vec(), Object::name("ExtGState"));
+    original.set(b"ca".to_vec(), Object::Real(0.8));
+    original.set(b"CA".to_vec(), Object::Real(0.8));
+    original.set(b"BM".to_vec(), Object::name("Multiply"));
+    d.update_dict(ObjRef::new(6, 0), |r| {
+        r.set(b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"PCGS30".to_vec(), Object::Dict(original.clone()))])))
+    })
+    .unwrap();
+    add_watermark(&mut d, &[0], &Watermark { text: "Sample".into(), opacity: 0.301, behind: true, ..Watermark::default() }, false).unwrap();
+    add_background(&mut d, &[0], &Background { opacity: 0.304, ..Background::default() }, false).unwrap();
+    let d = reopen(&d);
+    let p = pdfcraft_model::pages(&d);
+    let states = |page: usize| {
+        let res = d.resolve(p[page].dict.get(b"Resources").unwrap());
+        d.resolve(res.as_dict().unwrap().get(b"ExtGState").unwrap())
+    };
+    for page in [0, 1] {
+        let ext = states(page);
+        assert_eq!(d.resolve(ext.as_dict().unwrap().get(b"PCGS30").unwrap()).as_dict(), Some(&original));
+    }
+    let ext = states(0);
+    let opacity_of_mark = |kind: &str| {
+        let content = streams(&d, 0).into_iter().find(|s| s.contains(&format!("/PCMark /{kind}"))).unwrap();
+        let parsed = pdfcraft_content::parse(content.as_bytes());
+        let mark = parsed.ops.iter().find(|op| op.is("gs")).unwrap().name(0).unwrap();
+        assert_ne!(mark, b"PCGS30");
+        d.resolve(ext.as_dict().unwrap().get(mark).unwrap()).as_dict().unwrap().get(b"ca").and_then(Object::as_f64).unwrap()
+    };
+    assert!((opacity_of_mark("Watermark") - 0.301).abs() < 1e-8);
+    assert!((opacity_of_mark("Background") - 0.304).abs() < 1e-8);
+}
