@@ -101,6 +101,31 @@ fn a_heading_numbered_past_the_deepest_level_is_left_out_and_reported() {
     }
 }
 
+/// A heading that is left out for its number is not read first: the headings after it keep the
+/// whole title allowance. Sixty-four H256 that name one large string would otherwise use it up,
+/// and the H1 that names the same string would lose its title and its bookmark.
+#[test]
+fn a_heading_left_out_for_its_number_takes_none_of_the_title_allowance() {
+    // Object 7, listed with the namespaces only so that it is in the file.
+    let large = format!("({})", "a".repeat(512 << 10));
+    let named = |ty: &str| format!("<< /Type /StructElem /S /{ty} /P 5 0 R /Pg 3 0 R /ActualText 7 0 R /NS 6 0 R >>");
+    let mut elements: Vec<String> = (0..64).map(|_| named("H256")).collect();
+    elements.push(named("H1"));
+    let (all, cut) = headings_with_truncation(&tagged(&[PDF_2_0, &large], "", &elements));
+    assert_eq!(all.iter().map(|h| h.level).collect::<Vec<_>>(), [1], "the heading after the ones left out lost its title");
+    assert!(cut, "the headings left out were not reported");
+}
+
+/// A heading with no title or page is not a bookmark at any level, and nothing is missing without
+/// it. One numbered past the deepest level is reported all the same: it is a heading the outline
+/// can't hold, whatever else it lacks.
+#[test]
+fn a_heading_numbered_past_the_deepest_level_is_reported_without_a_title_or_a_page() {
+    let bare = |ty: &str| [format!("<< /Type /StructElem /S /{ty} /P 5 0 R /NS 6 0 R >>")];
+    assert_eq!(headings_with_truncation(&tagged(&[PDF_2_0], "", &bare("H255"))), (Vec::new(), false));
+    assert_eq!(headings_with_truncation(&tagged(&[PDF_2_0], "", &bare("H256"))), (Vec::new(), true));
+}
+
 /// The namespace name is a text string: one written in UTF-16 names the same namespace. A
 /// namespace dictionary written inline in the element, which should be a reference, is read too.
 #[test]

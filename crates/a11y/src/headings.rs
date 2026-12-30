@@ -66,7 +66,7 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
 /// [`headings`], and whether headings may be missing from it: there were more than
 /// [`MAX_HEADINGS`], the structure tree nests or branches past the walk's limits, a heading's
 /// only title source was past the title allowance, or a numbered heading is deeper than
-/// [`Heading::level`] holds (H256 and on).
+/// [`Heading::level`] holds (H256 and on, whether or not it has a title and a page).
 pub fn headings_with_truncation(doc: &Document) -> (Vec<Heading>, bool) {
     let Some(root) = tree_root(doc) else { return (Vec::new(), false) };
     let pages = pdfcraft_model::pages(doc);
@@ -137,6 +137,13 @@ impl Walker<'_> {
             (None, _) => None,
         };
         if let Some(level) = level {
+            // A heading whose level can't be kept is left out and reported, whatever it holds:
+            // at another level it would nest under the wrong bookmark. Nothing under it is read,
+            // so it takes none of the title allowance or the visits a later heading needs.
+            let Some(level) = level else {
+                self.cut = true;
+                return;
+            };
             if self.out.len() >= MAX_HEADINGS {
                 self.cut = true;
                 self.full = true;
@@ -174,10 +181,8 @@ impl Walker<'_> {
         }
     }
 
-    /// Add the heading `d` is, when it has a page and a title. Without a `level` (a numbered
-    /// heading deeper than [`Heading::level`] holds) it is left out and reported in `cut`: at
-    /// another level it would nest under the wrong bookmark.
-    fn heading(&mut self, obj: Option<ObjRef>, d: &Dict, pg: Option<ObjRef>, level: Option<u8>, depth: usize) {
+    /// Add the heading `d` is, when it has a page and a title.
+    fn heading(&mut self, obj: Option<ObjRef>, d: &Dict, pg: Option<ObjRef>, level: u8, depth: usize) {
         let mut marks = Vec::new();
         if let Some(kids) = d.get(b"K") {
             self.marks(kids, pg, depth + 1, &mut marks);
@@ -194,10 +199,6 @@ impl Walker<'_> {
         let Some(title) = title else {
             // A title the allowance turned away is a heading left out, not one without text.
             self.cut |= self.declined;
-            return;
-        };
-        let Some(level) = level else {
-            self.cut = true;
             return;
         };
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect();
