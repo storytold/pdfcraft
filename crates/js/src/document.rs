@@ -466,8 +466,45 @@ pub(crate) fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     Ok(JsValue::undefined())
 }
 
-pub(crate) fn print(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    host(ctx)?.borrow_mut().request(Request::Print);
+/// Fresh settings for the current document. The named integer constants are
+/// local to the script API. Each list starts with that setting's default.
+pub(crate) fn get_print_params(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let last = host(ctx)?.borrow().doc.num_pages.saturating_sub(1);
+    let constants = JsObject::with_object_proto(ctx.intrinsics());
+    let params = JsObject::with_object_proto(ctx.intrinsics());
+    for (property, group, names) in [
+        ("interactive", "interactionLevel", &["full", "automatic", "silent"][..]),
+        ("pageHandling", "handling", &["shrink", "none", "fit", "tileAll", "tileLarge", "nUp", "booklet"]),
+        ("pageSubset", "subsets", &["all", "even", "odd"]),
+        ("printContent", "printContents", &["doc", "docAndComments", "formFieldsOnly"]),
+    ] {
+        let mut values = ObjectInitializer::new(ctx);
+        for (index, &name) in names.iter().enumerate() {
+            values.property(JsString::from(name), index as i32, Attribute::ENUMERABLE);
+        }
+        let values = values.build();
+        constants.create_data_property_or_throw(JsString::from(group), values, ctx)?;
+        params.create_data_property_or_throw(JsString::from(property), 0, ctx)?;
+    }
+    params.create_data_property_or_throw(js_string!("constants"), constants, ctx)?;
+    params.create_data_property_or_throw(js_string!("firstPage"), 0, ctx)?;
+    params.create_data_property_or_throw(js_string!("lastPage"), last as f64, ctx)?;
+    params.create_data_property_or_throw(js_string!("printAsImage"), false, ctx)?;
+    Ok(params.into())
+}
+
+pub(crate) fn print(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    // Checking a named option must not run a getter or a proxy trap.
+    let settings = args
+        .first()
+        .and_then(JsValue::as_object)
+        .is_some_and(|o| ["printParams", "constants"].iter().any(|key| crate::globals::has_plain_key(&o, key, ctx)));
+    let mut h = host(ctx)?.borrow_mut();
+    const NOTICE: &str = "PdfCraft cannot apply PrintParams settings or print silently. Printing requires confirmation.";
+    if settings && !h.console.iter().any(|line| line == NOTICE) {
+        h.notice(NOTICE);
+    }
+    h.request(Request::Print);
     Ok(JsValue::undefined())
 }
 
