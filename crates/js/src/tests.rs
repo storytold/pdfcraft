@@ -1086,6 +1086,41 @@ mod xfa_model {
     }
 
     #[test]
+    fn relative_som_reads_the_corresponding_row_in_another_table() {
+        let mut root = form();
+        let source = |i| XfaNode {
+            name: "entry".into(),
+            index: i,
+            kind: Some(XfaKind::Subform),
+            som: format!("form1[0].page1[0].inputs[0].entry[{i}]"),
+            children: vec![field("cost", &format!("form1[0].page1[0].inputs[0].entry[{i}].cost[0]"), if i == 0 { "8" } else { "19" }, true)],
+            ..Default::default()
+        };
+        root.children[0].children.push(XfaNode {
+            name: "inputs".into(),
+            som: "form1[0].page1[0].inputs[0]".into(),
+            kind: Some(XfaKind::Subform),
+            children: vec![source(0), source(1)],
+            ..Default::default()
+        });
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].table[0].row[1].amount[0]".into(), ..Default::default() };
+        for (path, expected) in [("inputs.entry.cost", "19"), ("inputs.entry[0].cost", "8"), ("$form.form1.page1.inputs.entry.cost", "8")] {
+            let script = format!(r#"xfa.resolveNode("{path}").rawValue"#);
+            let doc = XfaDoc::default();
+            for out in [
+                run_xfa(&script, &event, &doc, &root, Limits::default()),
+                crate::formcalc::run_formcalc(&script, &event, &doc, &root, Limits::default()),
+            ] {
+                assert_eq!(out.error, None, "{path}");
+                assert_eq!(out.result.as_deref(), Some(expected), "{path}");
+            }
+        }
+        root.children[0].children.last_mut().unwrap().children.pop();
+        let one = run_xfa("xfa.resolveNode('inputs.entry.cost').rawValue", &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(one.result.as_deref(), Some("8"));
+    }
+
+    #[test]
     fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
