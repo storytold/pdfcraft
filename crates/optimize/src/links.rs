@@ -1,7 +1,7 @@
 //! Clean Up: links and bookmarks whose destination doesn't exist, and named destinations nothing
 //! refers to.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
@@ -64,16 +64,12 @@ fn tree_entries(doc: &Document, node: &Object) -> Vec<(Vec<u8>, Object)> {
     out
 }
 
-/// The destination of a link, bookmark or action dictionary: `/Dest`, or a GoTo's `/D`.
-///
-/// Shared, not copied: a bookmark or link naming a large destination object costs a reference.
-fn destination(doc: &Document, d: &Dict) -> Option<Arc<Object>> {
-    if let Some(dest) = d.get(b"Dest") {
-        return Some(doc.resolve(dest));
+/// Inspect a direct value in place. Only references need the document's resolver.
+fn with_resolved<T>(doc: &Document, value: &Object, f: impl FnOnce(&Object) -> T) -> T {
+    match value {
+        Object::Ref(_) => f(&doc.resolve(value)),
+        direct => f(direct),
     }
-    let a = d.get(b"A").map(|a| doc.resolve(a))?;
-    let a = a.as_dict()?;
-    (a.name(b"S") == Some(b"GoTo")).then(|| a.get(b"D").map(|x| doc.resolve(x))).flatten()
 }
 
 /// [`dest_name`] without a copy.
@@ -101,15 +97,24 @@ fn valid_explicit(doc: &Document, o: &Object, pages: &HashSet<ObjRef>, count: us
         Some(Object::Int(i)) => usize::try_from(*i).is_ok_and(|i| i < count),
         _ => false,
     };
-    match doc.resolve(o).as_ref() {
+    with_resolved(doc, o, |o| match o {
         Object::Array(a) => check(a),
-        Object::Dict(d) => d.get(b"D").is_some_and(|x| doc.resolve(x).as_array().is_some_and(|a| check(a))),
+        Object::Dict(d) => d.get(b"D").is_some_and(|v| with_resolved(doc, v, |v| v.as_array().is_some_and(|a| check(a)))),
         _ => false,
-    }
+    })
 }
 
-fn valid(doc: &Document, o: &Object, pages: &HashSet<ObjRef>, count: usize, names: &HashSet<Vec<u8>>) -> bool {
-    valid_explicit(doc, o, pages, count) || dest_name_ref(o).is_some_and(|n| names.contains(n))
+/// Only a local destination can be invalid in this document. Other actions stay unchanged.
+fn valid_destination(doc: &Document, d: &Dict, pages: &HashSet<ObjRef>, count: usize, names: &HashSet<Vec<u8>>) -> bool {
+    let valid = |v: &Object| with_resolved(doc, v, |o| valid_explicit(doc, o, pages, count) || dest_name_ref(o).is_some_and(|n| names.contains(n)));
+    if let Some(dest) = d.get(b"Dest") {
+        return valid(dest);
+    }
+    let Some(action) = d.get(b"A") else { return true };
+    with_resolved(doc, action, |o| {
+        let Some(a) = o.as_dict() else { return true };
+        a.name(b"S") != Some(b"GoTo") || a.get(b"D").is_none_or(valid)
+    })
 }
 
 /// Remove links whose destination is missing, and clear the destination of such bookmarks
@@ -118,34 +123,39 @@ pub(crate) fn remove_invalid(doc: &mut Document, pages: &[ObjRef]) -> Result<(us
     let set: HashSet<ObjRef> = pages.iter().copied().collect();
     let names = named_dests(doc, &set, pages.len());
     let mut links = 0;
-    // An `/Annots` array shared by reference between pages is filtered once, in place.
-    let mut done: HashSet<ObjRef> = HashSet::new();
-    for p in pages {
-        let Some(pd) = doc.get(*p).as_dict().cloned() else { continue };
-        let shared = pd.get(b"Annots").and_then(Object::as_ref);
-        if let Some(r) = shared
-            && !done.insert(r)
-        {
-            continue;
-        }
-        let Some(annots) = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) else { continue };
-        let keep: Vec<Object> = annots
+    let mut filter = |doc: &Document, annots: &[Object]| {
+        let keep: Vec<_> = annots
             .iter()
             .filter(|x| {
-                let d = doc.resolve(x).as_dict().cloned().unwrap_or_default();
-                if d.name(b"Subtype") != Some(b"Link") {
-                    return true;
-                }
-                destination(doc, &d).is_none_or(|dest| valid(doc, &dest, &set, pages.len(), &names))
+                with_resolved(doc, x, |o| {
+                    o.as_dict().is_none_or(|d| d.name(b"Subtype") != Some(b"Link") || valid_destination(doc, d, &set, pages.len(), &names))
+                })
             })
             .cloned()
             .collect();
-        if keep.len() != annots.len() {
-            links += annots.len() - keep.len();
-            match shared {
-                Some(r) => doc.set(r, Object::Array(keep)),
-                None => doc.update_dict(*p, |d| d.set(b"Annots".to_vec(), Object::Array(keep)))?,
+        if keep.len() == annots.len() {
+            return None;
+        }
+        links += annots.len() - keep.len();
+        Some(Object::Array(keep))
+    };
+    // Only visited pages get the filtered array. Other holders keep the original and its generations.
+    let mut replacements = HashMap::new();
+    for p in pages {
+        let page = doc.get(*p);
+        let Some(raw) = page.as_dict().and_then(|d| d.get(b"Annots")) else { continue };
+        let updated = match raw {
+            Object::Ref(r) => {
+                let held = doc.resolve(raw);
+                let Some(annots) = held.as_array() else { continue };
+                let replacement = replacements.entry(r.num).or_insert_with(|| filter(doc, annots).map(|a| doc.add(a)));
+                replacement.map(Object::Ref)
             }
+            Object::Array(annots) => filter(doc, annots),
+            _ => None,
+        };
+        if let Some(value) = updated {
+            doc.update_dict(*p, |d| d.set(b"Annots".to_vec(), value))?;
         }
     }
     // Bookmarks, depth-first.
@@ -160,16 +170,15 @@ pub(crate) fn remove_invalid(doc: &mut Document, pages: &[ObjRef]) -> Result<(us
         if !seen.insert(r) || seen.len() > 100_000 {
             continue;
         }
-        let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+        let item = doc.get(r);
+        let Some(d) = item.as_dict() else { continue };
         if let Some(n) = d.reference(b"Next") {
             stack.push(n);
         }
         if let Some(f) = d.reference(b"First") {
             stack.push(f);
         }
-        if let Some(dest) = destination(doc, &d)
-            && !valid(doc, &dest, &set, pages.len(), &names)
-        {
+        if !valid_destination(doc, d, &set, pages.len(), &names) {
             doc.update_dict(r, |d| {
                 d.remove(b"Dest");
                 d.remove(b"A");
@@ -285,4 +294,31 @@ pub(crate) fn remove_unreferenced_dests(doc: &mut Document) -> Result<usize, pdf
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_link_cleanup_only_repoints_the_pages_it_checked() {
+        let mut doc = Document::new_empty();
+        let mut link = Dict::new();
+        link.set(b"Subtype".to_vec(), Object::name("Link"));
+        link.set(b"Dest".to_vec(), Object::name("missing"));
+        let mut note = Dict::new();
+        note.set(b"Subtype".to_vec(), Object::name("Text"));
+        let original = doc.add(Object::Array(vec![Object::Dict(note), Object::Dict(link)]));
+        let mut page = Dict::new();
+        page.set(b"Annots".to_vec(), Object::Ref(original));
+        let [first, second, other] = std::array::from_fn(|_| doc.add(page.clone()));
+
+        assert_eq!(remove_invalid(&mut doc, &[first, second]).unwrap(), (1, 0));
+        let annotations = |p| doc.get(p).as_dict().unwrap().reference(b"Annots").unwrap();
+        let filtered = annotations(first);
+        assert_eq!(annotations(second), filtered);
+        assert_eq!(annotations(other), original);
+        assert_eq!(doc.get(original).as_array().unwrap().len(), 2);
+        assert_eq!(doc.get(filtered).as_array().unwrap().len(), 1);
+    }
 }
