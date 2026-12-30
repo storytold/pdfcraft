@@ -1,5 +1,5 @@
 use super::look::redraw_field;
-use super::tree::{add_to_page, attach, clash, detach, ensure_form, free_name, inherited, name_parts, top_names};
+use super::tree::{add_to_page, attach, clash, detach, ensure_form, free_name, inherited, list_of, name_parts, top_names};
 use super::{
     Dict, Document, Field, FieldKind, FormError, MIN_FIELD_SIDE, NewField, ObjRef, Object, PdfString, Widget, appearance, fields, flags, invalid,
     page_refs, rgb,
@@ -33,6 +33,17 @@ fn opt_with_added(f: &Field, state: &str, added: usize) -> Option<Object> {
     let export = same.and_then(|i| f.export_of(i)).unwrap_or(state);
     let all = exports.iter().map(|(e, _)| e.as_str()).chain(std::iter::repeat_n(export, added));
     Some(Object::Array(all.map(|e| Object::String(PdfString::text(e))).collect()))
+}
+
+/// The `/Kids` of `field` with the widgets `added` at the end, after every one of its `widgets`: an
+/// indirect array is read, and a widget found only through its `/Parent` is listed too. The added
+/// ones would otherwise come before it, out of step with [`opt_with_added`].
+fn kids_with_added(doc: &Document, field: ObjRef, widgets: &[Widget], added: &[ObjRef]) -> Object {
+    let mut kids = list_of(doc, field, b"Kids");
+    let listed: std::collections::HashSet<ObjRef> = kids.iter().filter_map(Object::as_ref).collect();
+    let unlisted = widgets.iter().map(|w| w.obj).filter(|w| *w != field && !listed.contains(w));
+    kids.extend(unlisted.chain(added.iter().copied()).map(Object::Ref));
+    Object::Array(kids)
 }
 
 /// Add a field on `page` (0-based) in `rect` (user space). Returns its full name.
@@ -177,10 +188,9 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
             };
             doc.update_dict(widget, |d| d.set(b"Parent".to_vec(), Object::Ref(group)))?;
             let opt = radio_group.as_ref().and_then(|g| opt_with_added(g, export, 1));
+            let kids = kids_with_added(doc, group, radio_group.as_ref().map_or(&[][..], |g| g.widgets.as_slice()), &[widget]);
             doc.update_dict(group, |d| {
-                let mut kids = d.get(b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
-                kids.push(Object::Ref(widget));
-                d.set(b"Kids".to_vec(), Object::Array(kids));
+                d.set(b"Kids".to_vec(), kids);
                 if let Some(opt) = opt {
                     d.set(b"Opt".to_vec(), opt);
                 }
@@ -572,10 +582,9 @@ pub fn duplicate_field(doc: &mut Document, name: &str, pages: &[usize]) -> Resul
         added.push(wr);
     }
     let opt = model.on_state.as_deref().and_then(|state| opt_with_added(&f, state, added.len()));
+    let kids = kids_with_added(doc, f.obj, &f.widgets, &added);
     doc.update_dict(f.obj, |d| {
-        let mut kids = d.get(b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
-        kids.extend(added.iter().map(|r| Object::Ref(*r)));
-        d.set(b"Kids".to_vec(), Object::Array(kids));
+        d.set(b"Kids".to_vec(), kids);
         if let Some(opt) = opt {
             d.set(b"Opt".to_vec(), opt);
         }

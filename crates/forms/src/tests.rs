@@ -3510,6 +3510,50 @@ fn added_and_duplicated_buttons_keep_the_export_values() {
     assert!(field(&all, &check).widget_on(0) && field(&all, &check).widget_on(1));
 }
 
+/// The group's own buttons stay first when its `/Kids` is an indirect array, or leaves out a button
+/// that only names the group as its `/Parent`: a new button is listed after them, as in `/Opt`.
+#[test]
+fn an_added_button_comes_after_the_groups_own_however_kids_lists_them() {
+    let button = |x: i32, state: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [{x} 700 {} 715] /P 3 0 R /AP << /N << /{state} 9 0 R /Off 9 0 R >> >> >>",
+            x + 15
+        )
+    };
+    for (kids, listed) in [("8 0 R", "[6 0 R 7 0 R]"), ("[6 0 R]", "null"), ("8 0 R", "[6 0 R]")] {
+        let start = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 0 Tf 0 g) >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            format!("<< /FT /Btn /T (ship) /Ff 49152 /V /Off /Opt [(Post) (Pick-up)] /Kids {kids} >>"),
+            button(100, "A"),
+            button(200, "B"),
+            listed.into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+        ]);
+        let own: Vec<ObjRef> = field(&fields(&start), "ship").widgets.iter().map(|w| w.obj).collect();
+        assert_eq!(own.len(), 2);
+        let mut added = start.clone();
+        let third = NewField::Radio { group: Some("ship".into()), export: "C".into() };
+        add_field(&mut added, 0, [300.0, 700.0, 315.0, 715.0], &third, None).unwrap();
+        let mut duplicated = start;
+        duplicate_field(&mut duplicated, "ship", &[1]).unwrap();
+
+        for (doc, last) in [(added, "C"), (duplicated, "Post")] {
+            let doc = reopen(&doc);
+            let all = fields(&doc);
+            let f = field(&all, "ship");
+            let widgets: Vec<ObjRef> = f.widgets.iter().map(|w| w.obj).collect();
+            assert_eq!(widgets.get(..2), Some(own.as_slice()), "{kids} {listed}: the group's own buttons come first");
+            assert_eq!((0..3).map(|i| f.export_of(i)).collect::<Vec<_>>(), [Some("Post"), Some("Pick-up"), Some(last)], "{kids} {listed}");
+            let object = doc.get(f.obj);
+            let in_file = object.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+            assert_eq!(in_file.iter().filter_map(Object::as_ref).collect::<Vec<_>>(), widgets, "{kids} {listed}: all are in /Kids");
+        }
+    }
+}
+
 /// A radio group of one button can be one dictionary, field and widget at once, as a pasted button
 /// is. A button added to it joins the first one instead of taking its place.
 #[test]
