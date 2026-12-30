@@ -2470,6 +2470,36 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn static_choice_uses_template_codes_only_for_a_matching_label_list() {
+    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>CA</name></page1></form1>"))).unwrap();
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap().replace(
+        r#"<subform name="form1"/>"#,
+        r#"<subform name="form1"><subform name="page1">
+         <field name="name"><ui><choiceList/></ui>
+          <items><text>Canada</text><text>Japan</text></items>
+          <items save="1"><text>CA</text><text>JP</text></items>
+         </field></subform></subform>"#,
+    );
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), xdp.as_bytes())));
+    let fields = static_fields("Japan", false);
+    let obj = fields[0].obj;
+    let mut choice = doc.get(obj).as_dict().unwrap().clone();
+    choice.set(b"FT".to_vec(), Object::name("Ch"));
+    let text = |s: &str| Object::String(pdfcraft_cos::PdfString::text(s));
+    choice.set(b"Opt".to_vec(), Object::Array(vec![text("Canada"), text("Japan")]));
+    doc.set(obj, Object::Dict(choice.clone()));
+    let value = |doc: &Document| read_values(doc, &fields[..1]).remove(0).1;
+    assert_eq!(value(&doc), FieldData::Text("Canada".into()));
+    assert!(write_datasets(&mut doc, &fields[..1]).unwrap().written);
+    let mut saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert!(String::from_utf8(xfa_bytes(&saved)).unwrap().contains("<name>JP</name>"));
+    assert_eq!(value(&saved), FieldData::Text("Japan".into()));
+    choice.set(b"Opt".to_vec(), Object::Array(vec![text("Canada"), Object::Array(vec![text("JP"), text("Japan")])]));
+    saved.set(obj, Object::Dict(choice));
+    assert_eq!(value(&saved), FieldData::Text("JP".into()));
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
