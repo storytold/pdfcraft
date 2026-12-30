@@ -2395,6 +2395,19 @@ fn an_unselected_bound_radio_group_supplies_its_missing_element() {
         tree.value_at(&som_to_path("form.pick"))
     };
     assert_eq!(save(&xml).as_deref(), Some(""));
+    // A selected and an unanswered group bound to the same missing node.
+    for selected_first in [true, false] {
+        let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+        render_into(&mut doc).unwrap();
+        let mut blank = field_data(&doc).into_iter().find(|f| f.name == "pick").unwrap();
+        blank.data = FieldData::Radio(None);
+        let mut selected = blank.clone();
+        selected.data = FieldData::Radio(Some("Y".into()));
+        let pair = if selected_first { [selected, blank] } else { [blank, selected] };
+        write_datasets(&mut doc, &pair).unwrap();
+        let tree = crate::script::data_of(&doc).unwrap();
+        assert_eq!(tree.text_at(&som_to_path("form.pick")), Some("Y"));
+    }
     assert_eq!(save(&xml.replace("<note>", "<pick>Y</pick><note>")).as_deref(), Some(""));
     assert_eq!(save(&xml.replace("<template ", "<config><common><data><adjustData>0</adjustData></data></common></config><template ")), None);
     assert_eq!(save(&xml.replace("<field name=\"yes\"", "<bind match=\"none\"/><field name=\"yes\"")), None);

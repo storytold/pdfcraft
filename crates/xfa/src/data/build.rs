@@ -63,6 +63,14 @@ pub(super) struct Build {
 }
 
 impl Build {
+    /// An empty ensure only creates a missing path. Another field may have
+    /// already supplied a value for the same node in this batch.
+    pub(super) fn stage(&mut self, w: &Want) {
+        if !w.ensure || !w.text.is_empty() {
+            self.text.clone_from(&w.text);
+        }
+    }
+
     /// The node at `path` below this one, created as needed. `None` when the path is deeper
     /// than [`MAX_DEPTH`], an index is above [`MAX_INDEX`], or creating it would spend more
     /// new nodes or name bytes than `budget` holds.
@@ -141,7 +149,7 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
     let mut budget = NewNodes::new();
     for w in wants {
         match root.at(&w.path, &mut budget) {
-            Some(node) => node.text = w.text.clone(),
+            Some(node) => node.stage(w),
             None => skipped(warnings, TOO_MANY, &w.som),
         }
         if escape(&w.text).1 {
