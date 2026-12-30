@@ -820,65 +820,40 @@ impl StampLang {
         }
     }
 
-    /// The dynamic stamps' sample "By …" line shown in the palette.
-    pub fn by_placeholder(self) -> &'static str {
-        match self {
-            Self::En => "By name at time, date",
-            Self::Fr => "Par nom la date et l'heure",
-            Self::De => "Von Name Datum und Uhrzeit",
-            Self::Es => "Por nombre fecha y hora",
-            Self::It => "Da nome data e ora",
-            Self::Pt => "Por nome data e hora",
-            Self::Ca => "Per nom data i hora",
-            Self::Nb => "Av navn dato og klokkeslett",
-            Self::Fi => "Tekijä nimi päivämäärä ja aika",
-            Self::Id => "Oleh nama tanggal dan waktu",
-            Self::PtPt => "Por nome data e hora",
-            Self::Cs => "Od jméno datum a čas",
-            Self::Pl => "Przez nazwa data i godzina",
-            Self::Sl => "Avtor ime datum in ura",
-            Self::Tr => "Yazan: ad tarih ve saat",
-            Self::Lt => "Autorius vardas data ir laikas",
-            Self::Sq => "Nga emri data dhe ora",
-            Self::Ro => "De nume data și ora",
-            Self::Hu => "Készítette: név dátum és idő",
-        }
-    }
-
     /// A typical "By" line, as `Session::stamp_by_line_in` writes it for a short name, to size a
     /// dynamic stamp for.
     pub fn by_sample(self) -> String {
-        let Some((by, on, sep, at, _)) = self.by_words() else { return "By Ada at 12:00 pm, Oct 00, 0000".into() };
-        [format!("{by} Ada"), on.to_string(), format!("00{sep}00{sep}0000"), at.to_string(), "00:00".into()]
+        let Some((by, on, date, at)) = self.by_words() else { return "By Ada at 12:00 pm, Oct 00, 0000".into() };
+        [format!("{by} Ada"), on.to_string(), date.replace(['d', 'm', 'y'], "0"), at.to_string(), "00:00".into()]
             .into_iter()
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
     }
 
-    /// The pieces of a dynamic stamp's "By …" line: who, on, date separator, at, and whether the
-    /// date runs year first. `None` for English, whose 12-hour line has its own format.
-    pub fn by_words(self) -> Option<(&'static str, &'static str, char, &'static str, bool)> {
+    /// The pieces of a dynamic stamp's "By …" line: who, on, the date's pattern (`dates::format_day`
+    /// in the engine), at. `None` for English, whose 12-hour line has its own format.
+    pub fn by_words(self) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
         match self {
             Self::En => None,
-            Self::Fr => Some(("Par", "le", '/', "à", false)),
-            Self::De => Some(("Von", "am", '.', "um", false)),
-            Self::Es => Some(("Por", "el", '/', "a las", false)),
-            Self::It => Some(("Da", "il", '/', "alle", false)),
-            Self::Pt => Some(("Por", "em", '/', "às", false)),
-            Self::Ca => Some(("Per", "el", '/', "a les", false)),
-            Self::Nb => Some(("Av", "den", '.', "kl.", false)),
-            Self::Fi => Some(("Tekijä", "", '.', "klo", false)),
-            Self::Id => Some(("Oleh", "pada", '/', "pukul", false)),
-            Self::PtPt => Some(("Por", "em", '/', "às", false)),
-            Self::Cs => Some(("Od", "dne", '.', "v", false)),
-            Self::Pl => Some(("Przez", "dnia", '.', "o godz.", false)),
-            Self::Sl => Some(("Avtor", "dne", '.', "ob", false)),
-            Self::Tr => Some(("Yazan:", "", '.', "saat", false)),
-            Self::Lt => Some(("Autorius", "", '-', "", true)),
-            Self::Sq => Some(("Nga", "më", '.', "në ora", false)),
-            Self::Ro => Some(("De", "la", '.', "ora", false)),
-            Self::Hu => Some(("Készítette:", "", '.', "", true)),
+            Self::Fr => Some(("Par", "le", "dd/mm/yyyy", "à")),
+            Self::De => Some(("Von", "am", "dd.mm.yyyy", "um")),
+            Self::Es => Some(("Por", "el", "dd/mm/yyyy", "a las")),
+            Self::It => Some(("Da", "il", "dd/mm/yyyy", "alle")),
+            Self::Pt => Some(("Por", "em", "dd/mm/yyyy", "às")),
+            Self::Ca => Some(("Per", "el", "dd/mm/yyyy", "a les")),
+            Self::Nb => Some(("Av", "den", "dd.mm.yyyy", "kl.")),
+            Self::Fi => Some(("Tekijä", "", "dd.mm.yyyy", "klo")),
+            Self::Id => Some(("Oleh", "pada", "dd/mm/yyyy", "pukul")),
+            Self::PtPt => Some(("Por", "em", "dd/mm/yyyy", "às")),
+            Self::Cs => Some(("Od", "dne", "dd.mm.yyyy", "v")),
+            Self::Pl => Some(("Przez", "dnia", "dd.mm.yyyy", "o godz.")),
+            Self::Sl => Some(("Avtor", "dne", "dd.mm.yyyy", "ob")),
+            Self::Tr => Some(("Yazan:", "", "dd.mm.yyyy", "saat")),
+            Self::Lt => Some(("Autorius", "", "yyyy-mm-dd", "")),
+            Self::Sq => Some(("Nga", "më", "dd.mm.yyyy", "në ora")),
+            Self::Ro => Some(("De", "la", "dd.mm.yyyy", "ora")),
+            Self::Hu => Some(("Készítette:", "", "yyyy.mm.dd", "")),
         }
     }
 }
