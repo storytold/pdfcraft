@@ -139,10 +139,8 @@ impl Layouter<'_> {
                 .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
             let date_picture = f.display_picture.as_deref().or(f.picture.as_deref());
             let weekdays = || {
-                let locale = match date_picture?.trim().strip_prefix("date(") {
-                    Some(rest) => rest.split_once(')')?.0,
-                    None => &f.common.props.attrs.iter().find(|(k, _)| k == "locale")?.1,
-                };
+                let locale = crate::picture::date_locale(date_picture?.split('{').next()?)
+                    .or_else(|| f.common.props.attrs.iter().find(|(k, _)| k == "locale").map(|(_, v)| v.as_str()))?;
                 self.tpl.weekdays.get(locale)
             };
             let data_value = f

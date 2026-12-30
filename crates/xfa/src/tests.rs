@@ -2154,6 +2154,11 @@ fn drawn_dates_use_the_selected_calendars_full_day_names() {
     );
     let shown = |xml: &str| texts(&layout_xml(xml).unwrap().pages[0]).concat();
     assert_eq!(shown(&xml), "dimanche 18/10lundi");
+    for head in ["DATE(fr_FR)", "date (fr_FR)"] {
+        let explicit =
+            xml.replace("date(fr_FR)", head).replace("date{EEEE}", &format!("{head}{{EEEE}}")).replace(r#"locale="fr_FR""#, r#"locale="en_US""#);
+        assert_eq!(shown(&explicit), "dimanche 18/10lundi");
+    }
     assert_eq!(shown(&xml.replace("<day>samedi</day>", "")), "Sunday 18/10Monday");
 }
 
