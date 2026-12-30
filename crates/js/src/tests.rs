@@ -2204,6 +2204,19 @@ mod formcalc {
     }
 
     #[test]
+    fn percent_pictures_round_trip_rates_in_formcalc() {
+        let picture = "num{z,zz9.99%}";
+        assert_eq!(calc(&format!(r#"Format("{picture}", -12.345)"#)), "-1,234.50%");
+        assert_eq!(calc(&format!(r#"Parse("{picture}", "-1,234.50%")"#)), "-12.345");
+        assert_eq!(calc(r#"Parse("99%", Format("99%", 0.07))"#), "0.07");
+        for bad in ["12", "12%%", "12.3.4%", "12x%"] {
+            assert_eq!(calc(&format!(r#"Parse("99%", "{bad}") == null"#)), "1", "{bad}");
+        }
+        assert_eq!(calc(r#"Parse("z,zz9%", "1,23%") == null"#), "1");
+        assert_ne!(calc(r#"Format("99'%'", 0.25)"#), "25%");
+    }
+
+    #[test]
     fn format_nine_pads_the_integer_part() {
         assert_eq!(calc(r#"Format("99999", 42)"#), "00042");
         assert_eq!(calc(r#"Format("9999", 5)"#), "0005");
