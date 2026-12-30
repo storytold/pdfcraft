@@ -158,11 +158,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
         if key.is_some() {
             entries.push(Entry::new(MENU_DESCRIBE, tl!("Edit description").to_string()));
         }
-        if copyable {
-            entries.push(Entry::new(MENU_COPY, tl!("Copy attachment").to_string()));
-        }
         if key.is_some() {
             entries.push(Entry::new(MENU_CUT, tl!("Cut attachment").to_string()));
+        }
+        if copyable {
+            entries.push(Entry::new(MENU_COPY, tl!("Copy attachment").to_string()));
         }
         if attachable {
             entries.push(Entry::new(MENU_PASTE, tl!("Paste attachment").to_string()).enabled(can_paste));

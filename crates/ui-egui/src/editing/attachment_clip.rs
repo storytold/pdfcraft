@@ -1,6 +1,3 @@
-//! Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-//! Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
-//!
 //! Copy, Cut and Paste of an attached file between open documents, from the Attachments panel.
 //! The clip is the app's, not a document's, so it outlives a switch of tab; the engine reads and
 //! writes the file.
@@ -42,12 +39,33 @@ impl std::fmt::Debug for AttachmentClipboard {
     }
 }
 
+/// Whether row `index` is a file attached to the document itself, not to one of its comments.
+fn document_file(doc: &pdfcraft_engine::Document, index: usize) -> bool {
+    doc.info.attachments.get(index).is_some_and(|a| matches!(a.source, AttachmentSource::Document { .. }))
+}
+
 /// Whether files can be attached to, pasted into or removed from `doc`.
 pub(crate) fn attachable(doc: &pdfcraft_engine::Document) -> bool {
     doc.allows_modification() && doc.read_only_reason.is_none()
 }
 
 impl PdfCraftApp {
+    /// Answers a Copy or Cut key press the Attachments list declined because the selected row is a
+    /// file attached to a comment: says so. `false` when it was declined for another reason.
+    pub(crate) fn declined_attachment_key(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        let Some(AttachmentClipAction::Copy(row) | AttachmentClipAction::Cut(row)) = self.attachment_command(ctx, id) else { return false };
+        let on_document = self.active_ids().and_then(|(_, doc)| self.session.get(doc)).is_some_and(|d| document_file(d, row));
+        if !on_document {
+            self.notify_comment_file();
+        }
+        !on_document
+    }
+
+    /// Said when Copy or Cut is asked of a file attached to a comment.
+    pub(crate) fn notify_comment_file(&mut self) {
+        self.notify_tr("Only a file attached to the document can be copied or cut, not one attached to a comment.");
+    }
+
     /// Whether an attachment is on the attachment clipboard.
     pub fn has_attachment_clip(&self) -> bool {
         self.attachment_clipboard.is_some()
@@ -69,8 +87,8 @@ impl PdfCraftApp {
     pub(crate) fn attachment_action_enabled(&self, action: AttachmentClipAction) -> bool {
         let Some(doc) = self.active_ids().and_then(|(_, id)| self.session.get(id)) else { return false };
         match action {
-            AttachmentClipAction::Copy(_) => true,
-            AttachmentClipAction::Cut(_) => attachable(doc),
+            AttachmentClipAction::Copy(i) => document_file(doc, i),
+            AttachmentClipAction::Cut(i) => document_file(doc, i) && attachable(doc),
             AttachmentClipAction::Paste => attachable(doc) && self.attachment_clipboard.is_some(),
         }
     }
@@ -90,7 +108,11 @@ impl PdfCraftApp {
         let Some(d) = self.session.get(doc) else { return };
         let key = match d.info.attachments.get(index).map(|a| &a.source) {
             Some(AttachmentSource::Document { key }) => key.clone(),
-            _ => return,
+            Some(_) => {
+                self.notify_comment_file();
+                return;
+            }
+            None => return,
         };
         if cut && !attachable(d) {
             self.notify_tr("The document's security settings don't allow this change");
@@ -143,10 +165,16 @@ impl PdfCraftApp {
     /// Delete the file `clip` was cut from, when it is still there unchanged: a name since given to
     /// another file is left alone. A source tab that has been closed has nothing to remove.
     fn remove_cut_original(&mut self, ctx: &egui::Context, from: DocId, key: &str, clip: &AttachmentClip) {
-        let Some(i) = self.views.iter().position(|v| v.id == from) else { return };
+        let Some(i) = self.views.iter().position(|v| v.id == from) else {
+            self.notify_tr("The original stays in its document: that document's tab was closed.");
+            return;
+        };
         match self.session.attachment_clip(from, key) {
             Some(Ok(now)) if now == *clip => {}
-            Some(Err(_)) | None => return,
+            Some(Err(_)) | None => {
+                self.notify_tr("The attachment was pasted, but its original could not be read to remove it from the document it was cut from.");
+                return;
+            }
             Some(Ok(_)) => {
                 self.notify_tr("The original attachment changed since it was cut, so it was left in its document.");
                 return;

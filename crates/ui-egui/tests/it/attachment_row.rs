@@ -25,10 +25,15 @@ pub(crate) fn attachments_pdf() -> Vec<u8> {
 /// [`attachments_pdf`] with `catalog_extra` added to the catalog, and the name-tree entries
 /// `extra_names` (and an eighth object, the file specification `other.txt`, they may name) added.
 pub(crate) fn attachments_pdf_with(catalog_extra: &str, extra_names: &str) -> Vec<u8> {
+    attachments_pdf_on_page(catalog_extra, extra_names, "")
+}
+
+/// [`attachments_pdf_with`] whose page also carries `page_extra` (a `/Annots` entry, say).
+pub(crate) fn attachments_pdf_on_page(catalog_extra: &str, extra_names: &str, page_extra: &str) -> Vec<u8> {
     let objs: Vec<Vec<u8>> = vec![
         format!("<< /Type /Catalog /Pages 2 0 R {catalog_extra} /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 7 0 R {extra_names}] >> >> >>").into_bytes(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> {page_extra} >>").into_bytes(),
         [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", INNER.len()).as_bytes(), INNER, b"\nendstream"].concat(),
         b"<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 4 0 R >> >>".to_vec(),
         b"<< /Type /EmbeddedFile /Length 11 >>\nstream\nhello notes\nendstream".to_vec(),

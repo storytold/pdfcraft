@@ -178,8 +178,11 @@ impl PdfCraftApp {
     /// Answers a key press whose command only the app's own state disabled: the user is told
     /// why, as a menu row's disabled reason says. Previous and next view stay silent when there
     /// is no view to visit, as the page view's own keys are.
-    pub(crate) fn run_declined(&mut self, fired: &Fired) {
+    pub(crate) fn run_declined(&mut self, ctx: &egui::Context, fired: &Fired) {
         let id = fired.command.id.as_str();
+        if self.declined_attachment_key(ctx, id) {
+            return;
+        }
         if matches!(id, "view.previous_view" | "view.next_view") {
             return;
         }

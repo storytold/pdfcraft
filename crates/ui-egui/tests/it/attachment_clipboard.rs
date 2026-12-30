@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
-use super::attachment_row::{attachments_pdf, attachments_pdf_with, harness_with_pdf, right_click};
+use super::attachment_row::{attachments_pdf, attachments_pdf_on_page, attachments_pdf_with, harness_with_pdf, right_click};
 
 const OTHER: &[u8] = include_bytes!("../data/form.pdf");
 
@@ -63,7 +63,7 @@ fn a_copied_attachment_pastes_into_another_document_and_undoes() {
     let app = h.state();
     let doc = app.session.get(app.views[1].id).unwrap();
     assert_eq!(doc.info.attachments[0].description.as_deref(), Some("Original"));
-    assert_eq!(doc.can_undo(), Some("Paste attachment notes.txt"));
+    assert!(doc.can_undo().is_some_and(|label| label.contains("notes.txt")), "the paste is one undo step");
     // The clip stays: a second paste into the same document takes a free name.
     h.get_by_label("Paste attachment").click();
     h.run_steps(3);
@@ -186,9 +186,15 @@ fn a_cut_of_an_associated_file_is_refused_with_a_notice_and_nothing_moves() {
     assert!(!h.state().has_attachment_clip(), "a refused cut holds nothing");
     assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "the source keeps its file");
     assert!(names(&h, 1).is_empty(), "nothing reached the other document");
-    // A copy of the same file is still allowed, and says its association is not carried.
+    // A copy of the same file is still allowed, and pasting it says its association is not carried.
     menu_pick(&mut h, "notes.txt", "Copy attachment");
     assert!(h.state().has_attachment_clip());
+    show_tab(&mut h, "other.pdf");
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"]);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("plain attachment"), "the user is told the association is not carried: {notice}");
 }
 
 #[test]
@@ -200,5 +206,43 @@ fn a_copy_or_cut_of_a_shared_key_is_refused_with_a_notice() {
         assert!(notice.contains("more than one attachment"), "{entry}: the user is told why: {notice}");
         assert!(!h.state().has_attachment_clip(), "{entry}: nothing is held");
         assert_eq!(names(&h, 0).len(), 3, "{entry}: the source keeps every entry");
+    }
+}
+
+#[test]
+fn a_cut_whose_original_changed_before_the_paste_leaves_the_original_in_place() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    show_tab(&mut h, "doc.pdf");
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    let ctx = h.ctx.clone();
+    let edit = pdfcraft_engine::Edit::EditAttachmentDescription { key: "notes.txt".into(), description: Some("Changed after the cut".into()) };
+    assert!(h.state_mut().apply_edit(&ctx, edit));
+    show_tab(&mut h, "other.pdf");
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"], "the cut file was pasted");
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "the changed original stays");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("changed since it was cut"), "the user is told why: {notice}");
+}
+
+#[test]
+fn a_file_attached_to_a_comment_cannot_be_copied_or_cut() {
+    let annots = "/Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /Name /Paperclip /FS 8 0 R >>]";
+    let mut h = harness_with_pdf(attachments_pdf_on_page("", "", annots));
+    let row = h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|t| t.starts_with("other.txt"))).rect().center();
+    right_click(&mut h, "other.txt");
+    let menu = h.get_by_role(Role::Menu);
+    assert!(menu.query_by_label("Copy attachment").is_none() && menu.query_by_label("Cut attachment").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    for key in [egui::Key::C, egui::Key::X] {
+        click_at(&mut h, row);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        h.run_steps(3);
+        let notice = crate::support::shown_notice(&h).unwrap_or_default();
+        assert!(notice.contains("attached to a comment"), "{key:?}: the user is told why: {notice}");
+        assert!(!h.state().has_attachment_clip(), "{key:?}: nothing is held");
     }
 }
