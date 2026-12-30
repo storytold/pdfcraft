@@ -55,3 +55,11 @@ fn a_clip_of_a_file_the_document_does_not_hold_is_refused_and_nothing_is_pasted(
     assert!(session.attachment_clip(pdfcraft_engine::DocId(9999), "note.txt").is_none(), "an unknown document has no clip");
     assert!(keys(&session, to).is_empty());
 }
+
+#[test]
+fn the_undo_wording_of_a_paste_is_one_the_interface_translates() {
+    let clip = pdfcraft_organize::AttachmentClip { name: "note.txt".into(), ..Default::default() };
+    let label = Edit::PasteAttachment { clip }.label();
+    assert!(pdfcraft_engine::EDIT_LABELS.contains(&label.wording), "{}", label.wording);
+    assert_eq!(label.to_string(), "Paste attachment note.txt");
+}

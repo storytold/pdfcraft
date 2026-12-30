@@ -439,7 +439,7 @@ pub enum Edit {
         description: Option<String>,
         mime: Option<String>,
     },
-    /// Edit ▸ Paste of a copied attachment (`Session::attachment_clip`): its file, description,
+    /// Paste of a copied attachment (`Session::attachment_clip`): its file, description,
     /// media type and dates as a new document-level attachment, named as `AddAttachment` names it.
     PasteAttachment {
         clip: pdfcraft_organize::AttachmentClip,

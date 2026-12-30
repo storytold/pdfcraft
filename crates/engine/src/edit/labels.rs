@@ -35,6 +35,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Insert pages from {name} — 1 field renamed",
     "Insert pages from {name} — fields renamed",
     "Attach {name}",
+    "Paste attachment {name}",
     "Delete attachment {key}",
     "Edit attachment description",
     "Add bookmark",

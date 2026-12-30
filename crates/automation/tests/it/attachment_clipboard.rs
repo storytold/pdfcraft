@@ -88,3 +88,67 @@ fn a_missing_attachment_and_a_cut_into_the_same_document_are_refused_and_change_
     assert_eq!(attachments(&mut auto, a).len(), 1);
     assert!(attachments(&mut auto, b).is_empty());
 }
+
+/// Save document `doc` as `name`, then rewrite that file with the catalog's `/AF` naming the
+/// attachment (when `listed`) and the specification carrying `/AFRelationship /Source`.
+fn associate(auto: &mut Automation, dir: &std::path::Path, doc: u64, name: &str, listed: bool) -> u64 {
+    use pdfcraft_cos::{Object, SaveOptions, write_full};
+    tool(auto, "doc_save", json!({ "doc": doc, "path": name }));
+    let mut d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+    let root = d.root().unwrap();
+    let find = |d: &pdfcraft_cos::Document| {
+        let catalog = d.resolve(&Object::Ref(root));
+        let names = d.resolve(catalog.as_dict().unwrap().get(b"Names").unwrap());
+        let embedded = d.resolve(names.as_dict().unwrap().get(b"EmbeddedFiles").unwrap());
+        let list = d.resolve(embedded.as_dict().unwrap().get(b"Names").unwrap());
+        match list.as_array().unwrap()[1] {
+            Object::Ref(r) => r,
+            _ => panic!("indirect specification"),
+        }
+    };
+    let spec = find(&d);
+    d.update_dict(spec, |s| s.set(b"AFRelationship".to_vec(), Object::name("Source"))).unwrap();
+    if listed {
+        d.update_dict(root, |c| c.set(b"AF".to_vec(), Object::Array(vec![Object::Ref(spec)]))).unwrap();
+    }
+    std::fs::write(dir.join(name), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    tool(auto, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap()
+}
+
+fn warnings(out: &Value) -> String {
+    out.get("warnings").map(Value::to_string).unwrap_or_default()
+}
+
+#[test]
+fn a_file_the_catalog_lists_as_associated_warns_that_the_association_is_not_carried() {
+    let (dir, mut auto, a, b) = pair();
+    let listed = associate(&mut auto, dir.path(), a, "listed.pdf", true);
+    let out = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": listed, "name": "note.txt" }));
+    assert!(warnings(&out).contains("association"), "{out}");
+    assert!(warnings(&out).contains("Source"), "{out}");
+}
+
+#[test]
+fn a_relationship_entry_the_catalog_does_not_list_gives_no_association_warning() {
+    let (dir, mut auto, a, b) = pair();
+    let unlisted = associate(&mut auto, dir.path(), a, "unlisted.pdf", false);
+    let out = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": unlisted, "name": "note.txt" }));
+    assert!(!warnings(&out).contains("association"), "{out}");
+    let plain = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": a, "name": "note.txt" }));
+    assert!(!warnings(&plain).contains("association"), "{plain}");
+}
+
+#[test]
+fn a_cut_whose_paste_is_refused_leaves_the_file_in_the_source() {
+    let (dir, mut auto, a, _) = pair();
+    // A target that forbids changes: the clip can be taken, the paste is refused.
+    let locked = tool(&mut auto, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    tool(&mut auto, "doc_protect", json!({ "doc": locked, "open_password": "open", "permissions_password": "boss", "changes": "comment-fill-sign" }));
+    tool(&mut auto, "doc_save", json!({ "doc": locked, "path": "locked.pdf" }));
+    let target = tool(&mut auto, "doc_open", json!({ "path": "locked.pdf", "password": "open" }))["doc"].as_u64().unwrap();
+    let why = fails(&mut auto, "attachment_copy", json!({ "doc": target, "from": a, "name": "note.txt", "cut": true }));
+    assert!(!why.is_empty());
+    assert_eq!(attachments(&mut auto, a).len(), 1, "a refused paste removes nothing from the source");
+    assert!(attachments(&mut auto, target).is_empty());
+    drop(dir);
+}

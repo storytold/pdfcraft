@@ -28,6 +28,9 @@ pub struct AttachmentClip {
     pub modified: Option<String>,
     /// The specification's `/AFRelationship`. Pasting does not write it.
     pub relationship: Option<String>,
+    /// Whether the catalog's `/AF` lists the file specification (ISO 32000-2 §14.13): the document
+    /// holds the file as an associated file. Pasting does not carry that.
+    pub associated: bool,
     /// The file's bytes, decoded.
     pub bytes: Vec<u8>,
 }
@@ -42,8 +45,9 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
     let (_, value) = find(doc, key)?;
     let spec = doc.resolve(&value);
     let spec = spec.as_dict().ok_or_else(|| invalid(key, "has an invalid file specification"))?;
-    let stream = embedded_stream(doc, spec).ok_or_else(|| invalid(key, "is not an embedded file"))?;
-    if doc.reads_as_stored(&stream) {
+    let (stream_ref, stream) = embedded_stream(doc, spec).ok_or_else(|| invalid(key, "is not an embedded file"))?;
+    // By object number: `/Type /EmbeddedFile` is optional, so the stream alone doesn't say it is one.
+    if doc.reads_as_stored_at(stream_ref.num, &stream) {
         return Err(OrganizeError::Invalid(
             "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
         ));
@@ -60,6 +64,7 @@ pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, Orga
         created: date(b"CreationDate"),
         modified: date(b"ModDate"),
         relationship: spec.name(b"AFRelationship").and_then(|n| String::from_utf8(n.to_vec()).ok()),
+        associated: catalog_lists(doc, &value),
         bytes,
     })
 }
@@ -98,15 +103,24 @@ fn text(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
     d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(PdfString::to_text))
 }
 
-/// The embedded stream of a file specification: `/EF /UF`, else `/EF /F`.
-fn embedded_stream(doc: &Document, spec: &Dict) -> Option<pdfcraft_cos::Stream> {
+/// The embedded stream of a file specification, `/EF /UF` else `/EF /F`, with its object reference.
+fn embedded_stream(doc: &Document, spec: &Dict) -> Option<(ObjRef, pdfcraft_cos::Stream)> {
     let ef = spec.get(b"EF").map(|o| doc.resolve(o))?;
     let ef = ef.as_dict()?;
-    let file = ef.get(b"UF").or_else(|| ef.get(b"F"))?;
-    match &*doc.resolve(file) {
-        Object::Stream(s) => Some(s.clone()),
+    let Object::Ref(r) = ef.get(b"UF").or_else(|| ef.get(b"F"))? else { return None };
+    match &*doc.resolve(&Object::Ref(*r)) {
+        Object::Stream(s) => Some((*r, s.clone())),
         _ => None,
     }
+}
+
+/// Whether the catalog's `/AF` array names the file specification `value` (an indirect reference).
+fn catalog_lists(doc: &Document, value: &Object) -> bool {
+    let Object::Ref(spec) = value else { return false };
+    let Some(root) = doc.root() else { return false };
+    let catalog = doc.resolve(&Object::Ref(root));
+    let Some(af) = catalog.as_dict().and_then(|c| c.get(b"AF")).map(|o| doc.resolve(o)) else { return false };
+    af.as_array().is_some_and(|a| a.iter().any(|o| matches!(o, Object::Ref(r) if r == spec)))
 }
 
 /// The reference of the embedded stream of the attachment filed under `key`.

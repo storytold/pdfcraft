@@ -139,7 +139,7 @@ fn an_attachment_that_is_not_there_is_refused_by_name() {
 }
 
 #[test]
-fn a_file_that_cannot_be_decoded_is_refused_so_a_cut_would_remove_nothing() {
+fn a_file_stored_with_an_image_codec_is_refused_so_a_cut_would_remove_nothing() {
     let mut stream = stored(b"\xFF\xD8\xFF\xE0 not really a picture");
     stream.dict.set(b"Filter".to_vec(), Object::name("DCTDecode"));
     let mut doc = attached("photo.jpg", stream, &[]);
@@ -185,4 +185,37 @@ fn a_clip_with_no_name_is_refused_on_paste() {
     let mut destination = plain();
     assert!(paste_attachment(&mut destination, &clip).is_err());
     assert!(attachment_keys(&destination).is_empty());
+}
+
+/// `doc` with its catalog's `/AF` naming the file specification filed in the name tree.
+fn list_as_associated(mut doc: Document) -> Document {
+    let root = doc.root().unwrap();
+    let names = doc.resolve(&Object::Ref(root));
+    let names = names.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)).unwrap();
+    let embedded = names.as_dict().and_then(|n| n.get(b"EmbeddedFiles")).map(|e| doc.resolve(e)).unwrap();
+    let spec = match embedded.as_dict().and_then(|e| e.get(b"Names")).map(|n| doc.resolve(n)).unwrap().as_array().unwrap()[1] {
+        Object::Ref(r) => r,
+        _ => panic!("the file specification is indirect"),
+    };
+    doc.update_dict(root, |c| c.set(b"AF".to_vec(), Object::Array(vec![Object::Ref(spec)]))).unwrap();
+    doc
+}
+
+#[test]
+fn a_file_the_catalog_lists_as_associated_is_marked_so_in_its_clip() {
+    let listed = list_as_associated(attached("notes.txt", stored(b"x"), &[("AFRelationship", Object::name("Source"))]));
+    let clip = copy_attachment(&listed, "notes.txt").unwrap();
+    assert!(clip.associated);
+    assert_eq!(clip.relationship.as_deref(), Some("Source"));
+    // Listed without a relationship entry (the default is Unspecified): still associated.
+    let bare = list_as_associated(attached("notes.txt", stored(b"x"), &[]));
+    assert!(copy_attachment(&bare, "notes.txt").unwrap().associated);
+}
+
+#[test]
+fn a_relationship_entry_the_catalog_does_not_list_is_not_an_association() {
+    let doc = attached("notes.txt", stored(b"x"), &[("AFRelationship", Object::name("Data"))]);
+    let clip = copy_attachment(&doc, "notes.txt").unwrap();
+    assert!(!clip.associated, "/AFRelationship means something only for a file the /AF array lists");
+    assert_eq!(clip.relationship.as_deref(), Some("Data"));
 }

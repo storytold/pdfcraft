@@ -55,7 +55,7 @@ impl Automation {
             Some(clip) => clip.map_err(failed)?,
             None => return Err(failed(format!("document {} can't be read for editing", from.0))),
         };
-        let (size, relationship) = (clip.bytes.len(), clip.relationship.clone());
+        let (size, associated, relationship) = (clip.bytes.len(), clip.associated, clip.relationship.clone());
         let before = document_attachment_keys(self.doc(a)?);
         let mut out = self.apply(a, Edit::PasteAttachment { clip })?;
         let new_key = document_attachment_keys(self.doc(a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
@@ -70,8 +70,9 @@ impl Automation {
         out["from_key"] = json!(key);
         out["size"] = json!(size);
         out["cut"] = json!(cut);
-        if let Some(relationship) = relationship {
-            let note = format!("the file's association with its document ({relationship}) was not carried: it is pasted as a plain attachment");
+        if associated {
+            let how = relationship.map(|r| format!(" ({r})")).unwrap_or_default();
+            let note = format!("the file's association with its document{how} was not carried: it is pasted as a plain attachment");
             match out.get_mut("warnings").and_then(Value::as_array_mut) {
                 Some(list) => list.push(json!(note)),
                 None => out["warnings"] = json!([note]),
