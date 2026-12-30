@@ -1824,6 +1824,19 @@ index 4c26ef5d6..544b3150c 100644
      }
      assert_eq!(cache.hits(), 1, "the second round came from the cache");
  }
+diff --git a/crates/ui-egui/src/dialogs/preferences.rs b/crates/ui-egui/src/dialogs/preferences.rs
+index eb9571b18..add7f4f51 100644
+--- a/crates/ui-egui/src/dialogs/preferences.rs
++++ b/crates/ui-egui/src/dialogs/preferences.rs
+@@ -529,7 +529,7 @@ impl Texts {
+         } else {
+             i18n::fmt(
+                 tl!(
+-                    "{chars} can't be written into the PDF yet: Fill & Sign text is Western European only. Pick a numeric format such as dd.mm.yyyy."
++                    "{chars} can't be written into the PDF yet: Fill & Sign can't draw these characters (WinAnsi unless craft-fonts covers the script). Pick a numeric format such as dd.mm.yyyy."
+                 ),
+                 &[("chars", &bad)],
+             )
 diff --git a/crates/ui-egui/src/editing.rs b/crates/ui-egui/src/editing.rs
 index 34f26dd8b..737725e45 100644
 --- a/crates/ui-egui/src/editing.rs
@@ -1857,3 +1870,55 @@ index 34f26dd8b..737725e45 100644
          assert!(fill(&mut app, "Ada"));
          let silent = posted(&mut app);
          assert!(silent.is_empty(), "{silent:?}");
+diff --git a/crates/ui-egui/tests/it/date_format.rs b/crates/ui-egui/tests/it/date_format.rs
+index 39d275134..e904a4e8b 100644
+--- a/crates/ui-egui/tests/it/date_format.rs
++++ b/crates/ui-egui/tests/it/date_format.rs
+@@ -205,7 +205,12 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
+     });
+     h.run_steps(3);
+     preferences_page(&mut h, "Fill & Sign");
+-    h.get_by_label_contains("can't be written into the PDF yet");
++    let cjk = pdfcraft_fonts::document_cjk_font().is_some();
++    if cjk {
++        assert!(h.query_by_label_contains("can't be written into the PDF yet").is_none());
++    } else {
++        h.get_by_label_contains("can't be written into the PDF yet");
++    }
+ 
+     h.set_option("dialog", "none").unwrap();
+     h.run_steps(2);
+@@ -222,10 +227,17 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
+     h.run_steps(4);
+     {
+         let s = h.state();
+-        assert!(s.session.get(s.views[0].id).unwrap().info.annotations.is_empty(), "nothing placed");
++        let n = s.session.get(s.views[0].id).unwrap().info.annotations.len();
++        if cjk {
++            assert_eq!(n, 1, "Japanese weekday date is drawable with craft-fonts");
++        } else {
++            assert_eq!(n, 0, "nothing placed");
++        }
++    }
++    if !cjk {
++        let notice = crate::support::shown_notice(&h).unwrap_or_default();
++        assert!(notice.contains("can't be written into the PDF yet"), "{notice}");
+     }
+-    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+-    assert!(notice.contains("can't be written into the PDF yet"), "{notice}");
+ }
+ 
+ /// A date language picked in the window shows its own date and its own warning before OK, from the draft: the session keeps
+@@ -263,7 +275,11 @@ fn a_picked_date_language_shows_its_date_and_warning_before_ok() {
+ 
+     let today = h.state().session.today_text(Some("dddd"), Some("ja")).unwrap();
+     h.get_by_label(&format!("Today: {today}"));
+-    h.get_by_label_contains("can't be written into the PDF yet");
++    if pdfcraft_fonts::document_cjk_font().is_some() {
++        assert!(h.query_by_label_contains("can't be written into the PDF yet").is_none());
++    } else {
++        h.get_by_label_contains("can't be written into the PDF yet");
++    }
+     assert_eq!(h.state().session.date_language(), None, "the pick waits for OK");
+     h.key_press(Key::Escape);
+     h.run_steps(3);
