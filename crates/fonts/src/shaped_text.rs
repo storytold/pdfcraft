@@ -552,17 +552,16 @@ pub fn appearance_first_undrawable(s: &str) -> Option<char> {
     s.split(['\n', '\r']).find_map(appearance_first_undrawable_in_line)
 }
 
+/// Whether `s` draws in a FreeText appearance ([`appearance_lines`]) without `?` in any line.
+pub fn appearance_drawable(s: &str) -> bool {
+    appearance_first_undrawable(s).is_none()
+}
+
 fn appearance_first_undrawable_in_line(line: &str) -> Option<char> {
     let cjk_shape = |c: char| shape_cjk_char(c, true, Some(&appearance_cjk_gate));
-    let fallback_fails = line.chars().any(|c| is_thai(c) || cjk_shape(c))
-        && fallback_pieces(line, true, false, true, Some(&appearance_cjk_gate)).is_err();
-    line.chars().find(|&c| {
-        if is_thai(c) || cjk_shape(c) {
-            fallback_fails
-        } else {
-            !crate::win_ansi_encodable(c)
-        }
-    })
+    let fallback_fails =
+        line.chars().any(|c| is_thai(c) || cjk_shape(c)) && fallback_pieces(line, true, false, true, Some(&appearance_cjk_gate)).is_err();
+    line.chars().find(|&c| if is_thai(c) || cjk_shape(c) { fallback_fails } else { !crate::win_ansi_encodable(c) })
 }
 
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the

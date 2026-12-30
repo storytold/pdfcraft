@@ -15,8 +15,8 @@ When `CRAFT_FONTS` was present at **build** time, Chinese and other Han covered 
 **Hans** document face draw with embedded **PCCj** Type3 glyphs instead of `?` in:
 
 - **Helv / WinAnsi** plain **AcroForm text fields** (not comb cells) — saved field `/AP` streams.
-- **FreeText** annotations — comment text boxes, **Fill & Sign** text (`fill_sign_add` type
-  `text`), and related generated appearances.
+- **FreeText** annotations — comment text boxes, **Fill & Sign** text and **dates** (localized
+  weekday/month names such as Japanese `火曜日` when the format needs them), and related appearances.
 
 **Traditional Chinese:** appearances still use the embedded **Hans** face (for example LXGW WenKai
 Lite from craft-fonts), not a separate **Hant** embed. Many Traditional code points work; glyphs
