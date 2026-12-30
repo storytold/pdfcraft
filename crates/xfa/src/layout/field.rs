@@ -124,6 +124,13 @@ impl Layouter<'_> {
             _ => {}
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
+            // Don't draw a default check value after its bound value was cleared.
+            if radio.is_none()
+                && f.ui == Ui::CheckButton
+                && self.data.and_then(|d| d.get(&data_path(self.tpl, &som_path()))).is_some_and(|node| node.clears_check(f))
+            {
+                return Ok(());
+            }
             // Shown as text, not as a field, but still bound to the data: the data's value wins
             // over the template's default, and a date or time shows in the field's pattern as its
             // widget would show it, and a list shows the label of the item its saved value names.
@@ -204,8 +211,7 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value: Option<String> = self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som), f));
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());
