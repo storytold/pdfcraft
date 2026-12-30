@@ -871,6 +871,20 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
     let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
+    // A single-category picture can omit its wrapper (XFA 3.3, p. 1157). Resolve it
+    // where the value type is known, so editing, layout and scripts use the same clock.
+    let clock = time && kind == Ui::DateTimeEdit;
+    let field_picture = |parent: Option<XmlNode>| {
+        let text = text_of(child(parent?, "picture")?);
+        let picture = text.trim();
+        if clock && !picture.contains(['{', '}', '|']) && picture.contains(['H', 'h']) {
+            let clause = format!("time{{{picture}}}");
+            if crate::data::time_letters(&clause).is_some() {
+                return Some(clause);
+            }
+        }
+        (!picture.is_empty()).then(|| picture.to_string())
+    };
     let (items, item_values) = parse_items(n, warnings);
     let choice = match (kind == Ui::ChoiceList, ui_el) {
         (true, Some(e)) => {
@@ -913,7 +927,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
             Some("nonInteractive") => Access::NonInteractive,
             _ => Access::Open,
         },
-        picture: ui.and_then(|u| child(u, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        picture: field_picture(ui),
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
@@ -926,7 +940,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         required: must_be_filled(validate_el),
         numeric,
         time,
-        display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        display_picture: field_picture(child(n, "format")),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
 }

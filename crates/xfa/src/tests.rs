@@ -2086,6 +2086,32 @@ fn time_fields_without_a_display_picture_give_scripts_their_edit_picture() {
     assert_eq!(crate::formatted_value(pictures[3].unwrap(), "140529").as_deref(), Some("14:05:29"));
 }
 
+#[test]
+fn typed_clocks_infer_bare_edit_and_display_pictures() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="at" id="at" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>HH.MM</picture></ui>
+ <value><time>09:10:00</time></value><format><picture>h:MM A</picture></format></field>
+<draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+ <p>Start <span xfa:embed="#at"/></p></body></exData></value></draw>
+<field name="end" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui>
+ <value><time>16:00:00</time></value><format><picture>h:MM A</picture></format></field>
+</subform></template>
+<xfa:datasets><xfa:data><form><at>14:05:29</at><end>16:30:45</end></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml);
+    let form = layout(&tpl, data.as_ref()).unwrap();
+    let at = widgets(&form.pages[0])[0];
+    assert_eq!(at.value.as_deref(), Some("14.05"));
+    assert_eq!(at.default.as_deref(), Some("09.10"));
+    assert_eq!(at.display_date.as_deref(), Some("h:MM tt"));
+    assert_eq!(texts(&form.pages[0]).concat(), "Start 2:05 PM4:30 PM");
+    let tree = form_tree(&tpl, data.as_ref(), &Overrides::default());
+    let picture = tree.root.children[0].display_picture.as_deref().unwrap();
+    assert_eq!(crate::formatted_value(picture, "14:05:29").as_deref(), Some("2:05 PM"));
+}
+
 /// A non-interactive time field is drawn as text, in the display picture its widget would show
 /// (and scripts read), from the data or else the template's default.
 #[test]
