@@ -728,11 +728,17 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
     }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
-    for (i, p) in out.paragraphs.into_iter().enumerate() {
+    let mut pending_break = false;
+    for (i, mut p) in out.paragraphs.into_iter().enumerate() {
         let blank = p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none());
         if blank && !explicit.get(i).copied().unwrap_or(false) {
+            // An empty paragraph still separates the retained lines on either
+            // side, including the first line after a leading br.
+            pending_break |= p.break_before || p.break_after;
             continue;
         }
+        p.break_before |= pending_break;
+        pending_break = false;
         cleaned.push(p);
     }
     while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {

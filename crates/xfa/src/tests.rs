@@ -1504,6 +1504,15 @@ fn rich_paragraph_breaks_skip_columns_and_coalesce_at_a_shared_boundary() {
     let form = layout_xml(&xml).unwrap();
     let pages = form.pages.iter().map(|p| texts(p).join("|")).collect::<Vec<_>>();
     assert_eq!(pages, ["First", "Next|Still here", "Third|Together|End", "Last"]);
+    for boundary in [
+        r#"<p style="page-break-before:always"><br/>"#,
+        r#"<p style="page-break-before:always"></p><p>"#,
+        r#"<p style="page-break-after:always"> </p><p>"#,
+    ] {
+        let xml = rich_draw_form("2in", &format!("A</p>{boundary}B"));
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(form.pages.iter().map(|p| texts(p).concat()).collect::<Vec<_>>(), ["A", "B"], "{boundary}");
+    }
 }
 
 #[test]
