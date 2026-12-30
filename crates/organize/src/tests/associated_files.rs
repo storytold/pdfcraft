@@ -327,3 +327,48 @@ fn only_the_relationships_that_can_be_written_are_accepted() {
         assert!(matches!(AfRelationship::parse(refused), Err(OrganizeError::Invalid(_))), "{refused:?}");
     }
 }
+
+/// A second specification with the removed one's embedded file, as an object of its own under two
+/// keys and written in the name tree itself: each name that keeps the file is reported.
+#[test]
+fn every_attachment_that_keeps_the_embedded_file_is_reported() {
+    let sharing = |values: fn(&mut Document, Dict) -> Vec<(&'static str, Object)>| {
+        let mut doc = open(fixture());
+        let key = attach(&mut doc, &associated("a.txt", b"shared bytes", AfRelationship::Data)).unwrap().key;
+        let mut twin = doc.get(spec_of(&doc, &key)).as_dict().cloned().expect("a specification");
+        twin.remove(b"AFRelationship");
+        let mut all = crate::attachments::entries(&doc);
+        for (name, value) in values(&mut doc, twin) {
+            all.push((name.as_bytes().to_vec(), value));
+        }
+        crate::import::set_attachments(&mut doc, all).unwrap();
+        let mut doc = save_and_reopen(&doc);
+        let removal = delete_attachment(&mut doc, &key).unwrap();
+        assert_eq!((removal.associations_removed, removal.checked), (1, true));
+        assert_eq!(embedded_streams_saved(&doc), 1, "the file is still in the document");
+        removal.remaining
+    };
+
+    let two_keys = sharing(|doc, twin| {
+        let twin = doc.add(twin);
+        vec![("b2.txt", Object::Ref(twin)), ("b1.txt", Object::Ref(twin))]
+    });
+    let in_the_tree = sharing(|_, twin| vec![("direct.txt", Object::Dict(twin))]);
+    let attachment = |name: &str| AttachmentOwner::Attachment(name.into());
+    assert_eq!((two_keys, in_the_tree), (vec![attachment("b1.txt"), attachment("b2.txt")], vec![attachment("direct.txt")]));
+}
+
+/// The file's trailer can name the specification, and a full save keeps what it names. No
+/// object owns the file then, so the result says it is not known rather than that nothing is left.
+#[test]
+fn a_file_only_the_trailer_still_names_is_not_reported_as_gone() {
+    let mut doc = open(fixture());
+    let key = attach(&mut doc, &associated("a.txt", b"kept by the trailer", AfRelationship::Data)).unwrap().key;
+    let spec = spec_of(&doc, &key);
+    doc.trailer_mut().set(b"Kept".to_vec(), Object::Ref(spec));
+    let mut doc = save_and_reopen(&doc);
+
+    let removal = delete_attachment(&mut doc, &key).unwrap();
+    assert_eq!(embedded_streams_saved(&doc), 1, "the file is still in the document");
+    assert_eq!((removal.associations_removed, removal.remaining.len(), removal.checked), (1, 0, false));
+}

@@ -288,8 +288,10 @@ pub struct AttachmentRemoval {
     /// What still refers to the removed file specification or its embedded file, in a document
     /// a full save would write: while anything does, the file's bytes stay in the document.
     pub remaining: Vec<AttachmentOwner>,
-    /// `false` when the document could not be walked to fill `remaining`: the entry is removed,
-    /// and whether something else still names the file is not known.
+    /// `false` when `remaining` could not be filled: the document could not be walked, or the
+    /// file is still in the document a full save would write and nothing that names it was found
+    /// among the objects (the file's trailer can name one). The entry is removed, and what else
+    /// still names the file is not known.
     pub checked: bool,
 }
 
@@ -321,8 +323,8 @@ pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<AttachmentRemo
     let associations_removed = unassociate(&mut work, &gone)?;
     let removed: Vec<Object> = removed.into_iter().map(|(_, value)| value).collect();
     let (remaining, checked) = match remaining_owners(&work, &removed, &kept) {
-        Ok(remaining) => (remaining, true),
-        Err(_) => (Vec::new(), false),
+        Ok(Some(remaining)) => (remaining, true),
+        Ok(None) | Err(_) => (Vec::new(), false),
     };
     *doc = work;
     Ok(AttachmentRemoval { associations_removed, remaining, checked })
@@ -381,8 +383,9 @@ const MAX_OWNER_STEPS: usize = 4;
 
 /// What, in the document a full save would write, still refers to the file specifications
 /// `removed` (name-tree values taken out) or to the embedded file streams they name. `kept` is
-/// what the name tree still holds.
-fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object)]) -> Result<Vec<AttachmentOwner>, OrganizeError> {
+/// what the name tree still holds. `None` when the file is still in that document and no owner
+/// was found among its objects: something outside them names it (the file's trailer can).
+fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object)]) -> Result<Option<Vec<AttachmentOwner>>, OrganizeError> {
     let mut specs: HashSet<u32> = HashSet::new();
     let mut files: HashSet<u32> = HashSet::new();
     for value in removed {
@@ -394,19 +397,25 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
     }
     let reachable = reachable_objects(doc)?;
     if !specs.iter().chain(&files).any(|num| reachable.contains(num)) {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
 
-    // The attachments that stay, by their specification's object number.
-    let kept_specs: HashMap<u32, String> =
-        kept.iter().filter_map(|(k, value)| Some((target(doc, value)?.num, PdfString::literal(k.clone()).to_text()))).collect();
+    // The attachments that stay, by their specification's object number: every key of each.
+    let mut kept_specs: HashMap<u32, Vec<String>> = HashMap::new();
+    for (key, value) in kept {
+        if let Some(spec) = target(doc, value) {
+            kept_specs.entry(spec.num).or_default().push(PdfString::literal(key.clone()).to_text());
+        }
+    }
     let mut order: Vec<u32> = reachable.into_iter().collect();
     order.sort_unstable();
     // What a round looks for references to; and what is never an owner: the file's own objects
     // and what stands between them and an owner.
-    let mut wanted: HashSet<u32> = specs.union(&files).copied().collect();
+    let targets: HashSet<u32> = specs.union(&files).copied().collect();
+    let mut wanted = targets.clone();
     let mut passed = wanted.clone();
     let mut found: Vec<ObjRef> = Vec::new();
+    let mut seen: HashSet<ObjRef> = HashSet::new();
     for step in 0..=MAX_OWNER_STEPS {
         let mut between: HashSet<u32> = HashSet::new();
         for (at, object) in doc.scan_objects_subset(order.clone()) {
@@ -423,7 +432,7 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
             };
             if stands_between && step < MAX_OWNER_STEPS {
                 between.insert(at.num);
-            } else if !found.contains(&at) {
+            } else if seen.insert(at) {
                 found.push(at);
             }
         }
@@ -440,21 +449,26 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
         .and_then(|c| c.get(b"Names").map(|n| doc.resolve(n)))
         .and_then(|n| n.as_dict().and_then(|d| d.reference(b"EmbeddedFiles")));
     let pages = crate::pages(doc).unwrap_or_default();
+    let page_of: HashMap<u32, usize> = pages.iter().enumerate().map(|(index, page)| (page.obj.num, index)).collect();
     let mut annotations: Option<HashMap<u32, usize>> = None;
     let mut owners: Vec<AttachmentOwner> = Vec::new();
     for at in found {
         if Some(at) == tree {
-            // The name tree itself: another key names a removed specification.
+            // The name tree itself: another key names a removed specification, or holds a
+            // specification written in the tree (no object of its own) with the same file.
             owners.extend(
                 kept.iter()
-                    .filter(|(_, value)| target(doc, value).is_some_and(|r| specs.contains(&r.num)))
+                    .filter(|(_, value)| match target(doc, value) {
+                        Some(spec) => specs.contains(&spec.num),
+                        None => refers_to(value, &targets),
+                    })
                     .map(|(k, _)| AttachmentOwner::Attachment(PdfString::literal(k.clone()).to_text())),
             );
-        } else if let Some(key) = kept_specs.get(&at.num) {
-            owners.push(AttachmentOwner::Attachment(key.clone()));
+        } else if let Some(keys) = kept_specs.get(&at.num) {
+            owners.extend(keys.iter().cloned().map(AttachmentOwner::Attachment));
         } else if Some(at) == root {
             owners.push(AttachmentOwner::Document);
-        } else if let Some(page) = pages.iter().position(|p| p.obj.num == at.num) {
+        } else if let Some(&page) = page_of.get(&at.num) {
             owners.push(AttachmentOwner::Page(page));
         } else {
             let on_page = annotations.get_or_insert_with(|| annotation_pages(doc, &pages)).get(&at.num);
@@ -471,9 +485,18 @@ fn remaining_owners(doc: &Document, removed: &[Object], kept: &[(Vec<u8>, Object
         AttachmentOwner::Annotation { page, object } => (3, *page, object.num),
         AttachmentOwner::Object(object) => (4, 0, object.num),
     };
-    owners.sort_by_key(rank);
+    owners.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| attachment_name(a).cmp(attachment_name(b))));
     owners.dedup();
-    Ok(owners)
+    // Still in the document, and nothing among its objects names it: not known.
+    Ok((!owners.is_empty()).then_some(owners))
+}
+
+/// The key of an attachment that owns the file, to list several in one order.
+fn attachment_name(owner: &AttachmentOwner) -> &str {
+    match owner {
+        AttachmentOwner::Attachment(key) => key,
+        _ => "",
+    }
 }
 
 /// Whether `object` holds, directly or inside its arrays and dictionaries, a reference to one

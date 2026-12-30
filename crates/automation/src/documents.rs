@@ -790,7 +790,7 @@ impl Automation {
         let mut out = self.applied(a)?;
         let said = if !removal.checked {
             out["remaining_associations_checked"] = json!(false);
-            Some("the attachment was removed from the document's list, but the document could not be searched for other objects that name the file, so the file may still be in it".to_string())
+            Some("the attachment was removed from the document's list, but what else names its file could not be worked out, so the file may still be in the document".to_string())
         } else if removal.remaining.is_empty() {
             None
         } else {
