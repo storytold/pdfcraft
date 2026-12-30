@@ -44,6 +44,10 @@ pub struct FormNode {
     pub kind: Option<NodeKind>,
     pub value: String,
     pub numeric: bool,
+    /// An existing scalar data value bound directly to this text field.
+    pub bound_text: bool,
+    /// Original XML text only when different from the live value (e.g. surrounding spaces).
+    pub data_spelling: Option<std::sync::Arc<str>>,
     pub presence: String,
     pub access: String,
     pub repeatable: bool,
@@ -274,13 +278,28 @@ impl<'a> Walker<'a> {
         self.ov.access.get(som).cloned().unwrap_or_else(|| access_name(a).to_string())
     }
 
+    /// Only a plain, direct binding can write a data value through the field without conversion.
+    fn bound_text<'d>(f: &Field, node: Option<&'d DataNode>) -> Option<&'d str> {
+        let node = node?;
+        (f.ui == crate::model::Ui::TextEdit
+            && !f.numeric
+            && !f.data_shared
+            && !f.data_unbound
+            && f.data_picture.is_none()
+            && f.common.name.as_deref() == Some(node.name.as_str())
+            && !node.group
+            && node.children.is_empty())
+        .then_some(node.text.as_str())
+    }
+
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_node = self.data.and_then(|d| d.get(&data_path(self.tpl, &som)));
+        let data_value = data_node.and_then(|d| d.value_at(&[])).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -291,6 +310,10 @@ impl<'a> Walker<'a> {
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
         let value = self.keep_value(value);
+        let bound = Self::bound_text(f, data_node).filter(|_| radio.is_none());
+        let spelling = bound.filter(|raw| *raw != value);
+        let bound_text = bound.is_some() && spelling.is_none_or(|raw| self.charge_bytes(raw.len()));
+        let data_spelling = spelling.filter(|_| bound_text).map(Arc::from);
         self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
@@ -298,6 +321,8 @@ impl<'a> Walker<'a> {
             kind: Some(NodeKind::Field),
             value,
             numeric: f.numeric,
+            bound_text,
+            data_spelling,
             presence: self.presence(Some("field"), &som, f.common.presence),
             access: self.access(&som, f.access),
             repeatable: false,
@@ -400,6 +425,8 @@ impl<'a> Walker<'a> {
                             kind: Some(NodeKind::Subform),
                             value: String::new(),
                             numeric: false,
+                            bound_text: false,
+                            data_spelling: None,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
                             access: "open".into(),
                             repeatable: sf.occur.max != Some(1),
@@ -1003,6 +1030,15 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             }
             let f = crate::data::template_field(cx.tpl, &c.som)?;
             let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
+            let bound = Walker::bound_text(f, cx.data.and_then(|d| d.get(cx.path)));
+            // A change to the separately retained spelling needs a fresh byte allowance.
+            if c.data_spelling.as_deref() != bound.filter(|raw| *raw != value) {
+                return None;
+            }
+            if c.bound_text != bound.is_some() {
+                c.bound_text = bound.is_some();
+                cx.changed = true;
+            }
             if c.value != value {
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).

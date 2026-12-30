@@ -36,6 +36,10 @@ pub struct XfaNode {
     pub value: String,
     /// Numeric fields give numbers to scripts.
     pub numeric: bool,
+    /// An existing scalar data value bound directly to this text field.
+    pub bound_text: bool,
+    /// Original XML text only when different from the live value (e.g. surrounding spaces).
+    pub data_spelling: Option<std::sync::Arc<str>>,
     /// `visible`, `invisible`, `hidden` or `inactive`.
     pub presence: String,
     /// `open`, `readOnly`, `protected` or `nonInteractive`.

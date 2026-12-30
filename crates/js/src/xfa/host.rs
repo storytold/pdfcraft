@@ -16,6 +16,8 @@ pub(crate) struct HNode {
     pub(crate) kind: XfaKind,
     pub(crate) value: String,
     pub(crate) numeric: bool,
+    pub(crate) bound_text: bool,
+    pub(crate) data_spelling: Option<Arc<str>>,
     pub(crate) presence: Arc<str>,
     pub(crate) access: Arc<str>,
     pub(crate) repeatable: bool,
@@ -58,6 +60,8 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         kind: XfaKind::Form,
         value: String::new(),
         numeric: false,
+        bound_text: false,
+        data_spelling: None,
         presence: "visible".into(),
         access: "open".into(),
         repeatable: false,
@@ -366,6 +370,7 @@ impl XHost {
         }
         if let Some(n) = self.nodes.get_mut(i) {
             n.value = text;
+            n.data_spelling = None;
             n.formatted = None;
         }
         self.record(effect);
@@ -393,6 +398,8 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         kind: n.kind.unwrap_or(XfaKind::Subform),
         value: n.value.clone(),
         numeric: n.numeric,
+        bound_text: n.bound_text,
+        data_spelling: n.data_spelling.clone(),
         presence: if n.presence.is_empty() { "visible".into() } else { n.presence.as_str().into() },
         access: if n.access.is_empty() { "open".into() } else { n.access.as_str().into() },
         repeatable: n.repeatable,

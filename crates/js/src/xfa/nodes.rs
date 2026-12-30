@@ -305,12 +305,53 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 // Property objects (p. 78): read with the spec's defaults, written for this run
                 // only.
                 None if props::NODE_PROPS.contains(&other) => props::prop_object(ctx, idx, &props::node_prop_path(other))?,
+                None if other == "dataNode" && kind == super::model::XfaKind::Field => data_node(ctx, idx)?,
                 // Members not modelled yet take any read or write without complaint.
                 None if SINK_MEMBERS.contains(&other) => sink(ctx)?,
                 None => JsValue::undefined(),
             }
         }
     })
+}
+
+/// A held dataNode reads the live text after a write from either side of the binding.
+fn data_node(ctx: &mut Context, idx: usize) -> JsResult<JsValue> {
+    if !host(ctx)?.borrow().nodes.get(idx).is_some_and(|n| n.bound_text && !n.gone) {
+        return Ok(JsValue::null());
+    }
+    let target = ObjectInitializer::new(ctx).property(JsString::from(IDX), JsValue::from(idx as f64), Attribute::READONLY).build();
+    Ok(JsProxy::builder(target).get(data_get).set(data_set).build(ctx)?.into())
+}
+
+fn data_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let idx = node_index(&arg(args, 0), ctx)?;
+    let key = arg(args, 1);
+    if key.as_symbol().is_some() {
+        return Ok(JsValue::undefined());
+    }
+    let key = text(&key, ctx)?;
+    let h = host(ctx)?.borrow();
+    let Some(n) = h.nodes.get(idx).filter(|n| n.bound_text && !n.gone) else { return Ok(JsValue::undefined()) };
+    Ok(match key.as_str() {
+        "name" => s(&n.name),
+        "className" => s("dataValue"),
+        "value" => s(n.data_spelling.as_deref().unwrap_or(&n.value)),
+        _ => JsValue::undefined(),
+    })
+}
+
+fn data_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let idx = node_index(&arg(args, 0), ctx)?;
+    if text(&arg(args, 1), ctx)? != "value" {
+        return Err(error("only the value of a bound text data node can be changed"));
+    }
+    let value = arg(args, 2);
+    let value = if value.is_null() || value.is_undefined() { String::new() } else { text(&value, ctx)? };
+    let mut h = host(ctx)?.borrow_mut();
+    if !h.nodes.get(idx).is_some_and(|n| n.bound_text) || !h.set_value(idx, value) {
+        return Err(error("the bound text node is no longer available"));
+    }
+    Ok(JsValue::from(true))
 }
 
 fn node_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

@@ -10904,6 +10904,42 @@ fn xfa_rows_in_areas_are_laid_out_read_calculated_and_written_where_adobe_binds_
 }
 
 #[test]
+fn xfa_text_data_nodes_follow_the_binding_and_save_through_the_field() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="town" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui><bind match="none"/></field>
+<field name="missing" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>default</text></value></field>
+<field name="go" w="2in" h="0.3in"><ui><button/></ui>
+<event activity="click"><script contentType="application/x-javascript">
+var node = town.dataNode;
+console.println([node.name, node.className, node.value, note.dataNode === null, missing.dataNode === null].join("|"));
+town.rawValue = "River";
+console.println("field:" + node.value);
+node.value = "Hill";
+console.println("data:" + town.rawValue);
+</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form><town> Plain </town><note>private</note></form>
+</xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("bound.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let output = session.run_javascript(id, "", Some("go")).unwrap();
+    assert!(output.console.contains(&"town|dataValue| Plain |true|true".to_string()), "{output:?}");
+    assert!(output.console.contains(&"field:River".to_string()), "{output:?}");
+    assert!(output.console.contains(&"data:Hill".to_string()), "{output:?}");
+    let saved = session.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let data = pdfcraft_xfa::data_of(&cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.town")), Some("Hill"));
+    let reopened = session.open("again.pdf", None, saved, None).unwrap();
+    let out = session.run_javascript(reopened, "", Some("go")).unwrap();
+    assert!(out.console.iter().any(|line| line.starts_with("town|dataValue|Hill|")), "{out:?}");
+}
+
+#[test]
 fn a_value_a_script_sets_reaches_every_field_bound_to_the_same_data_node() {
     // `carried` inside the area and a second `carried` outside it bind to one data node (areas
     // are not data scopes). In document order: `setter` writes the inner one, `echo` reads the
