@@ -1543,6 +1543,192 @@ fn a_long_bulleted_list_keeps_every_bullet_with_its_item() {
 }
 
 #[test]
+fn nearby_paragraphs_stay_out_of_table_while_band_joins() {
+    let table_rows = |blocks: &mut Vec<Block>| {
+        for (n, (a, b, c)) in [("Pin", "Name", "Function"), ("1", "VCC", "Supply"), ("2", "GND", "Ground")].into_iter().enumerate() {
+            let y = 700.0 - 14.0 * n as f64;
+            blocks.push(line(a, 72.0, 100.0, y));
+            blocks.push(line(b, 160.0, 210.0, y));
+            blocks.push(line(c, 280.0, 350.0, y));
+        }
+    };
+
+    // Paragraphs 50 pt above and 72 pt below a table (rows 14 pt apart) stay paragraphs.
+    let mut blocks = vec![line("A short paragraph well above the table.", 72.0, 260.0, 762.0)];
+    table_rows(&mut blocks);
+    blocks.push(line("A short paragraph well below the table.", 72.0, 260.0, 588.0));
+
+    let page = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let h = html(std::slice::from_ref(&page), "Spec");
+    assert!(h.contains("<p>A short paragraph well above the table.</p>"), "above: {h}");
+    assert!(h.contains("<p>A short paragraph well below the table.</p>"), "below: {h}");
+    assert_eq!(h.matches("<tr>").count(), 3, "only the 3 table rows: {h}");
+
+    // A header band and totals row right against the table (14 pt pitch) still join it.
+    let mut band_blocks = vec![line("A short paragraph well above the table.", 72.0, 260.0, 776.0), line("Header band", 72.0, 200.0, 714.0)];
+    table_rows(&mut band_blocks);
+    band_blocks.push(line("Totals", 72.0, 200.0, 658.0));
+    band_blocks.push(line("A short paragraph well below the table.", 72.0, 260.0, 574.0));
+
+    let band_page = Page { width: 612.0, height: 792.0, blocks: band_blocks, ..Page::default() };
+    let bh = html(std::slice::from_ref(&band_page), "Spec");
+    assert!(bh.contains("<p>A short paragraph well above the table.</p>"), "above with band: {bh}");
+    assert!(bh.contains("<p>A short paragraph well below the table.</p>"), "below with band: {bh}");
+    assert!(bh.contains("<td colspan=\"2\">Header band</td>"), "header band: {bh}");
+    assert!(bh.contains("<td colspan=\"2\">Totals</td>"), "totals band: {bh}");
+    assert_eq!(bh.matches("<tr>").count(), 5, "header + 3 rows + totals: {bh}");
+}
+
+/// A ruled table of one row between a title band and a totals band has no row gap to compare the
+/// bands with; the rules boxing each band in with the row keep it a table.
+#[test]
+fn looking_for_bands_leaves_later_tables_their_frames() {
+    // Rows and spanning lines 8 pt apart, never boxed in: each line is checked against both rows
+    // around it, which reads all the vertical rules of the page.
+    let mut blocks = Vec::new();
+    for i in 0..20 {
+        let top = 2000.0 - 40.0 * f64::from(i);
+        blocks.push(line("Pin", 72.0, 100.0, top));
+        blocks.push(line("VCC", 160.0, 210.0, top));
+        blocks.push(line("A line across both columns", 72.0, 340.0, top - 20.0));
+    }
+    // A framed grid at the foot of the page.
+    for top in [100.0, 80.0] {
+        blocks.push(line("Pin", 72.0, 100.0, top));
+        blocks.push(line("VCC", 160.0, 210.0, top));
+    }
+    let mut rules: Vec<[f64; 4]> = [116.0, 96.0, 76.0].map(|y| [68.0, y, 220.0, y]).to_vec();
+    rules.extend([68.0, 156.0, 220.0].map(|x| [x, 76.0, x, 116.0]));
+    rules.extend(vec![[900.0, 0.0, 900.0, 5.0]; layout::RULE_BUDGET / 30]);
+    let (found, _) = tables(&blocks, &rules);
+    let grid = found.last().unwrap();
+    assert_eq!(grid.rows.len(), 2, "{grid:?}");
+    assert_eq!(grid.ruled, Some([true; 4]), "{grid:?}");
+}
+
+#[test]
+fn a_ruled_one_row_table_keeps_its_bands() {
+    let mut blocks = Vec::new();
+    let mut rules = Vec::new();
+    // Two such tables (so each column has two cells), 20 pt pitch with 8 pt gaps.
+    for (top, name) in [(700.0, "First"), (600.0, "Second")] {
+        blocks.push(line(&format!("{name} title"), 72.0, 340.0, top));
+        blocks.push(line("Pin", 72.0, 100.0, top - 20.0));
+        blocks.push(line("VCC", 160.0, 210.0, top - 20.0));
+        blocks.push(line("Supply", 280.0, 340.0, top - 20.0));
+        blocks.push(line(&format!("{name} total"), 72.0, 340.0, top - 40.0));
+        for y in [top + 16.0, top - 4.0, top - 24.0, top - 44.0] {
+            rules.push([68.0, y, 360.0, y]);
+        }
+        rules.push([68.0, top - 44.0, 68.0, top + 16.0]);
+        rules.push([360.0, top - 44.0, 360.0, top + 16.0]);
+        rules.push([156.0, top - 24.0, 156.0, top - 4.0]);
+        rules.push([276.0, top - 24.0, 276.0, top - 4.0]);
+    }
+    let (found, consumed) = tables(&blocks, &rules);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for t in &found {
+        assert_eq!(t.rows.len(), 3, "title + row + total: {t:?}");
+        assert_eq!(t.rows[0][0].span, 3, "{t:?}");
+        assert_eq!(t.rows[2][0].span, 3, "{t:?}");
+    }
+    assert!(consumed.iter().all(|used| *used));
+    // Without the rules the bands are 8 pt from a row that measures no gap: no table.
+    assert!(tables(&blocks, &[]).0.is_empty());
+}
+
+/// When a tall cell in each row reaches past the next row's top, the row gap is measured from the
+/// cells that end above it, so a band at the table's own pitch still joins.
+#[test]
+fn a_band_joins_a_table_whose_rows_overlap() {
+    let mut blocks = vec![line("Header band", 72.0, 200.0, 722.0)];
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 24.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(Block { size: 10.0, ..block(&format!("{c} line two"), 280.0, y - 18.0, 350.0, y + 12.0) });
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rows.len(), 4, "band + 3 rows: {:?}", found[0]);
+    assert_eq!(found[0].rows[0][0].text, "Header band");
+}
+
+/// A band that sits as close to the table above as to the one below joins only the first of them,
+/// so its text is not exported twice.
+#[test]
+fn a_band_between_two_tables_joins_only_one() {
+    let mut blocks = Vec::new();
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    blocks.push(line("Shared band", 72.0, 200.0, 658.0));
+    for (n, (a, b, c)) in [("4", "CLK", "Clock"), ("5", "RST", "Reset"), ("6", "EN", "Enable")].into_iter().enumerate() {
+        let y = 644.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let bands = found.iter().flat_map(|t| t.rows.iter()).flatten().filter(|c| c.text == "Shared band").count();
+    assert_eq!(bands, 1, "{found:?}");
+}
+
+/// A two-column run of two rows under a band the table above took is still a table, as it is under
+/// a free band; the band's text is exported once.
+#[test]
+fn a_two_column_run_under_a_taken_band_stays_a_table() {
+    let mut blocks = Vec::new();
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    blocks.push(line("Shared band", 72.0, 200.0, 658.0));
+    for (n, (a, b)) in [("4", "CLK"), ("5", "RST")].into_iter().enumerate() {
+        let y = 644.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[1].rows.len(), 2, "the lower table keeps its own two rows: {found:?}");
+    let bands = found.iter().flat_map(|t| t.rows.iter()).flatten().filter(|c| c.text == "Shared band").count();
+    assert_eq!(bands, 1, "{found:?}");
+    // Without the band the same two rows are text aligned, not a table.
+    blocks.retain(|b| b.text != "Shared band");
+    assert_eq!(tables(&blocks, &[]).0.len(), 1);
+}
+
+/// A single three-column row under a band the table above took is still a table with that band, as
+/// it is under a free band; the band's text is exported once.
+#[test]
+fn a_one_row_run_under_a_taken_band_stays_a_table() {
+    let mut blocks = Vec::new();
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    blocks.push(line("Shared band", 72.0, 200.0, 658.0));
+    blocks.push(line("4", 72.0, 100.0, 644.0));
+    blocks.push(line("CLK", 160.0, 210.0, 644.0));
+    blocks.push(line("Clock", 280.0, 350.0, 644.0));
+    let (found, consumed) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[1].rows.len(), 1, "the lower table keeps its one row: {found:?}");
+    let bands = found.iter().flat_map(|t| t.rows.iter()).flatten().filter(|c| c.text == "Shared band").count();
+    assert_eq!(bands, 1, "{found:?}");
+    assert!(consumed.iter().all(|used| *used), "{consumed:?}");
+}
+
+#[test]
 fn shared_base64_keeps_padded_unwrapped_export_bytes() {
     for (input, expected) in
         [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]

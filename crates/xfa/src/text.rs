@@ -1,9 +1,9 @@
 //! Text measurement and line breaking with the standard 14 fonts that stand in for the
 //! template's typefaces (no font programs are embedded in dynamic XFA forms, and none are
-//! bundled here).
+//! bundled here). Thai is measured as the Thai face shapes it, as it is drawn.
 
 use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
-use pdfcraft_fonts::Std14;
+use pdfcraft_fonts::{Std14, shaped_text};
 
 /// The standard-14 family a typeface maps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,12 +16,19 @@ pub enum Family {
 impl Family {
     pub fn of(typeface: &str) -> Family {
         let t = typeface.to_ascii_lowercase();
-        if t.contains("courier") || t.contains("mono") {
+        // Preserve the pitch of common form fonts, including PostScript family
+        // names with a style suffix. Both line breaking and drawing use this face.
+        let family = t.split_once('-').map_or(t.as_str(), |(name, _)| name);
+        if t.contains("courier")
+            || t.contains("mono")
+            || matches!(family, "consolas" | "lucida console" | "lucidaconsole" | "menlo" | "monaco" | "source code pro" | "sourcecodepro")
+        {
             Family::Courier
         } else if t.contains("times")
             || t.contains("georgia")
             || t.contains("garamond")
             || t.contains("minion")
+            || matches!(family, "cambria" | "palatino" | "palatino linotype" | "palatinolinotype" | "book antiqua" | "bookantiqua")
             || t.contains("serif") && !t.contains("sans")
         {
             Family::Times
@@ -129,10 +136,12 @@ impl Face {
 
     /// Advance of `s` at this face's size: the standard-14 font it is drawn in, at that font's
     /// own widths (ISO 32000-2 Annex D) and encoded as it is written, then the horizontal scale.
+    /// Thai is drawn shaped from the Thai face (see `pdf.rs`), so it is measured that way.
     pub fn width(&self, s: &str) -> f64 {
         #[cfg(test)]
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
-        self.family.std14(self.bold, self.italic).text_width(s, self.size) * self.h_scale
+        let std14 = self.family.std14(self.bold, self.italic);
+        shaped_text::thai_width(s, self.size, |t, size| std14.text_width(t, size)) * self.h_scale
     }
 }
 
@@ -282,24 +291,24 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                 lines.push((done, p.h_align));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
-                // A word longer than a line: break it by character. The piece's advance grows by
-                // each character's (widths add up), so no prefix is measured again.
+                // A word longer than a line: break it by character, a Thai vowel or tone mark
+                // staying on its letter. The piece's advance grows by each character's (widths
+                // add up), so no prefix is measured again.
                 let mut piece = String::new();
                 let mut advance = 0.0;
-                let mut buf = [0u8; 4];
-                for ch in w.text.chars() {
-                    let ch_width = w.face.width(ch.encode_utf8(&mut buf));
-                    piece.push(ch);
+                for ch in char_clusters(&w.text) {
+                    let ch_width = w.face.width(ch);
+                    piece.push_str(ch);
                     advance += ch_width;
-                    if advance > avail - indent(line.first) && piece.len() > ch.len_utf8() {
-                        piece.pop();
+                    if advance > avail - indent(line.first) && piece.len() > ch.len() {
+                        piece.truncate(piece.len() - ch.len());
                         let width = w.face.width(&piece);
                         line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
                         line.width += width;
                         line.size = line.size.max(w.face.size);
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
                         lines.push((done, p.h_align));
-                        piece.push(ch);
+                        piece.push_str(ch);
                         advance = ch_width;
                     }
                 }
@@ -388,16 +397,27 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
 
 /// The width of the widest glyph `w` draws (spaces draw nothing).
 fn widest_glyph(w: &Word) -> f64 {
-    let mut glyph = String::new();
-    w.text
-        .chars()
-        .filter(|c| *c != ' ')
-        .map(|c| {
-            glyph.clear();
-            glyph.push(c);
-            w.face.width(&glyph)
-        })
-        .fold(0.0, f64::max)
+    char_clusters(&w.text).filter(|c| *c != " ").map(|c| w.face.width(c)).fold(0.0, f64::max)
+}
+
+/// `s` split where a line may break inside a word: before each character but a Thai vowel or
+/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]), and not after a
+/// Thai leading vowel (U+0E40..U+0E44), which is written before its consonant.
+fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices().peekable();
+        // Leading vowels stay with the consonant that follows them.
+        while chars.next_if(|(_, c)| matches!(u32::from(*c), 0x0E40..=0x0E44)).is_some() {}
+        if rest.is_empty() {
+            return None;
+        }
+        chars.next();
+        let end = chars.find(|(_, c)| !shaped_text::joins_previous(*c)).map_or(rest.len(), |(i, _)| i);
+        let (cluster, tail) = rest.split_at(end);
+        rest = tail;
+        Some(cluster)
+    })
 }
 
 /// The left margin of a paragraph's lines and where its first line starts from them, for a
@@ -428,5 +448,22 @@ pub fn plain(text: &str) -> RichText {
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
             .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
             .collect(),
+    }
+}
+
+#[test]
+fn fallback_metrics_preserve_columns_and_serif_wrapping() {
+    let face = |name: &str| Face::of(&Font { typeface: name.into(), ..Font::default() });
+    let height = |name: &str, width| measure_height(&plain("iiii iiii"), width, &Para::default(), &face(name), &|_, _| String::new());
+    let sans = face("Arial");
+    let fixed = face("Courier");
+    let width = (sans.width("iiii iiii") + fixed.width("iiii iiii")) / 2.0;
+    for name in ["Consolas", "Lucida Console", "Menlo-Bold", "SourceCodePro-Regular"] {
+        assert_eq!(face(name).width("iiii"), face(name).width("WWWW"), "{name}");
+        assert!(height(name, width) > height("Arial", width), "{name}");
+    }
+    let serif_width = (sans.width("iiii iiii") + face("Times").width("iiii iiii")) / 2.0;
+    for name in ["Cambria", "Palatino Linotype", "Book Antiqua"] {
+        assert!(height(name, serif_width) > height("sans-serif", serif_width), "{name}");
     }
 }

@@ -190,6 +190,46 @@ fn a_rule_skipped_in_one_document_is_not_skipped_in_another() {
     assert_eq!(tagged(&h), (Status::Skipped, 0), "a.pdf keeps its skip");
 }
 
+/// #9686: a report taller than the dock must let the user reach its last rule and return to the first.
+#[test]
+fn checker_scrolls_to_the_last_rule_and_back() {
+    let size = egui::vec2(1100.0, 480.0);
+    let mut h = Harness::builder().with_size(size).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "notes.pdf", None, FIXTURE.to_vec()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    h.state_mut().run_accessibility_check();
+    h.run_steps(4);
+
+    let first = "Accessibility permission flag - Passed";
+    let last = "Appropriate nesting - Passed";
+    let start = h.get_by_label(first).rect();
+    let visible = |h: &Harness<'_, PdfCraftApp>, name: &str| {
+        h.query_by_label(name).is_some_and(|row| row.rect().height() >= start.height() && row.rect().top() >= 0.0 && row.rect().bottom() <= size.y)
+    };
+    assert!(start.height() > 0.0 && !visible(&h, last));
+    for (direction, target) in [(-1.0, last), (1.0, first)] {
+        crate::support::input::native_input(
+            &mut h,
+            [
+                egui::Event::PointerMoved(start.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, direction * size.y * 3.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ],
+        );
+        assert!(visible(&h, target), "scrolling should reveal {target}");
+    }
+}
+
 #[test]
 fn checker_summary_does_not_hide_manual_review() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
@@ -287,7 +327,7 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn checker_shows_a_figure_finding_on_its_page() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1500.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -299,10 +339,15 @@ fn checker_shows_a_figure_finding_on_its_page() {
     h.run_steps(4);
     h.state_mut().run_accessibility_check();
     h.run_steps(3);
-    // The rule opens as a user opens a tree row: select it, then Right.
+    // The rule opens as a user opens a tree row: select it, then Right. The rows lie below the window's fold, where
+    // a node reports no height (its bounds are clipped to the view), so the window is tall and each row is scrolled in.
+    h.get_by_label("Figures alternate text - Failed").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Figures alternate text - Failed").click();
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
+    h.get_by_label_contains("Figure element on page 1: no alternate text").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label_contains("Figure element on page 1: no alternate text").click();
     h.run_steps(1);
     let flash = h.state().views[0].session.flash.map(|(page, rect, _)| (page, rect));
@@ -439,7 +484,7 @@ fn tags_panel_marks_a_leaf_tag_as_an_artifact() {
 
 #[test]
 fn checker_finding_opens_its_structure_tag() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1500.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -454,6 +499,8 @@ fn checker_finding_opens_its_structure_tag() {
     h.run_steps(3);
     let finding = h.state().a11y.report.as_ref().unwrap().1.result(Rule::FiguresAltText).unwrap().findings[0].clone();
     assert_eq!(finding.object.map(|o| o.num), Some(7));
+    h.get_by_label(&finding.message).scroll_to_me();
+    h.run_steps(3);
     h.get_by_label(&finding.message).click();
     h.run_steps(3);
     assert_eq!(crate::support::right(h.state()), Some(RightPanel::Tags));

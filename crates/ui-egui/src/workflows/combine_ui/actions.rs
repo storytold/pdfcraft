@@ -1,6 +1,6 @@
 use super::BTreeSet;
 use super::files::{CombineKey, Preview, RowAction};
-use super::parts::{moved_pages, removed_pages};
+use super::parts::{moved_files, moved_pages, removed_pages};
 use super::view::expandable;
 use crate::PdfCraftApp;
 use craft::behavior::selection::Selection;
@@ -32,7 +32,7 @@ impl PdfCraftApp {
                 self.combine_order_action(action);
             }
             // (Page edits were done above.)
-            RowAction::MovePages { .. } | RowAction::RemovePages(_) => {}
+            RowAction::MovePages { .. } | RowAction::MoveFilesToPage { .. } | RowAction::RemovePages(_) => {}
             _ => self.combine_preview_action(action),
         }
     }
@@ -55,6 +55,24 @@ impl PdfCraftApp {
                 };
                 if let Some(moved) = moved_pages(&parts, &moving, gap, &mut new_id) {
                     self.combine_set_parts(moved, tl!("Pages"));
+                }
+                return None;
+            }
+            RowAction::MoveFilesToPage { file, revision, gap } => {
+                if revision != self.combine_tab.revision || !self.combine_draft.iter().any(|f| f.id == file) {
+                    return None;
+                }
+                let picked = self.combine_file_ids();
+                let moving = if picked.contains(&file) { picked } else { BTreeSet::from([file]) };
+                let parts = self.combine_parts();
+                let next = &mut self.combine_tab.next_id;
+                let mut new_id = || {
+                    let id = *next;
+                    *next = next.wrapping_add(1);
+                    id
+                };
+                if let Some(moved) = moved_files(&parts, &moving, gap, &mut new_id) {
+                    self.combine_set_parts(moved, tl!("Move"));
                 }
                 return None;
             }

@@ -176,6 +176,40 @@ impl OcrModel {
         }
         Ok(manifest.files.len())
     }
+
+    /// Read `rel` (a `/`-separated path under the folder) for use: a plain file reached without a
+    /// link, at most `limit` bytes (never over [`MAX_VERIFY_FILE_BYTES`]), opened once. When the
+    /// manifest lists a SHA-256 for `rel`, the bytes returned are the bytes checked, so the file
+    /// cannot change between the check and the use.
+    ///
+    /// # Errors
+    ///
+    /// [`VerifyError`] when the file is refused, missing, too large, unreadable, changes while it
+    /// is read, or does not match its listed digest.
+    pub fn read_file(&self, rel: &str, limit: u64) -> Result<Vec<u8>, VerifyError> {
+        let (path, seen) = plain_file(&self.folder, rel)?;
+        let len = seen.len();
+        let limit = limit.min(MAX_VERIFY_FILE_BYTES);
+        if len > limit {
+            return Err(VerifyError::TooLarge { path, len, limit });
+        }
+        let file = open_unfollowed(&path).map_err(|e| unreadable(&path, &e))?;
+        let opened = file.metadata().map_err(|e| unreadable(&path, &e))?;
+        if !same_plain_file(&seen, &opened) || opened.len() != len {
+            return Err(VerifyError::Changed { path });
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(usize::try_from(len).unwrap_or(0)).map_err(|_| VerifyError::TooLarge { path: path.clone(), len, limit })?;
+        file.take(len.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| unreadable(&path, &e))?;
+        if u64::try_from(bytes.len()).ok() != Some(len) {
+            return Err(VerifyError::Changed { path });
+        }
+        let listed = self.manifest.iter().flat_map(|m| m.files.iter()).find(|f| f.file == rel);
+        if let Some(digest) = listed {
+            compare(&path, sha2::Sha256::digest(&bytes).into(), &digest.sha256)?;
+        }
+        Ok(bytes)
+    }
 }
 
 /// How many bytes [`OcrModel::verify_within`] may still hash; share one across a call's models.
@@ -816,6 +850,26 @@ engine = ocrs
 
         std::fs::remove_file(dir.join("sub").join("f.bin")).unwrap();
         assert!(matches!(found.models[0].verify(), Err(VerifyError::Unreadable { .. })));
+    }
+
+    #[test]
+    fn read_file_returns_only_bytes_that_match_their_listed_digest() {
+        let r = scratch();
+        let dir = r.path().join("m");
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        addon(&dir, &format!("name = m\nengine = ocrs\nsha256 = f.bin {abc}\n"));
+        std::fs::write(dir.join("f.bin"), b"abc").unwrap();
+        std::fs::write(dir.join("unlisted.bin"), b"anything").unwrap();
+        let found = discover_ocr_models(&[r.path().to_path_buf()]);
+        let m = &found.models[0];
+        assert_eq!(m.read_file("f.bin", 1024).unwrap(), b"abc");
+        assert_eq!(m.read_file("unlisted.bin", 1024).unwrap(), b"anything", "a file with no digest is read as it is");
+        assert!(matches!(m.read_file("unlisted.bin", 3), Err(VerifyError::TooLarge { .. })));
+
+        std::fs::write(dir.join("f.bin"), b"abd").unwrap();
+        assert!(matches!(m.read_file("f.bin", 1024), Err(VerifyError::Mismatch { .. })));
+        std::fs::create_dir_all(dir.join("d")).unwrap();
+        assert!(matches!(m.read_file("d", 1024), Err(VerifyError::NotAFile { .. })));
     }
 
     #[test]
