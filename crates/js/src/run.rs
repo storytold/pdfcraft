@@ -293,6 +293,7 @@ pub(crate) fn run_in_context(
         ocg_filter_noticed: setup.ocg_filter_noticed,
     }));
     let mut out = Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), ..Default::default() };
+    let mut initializer_formats = BTreeSet::new();
     let mut doc_errors: Vec<(usize, String)> = setup.skipped.iter().map(|(i, why)| (*i, doc_error(*i, why))).collect();
     let result = (|| -> JsResult<()> {
         if setup.initialize {
@@ -318,6 +319,10 @@ pub(crate) fn run_in_context(
             }
         }
         let (ev, value_store) = bind_event(ctx, event)?;
+        if event.name == "Calculate" && !setup.doc_scripts.is_empty() {
+            // Only writes by the requested action can supply its result.
+            initializer_formats = std::mem::take(&mut host(ctx)?.borrow_mut().formatted);
+        }
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
             None => ctx.eval(Source::from_bytes(script))?,
@@ -358,6 +363,7 @@ pub(crate) fn run_in_context(
             out.value = own.value.first().cloned().unwrap_or_default();
         }
         out.changed = h.changed.iter().filter_map(|i| h.fields.get(*i).cloned()).collect();
+        h.formatted.append(&mut initializer_formats);
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
         out.alerts = std::mem::take(&mut h.alerts);
         out.console = std::mem::take(&mut h.console);

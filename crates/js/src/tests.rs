@@ -28,6 +28,21 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn calculate_distinguishes_initializer_writes_from_action_writes() {
+    let mut total = FieldState::new("total", FieldType::Text, vec!["9".into()]);
+    total.object_id = Some(1);
+    let mut event = Event::field("Calculate", "total", "10");
+    event.target_id = total.object_id;
+    let assign = "getField('total').value = 9;";
+    for (action, expected) in [("void 0;", "10"), (assign, "9")] {
+        let out = run(action, &event, &doc(), std::slice::from_ref(&total), &[assign.into()], Limits::default());
+        assert!(out.error.is_none() && out.doc_errors.is_empty(), "{out:?}");
+        assert_eq!(out.value, expected);
+        assert!(out.formatted.contains("total"));
+    }
+}
+
+#[test]
 fn calculate_now_reports_errors_and_continues() {
     let calculations = vec![(0, "getField('price').value = 'partial'; throw new Error('broken');".into()), (1, "event.value = 'ok';".into())];
     let state = Arc::new(vec![
