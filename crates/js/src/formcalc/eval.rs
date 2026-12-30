@@ -364,7 +364,14 @@ impl Interp<'_> {
                 _ => Ok(Val::Null),
             },
             Val::Im(parent, name) => match m.as_str() {
-                "addinstance" | "insertinstance" => Ok(self.h.add_instance(parent, &name).map_or(Val::Null, Val::Node)),
+                "addinstance" | "insertinstance" => {
+                    // Both append today, but computing the position or merge flag can
+                    // change the form or fail. Finish the arguments before adding a row.
+                    for i in 0..args.len() {
+                        self.arg(args, i)?;
+                    }
+                    Ok(self.h.add_instance(parent, &name).map_or(Val::Null, Val::Node))
+                }
                 "removeinstance" => {
                     let i = self.arg_num(args, 0)?;
                     if i.is_finite() && i >= 0.0 {

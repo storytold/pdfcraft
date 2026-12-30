@@ -2434,6 +2434,18 @@ table._row.count"#,
         );
     }
 
+    #[test]
+    fn formcalc_evaluates_instance_arguments_before_adding_a_row() {
+        let run = |s| go(s, "form1[0].page1[0].go[0]", "click");
+        let o = run(r#"table._row.insertInstance($host.messageBox("index"), $host.messageBox("merge"))"#);
+        assert_eq!(o.error, None);
+        assert!(matches!(o.effects.as_slice(), [XfaEffect::MessageBox(a), XfaEffect::MessageBox(b), XfaEffect::AddInstance { .. }]
+            if a.text == "index" && b.text == "merge"));
+        let failed = run("table._row.addInstance(UnknownFunction())");
+        assert!(failed.error.is_some());
+        assert!(failed.effects.is_empty());
+    }
+
     fn assert_formcalc_updates_instances_and_records_requests() {
         let o = go(
             "table._row.removeInstance(0)\ntable._row.setInstances(1)\ntable._row.count = 0\ntable._row.count",
