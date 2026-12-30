@@ -6,6 +6,8 @@
 
 mod pictures;
 
+use std::collections::HashMap;
+
 use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::layout::{Image, Item, Page, Table, body_size, items, reading_order};
@@ -168,12 +170,20 @@ pub(crate) struct Meta<'a> {
     pub font: &'a str,
 }
 
+/// Most places a Word document draws pictures. A picture's data is stored once, but each place
+/// costs its own markup.
+const MAX_PLACED: usize = 100_000;
+
 /// The document being built: the model, its body, and the pictures it has embedded so far (for
 /// the export's limits on their count and size, [`room_for`]).
 struct Builder<'a> {
     doc: Document,
     body: Vec<Block>,
     media: Vec<(String, &'a Image)>,
+    /// For Word, which stores a picture once however often it is drawn: the media key of each
+    /// embedded picture, by its shared bytes (alive as long as the pages), and the places drawn.
+    stored: HashMap<*const u8, String>,
+    placed: usize,
     /// For RTF, which repeats a picture's data at every placement and doesn't turn pictures: what
     /// its pictures may still cost, and the rotations baked into them ([`pictures::Budget`]).
     rtf: Option<pictures::Budget>,
@@ -194,7 +204,7 @@ impl<'a> Builder<'a> {
         if let Some(c) = shared.filter(|c| *c != [255; 3] && pages.iter().all(|p| p.background.map(rgb8) == Some(*c))) {
             doc.settings.page_color = Some(Rgb(c[0], c[1], c[2]));
         }
-        Builder { doc, body: Vec::new(), media: Vec::new(), rtf, page: 0, omitted: Vec::new() }
+        Builder { doc, body: Vec::new(), media: Vec::new(), stored: HashMap::new(), placed: 0, rtf, page: 0, omitted: Vec::new() }
     }
 
     /// The media key for `im`, or `None` for an empty picture, and past the limits or for one that
@@ -203,7 +213,16 @@ impl<'a> Builder<'a> {
         if im.bytes.is_empty() {
             return None;
         }
-        let prepared = if !room_for(&self.media, im) {
+        let word = self.rtf.is_none();
+        let room = !word || self.placed < MAX_PLACED;
+        if word
+            && room
+            && let Some(key) = self.stored.get(&im.bytes.as_ptr())
+        {
+            self.placed = self.placed.saturating_add(1);
+            return Some(key.clone());
+        }
+        let prepared = if !room || !room_for(&self.media, im) {
             None
         } else if let Some(budget) = &mut self.rtf {
             budget.prepare(im)
@@ -218,6 +237,10 @@ impl<'a> Builder<'a> {
         };
         let key = self.doc.add_media(bytes, ext);
         self.media.push((key.clone(), im));
+        if word {
+            self.stored.insert(im.bytes.as_ptr(), key.clone());
+            self.placed = self.placed.saturating_add(1);
+        }
         Some(key)
     }
 
@@ -477,4 +500,24 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         }
     }
     b.finish(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stored picture costs no more data, but its places are bounded too: past the limit it is
+    /// left out, and its page is listed.
+    #[test]
+    fn word_bounds_the_places_a_stored_picture_is_drawn_in() {
+        let im = Image { ext: "png", bytes: vec![1; 8].into(), rect: [0.0, 0.0, 1.0, 1.0], size: [1.0, 1.0], rotation: 0.0 };
+        let mut b = Builder::new(&[], &Meta { title: "", language: None, font: "Arial" }, None);
+        let key = b.add_media(&im);
+        assert!(key.is_some());
+        b.placed = MAX_PLACED - 1;
+        assert_eq!(b.add_media(&im), key);
+        assert!(b.omitted.is_empty());
+        assert_eq!(b.add_media(&im), None);
+        assert_eq!(b.omitted, [0]);
+    }
 }

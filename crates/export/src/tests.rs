@@ -856,13 +856,37 @@ fn word_export_bounds_the_number_of_pictures_and_skips_empty_ones() {
     let mut p = page();
     let one = p.images[0].clone();
     p.images = vec![Image { bytes: [].as_slice().into(), ..one.clone() }];
-    p.images.extend(std::iter::repeat_n(one, MAX_MEDIA + 10));
+    // Different pictures: one drawn many times counts once (the test below).
+    p.images.extend((0..MAX_MEDIA + 10).map(|i| Image { bytes: [&one.bytes[..], &i.to_be_bytes()].concat().into(), ..one.clone() }));
     let zip = docx(&[p], "T");
     let doc = craft_docx::read(&zip).unwrap();
     let placed = body_objects(&doc).into_iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. })).count();
     assert_eq!(placed, MAX_MEDIA, "at most MAX_MEDIA pictures, and none for the empty one");
-    // One picture drawn many times is one file in the package.
-    assert_eq!(doc.media.len(), 1);
+    assert_eq!(doc.media.len(), MAX_MEDIA);
+}
+
+/// A letterhead drawn on every page is one file in the package, so it stays on every page past the
+/// limits on different pictures: here on more than `MAX_MEDIA` pages, and at 1 MiB a place it would
+/// pass 512 MiB too.
+#[test]
+fn word_keeps_a_picture_repeated_on_every_page_of_a_long_document() {
+    // Bytes that don't compress, so the package shows how often they are stored.
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let noise = std::iter::repeat_with(|| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed.to_be_bytes()
+    });
+    let bytes: std::sync::Arc<[u8]> = noise.take(1 << 17).flatten().collect();
+    let letterhead = Image { bytes: bytes.clone(), ..page().images[0].clone() };
+    let pages = vec![Page { width: 612.0, height: 792.0, images: vec![letterhead], ..Page::default() }; MAX_MEDIA + 10];
+    let zip = docx(&pages, "T");
+    let doc = craft_docx::read(&zip).unwrap();
+    let placed = body_objects(&doc).into_iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. })).count();
+    assert_eq!(placed, pages.len(), "every page keeps it");
+    assert_eq!(doc.media.len(), 1, "stored once");
+    assert!(zip.len() < bytes.len() * 3 / 2, "{} bytes", zip.len());
 }
 
 /// The flowing paragraphs of a Word document (table cells left out), each as its runs' text
