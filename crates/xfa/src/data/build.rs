@@ -127,6 +127,8 @@ pub(super) fn skipped(warnings: &mut Vec<String>, reason: &str, som: &str) {
     }
 }
 
+pub(super) const IGNORED: &str = "XFA data not written for fields the configuration ignores";
+
 pub(super) const TOO_MANY: &str = "XFA data not written for fields whose data path is too deep or repeats too often";
 
 pub(super) const STRUCTURED: &str = "XFA data not written for fields whose data node holds structured content";
@@ -155,7 +157,7 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
 
 /// The `xfa:data` element for `fields`, built afresh.
 pub fn build_data(doc: &Document, fields: &[FieldDatum]) -> String {
-    let wants = with_template(doc, None, |t| wanted(doc, fields, t));
+    let wants = with_template(doc, None, |t| wanted(doc, fields, t, &mut Vec::new()));
     format!("<xfa:data>{}</xfa:data>", build_children(&wants, &mut Vec::new()))
 }
 

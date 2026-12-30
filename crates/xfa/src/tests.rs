@@ -2470,6 +2470,36 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn ignored_data_subtrees_survive_field_and_script_writes() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<config xmlns="http://www.xfa.org/schema/xci/3.0/"><common><data>
+<transform ref="name"><presence>ignore</presence></transform>
+<transform ref="notes"><presence> ignore </presence></transform>
+<transform ref="agree"><presence>preserve</presence></transform>
+</data></common></config>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1"><subform name="page1">
+<field name="name"/><field name="agree"/></subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form1><page1><name>original</name><agree>1</agree><notes><note>keep</note></notes></page1></form1>
+<config><common><data><transform ref="agree"><presence>ignore</presence></transform></data></common></config>
+</xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    assert_eq!(data.text_at(&som_to_path("form1.page1.notes.note")), None);
+    let fields = static_fields("replacement", false);
+    assert_eq!(read_values(&doc, &fields), vec![(fields[1].name.clone(), FieldData::Check(true))]);
+    assert!(!build_data(&doc, &fields).contains("replacement"));
+    let written = write_datasets(&mut doc, &fields).unwrap();
+    assert!(written.written && !written.warnings.is_empty(), "{written:?}");
+    let script = write_data_value(&mut doc, &som_to_path("form1.page1.notes.note"), "overwrite").unwrap();
+    assert!(!script.written && !script.warnings.is_empty(), "{script:?}");
+    let saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = String::from_utf8(xfa_bytes(&saved)).unwrap();
+    assert!(text.contains("<name>original</name>") && text.contains("<notes><note>keep</note></notes>"));
+    assert_eq!(read_values(&saved, &fields), vec![(fields[1].name.clone(), FieldData::Check(false))]);
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));

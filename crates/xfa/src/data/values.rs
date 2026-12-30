@@ -201,7 +201,8 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
-pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
+pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>, warnings: &mut Vec<String>) -> Vec<Want> {
+    let ignored = super::path::ignored_on_write(doc);
     let mut out = Vec::new();
     // The datasets as they are, read once and only for a time field.
     let data = std::cell::OnceCell::new();
@@ -210,6 +211,10 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
         if path.is_empty() {
+            continue;
+        }
+        if path.iter().any(|(name, _)| ignored.contains(name)) {
+            super::build::skipped(warnings, super::build::IGNORED, &som);
             continue;
         }
         let text = match &f.data {

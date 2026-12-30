@@ -59,8 +59,11 @@ pub fn write_datasets_with(
     fields: &[FieldDatum],
     reuse: Option<ObjRef>,
 ) -> Result<DatasetsWrite, XfaError> {
-    let wants = with_template(doc, tpl, |t| wanted(doc, fields, t));
-    rewrite(doc, &[Op::Values(&wants)], reuse)
+    let mut warnings = Vec::new();
+    let wants = with_template(doc, tpl, |t| wanted(doc, fields, t, &mut warnings));
+    let mut report = if wants.is_empty() && !warnings.is_empty() { DatasetsWrite::default() } else { rewrite(doc, &[Op::Values(&wants)], reuse)? };
+    report.warnings.extend(warnings);
+    Ok(report)
 }
 
 /// Make sure the data has at least `count` instances of `name` under `parent` (a script added
@@ -116,7 +119,23 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
             removes.push(None);
         }
     };
+    let ignored = super::path::ignored_on_write(doc);
+    let mut skipped = false;
     for op in ops {
+        let path = match op {
+            DataOp::Value { path, .. } | DataOp::Remove(path) => path,
+            DataOp::Instances { parent, name, .. } => {
+                if ignored.contains(name) {
+                    skipped = true;
+                    continue;
+                }
+                parent
+            }
+        };
+        if path.iter().any(|(name, _)| ignored.contains(name)) {
+            skipped = true;
+            continue;
+        }
         match op {
             DataOp::Value { path, text } if !path.is_empty() => {
                 // An empty value clears an existing node and needs no new one.
@@ -170,6 +189,9 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
         })
         .collect();
     let mut written = rewrite(doc, &plan, reuse)?;
+    if skipped {
+        written.warnings.push(super::build::IGNORED.into());
+    }
     if capped {
         written.warnings.push(format!("XFA data instances not written past {MAX_ENSURED}: the rows were added and removed too often"));
     }

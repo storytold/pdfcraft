@@ -1,9 +1,48 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
+/// Named presence=ignore transforms omit a whole subtree from the data model,
+/// but leave it in the XML (XFA 3.3, pp. 528–529).
+fn ignored_names(root: crate::xml::Node) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    if root.tag_name().name() != "xdp" {
+        return names;
+    }
+    let Some(config) = root.children().find(|n| {
+        n.is_element()
+            && n.tag_name().name() == "config"
+            && n.tag_name().namespace().is_none_or(|ns| ns.starts_with("http://www.xfa.org/schema/xci/"))
+    }) else {
+        return names;
+    };
+    let is =
+        |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().namespace() == config.tag_name().namespace() && n.tag_name().name() == name;
+    let Some(data) = config.children().find(|n| is(n, "common")).and_then(|c| c.children().find(|n| is(n, "data"))) else { return names };
+    for rule in data.children().filter(|n| is(n, "transform")) {
+        let Some(name) = rule.attribute("ref").map(str::trim).filter(|r| !r.is_empty()) else { continue };
+        if rule.children().find(|n| is(n, "presence")).and_then(|n| n.text()).is_some_and(|s| s.trim() == "ignore") {
+            names.insert(name.to_owned());
+        }
+    }
+    names
+}
+
+pub(super) fn ignored_on_write(doc: &super::Document) -> std::collections::HashSet<String> {
+    let Ok(Some(packets)) = crate::read_packets(doc) else { return Default::default() };
+    let xml = &packets.xdp;
+    if !xml.contains("transform") || crate::xml_nesting_depth(xml) > crate::MAX_XML_DEPTH {
+        return Default::default();
+    }
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    crate::xml::Document::parse_with_options(xml, opts).map(|d| ignored_names(d.root_element())).unwrap_or_default()
+}
+
+fn to_node(n: crate::xml::Node, depth: usize, ignored: &std::collections::HashSet<String>) -> DataNode {
     let name = n.tag_name().name().to_string();
-    let children: Vec<DataNode> =
-        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
+    let children: Vec<DataNode> = if depth < MAX_DEPTH {
+        n.children().filter(|c| c.is_element() && !ignored.contains(c.tag_name().name())).map(|c| to_node(c, depth + 1, ignored)).collect()
+    } else {
+        Vec::new()
+    };
     // The text of a leaf is its value (its text nodes: a comment is not part of it); a
     // container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
@@ -21,7 +60,7 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, &ignored_names(doc.root_element())))
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:
@@ -48,7 +87,7 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
         .or_else(|| doc.descendants().find(|n| is(n, "datasets")))?;
     let data = datasets.children().find(|n| is(n, "data"))?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, &Default::default()))
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
