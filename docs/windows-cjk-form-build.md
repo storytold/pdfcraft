@@ -23,9 +23,10 @@ missing from that face still fail as before.
 
 This guide only changes **AcroForm text-field `/AP` streams** on save. Everything else is unchanged:
 
-- **Comb** text fields and **password** fields (masked `*`; no PCCj in comb layout).
-- Fill & Sign (`fill_sign_add` type `text`) — standard-font / `?` appearances and undrawn notices.
-- Comment text boxes (`comment_add` type `textbox`) — same.
+- **Comb** text fields and **password** fields (masked `*`; no `/PCCj` in comb layout).
+- Fill & Sign and comment text boxes when built **without** craft-fonts — same `?` + warning as
+  before. With craft-fonts at build time, FreeText uses `/PCCj` like form fields (draft follow-up
+  on #11403).
 - Page **Add text** (`page_add_text`) — still refused for characters outside the standard Latin faces.
 - Live GUI typing before save — the window paints with UI/system fonts; acceptance is a **saved**
   PDF (`form_fill` or Save) whose field `/AP` contains `/PCCj`, not what you see while editing.
