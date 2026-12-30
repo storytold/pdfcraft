@@ -122,6 +122,29 @@ fn bare_font_size_is_inches_in_template_and_points_in_rich_text_css() {
     assert!((twelve_pt.face.size - 12.0).abs() < 0.01, "laid-out CSS font-size:12 should stay 12pt: {}", twelve_pt.face.size);
 }
 
+#[test]
+fn preserve_all_moves_a_wrapped_paragraph_whole_when_it_fits_a_fresh_area() {
+    let pages = |preserve: &str, body: &str| {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+            <draw w="30pt"><font typeface="Courier" size="10pt"/>
+            <para lineHeight="12pt" preserve="{preserve}"/>
+            <value><text>{body}</text></value></draw>"#
+            ),
+        )
+        .replace("h=\"10in\"", "h=\"52pt\"");
+        layout_xml(&xml).unwrap().pages.iter().map(|p| texts(p).concat().replace(' ', "")).collect::<Vec<_>>()
+    };
+    let body = "aaa bbb ccc\nddd eee fff";
+    assert!(pages("0", body)[0].contains("ddd"));
+    assert_eq!(pages("all", body), ["aaabbbccc", "dddeeefff"]);
+    let long = pages("all", "aaa bbb ccc ddd eee fff ggg hhh iii");
+    assert!(long.len() > 1 && long.iter().all(|p| !p.is_empty()));
+    assert_eq!(long.concat(), "aaabbbcccdddeeefffggghhhiii");
+}
+
 /// Two draws of the same text, one at `fontHorizontalScale="80%"`, each 90% as wide as the
 /// text is at full width, and a rich-text draw condensed to half by its span style.
 fn scaled_text_template() -> (String, &'static str) {
