@@ -494,7 +494,7 @@ fn main() -> eframe::Result {
         startup_stage(startup_time, "initializing the software renderer");
         let result = run_in_software(launch, Rc::clone(&started), instance.as_ref());
         nightly_session::finish_once(&nightly_watch, started.get());
-        return result;
+        return report_failure(result, instance.as_ref());
     }
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
@@ -536,16 +536,21 @@ fn main() -> eframe::Result {
         other => other,
     };
     nightly_session::finish_once(&nightly_watch, started.get());
-    // Say why instead of exiting silently (`start_failure`).
-    if let Err(e) = &final_result {
+    report_failure(final_result, instance.as_ref())
+}
+
+/// Says why the window couldn't start, or stopped, instead of exiting silently (`start_failure`),
+/// whichever renderer drew it.
+fn report_failure(result: eframe::Result, instance: Option<&single_instance::Server>) -> eframe::Result {
+    if let Err(e) = &result {
         // The dialog keeps the process alive, but no window will open any more files: a launch
         // during it must open its own window, not hand its files to this one (`Server::close`).
-        if let Some(server) = &instance {
+        if let Some(server) = instance {
             server.close();
         }
         start_failure::report(e);
     }
-    final_result
+    result
 }
 
 fn startup_stage(start: std::time::Instant, stage: &str) {
