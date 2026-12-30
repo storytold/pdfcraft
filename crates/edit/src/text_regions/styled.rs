@@ -1736,6 +1736,10 @@ struct RowSpacing<'a> {
     first_sizes: Vec<f64>,
     /// Rise, in points, of each row's first character.
     first_rises: Vec<f64>,
+    /// Stated leading of each row's first character (0 when the source sets none, as the
+    /// reader then takes no stated cap): the cap source for the first boundary's step,
+    /// where there is no step above to measure.
+    first_wraps: Vec<f64>,
     /// Whether each row draws anything. Blank rows are placed but never compensate or floor,
     /// and never anchor the row below them via the fields below (`previous` still updates).
     non_empty: Vec<bool>,
@@ -1750,6 +1754,13 @@ struct RowSpacing<'a> {
     last_placed_nonempty: Option<f64>,
     prev_first_size: Option<f64>,
     prev_first_rise: Option<f64>,
+    prev_first_wrap: Option<f64>,
+    /// Frame step into the last non-empty row: the leading the reader measures this row's
+    /// step against at its upper bound, once a step above exists.
+    prev_frame_step: Option<f64>,
+    /// Whether placement adjustments moved each row. A kept row below a moved row cannot
+    /// stay on its source operators (see the probe in the caller).
+    adjusted_rows: Vec<bool>,
 }
 
 /// Everything `RowSpacing::new` reads about the paragraph being written.
@@ -1784,25 +1795,28 @@ impl<'a> RowSpacing<'a> {
         let phrase_size = block.phrase_size();
         let mut first_sizes = Vec::with_capacity(row_ranges.len());
         let mut first_rises = Vec::with_capacity(row_ranges.len());
+        let mut first_wraps = Vec::with_capacity(row_ranges.len());
         let mut non_empty = Vec::with_capacity(row_ranges.len());
         for (r, range) in row_ranges.iter().enumerate() {
             non_empty.push(!range.is_empty());
             let first_item = rows.get(r).and_then(|row| row.first());
             let source = block.rows.get(r).and_then(|row| row.first()).and_then(|i| lines.get(*i));
-            let (size, rise) = if kept.get(r).copied().unwrap_or(false) {
+            let wrap_of = |line: &TextLine| if line.origin.state.leading > 0.0 { line.wrap_leading() } else { 0.0 };
+            let (size, rise, wrap) = if kept.get(r).copied().unwrap_or(false) {
                 let line = source.unwrap_or(first);
-                (line.size.max(MIN_SIZE), line.rise())
+                (line.size.max(MIN_SIZE), line.rise(), wrap_of(line))
             } else if let Some(item) = first_item
                 && let Some(line) = lines.get(item.1)
             {
                 // Mirrors `size_of` at the caller, without its `/k`: sizes here are in points.
                 let size = overrides.get(&item.1).and_then(|o| o.size).or(style.size).or(phrase_size).unwrap_or(line.size).max(MIN_SIZE);
-                (size, line.rise())
+                (size, line.rise(), wrap_of(line))
             } else {
-                (first.size.max(MIN_SIZE), first.rise())
+                (first.size.max(MIN_SIZE), first.rise(), wrap_of(first))
             };
             first_sizes.push(size);
             first_rises.push(rise);
+            first_wraps.push(wrap);
         }
         Ok(Self {
             block,
@@ -1817,17 +1831,26 @@ impl<'a> RowSpacing<'a> {
             previous: None,
             first_sizes,
             first_rises,
+            first_wraps,
             non_empty,
             kept: kept.to_vec(),
             layout_upright,
             last_placed_nonempty: None,
             prev_first_size: None,
             prev_first_rise: None,
+            prev_first_wrap: None,
+            prev_frame_step: None,
+            adjusted_rows: Vec::new(),
         })
     }
 
     fn run_of(&self, row: usize) -> Option<&'a TextLine> {
         self.block.rows.get(row).and_then(|r| r.first()).and_then(|i| self.lines.get(*i))
+    }
+
+    /// Whether placement adjustments (compensation, floor, cap) moved `row`.
+    fn adjusted(&self, row: usize) -> bool {
+        self.adjusted_rows.get(row).copied().unwrap_or(false)
     }
 
     /// The baseline of output row `row_index`, given the one the row above ended on (`baseline`),
@@ -1860,34 +1883,64 @@ impl<'a> RowSpacing<'a> {
         // Keep the row where the grouping will find it again (#11384). On reopen the first run's
         // rise lifts the row's frame, so compensation puts the unraised baseline the rise-shift
         // away, making the frame step the intended one; the floor then bounds the frame step
-        // itself at 0.9× the smaller adjacent drawn size — past the grouping's 0.8 lower bound,
-        // under its caps for ordinary leadings. Only drawn rows move: a kept row stays on its
-        // source operators, and a paragraph start keeps its break. Following the source,
-        // compensation is skipped — those rows keep the source baselines the raised-row tests
-        // pin — but the floor still applies there.
+        // itself at 0.9× the smaller adjacent drawn size — past the grouping's 0.8 lower bound —
+        // and the cap keeps it under the grouping's upper bound (1.5× the leading it measures
+        // from: the step into the row above, or that row's stated leading at the first
+        // boundary), so flooring a mixed-size paragraph cannot split a boundary that grouped
+        // before. Only drawn rows move: a kept row stays on its source operators, and a
+        // paragraph start keeps its break. Following the source, compensation is skipped —
+        // those rows keep the source baselines the raised-row tests pin — but the floor and
+        // cap still apply there.
         let non_empty = self.non_empty.get(row_index).copied().unwrap_or(false);
         let cur_size = self.first_sizes.get(row_index).copied().unwrap_or(self.first.size);
         let cur_rise = self.first_rises.get(row_index).copied().unwrap_or(0.0);
+        let cur_wrap = self.first_wraps.get(row_index).copied().unwrap_or(0.0);
         let kept = self.kept.get(row_index).copied().unwrap_or(false);
+        let prev_frame = self.last_placed_nonempty.zip(self.prev_first_rise).map(|(placed, rise)| placed + rise);
+        let mut adjusted = false;
         if non_empty && !kept && self.layout_upright {
             if !self.follow_source
                 && let Some(prev_rise) = self.prev_first_rise
             {
-                baseline += prev_rise - cur_rise;
+                let shifted = baseline + (prev_rise - cur_rise);
+                adjusted |= shifted != baseline;
+                baseline = shifted;
             }
             if !starts_paragraph
                 && let (Some(placed), Some(prev_rise), Some(prev_size)) = (self.last_placed_nonempty, self.prev_first_rise, self.prev_first_size)
             {
                 let floor = prev_size.min(cur_size) * 0.9;
-                baseline = baseline.min(placed + prev_rise - cur_rise - floor);
+                let floored = baseline.min(placed + prev_rise - cur_rise - floor);
+                adjusted |= floored != baseline;
+                baseline = floored;
+                let cap = self.prev_frame_step.or(self.prev_first_wrap).filter(|lead| *lead > 0.0).map(|lead| lead.abs() * 1.45);
+                if let Some(cap) = cap {
+                    let capped = baseline.max(placed + prev_rise - cur_rise - cap);
+                    adjusted |= capped != baseline;
+                    baseline = capped;
+                }
             }
         }
         if non_empty {
             // A kept row was not drawn where `baseline` puts it (the caller leaves it on its
-            // source operators), so the next row floors against where it actually is.
-            self.last_placed_nonempty = Some(if kept { anchor.map_or(baseline, |a| a.origin.baseline - a.rise()) } else { baseline });
+            // source operators), so the next row steps from where it actually is.
+            let effective = if kept { anchor.map_or(baseline, |a| a.origin.baseline - a.rise()) } else { baseline };
+            if let Some(prev_frame) = prev_frame {
+                self.prev_frame_step = Some(prev_frame - (effective + cur_rise));
+            }
+            self.last_placed_nonempty = Some(effective);
             self.prev_first_size = Some(cur_size);
             self.prev_first_rise = Some(cur_rise);
+            self.prev_first_wrap = Some(cur_wrap);
+        }
+        match self.adjusted_rows.get_mut(row_index) {
+            Some(slot) => *slot = adjusted,
+            None => {
+                while self.adjusted_rows.len() < row_index {
+                    self.adjusted_rows.push(false);
+                }
+                self.adjusted_rows.push(adjusted);
+            }
         }
         self.previous = Some(baseline);
         (baseline, anchor.or_else(|| self.run_of(row_index)).unwrap_or(self.first))
@@ -2541,6 +2594,52 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
+    let source_leading = block
+        .rows
+        .windows(2)
+        .filter_map(|rows| {
+            let a = rows[0].first().and_then(|i| lines.get(*i))?;
+            let b = rows[1].first().and_then(|i| lines.get(*i))?;
+            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
+        })
+        .rfind(|v| *v > 0.0)
+        .unwrap_or(first.size * 1.5);
+    // Placement adjustments move redrawn rows off their source baselines (#11384). A kept row
+    // below a moved row would stay at its source position while the rows above it move down
+    // onto it, overdrawing it, so simulate placement with the kept set as computed and redraw
+    // any kept row below an adjusted one. The anchor and drop set below then see the final set.
+    if kept.iter().any(|k| *k) {
+        let mut probe = RowSpacing::new(RowSpacingInputs {
+            block,
+            lines,
+            first,
+            style,
+            row_ranges: &row_ranges,
+            draft,
+            explicit: explicit.clone(),
+            rows: &rows,
+            kept: &kept,
+            overrides: &overrides,
+            layout_upright: turned_layout || first.upright(),
+        })?;
+        let mut probe_baseline = first.origin.baseline - first.rise();
+        let mut displaced = false;
+        for row_index in 0..rows.len() {
+            let anchor;
+            (probe_baseline, anchor) = probe.place(row_index, probe_baseline);
+            if probe.adjusted(row_index) {
+                displaced = true;
+            }
+            if kept.get(row_index).copied().unwrap_or(false) {
+                if displaced && let Some(slot) = kept.get_mut(row_index) {
+                    *slot = false;
+                }
+                probe_baseline -= source_leading;
+            } else {
+                probe_baseline -= row_step(style, anchor.size, source_leading);
+            }
+        }
+    }
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
@@ -2573,16 +2672,6 @@ pub(crate) fn rewrite_styled_block(
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
-    let source_leading = block
-        .rows
-        .windows(2)
-        .filter_map(|rows| {
-            let a = rows[0].first().and_then(|i| lines.get(*i))?;
-            let b = rows[1].first().and_then(|i| lines.get(*i))?;
-            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
-        })
-        .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.5);
     let mut spacing = RowSpacing::new(RowSpacingInputs {
         block,
         lines,

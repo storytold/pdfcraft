@@ -8829,6 +8829,45 @@ fn the_row_after_a_kept_row_takes_the_floored_step() {
     assert!((steps[1] - 9.9).abs() < 0.5, "the next boundary floors the same way: {}", steps[1]);
 }
 
+/// Guards the reader's upper gap bound against the floor: mixed sizes [13, 20, 20] at gaps
+/// 11.5/16.1 group as one paragraph, and a colour-only restyle must keep them grouped. The
+/// first boundary floors to 11.7 (0.9×13); the second, floored toward 18, is capped under
+/// 1.5×11.7 instead of splitting the paragraph it started from.
+#[test]
+fn a_colour_only_restyle_keeps_mixed_sizes_grouped() {
+    let mut doc = text_page("BT /F1 13 Tf 12 TL 100 700 Td (One) Tj 0 -11.5 Td /F1 20 Tf (Two) Tj 0 -16.1 Td (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    assert!((steps[0] - 11.7).abs() < 0.5, "first step {}, floored at 0.9x13", steps[0]);
+    assert!(steps[1] > 16.0 && steps[1] < 17.5, "second step {}, capped under 1.5x the first and over 0.8x20", steps[1]);
+}
+
+/// Guards kept-row invalidation: 11 pt rows at 9 pt leading, the first three recoloured and
+/// the last untouched. The floor moves each redrawn step to 9.9 pt, accumulating onto the
+/// kept row's source baseline; the kept row is redrawn with the rest instead of being
+/// overdrawn where the moved rows land.
+#[test]
+fn a_kept_row_below_moved_rows_is_redrawn_with_them() {
+    let mut doc = text_page("BT /F1 11 Tf 9 TL 100 700 Td (One two) Tj T* (Three four) Tj T* (Five six) Tj T* (Seven eight) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let red = |word: &str| {
+        let at = draft.find(word).unwrap();
+        text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(at..at + word.len()) }
+    };
+    let style = text::BlockStyle { ranges: vec![red("One"), red("Three"), red("Five")], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 4, "the four rows stay four rows: {:?}", blocks[0].editor_text);
+    for step in row_steps(&blocks[0], &lines) {
+        assert!((step - 9.9).abs() < 0.5, "row step {step}, floored at 0.9x11 including below the redrawn row");
+    }
+}
+
 #[test]
 fn a_line_drawn_twice_is_replaced_everywhere() {
     // Fake bold: a line drawn twice at the same spot (each copy its own text object). The two

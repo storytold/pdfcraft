@@ -326,12 +326,6 @@ pub(crate) fn rewrite_block_with_limit(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    // `line_lead` clamps the spacing and floors it (#11384), which would turn a non-finite
-    // spacing into a plausible step nobody asked for; refuse it here instead. The other
-    // style numbers keep their existing per-field refusals downstream.
-    if style.line_spacing.is_some_and(|value| !value.is_finite()) {
-        return Err(EditError::Invalid("the line spacing must be a number".into()));
-    }
     TextSession::open(doc, page, block)?.commit_with_limit(doc, text, style, max_glyphs)
 }
 
@@ -1147,6 +1141,12 @@ pub(crate) fn rewrite_block_from(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
+    // `line_lead` clamps the spacing and floors it (#11384), which would turn a non-finite
+    // spacing into a plausible step nobody asked for; refuse it here, on the path every
+    // caller shares. The other style numbers keep their downstream per-field refusals.
+    if style.line_spacing.is_some_and(|value| !value.is_finite()) {
+        return Err(EditError::Invalid("the line spacing must be a number".into()));
+    }
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
