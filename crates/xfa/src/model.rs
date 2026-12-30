@@ -640,8 +640,9 @@ pub enum Access {
 pub struct Field {
     pub common: Common,
     pub ui: Ui,
-    /// Image fields use link mode by default, unless the template selects another mode.
-    pub image_link: bool,
+    /// Source position of a linked image field. Fields inside unnamed containers
+    /// can have the same SOM as a sibling but still have separate saved links.
+    pub(crate) image_link: Option<usize>,
     /// The border drawn by the widget itself (`<ui><textEdit><border>`), inside the field.
     pub ui_border: Option<Border>,
     pub ui_margin: Margin,
@@ -932,10 +933,12 @@ pub(crate) struct SavedImage {
     pub props: std::sync::Arc<Props>,
 }
 
+pub(crate) type SavedImages = std::collections::BTreeMap<String, std::collections::BTreeMap<usize, SavedImage>>;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
-    pub(crate) saved_images: std::collections::BTreeMap<String, SavedImage>,
+    pub(crate) saved_images: SavedImages,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,

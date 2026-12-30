@@ -94,11 +94,50 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    /// Current image SOM to original form-packet SOM after a row removal.
+    /// An empty map means all saved links were removed.
+    image_sources: Option<BTreeMap<String, String>>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.image_sources.is_none()
+    }
+
+    /// Follow the surviving rows through the removals actually written to
+    /// the datasets. An added row never inherits a removed row's link.
+    pub fn remap_saved_images(&mut self, tpl: &Template, mut shift: impl FnMut(&str) -> Option<String>) -> bool {
+        if tpl.saved_images.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut next = BTreeMap::new();
+        let mut keep = |current: &str, original: &str| {
+            let at = shift(current);
+            changed |= at.as_deref() != Some(current);
+            if let Some(at) = at {
+                next.insert(at, original.to_owned());
+            }
+        };
+        match &self.image_sources {
+            Some(sources) => sources.iter().for_each(|(current, original)| keep(current, original)),
+            None => tpl.saved_images.keys().for_each(|som| keep(som, som)),
+        }
+        if changed {
+            self.image_sources = Some(next);
+        }
+        changed
+    }
+}
+
+impl Template {
+    pub(crate) fn saved_image(&self, field: &Field, som: &str, ov: Option<&Overrides>) -> Option<&crate::model::SavedImage> {
+        let id = field.image_link?;
+        let source = match ov.and_then(|o| o.image_sources.as_ref()) {
+            Some(map) => map.get(som)?.as_str(),
+            None => som,
+        };
+        self.saved_images.get(source)?.get(&id)
     }
 }
 
@@ -145,6 +184,19 @@ pub fn overrides(doc: &Document) -> Overrides {
             }
         }
     }
+    if let Some(sources) = d.get(b"ImageSources").and_then(Object::as_dict) {
+        let mut map = BTreeMap::new();
+        let mut remaining = 32usize << 20;
+        for (k, v) in sources.iter().take(MAX_OVERRIDES) {
+            let Some(v) = v.as_string() else { continue };
+            let Some(left) = remaining.checked_sub(k.len().saturating_add(v.bytes.len())) else { break };
+            remaining = left;
+            if let (Ok(current), Ok(original)) = (std::str::from_utf8(k), std::str::from_utf8(&v.bytes)) {
+                map.insert(current.to_owned(), original.to_owned());
+            }
+        }
+        out.image_sources = Some(map);
+    }
     out
 }
 
@@ -165,6 +217,13 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
                 m.set(k.as_bytes().to_vec(), Object::String(PdfString::text(v)));
             }
             d.set(which.as_bytes().to_vec(), Object::Dict(m));
+        }
+        if let Some(sources) = &ov.image_sources {
+            let mut map = Dict::new();
+            for (current, original) in sources {
+                map.set(current.as_bytes().to_vec(), Object::String(PdfString::literal(original.as_bytes().to_vec())));
+            }
+            d.set(b"ImageSources".to_vec(), Object::Dict(map));
         }
         acro.set(OVERRIDES_KEY.to_vec(), Object::Dict(d));
     }
@@ -306,7 +365,7 @@ impl<'a> Walker<'a> {
             index,
             children: Vec::new(),
             display_picture: None,
-            props: Arc::clone(self.tpl.saved_images.get(&som).map_or(&f.common.props, |image| &image.props)),
+            props: Arc::clone(self.tpl.saved_image(f, &som, Some(self.ov)).map_or(&f.common.props, |image| &image.props)),
         }
     }
 

@@ -875,11 +875,16 @@ impl<'a, 'b> Runner<'a, 'b> {
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
+            let before = self.run.instances_removed.len();
             let mut candidates = std::mem::take(&mut self.pending_removals).into_iter();
             for path in r.removed {
                 if let Some((_, som)) = candidates.find(|(candidate, _)| *candidate == path) {
                     self.run.instances_removed.push(som);
                 }
+            }
+            let removed = &self.run.instances_removed[before..];
+            if !removed.is_empty() {
+                self.ov_dirty |= self.ov.remap_saved_images(self.tpl, |som| som_after_removals(som, removed));
             }
             self.console(r.warnings);
             wrote = true;
