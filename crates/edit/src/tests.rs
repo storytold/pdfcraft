@@ -5222,6 +5222,31 @@ fn a_repeated_step_without_tl_is_the_paragraph_leading() {
     assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
 }
 
+#[test]
+fn styling_rows_around_a_kept_line_preserves_reading_order_on_reopen() {
+    let mut doc = text_page(
+        "BT /F1 10 Tf 9 TL 72 700 Td (First) Tj T* [(Mid) 75 (dle)] TJ T* (Third) Tj ET \
+                             BT /F1 10 Tf 72 620 Td (Neighbour) Tj ET",
+    );
+    let draft = "First\nMiddle\nThird";
+    let before = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, draft);
+    let red = |range| RangeStyle { range, color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };
+    let style = BlockStyle { ranges: vec![red(0..5), red(13..18)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+    let mut saved = reopen(&doc);
+    let blocks = text::text_blocks(&saved, 0).unwrap();
+    assert_eq!(blocks.iter().map(|b| b.editor_text.as_str()).collect::<Vec<_>>(), [draft, "Neighbour"]);
+    let after = text::text_lines(&saved, 0).unwrap();
+    assert_eq!(after[0].color, after[2].color);
+    assert_ne!(after[0].color, after[1].color);
+    assert_eq!(after[1].color, before[1].color);
+    assert!(close(after[1].rect, before[1].rect));
+    text::replace_block(&mut saved, 0, 0, "First\nUpdated\nThird").unwrap();
+    let again = text::text_blocks(&reopen(&saved), 0).unwrap();
+    assert_eq!(again.iter().map(|b| b.editor_text.as_str()).collect::<Vec<_>>(), ["First\nUpdated\nThird", "Neighbour"]);
+}
+
 /// The first row is unchanged, so the rewrite leaves it in the source stream and skips the
 /// paragraph marker. The added row then sits one leading above the neighbour.
 #[test]
