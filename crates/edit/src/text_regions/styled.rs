@@ -1755,6 +1755,12 @@ struct RowSpacing<'a> {
     prev_first_size: Option<f64>,
     prev_first_rise: Option<f64>,
     prev_first_wrap: Option<f64>,
+    /// Size of the row above the previous one, and whether the previous row started a
+    /// paragraph: with those, a heading-shaped size pattern (a large row over two similar
+    /// smaller ones) whose steps the floor would pull apart can be kept within the reader's
+    /// heading tolerance, which joins on adjacent steps staying alike.
+    prev_prev_first_size: Option<f64>,
+    prev_starts_paragraph: bool,
     /// Frame step into the last non-empty row: the leading the reader measures this row's
     /// step against at its upper bound, once a step above exists.
     prev_frame_step: Option<f64>,
@@ -1839,6 +1845,8 @@ impl<'a> RowSpacing<'a> {
             prev_first_size: None,
             prev_first_rise: None,
             prev_first_wrap: None,
+            prev_prev_first_size: None,
+            prev_starts_paragraph: false,
             prev_frame_step: None,
             adjusted_rows: Vec::new(),
         })
@@ -1909,13 +1917,31 @@ impl<'a> RowSpacing<'a> {
             if !starts_paragraph
                 && let (Some(placed), Some(prev_rise), Some(prev_size)) = (self.last_placed_nonempty, self.prev_first_rise, self.prev_first_size)
             {
-                let floor = prev_size.min(cur_size) * 0.9;
+                let mut floor = prev_size.min(cur_size) * 0.9;
+                let mut never_tighten = intended;
+                // The reader splits a large heading row from the similar-sized body rows
+                // under it when their steps differ by more than 8% + 0.5pt. Floors keyed on
+                // different adjacent sizes can pull two equal source steps apart across
+                // that line; in follow-source placement, keep this step within tolerance
+                // of the step above when the sizes have that shape.
+                if self.follow_source
+                    && !self.prev_starts_paragraph
+                    && prev_size < self.prev_prev_first_size.unwrap_or(f64::INFINITY) * 0.9
+                    && prev_size.min(cur_size) >= prev_size.max(cur_size) * 0.9
+                    && let Some(prev_step) = self.prev_frame_step
+                {
+                    let target = prev_step.abs() * 0.93 - 0.5;
+                    if target > 0.0 {
+                        floor = floor.max(target);
+                        never_tighten = never_tighten.min(placed + prev_rise - cur_rise - target);
+                    }
+                }
                 baseline = baseline.min(placed + prev_rise - cur_rise - floor);
                 let tol = prev_size.max(cur_size).max(1.0);
                 let lead =
                     self.prev_frame_step.filter(|step| step.abs() > tol * 0.4).or_else(|| self.prev_first_wrap.filter(|wrap| *wrap > tol * 0.4));
                 if let Some(lead) = lead {
-                    baseline = baseline.max(placed + prev_rise - cur_rise - lead.abs() * 1.45).min(intended);
+                    baseline = baseline.max(placed + prev_rise - cur_rise - lead.abs() * 1.45).min(never_tighten);
                 }
             }
         }
@@ -1928,9 +1954,11 @@ impl<'a> RowSpacing<'a> {
                 self.prev_frame_step = Some(prev_frame - (effective + cur_rise));
             }
             self.last_placed_nonempty = Some(effective);
+            self.prev_prev_first_size = self.prev_first_size;
             self.prev_first_size = Some(cur_size);
             self.prev_first_rise = Some(cur_rise);
             self.prev_first_wrap = Some(cur_wrap);
+            self.prev_starts_paragraph = starts_paragraph;
         }
         match self.adjusted_rows.get_mut(row_index) {
             Some(slot) => *slot = adjusted,

@@ -8904,6 +8904,25 @@ fn a_requested_wide_spacing_is_not_capped_back() {
     assert!((first_step - 24.0).abs() < 0.5, "first step {first_step}, the requested 2.0x12");
 }
 
+/// Guards the reader's heading check against the floors: sizes [60, 40, 36] at equal
+/// 32.1 pt steps group as one paragraph, and a colour-only restyle must keep them grouped.
+/// The first boundary floors to 36 (0.9×40); the second keeps its step within the reader's
+/// 8% + 0.5 tolerance of it instead of dropping to its own 32.4 floor and splitting.
+#[test]
+fn a_colour_only_restyle_keeps_a_heading_over_body_together() {
+    let mut doc = text_page("BT /F1 60 Tf 32.1 TL 100 700 Td (One) Tj /F1 40 Tf T* (Two) Tj /F1 36 Tf T* (Three) Tj ET");
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "the three rows stay three rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    assert!((steps[0] - 36.0).abs() < 0.5, "first step {}, floored at 0.9x40", steps[0]);
+    let scale = steps[0].abs().max(steps[1].abs());
+    assert!((steps[1] - steps[0]).abs() <= scale * 0.08 + 0.5, "steps {} and {}, within the heading tolerance", steps[0], steps[1]);
+}
+
 #[test]
 fn a_line_drawn_twice_is_replaced_everywhere() {
     // Fake bold: a line drawn twice at the same spot (each copy its own text object). The two
