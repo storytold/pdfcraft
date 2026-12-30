@@ -2,7 +2,7 @@
 //! (go to a page, open a web page) in Link Properties; with the Link tool, existing links show
 //! their outlines, a click selects one, a double-click edits it and Delete removes it.
 
-use craft::behavior::kurbo::{BezPath, Point};
+use craft::behavior::kurbo::BezPath;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton, PressPhase, PressState};
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::theme::Srgba;
@@ -24,8 +24,8 @@ use pdfcraft_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, Link
 use pdfcraft_render::{DocInfo, LinkTarget};
 
 use crate::PdfCraftApp;
-use crate::canvas::PageSession;
 use crate::canvas::page_overlays::LinkEvent;
+use crate::canvas::{PageGeometry, PageSession, PageXform};
 use crate::colour_picker::PickerHost;
 use crate::comments::{RecentColours, palette, to_rgb};
 
@@ -125,18 +125,18 @@ fn zoom_label(zoom: LinkZoom) -> String {
     }
 }
 
-/// A user-space rectangle of `placed`'s page on screen.
-pub(crate) fn screen_rect(placed: &PlacedPage, info: &DocInfo, r: [f64; 4]) -> Option<Rect> {
-    let page = info.pages.get(placed.page)?;
+/// A user-space rectangle of `page`, shown as `xf` maps it, on screen.
+fn screen_rect(xf: &PageXform, info: &DocInfo, page: usize, r: [f64; 4]) -> Option<Rect> {
+    let page = info.pages.get(page)?;
     let [x0, y0] = page.user_to_view(r[0] as f32, r[1] as f32);
     let [x1, y1] = page.user_to_view(r[2] as f32, r[3] as f32);
-    Some(Rect::from_two_pos(placed.to_screen(Point::new(f64::from(x0), f64::from(y0))), placed.to_screen(Point::new(f64::from(x1), f64::from(y1)))))
+    Some(xf.view_rect([x0, y0, x1, y1]))
 }
 
-/// The user-space point of `placed`'s page under the screen point `p`.
-pub(crate) fn to_user(placed: &PlacedPage, info: &DocInfo, p: Pos2) -> Option<[f64; 2]> {
-    let at = placed.to_page(p);
-    let u = info.pages.get(placed.page)?.view_to_user(at.x as f32, at.y as f32);
+/// The user-space point of `page`, shown as `xf` maps it, under the screen point `p`.
+fn to_user(xf: &PageXform, info: &DocInfo, page: usize, p: Pos2) -> Option<[f64; 2]> {
+    let (x, y) = xf.screen_to_view(p);
+    let u = info.pages.get(page)?.view_to_user(x, y);
     Some([f64::from(u[0]), f64::from(u[1])])
 }
 
@@ -171,12 +171,14 @@ pub(crate) struct LinkTool<'a> {
     info: &'a DocInfo,
     /// The canvas background's press of this pass: where a drawn rectangle began.
     press: PressState,
+    /// The page sizes and rotation the pages are placed with.
+    geo: PageGeometry<'a>,
 }
 
 impl<'a> LinkTool<'a> {
-    /// The tool over the pages on screen this pass.
-    pub(crate) fn new(session: &'a mut PageSession, pages: &'a [PlacedPage], info: &'a DocInfo, press: PressState) -> Self {
-        LinkTool { session, pages, info, press }
+    /// The tool over the pages on screen this pass, placed as `geo` says.
+    pub(crate) fn new(session: &'a mut PageSession, pages: &'a [PlacedPage], info: &'a DocInfo, press: PressState, geo: PageGeometry<'a>) -> Self {
+        LinkTool { session, pages, info, press, geo }
     }
 
     fn placed(&self, page: usize) -> Option<&PlacedPage> {
@@ -210,7 +212,8 @@ impl CanvasTool for LinkTool<'_> {
             return;
         }
         let Some(placed) = self.placed(page) else { return };
-        let (Some(a), Some(b)) = (to_user(placed, self.info, r.min), to_user(placed, self.info, r.max)) else { return };
+        let xf = self.geo.xform_of(placed);
+        let (Some(a), Some(b)) = (to_user(&xf, self.info, page, r.min), to_user(&xf, self.info, page, r.max)) else { return };
         self.session.links.open_new = Some((page, [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]));
     }
 
@@ -270,14 +273,14 @@ pub(crate) fn link_edit_press(view: &mut LinkView, event: &LinkEvent) {
     }
 }
 
-/// Outlines of the document's links over the pages: the selected one solid, the others faint. Shown
-/// under the Link tool only.
-pub(crate) fn link_outlines(ui: &mut egui::Ui, body: &PageBody<'_>, view: &LinkView, links: &[LinkItem], info: &DocInfo) {
+/// Outlines of the document's links over the pages, placed as `geo` says: the selected one solid, the
+/// others faint. Shown under the Link tool only.
+pub(crate) fn link_outlines(ui: &mut egui::Ui, body: &PageBody<'_>, view: &LinkView, links: &[LinkItem], info: &DocInfo, geo: PageGeometry<'_>) {
     // A pass with no tool run measures only; the outlines need the pages placed.
     let (mut selected, mut others) = (Vec::new(), Vec::new());
     for l in links {
         let Some(placed) = body.pages.iter().find(|p| p.page == l.page) else { continue };
-        let Some(r) = screen_rect(placed, info, l.rect) else { continue };
+        let Some(r) = screen_rect(&geo.xform_of(placed), info, l.page, l.rect) else { continue };
         let mut path = BezPath::new();
         let [a, b, c, d] = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| body.view.to_doc(p));
         path.move_to(a);
