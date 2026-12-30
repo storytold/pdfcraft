@@ -123,7 +123,7 @@ impl DataNode {
                     && f.ui == Ui::ChoiceList
                     && !f.choice.multi
                     && f.binds_data()
-                    && self.get(path).is_some_and(|node| node.children.is_empty()))
+                    && self.get(path).is_some_and(|node| !node.group && node.children.is_empty()))
         })
     }
 
