@@ -7,8 +7,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, SinglePage,
+    Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -972,6 +972,8 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
 
 fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
     let mut areas = Vec::new();
+    let duplex = n.attribute("relation") == Some("duplexPaginated");
+    let qualified = (duplex || n.attribute("relation") == Some("simplexPaginated")) && child(n, "pageSet").is_none();
     for pa in children(n, "pageArea") {
         let medium = child(pa, "medium");
         let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
@@ -1011,7 +1013,15 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
         let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
+        let single_page = if !qualified || pa.attribute("pagePosition") != Some("only") {
+            SinglePage::Regular
+        } else if pa.attribute("blankOrNotBlank") == Some("blank") || (duplex && pa.attribute("oddOrEven") == Some("even")) {
+            SinglePage::Ineligible
+        } else {
+            SinglePage::Only
+        };
         areas.push(PageArea {
+            single_page,
             name: pa.attribute("name").map(str::to_string),
             id: pa.attribute("id").map(str::to_string),
             width,

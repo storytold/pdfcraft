@@ -3546,6 +3546,35 @@ fn page_master_content_repeated_on_each_page_has_its_own_som_index() {
     assert_eq!(dp("Body[2].total[0]"), crate::som_to_path("Body[0].total[0]"), "a global field binds as instance 0 on each page");
 }
 
+#[test]
+fn single_page_master_reflows_only_when_the_body_still_fits() {
+    let pages = |relation: &str, height: u32, rows: usize| {
+        let blank = if relation == "orderedOccurrence" { "" } else { r#"<pageArea name="blank" pagePosition="only" blankOrNotBlank="blank"/>"# };
+        let body = r#"<field name="line" w="1in" h="0.4in"><ui><textEdit/></ui></field>"#.repeat(rows);
+        let xdp = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet relation="{relation}">{blank}
+<pageArea name="normal"><contentArea x="0.2in" w="4in" h="1in"/></pageArea>
+<pageArea name="single" pagePosition="only"><contentArea x="1in" w="4in" h="{height}pt"/></pageArea>
+</pageSet>{body}</subform></template>"#
+        );
+        layout_xml(&xdp).unwrap().pages
+    };
+    for relation in ["simplexPaginated", "duplexPaginated"] {
+        let fit = pages(relation, 72, 2);
+        let spill = pages(relation, 36, 2);
+        assert_eq!(fit.len(), 1);
+        assert_eq!(fit[0].area.as_deref(), Some("single"));
+        assert_eq!(spill.len(), 1);
+        assert_eq!(spill[0].area.as_deref(), Some("normal"));
+        assert_eq!(widgets(&spill[0]).len(), 2);
+        assert!(widgets(&fit[0])[0].rect.x > widgets(&spill[0])[0].rect.x);
+        let multi = pages(relation, 200, 3);
+        assert!(multi.len() > 1 && multi.iter().all(|p| p.area.as_deref() == Some("normal")));
+    }
+    assert_eq!(pages("orderedOccurrence", 72, 2)[0].area.as_deref(), Some("normal"));
+}
+
 /// A page area's `occur min` is a page it must have even when the body never reaches it, and a
 /// body that already used it does not get another. An area with no `<occur>` needs none.
 #[test]

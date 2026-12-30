@@ -17,7 +17,7 @@ use crate::XfaError;
 use crate::data::{DataNode, DataPath, data_date_letters, data_path, data_to_iso, date_letters, is_on, iso_to_pattern, pattern_to_iso};
 use crate::model::{
     Access, Area, Border, Common, Draw, ExclGroup, Field, Font, HAlign, Layout, Margin, Node, Occur, PageArea, PageRole, Para, Placement, Presence,
-    Rect, Script, SomIndices, Stroke, Subform, Template, Ui, VAlign, Value, Views,
+    Rect, Script, SinglePage, SomIndices, Stroke, Subform, Template, Ui, VAlign, Value, Views,
 };
 use crate::text::{self, Block, Face, Span};
 
@@ -283,9 +283,10 @@ pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate
 }
 
 fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crate::script::Overrides>) -> Result<Form, XfaError> {
-    let areas = match &tpl.root.page_set {
+    let mut areas = match &tpl.root.page_set {
         Some(ps) if !ps.areas.is_empty() => ps.areas.clone(),
         _ => vec![PageArea {
+            single_page: SinglePage::Regular,
             name: None,
             id: None,
             width: 612.0,
@@ -297,6 +298,36 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
             occur_min: 0,
         }],
     };
+    let mut alternate = None;
+    if areas.iter().any(|a| a.single_page == SinglePage::Regular) {
+        if let Some(idx) = areas.iter().position(|a| a.single_page == SinglePage::Only) {
+            alternate = Some(areas.remove(idx));
+        }
+        areas.retain(|a| a.single_page == SinglePage::Regular);
+    }
+    let regular = layout_pages(tpl, data, overrides, areas)?;
+    // XFA 3.3, example 8.29. The master can have different margins and a smaller
+    // content area. Try it once with fresh layout state and keep the original on overflow.
+    if regular.pages.len() == 1
+        && let Some(mut master) = alternate
+    {
+        master.occur_min = 0;
+        master.occur_max = None;
+        if let Ok(refit) = layout_pages(tpl, data, overrides, vec![master])
+            && refit.pages.len() == 1
+        {
+            return Ok(refit);
+        }
+    }
+    Ok(regular)
+}
+
+fn layout_pages(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    overrides: Option<&crate::script::Overrides>,
+    areas: Vec<PageArea>,
+) -> Result<Form, XfaError> {
     let values = collect_values(tpl, data);
     // One copy of the root for the whole layout: measurements are cached by node address.
     let root_node = Node::Subform(Box::new(tpl.root.clone()));
