@@ -1217,3 +1217,25 @@ fn a_redaction_marks_rect_holds_its_quads() {
     import(&mut dst, xml.as_bytes()).unwrap();
     assert_eq!(f64s(&dst, named(&dst, "r").get(b"Rect")), vec![10.0, 20.0, 90.0, 50.0]);
 }
+
+#[test]
+fn xfdf_preserves_cloudy_border_with_indirect_effect_name() {
+    for (effect, indirect) in [("C", false), ("C", true), ("S", true)] {
+        let mut src = pages(1);
+        let mut square = annot("Square", "shape", [10.0, 10.0, 110.0, 110.0]);
+        let mut be = Dict::new();
+        let name = Object::name(effect);
+        be.set(b"S".to_vec(), if indirect { Object::Ref(src.add(name)) } else { name });
+        be.set(b"I".to_vec(), Object::Real(2.0));
+        square.set(b"BE".to_vec(), Object::Dict(be));
+        put(&mut src, square);
+        let (xml, dst) = round_trip_xfdf(&src);
+        assert_eq!(xml.contains(r#"style="cloudy" intensity="2""#), effect == "C", "{xml}");
+        if effect == "C" {
+            let shape = named(&dst, "shape");
+            let be = sub_dict(&dst, &shape, b"BE");
+            assert_eq!(be.name(b"S"), Some(b"C".as_slice()));
+            assert_eq!(be.get(b"I").and_then(Object::as_f64), Some(2.0));
+        }
+    }
+}

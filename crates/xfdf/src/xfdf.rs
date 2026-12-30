@@ -161,7 +161,11 @@ fn format_attrs(doc: &Document, d: &Dict, sub: &[u8], attrs: &mut String) {
             (border.get(2).and_then(|w| doc.resolve(w).as_f64()), (!dash.is_empty()).then(|| b"D".to_vec()), dash)
         }
     };
-    let cloudy = d.get(b"BE").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).filter(|b| b.name(b"S") == Some(b"C".as_slice()));
+    let cloudy = d
+        .get(b"BE")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict().cloned())
+        .filter(|b| b.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"C")));
     let fmt = AnnotFormat {
         width,
         border_style: match style.as_deref() {
