@@ -579,6 +579,25 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(object.build().into())
 }
 
+/// A script has access only to its own document. A plain assignment must
+/// not make it appear to have shared the document with another script realm.
+pub(crate) fn install_disclosed(ctx: &mut Context, document: &JsObject) -> JsResult<()> {
+    fn get(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+        Ok(false.into())
+    }
+    fn set(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+        if arg(args, 0).to_boolean() {
+            return Err(error("PdfCraft does not support sharing a document through Doc.disclosed"));
+        }
+        Ok(JsValue::undefined())
+    }
+    let descriptor = boa_engine::property::PropertyDescriptor::builder()
+        .get(function(ctx, NativeFunction::from_fn_ptr(get)))
+        .set(function(ctx, NativeFunction::from_fn_ptr(set)));
+    document.define_property_or_throw(js_string!("disclosed"), descriptor, ctx)?;
+    Ok(())
+}
+
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let globals: [(&str, usize, NativeFunction); 15] = [
@@ -614,6 +633,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .build();
     ctx.register_global_property(js_string!("border"), border, Attribute::CONFIGURABLE)?;
     let global = ctx.global_object();
+    install_disclosed(ctx, &global)?;
     global.define_property_or_throw(
         js_string!("zoom"),
         boa_engine::property::PropertyDescriptor::builder().get(zg).set(zs).configurable(true).build(),

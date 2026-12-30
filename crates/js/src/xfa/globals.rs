@@ -270,6 +270,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
         .build();
+    crate::globals::install_disclosed(ctx, &acrobat_doc)?;
     let event_object = |ctx: &mut Context, name: &str, kind: Option<&str>, target: JsValue| {
         let mut o = ObjectInitializer::new(ctx);
         o.property(js_string!("name"), s(name), Attribute::all())
