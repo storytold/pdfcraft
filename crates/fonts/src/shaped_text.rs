@@ -451,7 +451,11 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// The width of `text` at `size` as [`appearance_lines`] splits it (Thai and CJK shaped, the rest
 /// measured by `standard`).
 pub fn appearance_width(text: &str, size: f64, standard: impl Fn(&str, f64) -> f64) -> f64 {
-    fallback_width(text, size, true, false, true, Some(&appearance_cjk_gate), standard)
+    if text.chars().any(appearance_cjk_gate) {
+        fallback_width(text, size, true, false, true, Some(&appearance_cjk_gate), standard)
+    } else {
+        thai_width(text, size, standard)
+    }
 }
 
 /// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
