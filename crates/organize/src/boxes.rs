@@ -152,23 +152,30 @@ pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: B
         }
         plan.push((i, all[i].0, rect, media));
     }
+    // Removing an override can expose an inherited box that exceeds the copy budget.
+    let remove_crop = spec == BoxSpec::Remove && which == PageBox::Crop;
+    let mut staged = remove_crop.then(|| doc.clone());
+    let target = staged.as_mut().unwrap_or(doc);
     for &(_, page, rect, _) in &plan {
-        doc.update_dict(page, |d| match rect {
+        target.update_dict(page, |d| match rect {
             Some(r) => d.set(which.key().to_vec(), Object::Array(r.iter().map(|v| Object::Real(*v)).collect())),
             None => {
                 d.remove(which.key());
             }
         })?;
     }
-    if spec == BoxSpec::Remove && which == PageBox::Crop {
+    if remove_crop {
         // An inherited crop box from an ancestor `/Pages` node would come back after removal:
         // pin the page's media box explicitly only when an ancestor still supplies a valid CropBox.
-        let after = walk(doc)?;
+        let after = walk(target)?;
         for &(i, page, _, media) in &plan {
-            if after.get(i).and_then(|(_, inh)| rect_of(inh.get(b"CropBox"), doc)).is_some() {
-                doc.update_dict(page, |d| d.set(b"CropBox".to_vec(), Object::Array(media.iter().map(|v| Object::Real(*v)).collect())))?;
+            if after.get(i).and_then(|(_, inh)| rect_of(inh.get(b"CropBox"), target)).is_some() {
+                target.update_dict(page, |d| d.set(b"CropBox".to_vec(), Object::Array(media.iter().map(|v| Object::Real(*v)).collect())))?;
             }
         }
+    }
+    if let Some(staged) = staged {
+        *doc = staged;
     }
     Ok(())
 }
