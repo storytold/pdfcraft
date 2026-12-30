@@ -6,5 +6,7 @@
 
 pub mod crypto_env;
 pub mod desktop_theme;
-pub mod theme_presets;
 pub mod zone;
+
+// Palette data shared by Appearance and the automation tools.
+pub mod theme_presets;

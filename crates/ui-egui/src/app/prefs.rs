@@ -124,10 +124,15 @@ impl PdfCraftApp {
         // Keep the failed operation in the client so Appearance can offer Retry.
         let mut failed = !was_failed && client.failure().is_some();
         let conflict = !was_conflicted && client.conflict().is_some();
+        let snapshot = client.snapshot();
         self.preset_imports.retain(|id| {
-            let result = client.snapshot().result(*id);
-            failed |= result.is_some_and(Result::is_err);
-            result.is_none()
+            if let Some(result) = snapshot.result(*id) {
+                failed |= result.is_err();
+                return false;
+            }
+            // As in SuiteClient, a request older than the retained results has already run.
+            // Appearance offers installation again for any presets missing from the index.
+            snapshot.results.first().is_none_or(|(oldest, _)| oldest <= id)
         });
         if failed {
             self.notify_tr("Could not save the theme. Check the theme folder and try again in Appearance.");
@@ -827,4 +832,31 @@ fn failed_theme_selection_can_be_retried_after_the_folder_is_repaired() {
     app.sync_themes();
     assert!(app.suite.as_ref().unwrap().client().failure().is_none());
     assert_eq!(app.root_env(&ctx).theme_id(), &theme);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn an_evicted_preset_import_result_does_not_block_a_retry() {
+    use craft::theme_store::{Op, RESULTS_KEPT, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("suite");
+    std::fs::write(&root, "blocks the suite directory").unwrap();
+    let store = Store::open(&SuiteDir::at(&root), StoreOptions::new("test"));
+    let mut app = PdfCraftApp::new(&egui::Context::default());
+    app.suite = PdfCraftApp::theme_follow(SuiteClient::new(SuiteWatch::inline(store, || {})));
+    app.install_presets();
+    let watch = app.suite.as_ref().unwrap().client().watch();
+    assert!(watch.snapshot().result(app.preset_imports[0]).unwrap().is_err());
+    for _ in 0..RESULTS_KEPT {
+        watch.request(Op::Export(craft::theme::ThemeId::parse("ocean").unwrap()));
+    }
+    assert!(watch.snapshot().result(app.preset_imports[0]).is_none());
+    app.sync_themes();
+    std::fs::remove_file(&root).unwrap();
+    app.install_presets();
+    app.sync_themes();
+    let snapshot = app.suite.as_ref().unwrap().client().snapshot();
+    for preset in pdfcraft_platform::theme_presets::PRESETS {
+        assert!(snapshot.index.iter().any(|entry| entry.theme.id.as_str() == preset.id));
+    }
 }
