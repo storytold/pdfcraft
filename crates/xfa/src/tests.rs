@@ -153,6 +153,15 @@ fn preserve_all_moves_a_wrapped_paragraph_whole_when_it_fits_a_fresh_area() {
         ),
     )
     .replace(r#"h="10in"/>"#, r#"h="52pt"/><contentArea y="100pt" w="7.5in" h="24pt"/>"#);
+    // A draw in a positioned block fits the initial area on its own. Once
+    // moved to the shorter area it must still split between paragraphs.
+    let moved = mixed
+        .replace(r#"h="52pt"/><contentArea y="100pt" w="7.5in" h="24pt""#, r#"h="100pt"/><contentArea y="160pt" w="7.5in" h="52pt""#)
+        .replace(r#"<draw w="30pt">"#, r#"<subform h="122pt"><draw y="50pt" w="30pt">"#)
+        .replace("</draw>", "</draw></subform>");
+    let moved = layout_xml(&moved).unwrap();
+    assert_eq!(moved.pages.iter().map(|p| texts(p).concat().replace(' ', "")).collect::<Vec<_>>(), ["aaabbbccc", "dddeeefff"]);
+
     let form = layout_xml(&mixed).unwrap();
     let first = texts(&form.pages[0]).concat().replace(' ', "");
     assert!(first.contains("ddd") && !first.contains("fff"), "{first}");
