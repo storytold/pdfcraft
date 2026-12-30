@@ -67,7 +67,8 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   Type3 character programs and `/ToUnicode` maps for non-WinAnsi words, leaving the scan
   unchanged. WinAnsi words use `/PCHelv`; the `/OCR` layer is fitted to each word's box.
 - **Editable output uses display glyphs.** `visible_text_layer` writes visible text whose
-  size comes from the box height and whose horizontal scaling uses real font advances.
+  size comes from the box's extent across the baseline (its height for an upright word, its
+  width for a sideways one) and whose horizontal scaling uses real font advances.
   Beyond WinAnsi, attributed craft-fonts faces supply outline Type3 glyphs with `/ToUnicode`.
   Uncovered characters become `?` and are reported in editable output notes; searchable
   output retains them. The engine refuses nonfinite geometry or oversized input before
