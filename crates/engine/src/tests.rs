@@ -14346,9 +14346,24 @@ fn xfa_change_listeners_follow_the_edited_row_or_stop_when_it_is_removed() {
             console.println("seen " + xfa.event.target.rawValue);
         </script></event>"#,
     );
-    for index in [0, 1] {
+    let replacing = tpl.replace(
+        r#"<field name="item" h="0.3in"><ui><textEdit/></ui></field>"#,
+        r#"<field name="item" h="0.3in">
+        <ui><textEdit/></ui>
+        <event activity="exit"><script contentType="application/x-javascript">
+            if (this.parent.index === 0) {
+                this.parent.instanceManager.addInstance(1);
+                this.parent.instanceManager.removeInstance(0);
+                console.println("replaced");
+            }
+        </script></event>
+        <event activity="exit"><script contentType="application/x-javascript">console.println("extra exit");</script></event>
+        <validate><script contentType="application/x-javascript">console.println("extra validation"); true</script></validate>
+    </field>"#,
+    );
+    for (index, input, expected) in [(0, &tpl, vec![]), (1, &tpl, vec!["seen bolt"]), (1, &replacing, vec!["seen bolt", "replaced"])] {
         let mut s = Session::new();
-        let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+        let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(input)), None).unwrap();
         s.run_javascript(id, "", Some("addRow")).unwrap();
         let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
         let path = format!("form[0].page1[0].table[0].row[{index}].item[0]");
@@ -14358,11 +14373,7 @@ fn xfa_change_listeners_follow_the_edited_row_or_stop_when_it_is_removed() {
         let out = s.take_js_output(id);
         assert!(out.errors.is_empty(), "{out:?}");
         assert_eq!(s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("item")).count(), 1);
-        if index == 0 {
-            assert!(out.console.is_empty(), "{out:?}");
-        } else {
-            assert_eq!(out.console, ["seen bolt"], "{out:?}");
-        }
+        assert_eq!(out.console, expected, "{out:?}");
     }
 }
 

@@ -1281,6 +1281,24 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
+    /// Exit scripts can remove their own instance or an earlier sibling.
+    /// Record focus loss only for a surviving instance, at its current path.
+    fn exit_of(&mut self, original: &str, since: usize, value: &str, exited: &mut Vec<String>) -> Result<(), String> {
+        let Some(at) = self.current_target(original, since) else { return Ok(()) };
+        let mut ran = false;
+        for mut ev in self.events_of(&at, "exit") {
+            let Some(current) = self.current_target(original, since) else { return Ok(()) };
+            ev.som = current;
+            ran |= self.run(&ev, value)?.is_some();
+        }
+        // A failed script keeps its writes. Only one skipped by the budget
+        // or never reached still needs to run when the field loses focus.
+        if ran && let Some(current) = self.current_target(original, since) {
+            exited.push(current);
+        }
+        Ok(())
+    }
+
     /// Every script of `activity`, in document order (parents before their children).
     fn events_named(&mut self, activity: &str) -> Vec<ScriptEvent> {
         self.live().events.iter().filter(|e| e.activity == activity).cloned().collect()
@@ -1632,29 +1650,13 @@ pub(crate) fn on_changes(
                 r.deliver(&at, events, &value)?;
             }
         }
-        if let Some(b) = button.and_then(|b| r.current_target(b, since)) {
-            let mut ran_exit = false;
-            for ev in r.events_of(&b, "exit") {
-                ran_exit |= r.run(&ev, &value)?.is_some();
-            }
-            if ran_exit {
-                exited.push(b);
-            }
+        for original in [button, Some(som.as_str())].into_iter().flatten() {
+            r.exit_of(original, since, &value, exited)?;
         }
-        let Some(som) = r.current_target(&som, since) else { continue };
-        // Noted only when an exit script ran, whether it succeeded or failed: it has run for this
-        // focus loss, and a failed script keeps what it changed before its error, so running it
-        // again would repeat that and the error. One the event's budget skipped, or one never
-        // reached because an earlier script stopped the run, is still to run when the field
-        // loses focus.
-        let mut ran_exit = false;
-        for ev in r.events_of(&som, "exit") {
-            ran_exit |= r.run(&ev, &value)?.is_some();
-        }
-        if ran_exit {
-            exited.push(som.clone());
-        }
-        for ev in r.events_of(&som, "validate") {
+        let Some(at) = r.current_target(&som, since) else { continue };
+        for mut ev in r.events_of(&at, "validate") {
+            let Some(current) = r.current_target(&som, since) else { break };
+            ev.som = current;
             let Some(o) = r.run(&ev, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
                 r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
