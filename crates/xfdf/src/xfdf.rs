@@ -387,7 +387,8 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
                 continue;
             }
             let Some(d) = doc.resolve(&a).as_dict().cloned() else { continue };
-            let Some(sub) = d.name(b"Subtype") else { continue };
+            let Some(kind) = d.get(b"Subtype").map(|o| doc.resolve(o)) else { continue };
+            let Some(sub) = kind.as_name() else { continue };
             let Some((_, tag)) = SUBTYPES.iter().find(|(s, _)| s.as_bytes() == sub) else { continue };
             let mut attrs = format!(" page=\"{pi}\"");
             let rect = nums_of(doc, d.get(b"Rect"));
