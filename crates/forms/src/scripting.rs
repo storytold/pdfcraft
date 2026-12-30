@@ -33,6 +33,10 @@ impl FieldEvent {
     }
 }
 
+// PDF icon fit names in the order of the scripting constants.
+pub(crate) const SCALE_HOW: [&str; 2] = ["P", "A"];
+pub(crate) const SCALE_WHEN: [&str; 4] = ["A", "N", "B", "S"];
+
 /// A change a script made to a field (`None`: unchanged).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldChange {
@@ -49,6 +53,10 @@ pub struct FieldChange {
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
     pub caption: Option<String>,
+    /// Proportional (0) or independent horizontal and vertical scales (1).
+    pub button_scale_how: Option<u8>,
+    /// Always (0), never (1), too big (2) or too small (3).
+    pub button_scale_when: Option<u8>,
     pub text_color: Option<Vec<String>>,
     pub fill_color: Option<Vec<String>>,
     pub rect: Option<[f64; 4]>,
@@ -402,10 +410,18 @@ fn apply_one_change(
         doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
         crate::author::redraw_field_object(doc, &c.name, f.obj)?;
     }
-    if let Some(icon) = c.icon {
+    let scaling = c.button_scale_how.is_some() || c.button_scale_when.is_some();
+    if c.icon.is_some() || scaling {
         if f.kind != FieldKind::PushButton {
             return Err(FormError::Invalid("icons require a push button".into()));
         }
+        if scaling && f.locked() {
+            return Err(FormError::Invalid(format!("{} is locked: unlock it first", f.name)));
+        }
+        if scaling && f.widgets.is_empty() {
+            return Err(FormError::Invalid("button has no widget to scale".into()));
+        }
+        let icon = c.icon.flatten();
         if icon.is_some_and(|id| id >> 48 != 0) {
             return Err(FormError::Invalid("invalid button icon handle".into()));
         }
@@ -427,11 +443,26 @@ fn apply_one_change(
                 .and_then(|d| d.get(b"MK").map(|m| doc.resolve(m)))
                 .and_then(|m| m.as_dict().cloned())
                 .unwrap_or_default();
-            match reference {
-                Some(r) => mk.set(b"I".to_vec(), Object::Ref(r)),
-                None => {
-                    mk.remove(b"I");
+            if c.icon.is_some() {
+                match reference {
+                    Some(r) => mk.set(b"I".to_vec(), Object::Ref(r)),
+                    None => {
+                        mk.remove(b"I");
+                    }
                 }
+            }
+            if scaling {
+                // Both dictionaries may also belong to a different button.
+                let mut fit = mk.get(b"IF").and_then(|v| doc.resolve(v).as_dict().cloned()).unwrap_or_default();
+                if let Some(how) = c.button_scale_how {
+                    let name = SCALE_HOW.get(how as usize).ok_or_else(|| FormError::Invalid("invalid buttonScaleHow".into()))?;
+                    fit.set(b"S".to_vec(), Object::name(name));
+                }
+                if let Some(when) = c.button_scale_when {
+                    let name = SCALE_WHEN.get(when as usize).ok_or_else(|| FormError::Invalid("invalid buttonScaleWhen".into()))?;
+                    fit.set(b"SW".to_vec(), Object::name(name));
+                }
+                mk.set(b"IF".to_vec(), Object::Dict(fit));
             }
             doc.update_dict(widget.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
         }

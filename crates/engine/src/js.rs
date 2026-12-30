@@ -370,6 +370,14 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             .map(|r| ((r.num as u64) << 16) | r.generation as u64);
     }
 
+    if f.kind == FieldKind::PushButton {
+        let mut scales = f.widgets.iter().map(|w| w.button_scale(doc));
+        (s.button_scale_how, s.button_scale_when) = scales.next().unwrap_or_default();
+        for (how, when) in scales {
+            s.scale_how_mixed |= how != s.button_scale_how;
+            s.scale_when_mixed |= when != s.button_scale_when;
+        }
+    }
     s.icon_mixed = f.widgets.iter().any(|w| {
         let icon = doc
             .get(w.obj)
@@ -426,6 +434,10 @@ fn changes(
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
                 caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
+                button_scale_how: (a.button_scale_how != b.button_scale_how || (b.scale_how_mixed && !a.scale_how_mixed))
+                    .then_some(a.button_scale_how),
+                button_scale_when: (a.button_scale_when != b.button_scale_when || (b.scale_when_mixed && !a.scale_when_mixed))
+                    .then_some(a.button_scale_when),
                 options: (a.options != b.options).then(|| a.options.clone()),
                 actions: a.actions.clone(),
                 bound: false,
@@ -435,6 +447,8 @@ fn changes(
                 || c.required.is_some()
                 || c.display.is_some()
                 || c.caption.is_some()
+                || c.button_scale_how.is_some()
+                || c.button_scale_when.is_some()
                 || c.text_color.is_some()
                 || c.fill_color.is_some()
                 || c.rect.is_some()
@@ -1272,6 +1286,8 @@ impl Session {
                 text_color,
                 fill_color,
                 caption,
+                button_scale_how,
+                button_scale_when,
                 options,
                 actions,
             } = c;
@@ -1288,6 +1304,8 @@ impl Session {
                 || text_color.is_some()
                 || fill_color.is_some()
                 || caption.is_some()
+                || button_scale_how.is_some()
+                || button_scale_when.is_some()
                 || options.is_some()
                 || !actions.is_empty()
         };

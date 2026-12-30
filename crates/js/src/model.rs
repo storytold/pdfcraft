@@ -72,6 +72,11 @@ pub struct FieldState {
     pub user_name: String,
     pub icon: Option<u64>,
     pub caption_mixed: bool,
+    /// Scaling on the first widget. Assigning either property unifies just that setting.
+    pub button_scale_how: u8,
+    pub button_scale_when: u8,
+    pub scale_how_mixed: bool,
+    pub scale_when_mixed: bool,
     pub icon_mixed: bool,
     pub icon_written: bool,
     /// JavaScript actions a script installed with `setAction` during this run, by trigger
@@ -111,6 +116,10 @@ impl FieldState {
             user_name: String::new(),
             icon: None,
             caption_mixed: false,
+            button_scale_how: 0,
+            button_scale_when: 0,
+            scale_how_mixed: false,
+            scale_when_mixed: false,
             icon_mixed: false,
             icon_written: false,
             actions: Vec::new(),
