@@ -237,6 +237,41 @@ fn a_change_queued_with_a_refused_switch_is_dropped() {
     assert_eq!(pages(&h), before, "its page is still where it was");
 }
 
+/// Save queued by a refused pane switch is cancelled, not deferred until that pane is visited again.
+#[test]
+fn a_save_queued_with_a_refused_switch_never_runs_on_return() {
+    for correct in [false, true] {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut h = harness_over(crate::support::host_with(Arc::new(InlineJobs), files.clone()));
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+        h.run_steps(4);
+        h.state_mut().activate_place(Place::Main);
+        h.run_steps(2);
+        type_in_new_box(&mut h, 0, "Live \u{2593}");
+        h.state_mut().activate_place(Place::Second);
+        h.state_mut().views[1].pending_action = Some(pdfcraft_ui_egui::canvas::ViewAction::Save);
+        h.run_steps(3);
+        assert_eq!(h.state().active, Some(0), "the refused text brings its own pane back");
+        assert!(files.requests().is_empty(), "Save does not run during the refusal");
+        if correct {
+            h.state_mut().views[0].session.content.draft.as_mut().expect("the refused draft stays open").text = "Live".into();
+        } else {
+            h.state_mut().views[0].session.content.draft = None;
+        }
+        h.run_steps(2);
+        h.state_mut().activate_place(Place::Second);
+        h.run_steps(4);
+        assert_eq!(h.state().active, Some(1), "the pane switch now succeeds");
+        assert!(files.requests().is_empty(), "returning to the pane must not revive the refused Save (corrected: {correct})");
+        assert!(h.state().views[1].pending_action.is_none(), "the refused action is gone");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run_steps(4);
+        assert!(!files.requests().is_empty(), "a new explicit Save still opens its picker");
+    }
+}
+
 /// Using the other view's format bar applies the text being retyped here first. The bar showed the text as it was before
 /// that, so its change is dropped rather than written over what was typed.
 #[test]

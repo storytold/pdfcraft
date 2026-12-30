@@ -609,6 +609,7 @@ impl PdfCraftApp {
             if !self.close_text_editors(ctx, i, id) {
                 if let Some(view) = self.views.get_mut(active) {
                     view.session.pending_edit = None;
+                    view.pending_action = None;
                 }
                 self.active = Some(i);
                 self.panes.typing = self.active_key();
