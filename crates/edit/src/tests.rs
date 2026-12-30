@@ -19518,6 +19518,13 @@ fn an_empty_glyph_elsewhere_on_the_page_does_not_change_how_a_line_is_written() 
         let shown = shown_codes(&reopen(&doc));
         assert!(shown.contains(&("F1".into(), vec![0, 0x29])), "paragraph: {paragraph}, {shown:?}");
     }
+    // Nor does it hide the empty glyph that an edit would write over it, in the same place.
+    let mut doc = text_page("BT /F1 16 Tf 50 650 Td <0024002500260027> Tj ET BT 1 0 0 rg /F1 16 Tf 50 650 Td <0024002500260029> Tj ET");
+    let font = legacy_thai_font(&mut doc, "ABCDEF+Sans", &empty, unicode.as_bytes());
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+    let edit = text::replace_line(&mut doc, 0, 0, "Cafe\u{301}");
+    let shown = shown_codes(&reopen(&doc));
+    assert_eq!(shown.iter().filter(|code| **code == ("F1".into(), vec![0, 0x29])).count(), 1, "{edit:?}: {shown:?}");
 }
 
 /// Each two-byte code a page's content shows, with the font resource it is shown in.

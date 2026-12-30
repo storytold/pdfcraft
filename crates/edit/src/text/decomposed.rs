@@ -54,11 +54,10 @@ impl ComposedDraft {
 
     /// Whether the edit wrote one of the letters in a font that has no outline for it: a subset may
     /// list the widths of glyphs it emptied, and draws nothing there. `others` are the lines the page
-    /// had beside the edited ones, which may show such a glyph already.
+    /// had beside the edited ones, which may show such glyphs already.
     fn is_blank_on(&self, doc: &Document, page: usize, others: &[TextLine]) -> bool {
-        let lines = text_lines(doc, page).unwrap_or_default();
-        let mut blank = lines.iter().filter(|line| self.is_blank_in(doc, page, line));
-        blank.any(|line| !others.iter().any(|other| shows_the_same(other, line)))
+        let blank = |lines: &[TextLine]| lines.iter().filter(|line| self.is_blank_in(doc, page, line)).count();
+        blank(&text_lines(doc, page).unwrap_or_default()) > blank(others)
     }
 
     /// Whether `line` shows one of the letters as an empty glyph.
@@ -100,11 +99,6 @@ fn has_empty_glyph(font: &Metrics, letter: &str) -> bool {
 fn font_runs(line: &TextLine) -> impl Iterator<Item = (&str, &str)> {
     let whole = line.runs.is_empty().then_some((line.text.as_str(), line.font.as_str()));
     line.runs.iter().map(|(text, _, _, font)| (text.as_str(), font.as_str())).chain(whole)
-}
-
-/// Whether two lines, before and after an edit, show the same text in the same fonts and place.
-fn shows_the_same(before: &TextLine, after: &TextLine) -> bool {
-    font_runs(before).eq(font_runs(after)) && before.rect.iter().zip(after.rect).all(|(a, b)| (a - b).abs() < 0.01)
 }
 
 /// Writes `draft` with `composed`, or with `as_typed` when only that spelling is drawn in the text's own
