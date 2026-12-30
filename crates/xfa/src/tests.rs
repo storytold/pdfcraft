@@ -1491,6 +1491,22 @@ fn rich_draw_form(w: &str, body: &str) -> String {
 }
 
 #[test]
+fn rich_paragraph_breaks_skip_columns_and_coalesce_at_a_shared_boundary() {
+    let xml = rich_draw_form(
+        "2in",
+        r#"First</p>
+        <p style="page-break-before: always; page-break-after:always">Next<br/>Still here</p>
+        <p style="page-break-before:right">Third</p>
+        <p style="page-break-before:always; page-break-before:auto">Together</p>
+        <p style="page-break-after:left">End</p><p>Last"#,
+    )
+    .replace("w=\"7.5in\" h=\"10in\"/>", "w=\"3in\" h=\"10in\"/><contentArea x=\"4in\" w=\"3in\" h=\"10in\"/>");
+    let form = layout_xml(&xml).unwrap();
+    let pages = form.pages.iter().map(|p| texts(p).join("|")).collect::<Vec<_>>();
+    assert_eq!(pages, ["First", "Next|Still here", "Third|Together|End", "Last"]);
+}
+
+#[test]
 fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
     let lines = |width, body| {
         let form = layout_xml(&rich_draw_form(width, body)).unwrap();
@@ -6138,7 +6154,7 @@ fn embedded_field_values_expand_to_a_bounded_amount_of_text() {
     let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
     let value = "word ".repeat(3_300);
     let run = Run { embed: Some("f".into()), ..Run::default() };
-    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], h_align: None }] };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], ..Default::default() }] };
     let b = text::layout(&rich, Rect::new(0.0, 0.0, 500.0, 0.0), &Para::default(), &face, &|_, _| value.clone());
     let kept: usize = b.spans.iter().map(|s| s.text.len()).sum();
     assert!(kept > 0);

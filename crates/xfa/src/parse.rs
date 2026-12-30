@@ -643,9 +643,28 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                         s.split(';')
                             .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
                     });
-                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
+                    let mut paragraph = Paragraph { h_align: align, ..Default::default() };
+                    let mut after = false;
+                    for decl in c.attribute("style").unwrap_or_default().split(';') {
+                        let Some((key, value)) = decl.split_once(':') else { continue };
+                        let forced = match value.trim() {
+                            "always" | "left" | "right" => true,
+                            "auto" | "inherit" | "avoid" => false,
+                            _ => continue,
+                        };
+                        match key.trim() {
+                            "page-break-before" => paragraph.break_before = forced,
+                            "page-break-after" => after = forced,
+                            _ => {}
+                        }
+                    }
+                    out.paragraphs.push(paragraph);
                     explicit.push(false);
                     walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
+                    // A br can start another line in this paragraph. Break after the last one.
+                    if let Some(last) = out.paragraphs.last_mut() {
+                        last.break_after = after;
+                    }
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);

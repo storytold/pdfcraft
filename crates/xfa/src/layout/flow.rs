@@ -4,6 +4,7 @@ use super::{
     Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
 };
+use crate::model::{Draw, RichText, Value};
 
 impl Layouter<'_> {
     /// Place `node` as one block of size (`w`, `h`) at the cursor: in this content area when it fits,
@@ -503,6 +504,33 @@ impl Layouter<'_> {
     /// 3.3, "Repeating Elements using Occurrence Limits", p. 263), each as tall as its own
     /// content; the data rows past them are reported.
     fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+        // A forced break skips even the other columns on this page. Adjacent after/before
+        // directives describe the same boundary. Keep each uninterrupted run together for
+        // normal block measurement, line wrapping and overflow.
+        if let Node::Draw(d) = node
+            && d.common.h.is_none()
+            && d.common.rotate == 0
+            && let Value::Rich(text) = &d.value
+            && text.paragraphs.iter().any(|p| p.break_before || p.break_after)
+        {
+            let mut part = Node::Draw(Box::new(Draw { common: d.common.clone(), value: Value::Empty }));
+            let mut origin = (x, inner_w);
+            for (index, group) in text.paragraphs.chunk_by(|a, b| !a.break_after && !b.break_before).enumerate() {
+                if index > 0 || (group.first().is_some_and(|p| p.break_before) && self.page_has_flow()) {
+                    self.break_frames(0.0, true)?;
+                    if let Some(frame) = self.frames.last() {
+                        origin = frame.inner_width();
+                    }
+                }
+                if let Node::Draw(draw) = &mut part {
+                    draw.value = Value::Rich(RichText { paragraphs: group.to_vec() });
+                }
+                let size = self.size_at(&part, origin.1, ctx, depth, sib);
+                self.check_measures()?;
+                self.flow_block(&part, origin.0, size, ctx, depth, sib)?;
+            }
+            return Ok(());
+        }
         for instance in 0..self.laid_out_instances(node, &ctx.som) {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
