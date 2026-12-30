@@ -538,32 +538,9 @@ fn pdfx4_export_selects_x4_even_for_an_earlier_print_standard() {
     assert_eq!(doc.pdfx_declared(), Some(pdfcraft_engine::pdfx::Level::X1a2003));
 }
 
-/// A text box still open when the copy is asked for is in the document the export reads (#10895).
-#[test]
-fn pdfx4_export_takes_the_text_being_typed() {
-    let mut h = pdfx_harness("en", pdfx1a());
-    let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 135.0, 140.0, 155.0], "On the sheet".into(), Default::default());
-    h.state_mut().views[0].session.content.draft = Some(draft);
-    assert!(h.execute("standards.pdfx-save"));
-    h.run_steps(3);
-    h.get_by_label("Save PDF/X-4 with the existing output intent…").click();
-    h.run_steps(3);
-    let doc = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
-    assert_eq!(doc.added().len(), 1, "the typed text is in the document");
-}
-
-#[test]
-fn pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy() {
-    use craft::host::{ManualJobs, Picked, ScriptedFiles};
-    use std::{path::Path, sync::Arc};
-    let profile = Path::new("/in/press.icc");
-    let existing = Path::new("/out/job (PDF-X-4).pdf");
-    let files = Arc::new(
-        ScriptedFiles::answering([Picked::Paths(vec![profile.to_owned()]), Picked::Paths(vec!["/out".into()])])
-            .with_file(profile, pdfcraft_testkit::gray_printer_profile())
-            .with_file(existing, b"earlier job".to_vec()),
-    );
-    let host = crate::support::host_with(Arc::new(ManualJobs::new()), files.clone());
+/// A blank page open as `job.pdf`, in an app whose file dialogs `files` answers.
+fn pdfx4_export_harness(files: std::sync::Arc<craft::host::ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+    let host = crate::support::host_with(std::sync::Arc::new(craft::host::ManualJobs::new()), files);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::support::test_app(host);
@@ -573,6 +550,48 @@ fn pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy() {
         app
     });
     h.run_steps(4);
+    h
+}
+
+/// A text box still open when the copy is asked for is in the document the export reads (#10895).
+#[test]
+fn pdfx4_export_takes_the_text_being_typed() {
+    use craft::host::{Picked, ScriptedFiles};
+    use std::{path::Path, sync::Arc};
+    let profile = Path::new("/in/press.icc");
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Paths(vec![profile.to_owned()]), Picked::Paths(vec!["/out".into()])])
+            .with_file(profile, pdfcraft_testkit::gray_printer_profile()),
+    );
+    let mut h = pdfx4_export_harness(files.clone());
+    let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 135.0, 140.0, 155.0], "On the sheet".into(), Default::default());
+    h.state_mut().views[0].session.content.draft = Some(draft);
+    assert!(h.execute("standards.pdfx-save"));
+    h.run_steps(3);
+    h.get_by_label("Save PDF/X-4 with a printer profile…").click();
+    h.run_steps(8);
+    let doc = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
+    assert_eq!(doc.added().len(), 1, "the typed text is in the document");
+    // The export read the document with the text in it: the text's standard font is not embedded,
+    // so the checks stop the copy. Read before the text was there, the blank page is written, as
+    // the next test shows.
+    let said = crate::support::shown_notice(&h);
+    assert!(files.written().is_empty(), "{:?}", files.written());
+    assert!(said.as_deref().is_some_and(|said| said.contains("pdfx.fonts")), "{said:?}");
+}
+
+#[test]
+fn pdfx4_export_uses_the_picked_profile_and_keeps_an_existing_copy() {
+    use craft::host::{Picked, ScriptedFiles};
+    use std::{path::Path, sync::Arc};
+    let profile = Path::new("/in/press.icc");
+    let existing = Path::new("/out/job (PDF-X-4).pdf");
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Paths(vec![profile.to_owned()]), Picked::Paths(vec!["/out".into()])])
+            .with_file(profile, pdfcraft_testkit::gray_printer_profile())
+            .with_file(existing, b"earlier job".to_vec()),
+    );
+    let mut h = pdfx4_export_harness(files.clone());
     assert!(h.execute("standards.pdfx-save"));
     h.run_steps(3);
     h.get_by_label("Save PDF/X-4 with a printer profile…").click();
