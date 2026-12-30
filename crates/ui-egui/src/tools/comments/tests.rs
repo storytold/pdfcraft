@@ -129,8 +129,10 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     let left = vec![listed(0, 0, "comment", None)];
     let both = [(0, 0), (0, 3), (1, 0)];
     assert_eq!([(0, 2), (0, 3), (0, 4), (1, 0)].map(|k| after_delete(&before, &left, &both, k)), [Some((0, 0)), None, None, None]);
-    // The page lost more than A and its replies: nothing is guessed.
-    assert_eq!(after_delete(&before, &after[..1], &[gone], (0, 2)), None);
+    // The page lost more than A and its replies: only a comment no other reads like is still known.
+    assert_eq!(after_delete(&before, &after[..1], &[gone], (0, 2)), Some((0, 0)));
+    let twins = |n: usize| (0..n).map(|i| listed(0, i, "same", None)).collect::<Vec<_>>();
+    assert_eq!(after_delete(&twins(4), &twins(2), &[gone], (0, 2)), None);
     // Another annotation in the comment's place.
     let changed = vec![listed(0, 0, "something else", None), listed(0, 1, "B", Some((0, 0)))];
     assert_eq!(after_delete(&before, &changed, &[gone], (0, 2)), None);
@@ -144,13 +146,15 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     let replaced = [listed(0, 0, "note", None), listed(0, 1, "last", None)];
     let strike = page(Some("StrikeOutTextEdit"));
     assert_eq!([(0, 0), (0, 2), (0, 3)].map(|k| after_delete(&strike, &replaced, &[(0, 1)], k)), [Some((0, 0)), None, Some((0, 1))]);
-    // Two pages that list the same comments: the one not named keeps only what still reads the same in its place.
-    let shared = |n: usize| {
-        (0..2)
-            .flat_map(|p| ["a", "b", "c"].iter().filter(|c| n == 3 || **c != "b").enumerate().map(move |(i, c)| listed(p, i, c, None)))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!([(1, 0), (1, 1), (1, 2)].map(|k| after_delete(&shared(3), &shared(2), &[(0, 1)], k)), [Some((1, 0)), None, None]);
+    // Two pages that list the same comments: what goes from one goes from both, whichever page it was picked on.
+    let shared = |texts: &[&str]| (0..2).flat_map(|p| texts.iter().enumerate().map(move |(i, c)| listed(p, i, c, None))).collect::<Vec<_>>();
+    let all = shared(&["a", "b", "c"]);
+    assert_eq!([(1, 0), (1, 1), (1, 2)].map(|k| after_delete(&all, &shared(&["a", "c"]), &[(0, 1)], k)), [Some((1, 0)), None, Some((1, 1))]);
+    let from_both = [(0, 1), (1, 2)];
+    assert_eq!(
+        [(0, 0), (1, 0), (0, 2), (1, 1)].map(|k| after_delete(&all, &shared(&["a"]), &from_both, k)),
+        [Some((0, 0)), Some((1, 0)), None, None]
+    );
 
     let info = DocInfo { annotations: before.clone(), ..Default::default() };
     let moved = DocInfo { annotations: after.clone(), ..Default::default() };

@@ -465,23 +465,23 @@ fn message_after(
     Some((new_top, place + 1))
 }
 
-/// Where the annotation at `keep` is once those at `gone` were deleted, or `None` when it went
-/// with them. Deleting takes an annotation's replies (at any depth) and pop-ups out of its page's
-/// `/Annots` (`pdfcraft_annot::delete_annotation`), and everything after them moves up, so `keep`
-/// is found by its place among the page's annotations that stay. When the page lost other
-/// annotations than those, or the one in that place reads differently, it is not guessed at. A page
-/// that names none of `gone` can still lose some, when it shares its `/Annots` with one that does.
+/// Where the annotation at `keep` is once those at `gone` were deleted, or `None` when it went with them. When its
+/// page lost others too (it can share its `/Annots` with another page they were deleted on), only an annotation that
+/// no other reads like is still known.
 pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: &[(usize, usize)], keep: (usize, usize)) -> Option<(usize, usize)> {
-    let page = keep.0;
-    let tops: HashSet<usize> = gone.iter().filter(|g| g.0 == page).map(|g| g.1).collect();
-    if tops.contains(&keep.1) {
+    if gone.contains(&keep) {
         return None;
     }
-    if tops.is_empty() {
-        let at_keep = |list: &[Annotation]| list.iter().position(|a| (a.page, a.index) == keep);
-        let (was, now) = (before.get(at_keep(before)?)?, after.get(at_keep(after)?)?);
-        return reads_the_same(was, now).then_some(keep);
-    }
+    in_its_place(before, after, gone, keep).or_else(|| only_one_alike(before, after, keep))
+}
+
+/// [`after_delete`] by place. Deleting takes an annotation's replies (at any depth) and pop-ups out of its page's
+/// `/Annots` (`pdfcraft_annot::delete_annotation`), and everything after them moves up, so `keep` is found by its
+/// place among the page's annotations that stay. `None` when the page lost other annotations than those, or the one in
+/// that place reads differently.
+fn in_its_place(before: &[Annotation], after: &[Annotation], gone: &[(usize, usize)], keep: (usize, usize)) -> Option<(usize, usize)> {
+    let page = keep.0;
+    let tops: HashSet<usize> = gone.iter().filter(|g| g.0 == page).map(|g| g.1).collect();
     let (old, new) = (on_page(before, page), on_page(after, page));
     let goes = in_threads(&old, page, &tops);
     let stays: Vec<&Annotation> = old.iter().copied().filter(|a| !goes(a.index)).collect();
@@ -491,6 +491,17 @@ pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: &[
     let rank = stays.iter().position(|a| a.index == keep.1)?;
     let (was, now) = (stays.get(rank)?, new.get(rank)?);
     reads_the_same(was, now).then_some((now.page, now.index))
+}
+
+/// The annotation on `keep`'s page that reads like it, when it is the only one there, before and after.
+fn only_one_alike(before: &[Annotation], after: &[Annotation], keep: (usize, usize)) -> Option<(usize, usize)> {
+    let (old, new) = (on_page(before, keep.0), on_page(after, keep.0));
+    let was = *old.iter().find(|a| a.index == keep.1)?;
+    let only = |page: &[&Annotation]| {
+        let mut alike = page.iter().filter(|a| reads_the_same(was, a));
+        alike.next().filter(|_| alike.next().is_none()).map(|a| (a.page, a.index))
+    };
+    only(&old).and_then(|_| only(&new))
 }
 
 /// Whether two listings of an annotation, before and after an edit, can be the same one.
