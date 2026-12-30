@@ -53,7 +53,7 @@ impl Layouter<'_> {
         let rect = Rect::new(inner.x + x, inner.y + y, w, h);
         let start = self.item_count();
         self.draw_node(k, rect, ctx, depth + 1, sib)?;
-        if c.rotate != 0 && matches!(k, Node::Draw(_)) {
+        if k.turns_when_positioned() {
             let stands = k.standing_box(w, h);
             let extent = (inner.y + stands.y, inner.y + stands.bottom());
             self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
@@ -61,14 +61,14 @@ impl Layouter<'_> {
         Ok(())
     }
 
-    /// Turn the items the last page got since `start`, a draw, about `about`.
+    /// Turn the items the last page got since `start` about `about`.
     fn turn(&mut self, start: usize, about: (f64, f64), quarters: u8, extent: (f64, f64)) {
         let Some(page) = self.pages.last_mut().filter(|p| start < p.items.len()) else { return };
         let items = page.items.split_off(start);
         page.items.push(Item::Turned(Box::new(Turned { about, quarters, extent, items })));
-        // One item now, kept whole by what it is: the record of its items, the last one kept,
-        // would fall on the next.
-        if self.leaves.last().is_some_and(|leaf| leaf.0 == start) {
+        // The group now stays whole. Its former children's ranges would refer to
+        // unrelated items after the group, giving them the wrong page breaks.
+        while self.leaves.last().is_some_and(|leaf| leaf.0 >= start) {
             self.leaves.pop();
         }
     }

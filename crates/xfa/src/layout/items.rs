@@ -33,11 +33,11 @@ pub enum Item {
         views: Views,
         item: Box<Item>,
     },
-    /// A draw turned about its anchor.
+    /// A draw or group of draws turned about its anchor.
     Turned(Box<Turned>),
 }
 
-/// A draw turned about its anchor ([`Item::Turned`]). It stays one item, so a page break doesn't
+/// A draw or group of draws turned about its anchor ([`Item::Turned`]). It stays one item, so a page break doesn't
 /// cut it, and what it holds is written unturned under one matrix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turned {
