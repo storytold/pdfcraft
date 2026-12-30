@@ -397,6 +397,12 @@ pub(crate) struct EditCtx {
     /// What [`Edit::UnembedFonts`] did to each font, for
     /// [`Session::unembed_fonts`](crate::Session::unembed_fonts).
     pub(crate) unembedded: Option<pdfcraft_optimize::unembed::Plan>,
+    /// The edit made bookmarks from tagged headings and some may be missing
+    /// ([`pdfcraft_a11y::headings_with_truncation`]), for the document's notices.
+    pub(crate) headings_left_out: bool,
+    /// The edit made a tree of bookmarks and kept some shallower than their level, at the deepest
+    /// level a listing shows ([`pdfcraft_organize::BookmarkTree`]), for the document's notices.
+    pub(crate) bookmarks_kept_shallower: bool,
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
@@ -457,6 +463,8 @@ impl EditCtx {
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
             unembedded: None,
+            headings_left_out: false,
+            bookmarks_kept_shallower: false,
             permissions: None,
         }
     }
@@ -768,7 +776,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::import_outline(doc, parent, *index, bookmarks, *replace)?;
         }
         Edit::BookmarksFromStructure => {
-            pdfcraft_organize::add_bookmark_tree(doc, "Untitled", &crate::suggest_outline::structure_entries(doc).0)?;
+            let (entries, left_out) = crate::suggest_outline::structure_entries(doc);
+            // Headings that were all left out are not a document without headings: say which.
+            if entries.is_empty() && left_out {
+                return Err(EditError::Invalid(
+                    "this document's tagged headings can't be made into bookmarks: they are numbered past H255, or the structure is too large to read"
+                        .into(),
+                ));
+            }
+            let tree = pdfcraft_organize::add_bookmark_tree(doc, "Untitled", &entries)?;
+            cx.headings_left_out |= left_out;
+            cx.bookmarks_kept_shallower |= tree.kept_shallower;
         }
         Edit::BookmarksFromTextStyles { levels } => {
             if levels.is_empty() {
@@ -788,7 +806,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             if entries.is_empty() {
                 return Err(EditError::Invalid("no text is set in the chosen styles".into()));
             }
-            pdfcraft_organize::add_bookmark_tree(doc, "Untitled", &entries)?;
+            cx.bookmarks_kept_shallower |= pdfcraft_organize::add_bookmark_tree(doc, "Untitled", &entries)?.kept_shallower;
         }
         Edit::NumberPages { from, to, style, prefix, first } => pdfcraft_organize::number_pages(doc, *from, *to, *style, prefix, *first)?,
         Edit::AddMeasurement(m) => {

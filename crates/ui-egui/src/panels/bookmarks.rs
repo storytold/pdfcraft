@@ -56,6 +56,22 @@ pub(crate) fn list_id(doc: pdfcraft_engine::DocId) -> egui::Id {
     egui::Id::unique(("bookmark-list", doc.0))
 }
 
+/// After bookmarks were made from headings (`pdfcraft_engine::EditNotice::BookmarksPartial`):
+/// headings may have no bookmark, or some were kept at the deepest level the list shows, or both.
+pub(crate) fn partial_bookmarks_message(left_out: bool, kept_shallower: bool) -> String {
+    let left_out = left_out.then(|| {
+        tl!("Some headings may have no bookmark: the document has more headings, deeper tags or longer titles than can be read, or headings numbered past H255.")
+            .to_string()
+    });
+    let kept_shallower = kept_shallower.then(|| {
+        crate::i18n::fmt(
+            tl!("Headings more than {levels} levels below the new bookmark were kept at that level."),
+            &[("levels", &pdfcraft_engine::MAX_LEVELS_UNDER_BOOKMARK.to_string())],
+        )
+    });
+    left_out.into_iter().chain(kept_shallower).collect::<Vec<_>>().join(" ")
+}
+
 /// Asks the bookmark list of `doc` to open the rename editor on the bookmark at `path`.
 pub(crate) fn start_rename(ctx: &egui::Context, doc: pdfcraft_engine::DocId, path: &[usize]) {
     request_rename(ctx, list_id(doc), &path.to_vec());

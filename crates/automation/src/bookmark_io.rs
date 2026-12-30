@@ -10,8 +10,9 @@ use crate::{Args, Automation, Result, ToolError, failed};
 use pdfcraft_engine::{DocId, Edit, OutlineNode};
 use serde_json::{Value, json};
 
-/// Deepest nesting a bookmark tree may have (the listing reaches 33 levels).
-const MAX_DEPTH: usize = 33;
+/// Deepest nesting a bookmark tree may have: the levels a listing shows, which are a top-level
+/// bookmark and the levels under it.
+const MAX_DEPTH: usize = pdfcraft_engine::MAX_LEVELS_UNDER_BOOKMARK.saturating_add(1);
 
 /// The keys a node may have: the ones [`node_json`] writes.
 const NODE_KEYS: [&str; 8] = ["title", "page", "view", "color", "bold", "italic", "open", "children"];
@@ -70,13 +71,15 @@ impl Automation {
             pdfcraft_engine::suggest_outline::OutlineSource::Structure => "structure",
             pdfcraft_engine::suggest_outline::OutlineSource::Layout => "layout",
         };
+        let (tree, kept_shallower) = s.nested();
         let mut out = json!({
             "source": source,
-            "bookmarks": s.tree().iter().map(node_json).collect::<Vec<_>>(),
+            "bookmarks": tree.iter().map(node_json).collect::<Vec<_>>(),
             "headings": s.entries.len(),
             "pages": s.pages,
             "pages_read": s.pages_read,
             "truncated": s.truncated,
+            "kept_shallower": kept_shallower,
         });
         if s.entries.is_empty() {
             out["note"] = json!(

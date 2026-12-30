@@ -19,8 +19,10 @@ use crate::text_style_bookmarks::{Line, MAX_BOOKMARKS, MAX_TITLE_CHARS, SIZE_TOL
 /// Blocks looked back over for one a line continues: a heading's next line can come after lines
 /// of other columns on the same row.
 const LOOKBACK: usize = 8;
-/// The deepest a suggested tree nests: bookmark_import takes 33 levels, counting a parent.
-const MAX_DEPTH: usize = 32;
+/// The deepest a suggested tree nests: as deep as the bookmarks New Bookmarks from Structure makes
+/// of the same headings under its new bookmark, so that bookmark_import takes the tree under a
+/// top-level bookmark and a bookmark list shows all of it there.
+const MAX_DEPTH: usize = pdfcraft_organize::MAX_LEVELS_UNDER_BOOKMARK;
 /// How far, in ems, text may sit beside a line and still be in the same sentence: a word space is
 /// about a quarter of an em and a justified one rarely passes half. A gutter between columns can
 /// be under an em, so this stays below it.
@@ -59,13 +61,21 @@ impl OutlineSuggestion {
     /// The entries as a bookmark tree, every bookmark expanded: a level-2 entry goes under the
     /// level-1 entry before it, and so on. Levels deeper than [`MAX_DEPTH`] stay at that depth.
     pub fn tree(&self) -> Vec<OutlineNode> {
-        nest(&self.entries, &mut 0, 0, 0)
+        self.nested().0
+    }
+
+    /// [`OutlineSuggestion::tree`], and whether an entry that would nest deeper than
+    /// [`MAX_DEPTH`] was kept at that depth.
+    pub fn nested(&self) -> (Vec<OutlineNode>, bool) {
+        let mut kept_shallower = false;
+        (nest(&self.entries, &mut 0, 0, 0, &mut kept_shallower), kept_shallower)
     }
 }
 
 /// The entries from `*at` on that go under a parent of level `above` at `depth` (recursion
-/// bounded by [`MAX_DEPTH`]); `*at` ends at the first that doesn't.
-fn nest(entries: &[OutlineEntry], at: &mut usize, above: u8, depth: usize) -> Vec<OutlineNode> {
+/// bounded by [`MAX_DEPTH`]); `*at` ends at the first that doesn't. `kept_shallower` is set when
+/// an entry stays beside the one it would have gone under.
+fn nest(entries: &[OutlineEntry], at: &mut usize, above: u8, depth: usize, kept_shallower: &mut bool) -> Vec<OutlineNode> {
     let mut out = Vec::new();
     while let Some(e) = entries.get(*at) {
         if depth > 0 && e.level <= above {
@@ -74,7 +84,9 @@ fn nest(entries: &[OutlineEntry], at: &mut usize, above: u8, depth: usize) -> Ve
         *at = at.saturating_add(1);
         let mut n = node(e);
         if depth.saturating_add(1) < MAX_DEPTH {
-            n.children = nest(entries, at, e.level, depth.saturating_add(1));
+            n.children = nest(entries, at, e.level, depth.saturating_add(1), kept_shallower);
+        } else if entries.get(*at).is_some_and(|next| next.level > e.level) {
+            *kept_shallower = true;
         }
         out.push(n);
     }

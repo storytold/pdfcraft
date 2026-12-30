@@ -19,7 +19,13 @@ use crate::{OrganizeError, walk};
 
 /// Deepest level a listing enters (the top level is 0). Bookmarks deeper than this are not
 /// listed; edits still reach them by path.
-pub(crate) const LIST_DEPTH: usize = 32;
+pub(crate) const LIST_DEPTH: usize = MAX_LEVELS_UNDER_BOOKMARK;
+
+/// How many levels of bookmarks a listing shows under a top-level bookmark, which is one more
+/// level itself. Whatever makes a tree of bookmarks under one new top-level bookmark
+/// ([`add_bookmark_tree`], a suggested outline) nests no deeper, so that every bookmark it makes
+/// is listed.
+pub const MAX_LEVELS_UNDER_BOOKMARK: usize = 32;
 
 /// Deepest name-tree node read when looking up named destinations.
 const NAME_TREE_DEPTH: usize = 32;
@@ -660,10 +666,24 @@ pub struct OutlineEntry {
     pub top: Option<f64>,
 }
 
+/// The bookmarks [`add_bookmark_tree`] added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkTree {
+    /// The path of the new top-level bookmark that holds them.
+    pub path: Vec<usize>,
+    /// Entries that would have nested deeper than [`MAX_LEVELS_UNDER_BOOKMARK`] were kept at that
+    /// level, after the entry they would have gone under.
+    pub kept_shallower: bool,
+}
+
 /// Add a new top-level bookmark `parent_title` (first in the list) holding `entries` nested by
 /// level, as Acrobat does for bookmarks made from structure; everything starts expanded.
-/// Returns the parent's path.
-pub fn add_bookmark_tree(doc: &mut Document, parent_title: &str, entries: &[OutlineEntry]) -> Result<Vec<usize>> {
+///
+/// The entries nest at most [`MAX_LEVELS_UNDER_BOOKMARK`] levels under the new bookmark, the
+/// deepest a listing shows: an entry that would go deeper stays at that level, as the next
+/// sibling of the entry it would have gone under, and [`BookmarkTree::kept_shallower`] says so.
+/// Every entry becomes a bookmark, in order.
+pub fn add_bookmark_tree(doc: &mut Document, parent_title: &str, entries: &[OutlineEntry]) -> Result<BookmarkTree> {
     if entries.is_empty() {
         return Err(OutlineError::NoEntries);
     }
@@ -678,6 +698,7 @@ pub fn add_bookmark_tree(doc: &mut Document, parent_title: &str, entries: &[Outl
     // (level, item, its children so far); the bottom is the new parent.
     let mut stack: Vec<(u8, ObjRef, Vec<ObjRef>)> = vec![(0, parent, Vec::new())];
     let mut done: Vec<(ObjRef, Vec<ObjRef>)> = Vec::new();
+    let mut kept_shallower = false;
     for (e, page) in entries.iter().zip(targets) {
         let mut d = Dict::new();
         d.set(b"Title".to_vec(), Object::String(PdfString::text(&e.title)));
@@ -687,6 +708,12 @@ pub fn add_bookmark_tree(doc: &mut Document, parent_title: &str, entries: &[Outl
         }
         let item = doc.add(Object::Dict(d));
         while stack.len() > 1 && stack.last().is_some_and(|s| s.0 >= e.level) {
+            done.extend(stack.pop().map(|(_, r, kids)| (r, kids)));
+        }
+        // The stack holds the new parent and one entry per level under it: an entry under a
+        // full stack would be a level deeper than a listing shows.
+        if stack.len() > MAX_LEVELS_UNDER_BOOKMARK {
+            kept_shallower = true;
             done.extend(stack.pop().map(|(_, r, kids)| (r, kids)));
         }
         if let Some(top) = stack.last_mut() {
@@ -707,7 +734,7 @@ pub fn add_bookmark_tree(doc: &mut Document, parent_title: &str, entries: &[Outl
     relink(doc, root, &top)?;
     put(doc, parent, b"Count", Some(Object::Int(1)))?;
     recount(doc)?;
-    Ok(vec![0])
+    Ok(BookmarkTree { path: vec![0], kept_shallower })
 }
 
 /// Change a bookmark's title.

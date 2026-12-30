@@ -1,6 +1,8 @@
 //! Bookmarks from tagged headings numbered past H6, which the PDF 2.0 standard structure
 //! namespace has: `bookmark_suggest` and `bookmark_from_structure` nest them by their number, and
 //! the bookmarks keep their page and their element (`/SE`) through undo, redo, save and reopen.
+//! Headings nested deeper than a bookmark list shows are kept at its deepest level, so that every
+//! bookmark made is listed; headings numbered past H255 are left out; the result says either.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,11 +49,19 @@ const HEADINGS: [(&str, &str, u64, bool); 13] = [
 
 /// A two-page PDF 2.0 document tagged with [`HEADINGS`].
 fn report() -> Vec<u8> {
-    let kids: String = (0..HEADINGS.len()).map(|i| format!("{} 0 R ", 8 + i)).collect();
-    let elements = HEADINGS.iter().map(|(ty, title, page, pdf2)| {
-        let (page, ns) = (page + 2, if *pdf2 { "/NS 7 0 R" } else { "" });
-        format!("<< /Type /StructElem /S /{ty} /P 6 0 R /Pg {page} 0 R /ActualText ({title}) {ns} >>")
-    });
+    tagged(HEADINGS.iter().map(|(ty, title, page, pdf2)| (ty.to_string(), title.to_string(), *page, *pdf2)))
+}
+
+/// A two-page PDF 2.0 document whose Document element holds `headings` in order: type, title,
+/// 1-based page, and whether the element is in the PDF 2.0 namespace.
+fn tagged(headings: impl Iterator<Item = (String, String, u64, bool)>) -> Vec<u8> {
+    let elements: Vec<String> = headings
+        .map(|(ty, title, page, pdf2)| {
+            let (page, ns) = (page + 2, if pdf2 { "/NS 7 0 R" } else { "" });
+            format!("<< /Type /StructElem /S /{ty} /P 6 0 R /Pg {page} 0 R /ActualText ({title}) {ns} >>")
+        })
+        .collect();
+    let kids: String = (0..elements.len()).map(|i| format!("{} 0 R ", 8 + i)).collect();
     pdfcraft_testkit::Pdf::new()
         .version("2.0")
         .obj("<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>")
@@ -63,6 +73,33 @@ fn report() -> Vec<u8> {
         .obj("<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>")
         .objs(elements)
         .build()
+}
+
+/// [`tagged`] with headings of `types` in order, all on page 1 and in the PDF 2.0 namespace, each
+/// titled by its place and type ("3 H7").
+fn numbered(types: &[String]) -> Vec<u8> {
+    tagged(types.iter().enumerate().map(|(i, ty)| (ty.clone(), heading_title(i, ty), 1, true)))
+}
+
+fn heading_title(place: usize, ty: &str) -> String {
+    format!("{} {ty}", place + 1)
+}
+
+/// `types` as a document open in a session of its own folder.
+fn opened(name: &str, types: &[String]) -> (Automation, PathBuf, u64) {
+    let dir = tmp(name);
+    std::fs::write(dir.join("headings.pdf"), numbered(types)).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "headings.pdf" }))["doc"].as_u64().unwrap();
+    (a, dir, doc)
+}
+
+/// What `tool` says when it refuses `args`.
+fn refused(a: &mut Automation, tool: &str, args: Value) -> String {
+    match a.call(tool, &args) {
+        Ok(c) => panic!("{tool} {args}: expected a refusal, got {c:?}"),
+        Err(e) => e.to_string(),
+    }
 }
 
 /// A bookmark in outline order: how deep it is, its title and its 1-based page.
@@ -81,8 +118,36 @@ fn rows(nodes: &Value, depth: usize, out: &mut Vec<Row>) {
 fn under_untitled(listing: &Value) -> Vec<Row> {
     let mut all = Vec::new();
     rows(&listing["bookmarks"], 0, &mut all);
-    assert_eq!(all.first().map(|r| (r.0, r.1.as_str())), Some((0, "Untitled")), "{listing}");
+    below_untitled(all)
+}
+
+fn below_untitled(all: Vec<Row>) -> Vec<Row> {
+    assert_eq!(all.first().map(|r| (r.0, r.1.as_str())), Some((0, "Untitled")), "{all:?}");
     all.into_iter().skip(1).map(|(depth, title, page)| (depth - 1, title, page)).collect()
+}
+
+/// Every bookmark `bookmark_list` shows of `doc`, read `limit` at a time by following `next` to
+/// the end. A bookmark's depth is its path's, since a page can start below its parent.
+fn listed(a: &mut Automation, doc: u64, limit: u64) -> Vec<Row> {
+    fn gather(nodes: &Value, out: &mut Vec<Row>) {
+        for n in nodes.as_array().into_iter().flatten() {
+            out.push((n["path"].as_array().unwrap().len() - 1, n["title"].as_str().unwrap().to_string(), n["page"].as_u64()));
+            gather(&n["children"], out);
+        }
+    }
+    let (mut out, mut offset) = (Vec::new(), Some(0));
+    while let Some(at) = offset {
+        let page = ok(a, "bookmark_list", json!({ "doc": doc, "offset": at, "limit": limit }));
+        gather(&page["bookmarks"], &mut out);
+        offset = page["next"].as_u64();
+        assert!(offset.is_none_or(|next| next > at), "the listing does not advance: {page}");
+    }
+    out
+}
+
+/// The titles of `rows`, in order.
+fn titles(rows: &[Row]) -> Vec<&str> {
+    rows.iter().map(|r| r.1.as_str()).collect()
 }
 
 /// The headings as bookmarks: each nested under the last one with a smaller number.
@@ -173,5 +238,116 @@ fn bookmarks_from_numbered_headings_past_h6_survive_undo_redo_save_and_reopen() 
         check_saved(&dir.join(file));
         let reopened = ok(&mut a, "doc_open", json!({ "path": file }))["doc"].as_u64().unwrap();
         assert_eq!(under_untitled(&ok(&mut a, "bookmark_list", json!({ "doc": reopened }))), expected(), "{file}");
+    }
+}
+
+/// Headings H1 to H`deepest`, each under the one before: every one has a bookmark that
+/// `bookmark_list` shows, in order, and the suggestion, the bookmarks made, an export and the
+/// files saved all hold the same tree. `nests_past_the_list` is whether the chain is deeper than
+/// the list shows under one bookmark, which the result then says.
+fn chain_is_listed_whole(name: &str, deepest: usize, nests_past_the_list: bool) {
+    let types: Vec<String> = (1..=deepest).map(|n| format!("H{n}")).collect();
+    let expected: Vec<String> = types.iter().enumerate().map(|(i, ty)| heading_title(i, ty)).collect();
+    let (mut a, dir, doc) = opened(name, &types);
+
+    let suggestion = ok(&mut a, "bookmark_suggest", json!({ "doc": doc }));
+    let mut suggested = Vec::new();
+    rows(&suggestion["bookmarks"], 0, &mut suggested);
+    assert_eq!(titles(&suggested), expected, "the suggestion");
+
+    let made = ok(&mut a, "bookmark_from_structure", json!({ "doc": doc }));
+    // A page size that does not divide the outline, so that pages start at every depth.
+    let all = below_untitled(listed(&mut a, doc, 7));
+    assert_eq!(titles(&all), expected, "a heading has no bookmark in the list");
+    assert_eq!(all, suggested, "the bookmarks made are not the tree that was suggested");
+    // Both say when headings were kept shallower than their level, and only then.
+    assert_eq!((suggestion["truncated"].as_bool(), suggestion["kept_shallower"].as_bool()), (Some(false), Some(nests_past_the_list)));
+    assert_eq!((made["truncated"].as_bool(), made["kept_shallower"].as_bool()), (Some(false), Some(nests_past_the_list)), "{made}");
+    assert_eq!(made["warnings"].as_array().is_some_and(|w| !w.is_empty()), nests_past_the_list, "{}", made["warnings"]);
+
+    // Nothing is nested where an export can't reach, and what it writes comes back as it was.
+    let exported = ok(&mut a, "bookmark_export", json!({ "doc": doc }));
+    assert_eq!(exported["truncated"], false);
+    ok(&mut a, "bookmark_import", json!({ "doc": doc, "bookmarks": exported["bookmarks"], "replace": true }));
+    assert_eq!(below_untitled(listed(&mut a, doc, 100)), all, "after export and import");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(listed(&mut a, doc, 100), Vec::<Row>::new(), "undo left bookmarks behind");
+    ok(&mut a, "edit_redo", json!({ "doc": doc }));
+    assert_eq!(below_untitled(listed(&mut a, doc, 100)), all, "after undo and redo");
+
+    assert_eq!(ok(&mut a, "doc_save", json!({ "doc": doc }))["incremental"], true);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "full.pdf" }));
+    for file in ["headings.pdf", "full.pdf"] {
+        let reopened = ok(&mut a, "doc_open", json!({ "path": file }))["doc"].as_u64().unwrap();
+        assert_eq!(below_untitled(listed(&mut a, reopened, 7)), all, "{file}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn headings_nested_as_deep_as_the_bookmark_list_shows_are_bookmarks_at_their_own_levels() {
+    chain_is_listed_whole("h32", 32, false);
+}
+
+#[test]
+fn a_heading_nested_one_level_past_the_bookmark_list_keeps_a_bookmark_that_is_listed() {
+    chain_is_listed_whole("h33", 33, true);
+}
+
+#[test]
+fn headings_down_to_h255_all_keep_a_bookmark_that_is_listed() {
+    chain_is_listed_whole("h255", 255, true);
+}
+
+/// Numbers with gaps nest by order, not by how far apart they are: H255 under H1 is one level
+/// down. The headings numbered past H255 are left out, the rest keep their places, and the result
+/// says headings are missing, through save and reopen.
+#[test]
+fn headings_numbered_past_h255_are_left_out_of_a_mixed_outline_and_reported() {
+    let types: Vec<String> = ["H1", "H255", "H7", "H256", "H2", "H33", "H34", "H1000", "H3"].iter().map(|t| t.to_string()).collect();
+    let depths = [Some(0), Some(1), Some(1), None, Some(1), Some(2), Some(3), None, Some(2)];
+    let expected: Vec<Row> =
+        types.iter().enumerate().zip(depths).filter_map(|((i, ty), depth)| Some((depth?, heading_title(i, ty), Some(1)))).collect();
+    let (mut a, dir, doc) = opened("mixed", &types);
+
+    let suggestion = ok(&mut a, "bookmark_suggest", json!({ "doc": doc }));
+    let mut suggested = Vec::new();
+    rows(&suggestion["bookmarks"], 0, &mut suggested);
+    assert_eq!(suggested, expected, "the suggestion");
+
+    let made = ok(&mut a, "bookmark_from_structure", json!({ "doc": doc }));
+    assert_eq!(under_untitled(&made), expected);
+    assert!(made["warnings"].as_array().is_some_and(|w| !w.is_empty()), "headings were left out without a warning: {made}");
+    assert_eq!((made["truncated"].as_bool(), made["kept_shallower"].as_bool()), (Some(true), Some(false)), "{made}");
+    assert_eq!((suggestion["truncated"].as_bool(), suggestion["kept_shallower"].as_bool()), (Some(true), Some(false)));
+
+    assert_eq!(ok(&mut a, "doc_save", json!({ "doc": doc }))["incremental"], true);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "full.pdf" }));
+    for file in ["headings.pdf", "full.pdf"] {
+        let reopened = ok(&mut a, "doc_open", json!({ "path": file }))["doc"].as_u64().unwrap();
+        assert_eq!(below_untitled(listed(&mut a, reopened, 3)), expected, "{file}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A document whose only headings can't be bookmarks is not a document without headings: the
+/// refusal says which, and neither leaves anything behind.
+#[test]
+fn a_document_whose_only_headings_are_numbered_past_h255_is_not_one_without_headings() {
+    let (mut none, none_dir, none_doc) = opened("no-headings", &[]);
+    let without = refused(&mut none, "bookmark_from_structure", json!({ "doc": none_doc }));
+
+    let (mut a, dir, doc) = opened("only-past-h255", &["H256".to_string(), "H1000".to_string()]);
+    let beyond = refused(&mut a, "bookmark_from_structure", json!({ "doc": doc }));
+    assert_ne!(beyond, without, "headings that can't be bookmarks were reported as no headings");
+    assert!(beyond.contains("H255"), "{beyond}");
+    assert_eq!(listed(&mut a, doc, 100), Vec::<Row>::new(), "the refusal left bookmarks behind");
+
+    let suggestion = ok(&mut a, "bookmark_suggest", json!({ "doc": doc }));
+    assert_eq!((suggestion["headings"].as_u64(), suggestion["truncated"].as_bool()), (Some(0), Some(true)), "{suggestion}");
+    for d in [none_dir, dir] {
+        let _ = std::fs::remove_dir_all(d);
     }
 }

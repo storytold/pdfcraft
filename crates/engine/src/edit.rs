@@ -152,7 +152,9 @@ pub enum Edit {
     },
     /// Bookmarks for the tagged headings (H, H1–H6, and the deeper numbered headings of the PDF
     /// 2.0 standard structure namespace), nested by level under a new first "Untitled" bookmark
-    /// (New Bookmarks from Structure).
+    /// (New Bookmarks from Structure). Headings left out, or kept at the deepest level a bookmark
+    /// list shows, are said in [`EditNotice::BookmarksPartial`](crate::EditNotice::BookmarksPartial);
+    /// headings that were all left out are refused as that, not as a document without headings.
     BookmarksFromStructure,
     /// Bookmarks for the lines set in `levels`' styles (the first is level 1, the next nests
     /// under it, …), under a new first "Untitled" bookmark (#1693; see [`crate::text_style_bookmarks`]).
