@@ -20548,29 +20548,77 @@ fn xfa_scripts_reset_and_empty_every_global_copy() {
     }
 }
 
-/// A reset of the whole form gives a global field its own default, also when a hidden copy of it
-/// has none.
+/// A reset of the whole form gives a global value the first default its copies have, whichever of
+/// them are hidden or have none.
 #[test]
-fn xfa_reset_keeps_the_default_of_a_field_with_a_hidden_copy() {
-    let copy = |name: &str, more: &str, default: &str| {
+fn xfa_reset_keeps_the_default_one_copy_of_a_field_has() {
+    let copy = |at: usize, (hidden, default): (bool, &str)| {
+        let presence = if hidden { r#" presence="hidden""# } else { "" };
+        let default = if default.is_empty() { String::new() } else { format!("<value><text>{default}</text></value>") };
         format!(
-            r#"<subform name="{name}" layout="tb"{more}><field name="client" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"/>{default}</field></subform>"#
+            r#"<subform name="s{at}" layout="tb"{presence}><field name="client" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"/>{default}</field></subform>"#
         )
     };
     let button = r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>"#;
-    let shown = copy("one", "", "<value><text>D</text></value>");
-    let hidden = copy("also", r#" presence="hidden""#, "");
-    for fields in [shown.clone() + &hidden, hidden + &shown] {
+    let (shown, hidden) = (false, true);
+    for (copies, after) in [
+        ([(shown, "D"), (hidden, ""), (hidden, "")], "D"),
+        ([(hidden, ""), (shown, "D"), (hidden, "E")], "D"),
+        ([(hidden, "E"), (shown, ""), (shown, "D")], "D"),
+        ([(hidden, ""), (shown, ""), (hidden, "E")], "E"),
+        ([(hidden, ""), (hidden, "D"), (hidden, "E")], "D"),
+        ([(hidden, "E"), (hidden, "D"), (hidden, "")], "E"),
+        ([(shown, ""), (hidden, ""), (hidden, "")], ""),
+    ] {
         let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let fields: String = copies.iter().enumerate().map(|(at, c)| copy(at, *c)).collect();
         let xdp = earlier_form(&(fields + button), "<client>Ann</client>");
         let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
-        let som = ["form[0].one[0].client[0]"];
-        assert_eq!(xfa_shown(&s, id, &som).concat(), ["Ann"]);
+        let shown = |s: &Session| {
+            let soms: Vec<String> = (0..3).filter(|&at| !copies[at].0).map(|at| format!("form[0].s{at}[0].client[0]")).collect();
+            xfa_shown(s, id, &soms.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert!(shown(&s).iter().all(|v| v.concat() == "Ann"), "{copies:?}");
         let button = xfa_field_name(&s, id, "form[0].go[0]");
         assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
-        assert_eq!(xfa_shown(&s, id, &som).concat(), ["D"]);
+        assert!(shown(&s).iter().all(|v| v.concat() == after), "{copies:?}: {:?}", shown(&s));
+        let data = xfa_saved_data(&s.save_bytes(id).unwrap());
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.client")).unwrap_or(""), after, "{copies:?}");
+    }
+}
+
+/// A script may set a choice of global check boxes through any of them: the box of the value goes
+/// on, and the data holds it for the calculations.
+#[test]
+fn xfa_scripts_set_a_choice_through_another_of_its_boxes() {
+    let check = |at: &str, on: &str| {
+        format!(
+            r#"<subform name="{at}" layout="tb"><field name="sex" w="20pt" h="20pt"><ui><checkButton/></ui><bind match="global"/><items><text>{on}</text></items></field></subform>"#
+        )
+    };
+    let seen = r#"<field name="seen" w="80pt" h="20pt"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">"saw " + form.one.sex.rawValue + form.also.sex.rawValue</script></calculate></field>"#;
+    for (at, value, after, seen_as) in [
+        ("one", "F", ["", "F"], "saw FF"),
+        ("also", "M", ["M", ""], "saw MM"),
+        ("one", "M", ["M", ""], "saw MM"),
+        ("also", "X", ["", ""], "saw nullnull"),
+    ] {
+        let button = format!(
+            r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">form.{at}.sex.rawValue = "{value}";</script></event></field>"#
+        );
+        let xdp = earlier_form(&(check("one", "M") + &check("also", "F") + seen + &button), "");
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let button = xfa_field_name(&s, id, "form[0].go[0]");
+        assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
+        let boxes = ["form[0].one[0].sex[0]", "form[0].also[0].sex[0]"];
+        assert_eq!(xfa_shown(&s, id, &boxes).iter().map(|v| v.concat()).collect::<Vec<_>>(), after, "{at} {value}");
+        assert_eq!(xfa_shown(&s, id, &["form[0].seen[0]"]).concat(), [seen_as], "{at} {value}");
         let saved = s.save_bytes(id).unwrap();
-        assert_eq!(xfa_saved_data(&saved).text_at(&pdfcraft_xfa::som_to_path("form.client")), Some("D"));
+        let data = xfa_saved_data(&saved);
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form.sex")).unwrap_or(""), after.concat(), "{at} {value}");
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(xfa_shown(&s, again, &boxes).iter().map(|v| v.concat()).collect::<Vec<_>>(), after, "{at} {value} reopened");
     }
 }
 

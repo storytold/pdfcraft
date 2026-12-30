@@ -5,7 +5,7 @@
 //! presence and access changes become overrides kept in the PDF, added or removed rows change
 //! the datasets, and any of those lays the form out again.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfcraft_js::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps};
@@ -564,10 +564,26 @@ fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
         .collect()
 }
 
-/// Keep `som` and its `default` for the value at `path` unless an earlier object's isn't blank.
-fn keep_first_default(shared: &mut BTreeMap<pdfcraft_xfa::DataPath, (String, String)>, path: pdfcraft_xfa::DataPath, som: String, default: String) {
-    if shared.get(&path).is_none_or(|(_, first)| first.trim().is_empty() && !default.trim().is_empty()) {
-        shared.insert(path, (som, default));
+/// The default each data node goes back to in a reset, with the object it comes from: the first
+/// that isn't blank, for the copies that share a node.
+#[derive(Default)]
+struct ResetDefaults {
+    values: Vec<(pdfcraft_xfa::DataPath, String, String)>,
+    by_path: HashMap<pdfcraft_xfa::DataPath, usize>,
+}
+
+impl ResetDefaults {
+    fn add(&mut self, path: pdfcraft_xfa::DataPath, som: &str, default: String) {
+        match self.by_path.get(&path).map(|&at| &mut self.values[at]) {
+            None => {
+                self.by_path.insert(path.clone(), self.values.len());
+                self.values.push((path, som.to_string(), default));
+            }
+            Some((_, first_som, first)) if first.trim().is_empty() && !default.trim().is_empty() => {
+                (*first_som, *first) = (som.to_string(), default);
+            }
+            Some(_) => {}
+        }
     }
 }
 
@@ -826,6 +842,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         // the first widget bound to the node, else the value itself.
         let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
         let mut text = value.to_string();
+        // The box of a choice the value turns on, when it isn't the one at `som`.
+        let mut chosen_box: Option<String> = None;
         let mut changed = false;
         for name in &names {
             let Some(info) = self.fields().get(name).cloned() else { continue };
@@ -857,12 +875,18 @@ impl<'a, 'b> Runner<'a, 'b> {
             if primary.as_deref() == Some(name.as_str()) {
                 text = data_text(&updated);
             }
+            if updated.kind == K::CheckBox && !updated.value.is_empty() {
+                chosen_box.get_or_insert_with(|| updated.on_state.clone());
+            }
             if same {
                 continue;
             }
             self.fields().insert(name.clone(), updated);
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
+        }
+        if text.is_empty() {
+            text = chosen_box.unwrap_or_default();
         }
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
             self.value_op(som, path, text);
@@ -968,37 +992,20 @@ impl<'a, 'b> Runner<'a, 'b> {
                 {
                     out.push(n.som.clone());
                 }
-                stack.extend(n.children.iter());
+                stack.extend(n.children.iter().rev());
             }
             out
         };
-        // The values widgets not named here may be bound to as well, each with the object that says
-        // what it goes back to: the first of the form whose default isn't blank, widgets first.
-        let mut shared: BTreeMap<pdfcraft_xfa::DataPath, (String, String)> = BTreeMap::new();
-        let mut unshown_shared = Vec::new();
-        for som in unshown {
-            // A floating field rich text embeds goes back to its default with every row that
-            // holds it (below).
-            if pdfcraft_xfa::field_is_embedded(self.tpl, &som) {
-                continue;
-            }
-            let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
-            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som);
-            if self.widgets_at(&path).is_empty() {
-                self.reset_data(path, text);
-            } else {
-                unshown_shared.push((path, som, text));
-            }
-        }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
         if widgets {
             pdfcraft_forms::reset(self.doc, listed.as_deref()).map_err(|e| e.to_string())?;
         }
         self.fields = None;
-        let has_hidden_copy: HashSet<pdfcraft_xfa::DataPath> = unshown_shared.iter().map(|(path, _, _)| path.clone()).collect();
         let infos = self.fields().clone();
         let listed: Option<HashSet<&String>> = listed.as_ref().map(|l| l.iter().collect());
+        // What each value goes back to, widgets before the copies without one.
+        let mut defaults = ResetDefaults::default();
         let mut widget_soms: Vec<(&String, &String)> = by_som.iter().filter(|_| widgets).collect();
         widget_soms.sort_by_key(|(som, name)| (infos.get(*name).map(|info| info.position), *som));
         for (som, name) in widget_soms {
@@ -1010,17 +1017,23 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
-            let default = data_text(info);
-            if self.widgets_at(&path).len() < 2 && !has_hidden_copy.contains(&path) {
-                self.reset_data(path, default);
-            } else {
-                keep_first_default(&mut shared, path, som.clone(), default);
-            }
+            defaults.add(path, som, data_text(info));
         }
-        unshown_shared.into_iter().for_each(|(path, som, default)| keep_first_default(&mut shared, path, som, default));
-        for (path, (som, default)) in shared {
-            self.reset_data(path, default.clone());
-            self.set_value(&som, &default);
+        for som in &unshown {
+            // A floating field rich text embeds goes back to its default with every row that
+            // holds it (below).
+            if pdfcraft_xfa::field_is_embedded(self.tpl, som) {
+                continue;
+            }
+            let Some(default) = pdfcraft_xfa::reset_default(self.tpl, som) else { continue };
+            defaults.add(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som), som, default);
+        }
+        for (path, som, default) in defaults.values {
+            self.reset_data(path.clone(), default.clone());
+            // The widgets not named here that show the value too.
+            if !self.widgets_at(&path).is_empty() {
+                self.set_value(&som, &default);
+            }
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
