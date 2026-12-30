@@ -446,6 +446,19 @@ pub fn set_review_state(doc: &mut Document, page: usize, index: usize, state: Re
     reply(doc, page, index, &text, author, meta, Some(state))
 }
 
+/// The `/AP` of a reply: an empty form, so nothing is drawn for the reply itself. Without an
+/// appearance, other viewers draw a note icon over the comment it answers.
+pub fn blank_appearance(doc: &mut Document) -> Object {
+    let mut fd = Dict::new();
+    fd.set(b"Type".to_vec(), Object::name("XObject"));
+    fd.set(b"Subtype".to_vec(), Object::name("Form"));
+    fd.set(b"BBox".to_vec(), num_array(&[0.0, 0.0, 0.0, 0.0]));
+    let ap = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(fd, Vec::new())));
+    let mut apd = Dict::new();
+    apd.set(b"N".to_vec(), Object::Ref(ap));
+    Object::Dict(apd)
+}
+
 fn reply(
     doc: &mut Document,
     page: usize,
@@ -479,15 +492,7 @@ fn reply(
         d.set(b"F".to_vec(), Object::Int(FLAG_HIDDEN | FLAG_PRINT | FLAG_NO_ZOOM | FLAG_NO_ROTATE));
         d.set(b"IRT".to_vec(), Object::Ref(last_state_reply(doc, p, parent, author, "Review").unwrap_or(parent)));
     }
-    // An empty form: nothing is drawn for the reply itself.
-    let mut fd = Dict::new();
-    fd.set(b"Type".to_vec(), Object::name("XObject"));
-    fd.set(b"Subtype".to_vec(), Object::name("Form"));
-    fd.set(b"BBox".to_vec(), num_array(&[0.0, 0.0, 0.0, 0.0]));
-    let ap = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(fd, Vec::new())));
-    let mut apd = Dict::new();
-    apd.set(b"N".to_vec(), Object::Ref(ap));
-    d.set(b"AP".to_vec(), Object::Dict(apd));
+    d.set(b"AP".to_vec(), blank_appearance(doc));
     let r = doc.add(Object::Dict(d));
     let mut list = annots(doc, p);
     list.push(Object::Ref(r));
