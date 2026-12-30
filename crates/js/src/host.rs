@@ -267,6 +267,27 @@ pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut Fie
     write_index(ctx, name, change).map(|_| ())
 }
 
+/// The original field identity and, for a section, its requested parent name.
+pub(crate) type AppearanceTarget = (FieldKey, Option<JsString>);
+
+pub(crate) fn write_appearance(ctx: &Context, (key, parent): &AppearanceTarget, change: impl Fn(&mut FieldState)) -> JsResult<()> {
+    let Some(parent) = parent else { return write(ctx, key, change) };
+    let first = field_index(ctx, key)?;
+    let prefix = format!("{}.", parent.to_std_string_escaped());
+    let mut h = host(ctx)?.borrow_mut();
+    let Host { fields, changed, .. } = &mut *h;
+    if !fields.get(first).is_some_and(|f| f.name.starts_with(&prefix)) {
+        return Err(error("the parent field is no longer available"));
+    }
+    for (i, field) in Arc::make_mut(fields).iter_mut().enumerate() {
+        if field.name.starts_with(&prefix) {
+            change(field);
+            changed.insert(i);
+        }
+    }
+    Ok(())
+}
+
 /// [`write`] a new value, which the field shows through its Format script, as it shows a
 /// calculated one.
 pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
