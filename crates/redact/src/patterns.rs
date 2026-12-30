@@ -1,8 +1,11 @@
 //! Search & Redact patterns (Acrobat's Find Text ▸ Patterns): phone numbers, email addresses,
-//! credit card numbers, US Social Security numbers, dates and IBANs. Each matcher works on a page's
-//! text as characters and returns character ranges; callers map them to glyphs and areas.
+//! credit card numbers, US Social Security numbers, dates and IBANs, and national ID numbers
+//! (`national_ids`). Each matcher works on a page's text as characters and returns character
+//! ranges; callers map them to glyphs and areas.
 
 use std::ops::Range;
+
+mod national_ids;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pattern {
@@ -12,9 +15,30 @@ pub enum Pattern {
     Ssn,
     Date,
     Iban,
+    UkNino,
+    UkNhs,
+    CaSin,
+    DeTaxId,
+    DePension,
+    FrNir,
+    AuMedicare,
 }
 
-pub const PATTERNS: [Pattern; 6] = [Pattern::Phone, Pattern::Email, Pattern::CreditCard, Pattern::Ssn, Pattern::Date, Pattern::Iban];
+pub const PATTERNS: [Pattern; 13] = [
+    Pattern::Phone,
+    Pattern::Email,
+    Pattern::CreditCard,
+    Pattern::Ssn,
+    Pattern::Date,
+    Pattern::Iban,
+    Pattern::UkNino,
+    Pattern::UkNhs,
+    Pattern::CaSin,
+    Pattern::DeTaxId,
+    Pattern::DePension,
+    Pattern::FrNir,
+    Pattern::AuMedicare,
+];
 
 impl Pattern {
     pub fn label(self) -> &'static str {
@@ -25,6 +49,13 @@ impl Pattern {
             Pattern::Ssn => "Social Security Numbers",
             Pattern::Date => "Dates",
             Pattern::Iban => "IBAN Numbers",
+            Pattern::UkNino => "UK National Insurance Numbers",
+            Pattern::UkNhs => "NHS Numbers",
+            Pattern::CaSin => "Canadian Social Insurance Numbers",
+            Pattern::DeTaxId => "German Tax IDs",
+            Pattern::DePension => "German Pension Insurance Numbers",
+            Pattern::FrNir => "French Social Security Numbers",
+            Pattern::AuMedicare => "Australian Medicare Numbers",
         }
     }
 
@@ -36,6 +67,13 @@ impl Pattern {
             Pattern::Ssn => "ssn",
             Pattern::Date => "date",
             Pattern::Iban => "iban",
+            Pattern::UkNino => "uk-nino",
+            Pattern::UkNhs => "uk-nhs",
+            Pattern::CaSin => "ca-sin",
+            Pattern::DeTaxId => "de-tax-id",
+            Pattern::DePension => "de-pension",
+            Pattern::FrNir => "fr-nir",
+            Pattern::AuMedicare => "au-medicare",
         }
     }
 
@@ -655,7 +693,23 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
         Pattern::Ssn => ssn,
         Pattern::Date => date,
         Pattern::Iban => iban,
+        Pattern::UkNino => national_ids::uk_nino_at,
+        Pattern::UkNhs => national_ids::uk_nhs_at,
+        Pattern::CaSin => national_ids::ca_sin_at,
+        Pattern::DeTaxId => national_ids::de_tax_id_at,
+        Pattern::DePension => national_ids::de_pension_at,
+        Pattern::FrNir => national_ids::fr_nir_at,
+        Pattern::AuMedicare => national_ids::au_medicare_at,
     };
+    if matches!(
+        pattern,
+        Pattern::UkNino | Pattern::UkNhs | Pattern::CaSin | Pattern::DeTaxId | Pattern::DePension | Pattern::FrNir | Pattern::AuMedicare
+    ) {
+        // The national IDs read the folded copy alone: a dash variant between digits is a
+        // hyphen, which they take only as their own separator and otherwise as the sign of a
+        // longer number ("86095742719–0").
+        return scan(f, &fold_numbers(text));
+    }
     if !matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
         return scan(f, text);
     }

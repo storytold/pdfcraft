@@ -5986,11 +5986,11 @@ title = "Pattern sets per locale"
 area = "G"
 tier = "P1"
 milestone = "M8"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["redact.search"]
+tools = ["redact_mark"]
+evidence = ["crates/redact/src/patterns/national_ids.rs::uk_national_insurance_numbers_follow_the_prefix_and_suffix_rules", "crates/redact/src/patterns/national_ids.rs::nhs_numbers_need_their_modulus_11_check_digit", "crates/redact/src/patterns/national_ids.rs::canadian_social_insurance_numbers_need_the_luhn_check", "crates/redact/src/patterns/national_ids.rs::german_tax_ids_need_one_repeated_digit_and_the_iso_7064_check", "crates/redact/src/patterns/national_ids.rs::german_pension_insurance_numbers_need_their_check_digit", "crates/redact/src/patterns/national_ids.rs::french_social_security_numbers_need_their_key", "crates/redact/src/patterns/national_ids.rs::australian_medicare_numbers_need_their_check_digit", "crates/automation/tests/it/automation.rs::redacting_national_id_numbers_through_tools", "crates/automation/tests/it/automation.rs::national_id_patterns_read_ids_beside_other_numbers_on_a_page"]
+notes = "One pattern per national ID number, offered beside the others, each kept only if its check digit (the National Insurance number: its prefix and suffix rules) holds: UK National Insurance and NHS numbers, the Canadian Social Insurance Number, the German tax ID and pension insurance number, the French NIR and the Australian Medicare card number (#9786). Bare digit runs of the SIN, NHS and Medicare numbers match only after a label; a number inside a longer run (a table row, a thousands-separated or hyphenated number) or a chart scale does not match, while one next to a number of another size, as on the line before or after, does; after a label (SIN, NHS, IdNr, VSNR, NIR, Medicare and others) only a hyphen, comma or full stop into more digits stops a match. No per-locale sets or locale choice; phone numbers and dates already read formats outside the US. The Australian Tax File Number is left out: the ATO gives its check only on request"
 
 [[feature]]
 id = "protect.redact-partial-words"
