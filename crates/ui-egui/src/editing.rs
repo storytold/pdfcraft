@@ -635,24 +635,18 @@ impl PdfCraftApp {
         })
     }
 
-    /// Whether an open box on the page absorbs Redo (because it has unsaved typing or typing undo
-    /// history and no redo of its own), so menu Redo must be disabled rather than appearing
-    /// enabled when it would do nothing. The boxes are asked in the order
+    /// Whether an open form field or unfocused Fill & Sign box absorbs Redo (because it has
+    /// typing undo history and no redo of its own), so menu Redo must be disabled rather than
+    /// appearing enabled when it would do nothing. The boxes are asked in the order
     /// [`Self::redo_in_page_box`] tries them, so one it never reaches has no say.
     pub(crate) fn page_box_absorbs_redo(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-            if let Some(ed) = v.session.line_editor.as_ref() {
-                return !ed.history.can_redo() && ed.has_unsaved_text();
+            if v.session.line_editor.is_some() || v.session.content.draft.is_some() {
+                return false;
             }
-            if let Some(d) = v.session.content.draft.as_ref() {
-                return !d.history.can_redo() && d.has_unapplied_typing();
-            }
-            if let Some(focus) = v.session.forms.focus.as_ref()
-                && (focus.history.can_undo() || focus.history.can_redo())
-            {
-                return !focus.history.can_redo();
-            }
-            v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_undo() && !v.session.fill_history.can_redo()
+            let focus = v.session.forms.focus.as_ref().map(|f| &f.history);
+            let fill = v.session.fill_text.as_ref().filter(|tb| !tb.focus).map(|_| &v.session.fill_history);
+            focus.into_iter().chain(fill).find(|h| h.can_undo() || h.can_redo()).is_some_and(|h| !h.can_redo())
         })
     }
 
@@ -2367,7 +2361,7 @@ mod fill_text_placement_tests {
     }
 
     #[test]
-    fn paragraph_and_draft_redo_absorption_matches_dispatch() {
+    fn a_paragraph_or_draft_keeps_menu_redo_from_the_form_field() {
         let redo_spec = pdfcraft_engine::commands::command("edit.redo").expect("edit.redo");
         // Lower-priority form field with undo and no redo; a paragraph or draft takes precedence.
         let mut form_history = crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of("a".into(), None, Vec::new()));
@@ -2392,11 +2386,7 @@ mod fill_text_placement_tests {
         // Clean paragraph: does not absorb, does not fall through to the form field.
         app.views[0].session.line_editor = Some(ed.clone());
         assert!(!app.page_box_absorbs_redo());
-        // Unsaved paragraph with no redo: absorbs and disables menu Redo.
         ed.text.push('!');
-        app.views[0].session.line_editor = Some(ed.clone());
-        assert!(app.page_box_absorbs_redo());
-        assert!(!app.command_enabled(redo_spec));
         // Unsaved paragraph with local redo: does not absorb; menu Redo stays enabled.
         ed.history.record(craft::text::ui::editor::EditKind::Typed, crate::edit_text_ui::Typed::of(ed.text.clone(), None, Vec::new()));
         let mut now = crate::edit_text_ui::Typed::of(ed.text.clone(), None, Vec::new());
@@ -2414,11 +2404,7 @@ mod fill_text_placement_tests {
         // Clean draft: does not absorb, does not fall through to the form field.
         app.views[0].session.content.draft = Some(draft.clone());
         assert!(!app.page_box_absorbs_redo());
-        // Unapplied draft with no redo: absorbs and disables menu Redo.
         draft.text.push('!');
-        app.views[0].session.content.draft = Some(draft.clone());
-        assert!(app.page_box_absorbs_redo());
-        assert!(!app.command_enabled(redo_spec));
         // Unapplied draft with local redo: does not absorb; menu Redo stays enabled.
         draft.history.record(craft::text::ui::editor::EditKind::Typed, crate::edit_text_ui::Typed::of(draft.text.clone(), None, Vec::new()));
         let mut now = crate::edit_text_ui::Typed::of(draft.text.clone(), None, Vec::new());
