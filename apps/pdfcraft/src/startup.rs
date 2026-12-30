@@ -96,13 +96,6 @@ pub(super) fn open_requested(app: &mut PdfCraftApp, ctx: &egui::Context, args: A
         app.reopen_last_files(&files);
         open_files(app, &files, two_paged, &mut options);
     }
-    // An update that failed after the last session closed (#5546). Only the Windows update
-    // helper records one, and only Windows builds take craft-update. After the files open, so
-    // a file error shows with it instead of replacing it.
-    #[cfg(windows)]
-    if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
-        crate::notify_failed_update(app, &paths);
-    }
     for (k, v) in options {
         let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(ctx, &k, &v) };
         if let Err(e) = result {
