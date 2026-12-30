@@ -3564,6 +3564,19 @@ fn single_page_retry_respects_explicit_breaks_nested_sets_and_overflowing_rows()
         form.pages[0].area.clone().unwrap()
     };
     assert_eq!(select(masters, field), "single");
+    let narrow = masters.replace(r#"w="4in" h="36pt""#, r#"w="50pt" h="36pt""#);
+    assert_eq!(select(&narrow, field), "normal");
+    let header = masters.replace(r#"h="36pt"/>"#, r#"h="36pt"/><draw x="5in" w="1in" h="10pt"><value><text>Header</text></value></draw>"#);
+    assert_eq!(select(&header, field), "single");
+    let taller = masters.replace("100pt", "30pt").replace("36pt", "100pt");
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">{taller}
+        <subform layout="tb"><breakBefore targetType="pageArea" target="single"/>{field}{field}</subform></subform></template>"#
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(form.pages.len(), 1);
+    assert_eq!(form.pages[0].area.as_deref(), Some("single"));
+    assert_eq!(widgets(&form.pages[0]).len(), 2);
     for (kind, name) in [("pageArea", "normal"), ("contentArea", "body")] {
         let body = format!(r#"<subform layout="tb"><breakBefore targetType="{kind}" target="{name}"/>{field}</subform>"#);
         assert_eq!(select(masters, &body), "normal");

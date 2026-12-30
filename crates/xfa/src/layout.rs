@@ -300,19 +300,24 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
             occur_min: 0,
         }],
     };
-    let mut alternate = None;
-    if areas.iter().any(|a| a.single_page == SinglePage::Regular) {
-        if let Some(idx) = areas.iter().position(|a| a.single_page == SinglePage::Only) {
-            alternate = Some(areas.remove(idx));
+    // Keep every master available to explicit breaks. Only automatic
+    // selection reserves the single-page alternatives.
+    let alternate = if areas.iter().any(|a| a.single_page == SinglePage::Regular) {
+        areas.iter().find(|a| a.single_page == SinglePage::Only).cloned()
+    } else {
+        // With no ordinary master, retain the original occurrence order.
+        for area in &mut areas {
+            area.single_page = SinglePage::Regular;
         }
-        areas.retain(|a| a.single_page == SinglePage::Regular);
-    }
+        None
+    };
     let (regular, _) = layout_pages(tpl, data, overrides, areas)?;
     // XFA 3.3, example 8.29. The master can have different margins and a smaller
     // content area. Try it once with fresh layout state and keep the original on overflow.
     if regular.pages.len() == 1
         && let Some(mut master) = alternate
     {
+        master.single_page = SinglePage::Regular;
         master.occur_min = 0;
         master.occur_max = None;
         if let Ok((refit, true)) = layout_pages(tpl, data, overrides, vec![master])

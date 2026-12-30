@@ -215,12 +215,10 @@ impl Layouter<'_> {
     pub(super) fn new_page(&mut self) -> Result<(), XfaError> {
         let idx = self
             .preferred_area
-            .filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            .or_else(|| {
-                (0..self.areas.len())
-                    .find(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            })
-            .unwrap_or(self.areas.len().saturating_sub(1));
+            .filter(|&i| self.area_left(i))
+            .or_else(|| self.areas.iter().enumerate().position(|(i, a)| a.single_page == super::SinglePage::Regular && self.area_left(i)))
+            .or_else(|| self.areas.iter().rposition(|a| a.single_page == super::SinglePage::Regular))
+            .unwrap_or(0);
         self.new_page_of(idx)
     }
 
@@ -274,6 +272,9 @@ impl Layouter<'_> {
     pub(super) fn satisfy_page_area_minimums(&mut self) -> Result<(), XfaError> {
         let areas = Rc::clone(&self.areas);
         for (idx, area) in areas.iter().enumerate() {
+            if area.single_page != super::SinglePage::Regular {
+                continue;
+            }
             while self.uses.get(idx).is_some_and(|u| *u < area.occur_min) {
                 self.new_page_of(idx)?;
             }
@@ -323,9 +324,12 @@ impl Layouter<'_> {
         let sibs = SomIndices::of(items);
         // The master page's own objects: shown where they say, whatever the body was drawing
         // when it needed this page.
+        // Master objects may sit outside the body's content area.
+        let refit_valid = self.refit_valid;
         let body = std::mem::replace(&mut self.views, Views::ALL);
         let drawn = items.iter().enumerate().try_for_each(|(i, item)| self.draw_positioned_child(item, page_rect, &ctx, 1, sibs.at(i)));
         self.views = body;
+        self.refit_valid = refit_valid;
         drawn
     }
 

@@ -87,6 +87,9 @@ impl Layouter<'_> {
             return Ok(());
         }
         let outer = std::mem::replace(&mut self.views, views);
+        if rect.right() > self.cursor().0.right() + 0.01 {
+            self.refit_valid = false;
+        }
         let drawn = self.draw_node_in(node, rect, ctx, depth, sib);
         self.views = outer;
         drawn
