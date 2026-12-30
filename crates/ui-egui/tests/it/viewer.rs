@@ -3099,31 +3099,33 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
 
     let (_, mut h) = picture_menu();
     let doc_id = h.state().active_ids().unwrap().1;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut stable_steps = 0u8;
+    let mut last_undo = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
+    loop {
+        h.run_steps(1);
+        let undo_now = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
+        if h.state().ocr_run.is_none() && undo_now == last_undo {
+            stable_steps += 1;
+            if stable_steps >= 2 {
+                break;
+            }
+        } else {
+            stable_steps = 0;
+            last_undo = undo_now;
+        }
+        assert!(std::time::Instant::now() < deadline, "Edit-mode auto-OCR did not settle before clicking Recognize Text");
+    }
     let undo_before = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
-    let ocr_run_before = h.state().ocr_run.is_some();
     h.get_by_label("Recognize Text…").click();
-    h.run_steps(1);
+    h.run_steps(3);
     let draft = h.state().ocr_draft.clone();
     assert_eq!((format!("{:?}", draft.pages), draft.from, draft.to), ("Range".to_string(), 1, 1));
-    if pdfcraft_engine::ocr::available() {
-        let id = dialog_id("ocr.recognize");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while std::time::Instant::now() < deadline {
-            h.run_steps(3);
-            if h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id) {
-                assert_eq!(h.state().dialogs.open_dialogs().len(), 1);
-                return;
-            }
-            if h.state().ocr_run.is_some() && !ocr_run_before {
-                return;
-            }
-            let undo_after = h.state().session.get(doc_id).unwrap().can_undo();
-            if undo_after == Some("Recognize text") && undo_before.as_deref() != Some("Recognize text") {
-                return;
-            }
-        }
-        panic!("Recognize Text from the picture menu did not open or start OCR");
-    }
+    let open = h.state().dialogs.open_dialogs();
+    assert_eq!(open.len(), 1, "Recognize Text dialog is open: {open:?}");
+    assert_eq!(open[0].id, dialog_id("ocr.recognize"));
+    assert!(h.state().ocr_run.is_none(), "opening Recognize Text from the menu should not start a run by itself");
+    assert_eq!(h.state().session.get(doc_id).unwrap().can_undo(), undo_before.as_deref());
 }
 
 /// The menu is longer than the picture is tall, so most items lie outside it: the pointer moving

@@ -710,6 +710,7 @@ fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
         for (rect, flags, inside) in [("[30 300 110 330]", "4", true), ("[300 300 380 330]", "20", false)] {
             let (out, report) = build(rect, flags);
             assert_eq!(report.flatten_error, None, "{rect} {flags}: {report:?}");
+            assert_eq!(report.flattened, 4, "{rect} {flags}: {report:?}");
             if inside {
                 assert!(contains(&saved_text(&out), "/PCCj"), "{rect} {flags}: flattened CJK draws with /PCCj");
             }
