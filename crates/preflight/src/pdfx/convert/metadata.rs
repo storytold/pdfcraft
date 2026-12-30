@@ -44,18 +44,30 @@ fn clear_print_fields(tree: &mut El) -> Result<&mut El, String> {
         };
         (tree.elements_mut().nth(index).ok_or("Missing RDF")?, scope.child(&rdf_header))
     };
+    // A description this leaves without a property goes, or each export of a copy would add one.
+    let mut emptied = Vec::new();
     for desc in rdf.elements_mut() {
         let original = header(desc);
         let ns = scope.child(&original);
         if !ns.is(&original, RDF, "Description") || ns.attr(&original, RDF, "about").is_some_and(|s| !s.is_empty()) {
+            emptied.push(false);
             continue;
         }
+        let held = (desc.attrs.len(), desc.children.len());
         desc.attrs.retain(|(key, _)| !replaced(ns.attr_ns(key), key.rsplit(':').next().unwrap_or(key)));
         desc.children.retain(|node| match node {
             Node::El(el) => !replaced(ns.child(el).el_ns(el), el.local()),
             _ => true,
         });
+        let property = |key: &str| key != "xmlns" && !key.starts_with("xmlns:") && !(ns.attr_ns(key) == Some(RDF) && key.ends_with(":about"));
+        emptied.push(
+            held != (desc.attrs.len(), desc.children.len())
+                && !desc.attrs.iter().any(|(key, _)| property(key))
+                && !desc.children.iter().any(|node| matches!(node, Node::El(_))),
+        );
     }
+    let mut emptied = emptied.into_iter();
+    rdf.children.retain(|node| !(matches!(node, Node::El(_)) && emptied.next().unwrap_or(false)));
     Ok(rdf)
 }
 

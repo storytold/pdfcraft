@@ -1321,5 +1321,10 @@ fn export_x4_checks_the_embedded_profile_and_can_replace_it() {
     assert_eq!(crate::declared(&copy).output_intents, ["Custom"]);
     assert_eq!(crate::declared(&doc).output_intents, ["FOGRA39"]);
     assert_ne!(copy.trailer().get(b"ID"), doc.trailer().get(b"ID"));
-    assert!(convert_x4(&copy, None, "Doc", 1).is_ok());
+    // A copy exports again, and what an export replaces in the metadata does not pile up.
+    let again = Document::open(convert_x4(&copy, None, "Doc", 1).unwrap()).unwrap();
+    let third = Document::open(convert_x4(&again, None, "Doc", 2).unwrap()).unwrap();
+    let descriptions = |d: &Document| crate::metadata(d).unwrap().matches("<rdf:Description").count();
+    assert!(descriptions(&third) <= descriptions(&again));
+    assert!(findings(&third, Level::X4).is_empty());
 }
