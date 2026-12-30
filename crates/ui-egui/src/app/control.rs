@@ -17,6 +17,27 @@ impl PdfCraftApp {
         self.agent_input.as_ref().map(|input| input.guard.clone())
     }
 
+    /// Retire the current batch once while retaining authority through synthetic cancellation
+    /// releases and the command drain that follows them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn retire_agent_input(&mut self) {
+        if let Some(input) = self.agent_input.as_mut() {
+            self.retired_agent_command_guard.get_or_insert_with(|| input.guard.clone());
+            input.idle_since = None;
+        }
+    }
+
+    pub(crate) fn take_agent_command_guard(&mut self) -> Option<crate::agent_scope::Guard> {
+        match (self.retired_agent_command_guard.take(), self.agent_scope()) {
+            (Some(retired), Some(active)) if std::sync::Arc::ptr_eq(&retired, &active) => Some(retired),
+            (Some(retired), Some(active)) => Some(std::sync::Arc::new(move |path, use_| {
+                retired(path, use_)?;
+                active(path, use_)
+            })),
+            (retired, active) => retired.or(active),
+        }
+    }
+
     /// `ui.state`'s `agents`: the link's status and the launcher's switch; `null` where agents
     /// can't use the window.
     pub(crate) fn agents_ui_state(&self) -> serde_json::Value {
@@ -28,6 +49,16 @@ impl PdfCraftApp {
 
     /// An agent's request queued input: its folders stay in force until that input is handled.
     pub(crate) fn hold_agent_input(&mut self, guard: crate::agent_scope::Guard) {
+        let guard = match self.agent_input.as_ref() {
+            Some(previous) => {
+                let previous = previous.guard.clone();
+                std::sync::Arc::new(move |path: &std::path::Path, use_| {
+                    previous(path, use_)?;
+                    guard(path, use_)
+                }) as crate::agent_scope::Guard
+            }
+            None => guard,
+        };
         self.agent_input = Some(AgentInput { guard, idle_since: None });
     }
 
@@ -36,7 +67,10 @@ impl PdfCraftApp {
     /// no longer in force.
     pub(crate) fn settle_agent_input(&mut self, ctx: &egui::Context) {
         let Some(input) = self.agent_input.as_mut() else { return };
-        if !craft::ui::runtime::windows::WindowHost::of(ctx).injected_idle() {
+        // Idle queues may still hold a key or button. Keep authority until its release and
+        // the next command drain, including cancellation after a folder change or disconnect.
+        let held = ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty() || i.modifiers.any());
+        if held || !craft::ui::runtime::windows::WindowHost::of(ctx).injected_idle() {
             input.idle_since = None;
             return;
         }
@@ -127,6 +161,7 @@ impl PdfCraftApp {
                     "tags" => Some(RightPanel::Tags),
                     "search" => Some(RightPanel::Search),
                     "compare" => Some(RightPanel::Compare),
+                    "properties" => Some(RightPanel::Properties),
                     "none" => None,
                     other => return Err(format!("unknown panel {other}")),
                 };
@@ -421,9 +456,12 @@ impl PdfCraftApp {
                             .find(|k| k.name().trim_start_matches("PC").eq_ignore_ascii_case(&stamp[6..]))
                             .ok_or_else(|| format!("unknown stamp {stamp}"))?,
                     ),
-                    field if field.starts_with("field-") => QuickTool::Field(
-                        prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?,
-                    ),
+                    field if field.starts_with("field-") => {
+                        let tool =
+                            prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?;
+                        self.settle_for_field_tool(self.active);
+                        QuickTool::Field(tool)
+                    }
                     fill if fill.starts_with("fill-") => {
                         let tool =
                             fill_sign::FillTool::from_command(&format!("sign.fill.{}", &fill[5..])).ok_or_else(|| format!("unknown tool {fill}"))?;
@@ -461,6 +499,10 @@ impl PdfCraftApp {
                 };
                 self.sync_open_show_page_boxes();
             }
+            ("selection_footer_percent", _) => {
+                let percent = value.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("selection_footer_percent must be an integer from 0 to 100")?;
+                self.set_selection_footer_percent(percent);
+            }
             ("text-links", _) => {
                 self.text_links = match value {
                     "true" => true,
@@ -475,6 +517,14 @@ impl PdfCraftApp {
                     "true" => true,
                     "false" => false,
                     _ => return Err("secured-notice must be true or false".into()),
+                };
+            }
+            // `--signature-badges false`: no validation outline and mark over signed signatures.
+            ("signature-badges", _) => {
+                self.show_signature_badges = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("signature-badges must be true or false".into()),
                 };
             }
             ("system-title-bar", _) => {
@@ -643,5 +693,50 @@ fn side_name<'a>(value: &'a str, key: &str) -> Result<&'a str, String> {
     match value {
         "left" | "right" => Ok(value),
         _ => Err(format!("{key} must be left or right")),
+    }
+}
+
+#[cfg(test)]
+mod input_authority_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn held_input_keeps_authority_through_release_and_command_drain() {
+        for pointer in [true, false] {
+            let ctx = egui::Context::default();
+            PdfCraftApp::install_runtime(&ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            let guard = crate::agent_scope::deny_all();
+            app.hold_agent_input(guard.clone());
+            let event = if pointer {
+                egui::Event::PointerButton {
+                    pos: egui::pos2(10.0, 10.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }
+            } else {
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+            };
+            ctx.run_ui(egui::RawInput { events: vec![event.clone()], ..Default::default() }, |_| app.settle_agent_input(&ctx)).textures_delta.clear();
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |_| app.settle_agent_input(&ctx)).textures_delta.clear();
+                assert!(Arc::ptr_eq(&app.agent_scope().expect("held input is confined"), &guard));
+            }
+            app.retire_agent_input();
+            let released = match event {
+                egui::Event::PointerButton { pos, button, modifiers, .. } => egui::Event::PointerButton { pos, button, modifiers, pressed: false },
+                egui::Event::Key { key, physical_key, modifiers, .. } => {
+                    egui::Event::Key { key, physical_key, modifiers, pressed: false, repeat: false }
+                }
+                other => other,
+            };
+            ctx.run_ui(egui::RawInput { events: vec![released], ..Default::default() }, |_| app.settle_agent_input(&ctx)).textures_delta.clear();
+            assert!(app.agent_scope().is_some(), "the release pass still has authority");
+            assert!(app.take_agent_command_guard().is_some(), "the next command drain is confined");
+            ctx.run_ui(egui::RawInput::default(), |_| app.settle_agent_input(&ctx)).textures_delta.clear();
+            assert!(app.agent_scope().is_none(), "the person's later input is unrestricted");
+        }
     }
 }

@@ -1,7 +1,7 @@
 use super::{
     Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImagePage, ImageResolution,
-    LOW_RESOLUTION_PRINT_DPI, OptimizeReport, SaveOptions, Session, SourceKind, SplitPart, decode_text, guard, office_to_pdf, open_source,
-    open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
+    LOW_RESOLUTION_PRINT_DPI, OptimizeReport, SaveOptions, Session, SourceKind, SplitPart, check_reopens, decode_text, guard, office_to_pdf,
+    open_source, open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
 };
 
 /// Why printer's marks were refused for a print that goes as pictures.
@@ -167,17 +167,56 @@ impl Session {
     /// objects dropped, objects packed into compressed object streams. Returns the bytes, how
     /// many objects were merged and how many images stayed as they were, past what one run may
     /// decode. The open document is not changed (Acrobat saves the reduced copy as a new file).
+    ///
+    /// Reduce File Size writes only a copy smaller than the document's file (#490), so only such
+    /// a copy is checked before it is returned: one that does not reopen is refused with
+    /// [`EditError::UnusableCopy`]. A copy that isn't smaller comes back unchecked, for the caller
+    /// to report and not write.
     pub fn reduced_bytes(&self, id: DocId) -> Result<(Arc<Vec<u8>>, usize, usize), EditError> {
-        let (bytes, report) = self.optimized_bytes(id, &optimize::Settings::default(), &[])?;
+        let before = self.get(id).ok_or(EditError::NoDocument)?.bytes.len();
+        let (bytes, report, check) = self.optimized_candidate(id, &optimize::Settings::default(), &[])?;
+        if bytes.len() < before {
+            check.check(&bytes, crate::CopyOf::Reduce)?;
+        }
         Ok((bytes, report.merged, report.optimize.images_refused))
     }
 
     /// Optimize PDF ▸ Advanced optimization: `settings` for images and objects, plus Remove
     /// Hidden Information's `discard` categories (user data). A full rewrite: signed documents
     /// are refused. The open document is not changed. This is [`Self::optimize_job`] run in
-    /// place, without progress.
+    /// place, without progress. The copy is checked like a save: one that does not reopen is
+    /// refused with [`EditError::UnusableCopy`].
     pub fn optimized_bytes(&self, id: DocId, settings: &optimize::Settings, discard: &[Hidden]) -> Result<(Arc<Vec<u8>>, OptimizeReport), EditError> {
-        self.optimize_job(id, settings, discard)?.run(|_| true)
+        let (bytes, report, check) = self.optimized_candidate(id, settings, discard)?;
+        check.check(&bytes, crate::CopyOf::Optimize)?;
+        Ok((bytes, report))
+    }
+
+    /// [`Self::optimized_bytes`] without the check, for a caller that may not write the copy (a
+    /// step that keeps the smaller of two): the copy and the [`crate::optimizer::CopyCheck`] it
+    /// must pass before it is written.
+    pub fn optimized_candidate(
+        &self,
+        id: DocId,
+        settings: &optimize::Settings,
+        discard: &[Hidden],
+    ) -> Result<(Arc<Vec<u8>>, OptimizeReport, crate::optimizer::CopyCheck), EditError> {
+        self.optimized_candidate_with(id, settings, discard, false)
+    }
+
+    /// [`Self::optimized_candidate`], first unembedding the fonts a reader can substitute when
+    /// `unembed_fonts` is set ([`crate::optimizer::OptimizeJob::unembed_fonts`]).
+    pub fn optimized_candidate_with(
+        &self,
+        id: DocId,
+        settings: &optimize::Settings,
+        discard: &[Hidden],
+        unembed_fonts: bool,
+    ) -> Result<(Arc<Vec<u8>>, OptimizeReport, crate::optimizer::CopyCheck), EditError> {
+        let job = self.optimize_job(id, settings, discard)?.unembed_fonts(unembed_fonts);
+        let check = job.copy_check();
+        let (bytes, report) = job.run(|_| true)?;
+        Ok((bytes, report, check))
     }
 
     /// Export comments and/or form data: XFDF and FDF carry either or both; XML, CSV and text
@@ -225,7 +264,10 @@ impl Session {
         };
         // The preview runs the image decoders over the document's own bytes; a panic in one is
         // a count of nothing, not a crash.
-        guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
+        crate::doc_state::guard_logged("previewing the colour conversion", || {
+            pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()
+        })
+        .unwrap_or_default()
     }
 
     /// What Convert spots to process would change in `id` for `inks`, and what it would refuse,
@@ -303,6 +345,14 @@ impl Session {
     /// marks can't go with a print as pictures (Print as image, app-managed colour, or a document
     /// that allows only low-resolution printing).
     pub fn print_pdf_marked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
+        let bytes = Arc::new(self.print_pdf_marked_unchecked(id, settings, marks)?);
+        // Checked before it is saved or sent to a printer, like any new file (#2166): it reopens,
+        // and both readers see the same sheets.
+        check_reopens(&bytes, None, None, None)?;
+        Ok(Arc::unwrap_or_clone(bytes))
+    }
+
+    fn print_pdf_marked_unchecked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
@@ -347,7 +397,7 @@ impl Session {
         // as Image already printed them): the vector print drew only appearance streams, so a
         // text box without one was on screen but not on paper. ISO 32000-2 §12.5.3: an
         // annotation with the Print flag is printed.
-        if let Some(displayed) = guard(|| crate::document::as_displayed(&cos)).ok().flatten() {
+        if let Some(displayed) = crate::doc_state::guard_logged("drawing the print copy", || crate::document::as_displayed(&cos)).flatten() {
             cos = displayed;
         }
         // #3046: the layers print as they are shown. Once the Layers panel (or a set-layer
@@ -569,6 +619,41 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// A new one-page PDF holding `view_rect` of page `page` (points from the top-left of the
+    /// displayed page, as a rectangle drawn on screen gives it), with everything outside it removed from
+    /// the file. The document itself is not changed. Needs the permission to extract pages.
+    pub fn region_pdf(&self, id: DocId, page: usize, view_rect: [f64; 4]) -> Result<(Arc<Vec<u8>>, pdfcraft_region::RegionReport), EditError> {
+        let src = self.cos(id)?;
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::NotPermitted("saving an area of a page"));
+        }
+        let info = self.get(id).and_then(|d| d.info.pages.get(page)).ok_or(pdfcraft_region::RegionError::NoSuchPage(page))?;
+        // A rectangle too large or not finite for f32 becomes infinite and is refused as an invalid area.
+        let [x0, y0, x1, y1] = view_rect.map(|v| v as f32);
+        let u = info.view_rect_to_user([x0, y0, x1, y1]);
+        // The page as it is shown, as the print copy has it: fields drawn from their values and
+        // comments with no appearance drawn, then every layer as it stands on screen (the View
+        // usage rules included, whether or not the Layers panel was touched).
+        let mut shown = std::borrow::Cow::Borrowed(src);
+        if let Some(displayed) = crate::doc_state::guard_logged("drawing the area's page", || crate::document::as_displayed(src)).flatten() {
+            shown = std::borrow::Cow::Owned(displayed);
+        }
+        if let Some(doc) = self.get(id).filter(|d| !d.info.layers.is_empty()) {
+            set_default_layer_state(shown.to_mut(), &doc.info.layers);
+        }
+        let (out, report) = pdfcraft_region::extract_region(&shown, page, u.map(f64::from))?;
+        Ok((self.write_new(&out)?, report))
+    }
+
+    /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page
+    /// clipboard), authenticated with `password` if encrypted and enforcing document assembly
+    /// permissions.
+    pub fn extract_from_bytes(&self, name: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>, pages: &[usize]) -> Result<Arc<Vec<u8>>, EditError> {
+        let src = open_source_with(name, bytes, password)?;
+        let out = pdfcraft_organize::extract_pages(&src, pages)?;
+        self.write_new(&out)
+    }
+
     /// Split the document into several new PDFs.
     pub fn split(&self, id: DocId, by: &pdfcraft_organize::SplitBy) -> Result<Vec<SplitPart>, EditError> {
         let src = self.cos(id)?;
@@ -607,8 +692,11 @@ impl Session {
         self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
+    /// The document's object model, for copying its pages out: refused when its page tree is not
+    /// the one shown ([`crate::document::Document::check_page_tree`]).
     fn cos(&self, id: DocId) -> Result<&pdfcraft_cos::Document, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        doc.check_page_tree()?;
         doc.editor.as_ref().map(|e| &e.cos).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))
     }
 
@@ -617,8 +705,7 @@ impl Session {
     pub(crate) fn write_new(&self, doc: &pdfcraft_cos::Document) -> Result<Arc<Vec<u8>>, EditError> {
         let bytes = self.write_unchecked(doc)?;
         let expected = pdfcraft_organize::page_count(doc)?;
-        pdfcraft_cos::Document::open(bytes.clone()).map_err(|e| EditError::Reopen(e.to_string()))?;
-        pdfcraft_render::check_pages(bytes.clone(), None, expected).map_err(|e| EditError::Reopen(e.to_string()))?;
+        check_reopens(&bytes, None, None, Some(expected))?;
         Ok(bytes)
     }
 

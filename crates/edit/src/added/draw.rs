@@ -148,20 +148,19 @@ pub(super) fn draw_laid_shaped(
                         }
                     }
                     for (uses_inter, text) in groups {
-                        if uses_inter {
-                            if let Some((name, metrics)) = inter.as_ref()
-                                && let Some(encoded) = metrics.encode(&text.replace('\u{ad}', "-"))
-                            {
-                                out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
-                                for &b in &encoded {
-                                    out.push(HEX_DIGITS[(b >> 4) as usize]);
-                                    out.push(HEX_DIGITS[(b & 0x0F) as usize]);
-                                }
-                                out.extend_from_slice(b"> Tj\n");
-                                let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
-                                pen += glyph_w + t.char_spacing * text.chars().count() as f64 + tw * text.matches(' ').count() as f64;
-                                continue;
+                        if uses_inter
+                            && let Some((name, metrics)) = inter.as_ref()
+                            && let Some(encoded) = metrics.encode(&text.replace('\u{ad}', "-"))
+                        {
+                            out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
+                            for &b in &encoded {
+                                out.push(HEX_DIGITS[(b >> 4) as usize]);
+                                out.push(HEX_DIGITS[(b & 0x0F) as usize]);
                             }
+                            out.extend_from_slice(b"> Tj\n");
+                            let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
+                            pen += glyph_w + t.char_spacing * text.chars().count() as f64 + tw * text.matches(' ').count() as f64;
+                            continue;
                         }
                         for (font, bytes, advance, spaces) in cjk.runs(t, &text, &latin, fallback.as_ref())? {
                             // PDF Tw stretches byte 32 even when a CJK font maps it to a Han glyph.

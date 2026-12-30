@@ -6,8 +6,8 @@ use super::fallback::{
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
-    content_streams, dropped_advances, dropped_side_effects, joined, page_dict, reopen_text_object, rewritten_contents, show_side_effects, splice,
-    text_lines,
+    content_streams, dropped_advances, dropped_side_effects, first_op_after_damage, joined, page_dict, reopen_text_object, rewritten_contents,
+    show_side_effects, splice, text_lines,
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
@@ -64,11 +64,15 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let ops = pieces.parse().ops;
     let first = target.ops.first().copied().filter(|i| *i < ops.len()).ok_or_else(|| EditError::Invalid("the page's content changed".into()))?;
     // The line's own font, when it can show every character.
-    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= target.visual_order;
+        m
+    });
     let visual_indic = font.as_ref().is_some_and(|m| m.visual_order) || target.visual_order;
-    let indic_text = if visual_indic { crate::indic::to_visual(&text) } else { text.clone() };
     // Typed in logical order; drawn left to right (right-to-left runs reversed).
-    let shown = crate::bidi::to_visual(&indic_text);
+    let shown = crate::bidi::to_visual(&text);
     let reused = font.as_ref().filter(|m| source_encodes(m, &shown));
     let mut substituted = None;
     let mut replacement: Vec<Op> = Vec::new();
@@ -84,10 +88,9 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
             target.origin.state.word_spacing,
         )?),
         None => {
-            let fallback_shown = crate::bidi::to_visual(&text);
             if needs_type3(&text) {
                 let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs)?;
-                let runs = type3_encode(&fallback, &fallback_shown)
+                let runs = type3_encode(&fallback, &shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
                 let spacing = target.origin.state.char_spacing;
@@ -111,15 +114,15 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                 // into Helvetica. Reordered text (right to left, Indic) keeps one run as before.
                 let mixed = font
                     .as_ref()
-                    .filter(|_| !visual_indic && fallback_shown == text)
+                    .filter(|_| !visual_indic && shown == text)
                     .map(|m| source_runs(m, &text))
                     .filter(|runs| runs.iter().any(|(own, _)| *own));
                 // What the substitute has to show: only the runs the line's font can't.
                 let for_substitute: String = match &mixed {
                     Some(runs) => runs.iter().filter(|(own, _)| !*own).map(|(_, run)| run.as_str()).collect(),
-                    None => fallback_shown.clone(),
+                    None => shown.clone(),
                 };
-                let win = pdfcraft_fonts::win_ansi(&fallback_shown);
+                let win = pdfcraft_fonts::win_ansi(&shown);
                 // WinAnsi turns what it can't show into '?'; refuse rather than print the wrong thing.
                 let checked = pdfcraft_fonts::win_ansi(&for_substitute);
                 let back: String = checked.iter().map(|b| char::from_u32(u32::from(*b)).unwrap_or('?')).collect();
@@ -351,10 +354,34 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // Text in a visual-order Indic font is written back by the single-style path too, which has no
+    // formatted ranges or document font: refuse rather than drop them (#7275, #2509).
+    if visual_indic && (!style.ranges.is_empty() || style.resource.is_some()) {
+        return Err(EditError::Invalid(
+            "formatting part of text in a visual-order Indic font, or choosing a document font for it, isn't supported yet".into(),
+        ));
+    }
+    // Nor does it carry a paragraph's own mix of fonts, sizes or colours: each would take the first
+    // line's, so refuse rather than drop them.
+    if visual_indic && members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color) {
+        return Err(EditError::Invalid("editing a paragraph of mixed formatting with text in a visual-order Indic font isn't supported yet".into()));
+    }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
-    if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
+    if !upright && !style.ranges.is_empty() {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
+    }
+    // Vertical text (a `-V` or `WMode 1` CMap) advances down the page; the styled path lays runs
+    // out along page x and would turn a column into a squeezed row (#7280).
+    if !style.ranges.is_empty() || style.resource.is_some() {
+        for line in members {
+            let font = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned());
+            if let Some(font) = font
+                && vertical_encoding(doc, &font)?
+            {
+                return Err(EditError::Invalid("formatting part of vertical text, or choosing a document font for it, isn't supported yet".into()));
+            }
+        }
     }
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
@@ -452,6 +479,57 @@ fn paragraph_gaps(
         .collect())
 }
 
+/// Whether a one-row left-to-right paragraph is right-aligned, and so should keep its right edge
+/// as text is added to it (#2582). Two pieces of evidence, both read off the page:
+///
+/// - its right edge sits on the right margin, and its left edge is not also on the left margin
+///   (a row filling the measure says nothing about which edge it is anchored on, #10020);
+/// - or its right edge lines up with the right edge of other text on the page, while its own left
+///   edge lines up with nothing.
+///
+/// A row that fits neither keeps growing to the right from its left edge, as before. That is the
+/// safe answer: anchoring a left-aligned row on the wrong edge would move text in documents that
+/// were fine. So a row aligned to an arbitrary right edge with nothing on the page to line up with
+/// is not recognised — the paragraph box carries no alignment of its own, and guessing one would
+/// move text that is currently left where the author put it.
+///
+/// The tolerance is a few points — enough for two edges that were meant to match to differ by
+/// rounding, and no more. It is deliberately not the text size, which the document chooses: a
+/// font stated at a hundred points would swallow every row on the page.
+fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left_margin: f64) -> bool {
+    // A turned row's edges are not horizontal, so its right edge is not where it was put. The
+    // angle comes out of `atan2`, so an upright row carries a residue rather than a plain zero.
+    if b.lines.len() != 1 || b.rotation.abs() > 0.01 {
+        return false;
+    }
+    let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
+    let tol = row.size.abs().clamp(0.5, 4.0);
+    let (left, right) = (b.rect[0], b.rect[2]);
+    if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() || !left_margin.is_finite() {
+        return false;
+    }
+    // A row that fills the measure is no evidence of right alignment by its margins alone: it
+    // ends on the right margin only because it starts on the left one (#10020). It still goes on
+    // to the check against other rows below.
+    if (right - right_margin).abs() <= tol && (left - left_margin).abs() > tol {
+        return true;
+    }
+    let mut right_aligned = false;
+    let mut left_aligned = false;
+    for (i, other) in lines.iter().enumerate() {
+        if b.lines.contains(&i) {
+            continue;
+        }
+        if (other.rect[2] - right).abs() <= tol {
+            right_aligned = true;
+        }
+        if (other.rect[0] - left).abs() <= tol {
+            left_aligned = true;
+        }
+    }
+    right_aligned && !left_aligned
+}
+
 /// Where a paragraph sits on its page, for choosing the width it is laid out in.
 struct ParaGeometry {
     rect: [f64; 4],
@@ -536,10 +614,7 @@ impl Advance<'_> {
         // A variation selector draws nothing and adds no spacing: it takes no room.
         let extra = s.chars().filter(|ch| !is_variation_selector(*ch)).count() as f64 * self.char_spacing;
         let t = match (self.source, self.type3) {
-            (Some(m), _) => {
-                let visual_s = if m.visual_order { crate::indic::to_visual(s) } else { s.to_owned() };
-                source_width(m, &visual_s, self.size, self.space, self.char_spacing, self.word_spacing)
-            }
+            (Some(m), _) => source_width(m, s, self.size, self.space, self.char_spacing, self.word_spacing),
             (None, Some(fallback)) => {
                 // Each character's count in `s`, from one pass over `s`.
                 let mut counts: HashMap<char, usize> = HashMap::new();
@@ -651,6 +726,14 @@ fn emit_text_matrix(first: &Origin, emit: &Origin) -> Result<[f64; 6], EditError
     Ok(Matrix(first.tm).then(&Matrix(first.ctm)).then(&emit_inv).0)
 }
 
+/// How far one text-space unit up moves along the baseline, in text-space x units.
+/// Project the transformed y axis onto the x axis, including any shear in the content.
+fn line_shear(tm: [f64; 6], ctm: [f64; 6]) -> f64 {
+    let [a, b, c, d, ..] = Matrix(tm).then(&Matrix(ctm)).0;
+    let shear = (a * c + b * d) / (a * a + b * b);
+    if shear.is_finite() { shear } else { 0.0 }
+}
+
 /// Line spacing in text space: the paragraph's own (scaled with the size), or 1.2 × the size.
 struct LeadScale {
     k: f64,
@@ -745,6 +828,7 @@ struct LineWriter<'a> {
     space: f64,
     char_spacing: f64,
     lead: f64,
+    shear: f64,
 }
 
 /// Where a wrapped line stands in its paragraph.
@@ -836,11 +920,14 @@ impl LineWriter<'_> {
             }
             ops.push(Op::new("EMC", vec![]));
         }
+        // Td moves along both text axes. Cancel the sideways part of the full descent
+        // so the row and its underline share the same aligned origin.
+        cursor.y -= step;
+        let dx = dx - cursor.y * self.shear;
         if index > 0 || dx != 0.0 {
             ops.push(Op::new("Td", vec![n(dx - cursor.x), n(-step)]));
         }
         cursor.x = dx;
-        cursor.y -= step;
         // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3), so where a space is
         // shown with another code (a composite font, a generated Type 3 font, a subset without a
         // space) the extra space follows each space as a TJ adjustment instead.
@@ -854,8 +941,7 @@ impl LineWriter<'_> {
         let visual = crate::bidi::to_visual(shown);
         // Partial reuse must reach show_piece: its missing spaces and glyphs belong to the fallback.
         if let Some(metrics) = self.source.filter(|m| self.partial_chars.is_none() && m.encode(" ").is_none()) {
-            let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual };
-            ops.extend(source_show(metrics, &indic_line, self.size, self.space, self.char_spacing, tw + stretch)?);
+            ops.extend(source_show(metrics, &visual, self.size, self.space, self.char_spacing, tw + stretch)?);
         } else {
             // Stretched without word spacing: shown up to and including each space, then moved on.
             let pieces: Vec<&str> = if stretch > 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
@@ -881,8 +967,7 @@ impl LineWriter<'_> {
                     ops.push(Op::new("Tf", vec![Object::name(self.source_name), n(self.size)]));
                     cursor.shown_font = self.source_name.to_owned();
                 }
-                let indic_piece = if metrics.visual_order { crate::indic::to_visual(run) } else { run.to_owned() };
-                ops.extend(source_show(metrics, &indic_piece, self.size, self.space, self.char_spacing, tw)?);
+                ops.extend(source_show(metrics, run, self.size, self.space, self.char_spacing, tw)?);
             } else {
                 for run in (self.encode)(run).ok_or_else(|| EditError::Invalid(format!("\"{line}\" can't be shown")))? {
                     if run.name != cursor.shown_font {
@@ -1033,10 +1118,13 @@ struct SourceFont {
 }
 
 fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLine, flat: &str, style: &BlockStyle) -> SourceFont {
-    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
-    let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
-    let indic_text = if visual_indic { crate::indic::to_visual(flat) } else { flat.to_owned() };
-    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= first.visual_order;
+        m
+    });
+    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, flat));
     let space = metrics.as_ref().map_or(0.33, |m| source_space(doc, fonts_res, m));
     SourceFont { metrics, reuse, space }
 }
@@ -1140,7 +1228,6 @@ pub(crate) fn rewrite_block_from(
     // Right-to-left text (more Hebrew or Arabic letters than Latin) is right-aligned unless an
     // alignment is asked for, and a single right-to-left line keeps its right edge as it grows.
     let rtl = crate::bidi::rtl_base(&flat);
-    let anchored_right = rtl && upright && style.width.is_none() && members.len() == 1;
     // The paragraph's width along its lines: in user space unless it is turned.
     let frame = if upright {
         b.rect
@@ -1152,9 +1239,20 @@ pub(crate) fn rewrite_block_from(
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // A detected left-to-right right-aligned row keeps its right edge only when no other alignment
+    // is asked for: centre, left and justify measure from the left edge, so they would run off
+    // the page from a box that reaches back to the left margin.
+    let anchored_right = (rtl
+        || (!centred
+            && matches!(style.align, None | Some(crate::added::Align::Right))
+            && right_anchored_row(&b, &lines, crop[2] - 36.0, crop[0] + 36.0)))
+        && upright
+        && style.width.is_none()
+        && members.len() == 1;
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
-    let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
+    let align =
+        if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
@@ -1231,6 +1329,7 @@ pub(crate) fn rewrite_block_from(
         space: source.space,
         char_spacing: o_state.char_spacing,
         lead,
+        shear: line_shear(tm, emit.ctm),
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
@@ -1365,39 +1464,48 @@ pub(super) fn vertical_advance(doc: &Document, font: &Dict) -> Result<Option<f64
     Ok(Some(w1 / 1000.0))
 }
 
-/// Detect vertical CMaps before moving horizontal text. A broken/cyclic embedded CMap is
-/// refused rather than guessing which direction TJ advances its text matrix.
+/// Detect vertical CMaps before moving horizontal text. The font's own `/Encoding` decides: a
+/// predefined CMap by its name ([`pdfcraft_fonts::pdf::vertical_cmap_name`]), an embedded one by its
+/// dictionary's `/WMode` when that is 1 and otherwise by its program's. The renderer reads only the
+/// program, so a dictionary's 1 over a program's 0 is refused here where it draws a row. A CMap the
+/// font's uses (`/UseCMap`, `usecmap`) lends it no writing mode, as the renderer reads it; the chain
+/// is read to the first CMap that gives one, so a broken or cyclic chain before it, or a writing
+/// mode that is neither 0 nor 1, is refused rather than guessing which direction TJ advances its
+/// text matrix.
 fn vertical_encoding(doc: &Document, font: &Dict) -> Result<bool, EditError> {
     if font.name(b"Subtype") != Some(b"Type0") {
         return Ok(false);
     }
     let mut next = font.get(b"Encoding").cloned();
     let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..8 {
+    for hop in 0..8 {
         let Some(o) = next.take() else { return Ok(false) };
         if let Some(r) = o.as_ref()
             && !seen.insert(r)
         {
             return Err(EditError::Invalid("the text encoding is cyclic".into()));
         }
+        // Only the font's own CMap gives the writing mode.
+        let own = hop == 0;
         match &*doc.resolve(&o) {
-            Object::Name(n) => return Ok(n.ends_with(b"-V")),
+            Object::Name(n) => return Ok(own && pdfcraft_fonts::pdf::vertical_cmap_name(n)),
             Object::Stream(stream) => {
                 if let Some(mode) = stream.dict.get(b"WMode") {
-                    match mode.as_int() {
-                        Some(1) => return Ok(true),
+                    match doc.resolve(mode).as_int() {
+                        Some(1) => return Ok(own),
                         Some(0) => {}
                         _ => return Err(EditError::Invalid("the text writing mode is invalid".into())),
                     }
                 }
-                let bytes = stream
+                let bytes = doc
+                    .with_direct_parms(stream)
                     .decoded_within(8 * 1024 * 1024)
                     .map_err(|_| EditError::Invalid("the text encoding cannot be decoded within its size limit".into()))?;
                 let ops = parse(&bytes).ops;
                 if let Some(mode) = ops.iter().rev().find(|op| op.is("def") && op.name(0) == Some(b"WMode")) {
                     return match mode.num(1) {
                         Some(0.0) => Ok(false),
-                        Some(1.0) => Ok(true),
+                        Some(1.0) => Ok(own),
                         _ => Err(EditError::Invalid("the text writing mode is invalid".into())),
                     };
                 }
@@ -1443,6 +1551,84 @@ pub(crate) fn show_starts(doc: &Document, ops: &[Op], resources: &Dict) -> Resul
     Ok(shown.into_iter().map(|s| (s.op, (s.tm, s.state.render_mode))).collect())
 }
 
+/// Operators a field's own clip scope may hold besides its clip and text: text and colour state,
+/// marked content, and the text-showing operators themselves (and, inside a nested `q … Q` such
+/// as an edit writes, `cm`). Anything that paints otherwise (a path, a picture, a shading) makes
+/// the clip shared, not the text's own.
+const IN_OWN_CLIP: [&str; 40] = [
+    "BT", "ET", "Tj", "TJ", "'", "\"", "Tf", "Tc", "Tw", "Tz", "TL", "Ts", "Tr", "Td", "TD", "Tm", "T*", "g", "G", "rg", "RG", "k", "K", "cs", "CS",
+    "sc", "SC", "scn", "SCN", "gs", "w", "J", "j", "M", "d", "ri", "i", "BMC", "BDC", "EMC",
+];
+
+/// The scopes `q [cm…] re W n … Q` whose clip holds only text and whose text-showing operators
+/// are all in `selected`, as report generators draw each field (#9276): `(q, Q, CTM at q)`.
+/// Such a clip belongs to the selected text alone, so it may move with it. A scope whose `Q` is
+/// at or past `hidden` ([`first_op_after_damage`]) is left out: a stream between that wasn't
+/// read may draw in it too.
+fn own_clip_scopes(ops: &[Op], selected: &std::collections::BTreeSet<usize>, hidden: usize) -> Vec<(usize, usize, Matrix)> {
+    let is_show = |o: &Op| o.is("Tj") || o.is("TJ") || o.is("'") || o.is("\"");
+    let mut scopes = Vec::new();
+    let mut ctm = Matrix::IDENTITY;
+    let mut stack = Vec::new();
+    let mut i = 0;
+    // A field's clip nested in a shared one (often a page-wide clip) is judged on its own: the
+    // shared clip stays, and the text shows wherever that allows. The walk stays linear without
+    // skipping nested scopes: `re` ends a scan, and a nested clip's scan starts after its `re`.
+    while let Some(op) = ops.get(i) {
+        if op.is("q") {
+            let mut j = i + 1;
+            while ops.get(j).is_some_and(|o| o.is("cm")) {
+                j += 1;
+            }
+            let clip = ops.get(j).is_some_and(|o| o.is("re"))
+                && ops.get(j + 1).is_some_and(|o| o.is("W") || o.is("W*"))
+                && ops.get(j + 2).is_some_and(|o| o.is("n"));
+            if clip {
+                let mut k = j + 3;
+                let mut shows = 0_usize;
+                let mut own = true;
+                let mut depth = 0_usize;
+                while let Some(o) = ops.get(k) {
+                    if o.is("q") && depth < 64 {
+                        depth += 1;
+                    } else if o.is("Q") {
+                        let Some(up) = depth.checked_sub(1) else { break };
+                        depth = up;
+                    } else if !(IN_OWN_CLIP.iter().any(|name| o.is(name)) || (depth > 0 && o.is("cm"))) {
+                        break;
+                    }
+                    if is_show(o) {
+                        own &= selected.contains(&k);
+                        shows += 1;
+                    }
+                    k += 1;
+                }
+                // A scan stopped by other drawing, short of its `Q`, found a shared clip.
+                if own && shows > 0 && k < hidden && ops.get(k).is_some_and(|o| o.is("Q")) {
+                    scopes.push((i, k, ctm));
+                }
+            }
+        }
+        match op.op.as_slice() {
+            b"q" => {
+                if stack.len() >= 1024 {
+                    break;
+                }
+                stack.push(ctm);
+            }
+            b"Q" => ctm = stack.pop().unwrap_or(ctm),
+            b"cm" => {
+                if let Some(m) = op.nums::<6>() {
+                    ctm = Matrix(m).then(&ctm);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    scopes
+}
+
 /// Translate paragraphs together without re-encoding glyphs, changing fonts or reflowing.
 /// Numeric TJ offsets and text rise temporarily move each selected show operation, then
 /// restore both advances and rise. The PDF reader advances the original glyph bytes itself:
@@ -1463,6 +1649,32 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     // Keep full precision: a tiny rounded text-space change can be magnified by a CTM,
     // and restoring rise/spacing must not alter following unselected text.
     let n = Object::Real;
+    // Text alone in a clip of its own moves with that clip (#9276): one translation after the
+    // scope's `q` moves both, where moving the glyphs alone would leave them clipped out.
+    let hidden = first_op_after_damage(&streams, &pieces, &ops);
+    let mut in_moved_clip = std::collections::BTreeSet::new();
+    for (q, end, ctm) in own_clip_scopes(&ops, &selected, hidden) {
+        let inverse = Matrix([ctm.0[0], ctm.0[1], ctm.0[2], ctm.0[3], 0.0, 0.0]).invert();
+        let Some([a, b, c, d, _, _]) = inverse.map(|m| m.0) else { continue };
+        let (dx, dy) = (a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]);
+        if ![dx, dy].iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+            continue;
+        }
+        // A translation already first in the scope (one an earlier move put there) takes this
+        // one too, so moving a field again doesn't add a `cm` each time.
+        let first = ops.get(q + 1).filter(|o| o.is("cm")).and_then(|o| o.nums::<6>());
+        match first {
+            Some([1.0, 0.0, 0.0, 1.0, e, f]) => {
+                patches.insert(q + 1, vec![Op::new("cm", [1.0, 0.0, 0.0, 1.0, e + dx, f + dy].into_iter().map(n).collect())]);
+            }
+            _ => {
+                let open = ops.get(q).cloned().ok_or_else(|| EditError::Invalid("a selected text operation is missing".into()))?;
+                patches.insert(q, vec![open, Op::new("cm", [1.0, 0.0, 0.0, 1.0, dx, dy].into_iter().map(n).collect())]);
+            }
+        }
+        in_moved_clip.extend(selected.range(q..end).copied());
+    }
+    let mut moved = in_moved_clip.len();
     for s in shown.into_iter().filter(|s| selected.contains(&s.op)) {
         if !(0..=3).contains(&s.state.render_mode) {
             return Err(EditError::Invalid("text used as a clipping path cannot be moved in a group".into()));
@@ -1474,6 +1686,9 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
             .ok_or_else(|| EditError::Invalid("a selected paragraph has no font".into()))?;
         if vertical_encoding(doc, &font)? {
             return Err(EditError::Invalid("vertical text cannot be moved in a group".into()));
+        }
+        if in_moved_clip.contains(&s.op) {
+            continue;
         }
         let inverse = s.tm.then(&s.state.ctm).invert().ok_or_else(|| EditError::Invalid("a selected paragraph has no area".into()))?;
         let [a, b, c, d, _, _] = inverse.0;
@@ -1522,8 +1737,9 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
             replacement.push(Op::new("Ts", vec![n(s.state.rise)]));
         }
         patches.insert(s.op, replacement);
+        moved += 1;
     }
-    if patches.len() != selected.len() {
+    if moved != selected.len() {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
