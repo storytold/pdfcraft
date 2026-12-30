@@ -135,8 +135,12 @@ impl Layouter<'_> {
             let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
             // A time's pattern, as its widget would show it: the display picture's, else the one
             // it is typed in.
-            let time = crate::data::is_time_field(f)
-                .then(|| f.display_picture.as_deref().and_then(crate::data::display_time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
+            let time = crate::data::is_time_field(f).then(|| {
+                [&f.display_picture, &f.picture]
+                    .into_iter()
+                    .find_map(|p| p.as_deref().and_then(crate::data::display_time_letters))
+                    .unwrap_or_else(|| crate::data::time_pattern(f))
+            });
             let data_value = f
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))

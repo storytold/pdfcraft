@@ -2036,7 +2036,12 @@ fn xfa_clocks_label_explicit_offsets_in_gmt_without_guessing_a_zone() {
     let clock = &live.root.children[0];
     assert_eq!(crate::formatted_value(clock.display_picture.as_deref().unwrap(), &clock.value).as_deref(), Some("14:05 GMT+05:45"));
     let page = layout_xml(xml).unwrap();
-    assert_eq!(texts(&page.pages[0]), ["14:05 GMT+05:45", "Start 14:05 GMT+05:45"]);
+    let expected = ["14:05 GMT+05:45", "Start 14:05 GMT+05:45"];
+    assert_eq!(texts(&page.pages[0]), expected);
+    let edit_only = xml
+        .replace("<format><picture>time{HH:MM Z}</picture></format>", "")
+        .replace("<dateTimeEdit/>", "<dateTimeEdit/><picture>time{HH:MM Z}</picture>");
+    assert_eq!(texts(&layout_xml(&edit_only).unwrap().pages[0]), expected);
 }
 
 #[test]
