@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
-use super::attachment_row::{attachments_pdf, harness_with_pdf, right_click};
+use super::attachment_row::{attachments_pdf, attachments_pdf_with, harness_with_pdf, right_click};
 
 const OTHER: &[u8] = include_bytes!("../data/form.pdf");
 
@@ -168,4 +168,37 @@ fn click_at(h: &mut H, at: egui::Pos2) {
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
     h.run_steps(3);
+}
+
+/// `attachments_pdf` whose catalog's `/AF` lists the `notes.txt` file specification.
+fn associated_pdf() -> Vec<u8> {
+    attachments_pdf_with("/AF [7 0 R]", "")
+}
+
+#[test]
+fn a_cut_of_an_associated_file_is_refused_with_a_notice_and_nothing_moves() {
+    let mut h = harness_with_pdf(associated_pdf());
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    show_tab(&mut h, "doc.pdf");
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("associated file") && notice.contains("copy it instead"), "the user is told why: {notice}");
+    assert!(!h.state().has_attachment_clip(), "a refused cut holds nothing");
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "the source keeps its file");
+    assert!(names(&h, 1).is_empty(), "nothing reached the other document");
+    // A copy of the same file is still allowed, and says its association is not carried.
+    menu_pick(&mut h, "notes.txt", "Copy attachment");
+    assert!(h.state().has_attachment_clip());
+}
+
+#[test]
+fn a_copy_or_cut_of_a_shared_key_is_refused_with_a_notice() {
+    for entry in ["Copy attachment", "Cut attachment"] {
+        let mut h = harness_with_pdf(attachments_pdf_with("", "(notes.txt) 8 0 R"));
+        menu_pick(&mut h, "other.txt", entry);
+        let notice = crate::support::shown_notice(&h).unwrap_or_default();
+        assert!(notice.contains("more than one attachment"), "{entry}: the user is told why: {notice}");
+        assert!(!h.state().has_attachment_clip(), "{entry}: nothing is held");
+        assert_eq!(names(&h, 0).len(), 3, "{entry}: the source keeps every entry");
+    }
 }

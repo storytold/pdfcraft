@@ -19,14 +19,21 @@ trailer << /Root 1 0 R >>
 
 /// A one-page PDF with two embedded files: `inner.pdf` (a PDF) and `notes.txt`.
 pub(crate) fn attachments_pdf() -> Vec<u8> {
+    attachments_pdf_with("", "")
+}
+
+/// [`attachments_pdf`] with `catalog_extra` added to the catalog, and the name-tree entries
+/// `extra_names` (and an eighth object, the file specification `other.txt`, they may name) added.
+pub(crate) fn attachments_pdf_with(catalog_extra: &str, extra_names: &str) -> Vec<u8> {
     let objs: Vec<Vec<u8>> = vec![
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 7 0 R] >> >> >>".to_vec(),
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog_extra} /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 7 0 R {extra_names}] >> >> >>").into_bytes(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_vec(),
         [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", INNER.len()).as_bytes(), INNER, b"\nendstream"].concat(),
         b"<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 4 0 R >> >>".to_vec(),
         b"<< /Type /EmbeddedFile /Length 11 >>\nstream\nhello notes\nendstream".to_vec(),
         b"<< /Type /Filespec /F (notes.txt) /UF (notes.txt) /Desc (Original) /EF << /F 6 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (other.txt) /UF (other.txt) /EF << /F 6 0 R >> >>".to_vec(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
