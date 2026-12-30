@@ -366,16 +366,24 @@ mod tests {
         assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
         assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
         assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
-        // A panic inside embed logic cancels the close so hide_before_close leaves the window visible.
-        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
 
-        // On Windows, embed::logic does not cancel a clean close, so run_close_path_for itself hides.
+        // Production `embed::logic` through `run_close_path_for`: hide only when the close survives embed.
         #[cfg(windows)]
         {
             assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
             assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
             assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
         }
+        // macOS `embed::logic` calls `quit()` and is not exercised here.
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        }
+
+        // A panic inside embed logic cancels the close so hide_before_close leaves the window visible.
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
 
         // Full close path: a close already cancelled leaves the window visible (hide_before_close checks CancelClose).
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));

@@ -3101,31 +3101,37 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
     let doc_id = h.state().active_ids().unwrap().1;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut stable_steps = 0u8;
-    let mut last_undo = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
+    let mut last_generation = h.state().session.get(doc_id).unwrap().edit_generation();
     loop {
         h.run_steps(1);
-        let undo_now = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
-        if h.state().ocr_run.is_none() && undo_now == last_undo {
+        assert!(h.state().ocr_run.is_none(), "auto-OCR must finish before Recognize Text is clicked");
+        let generation = h.state().session.get(doc_id).unwrap().edit_generation();
+        if generation == last_generation {
             stable_steps += 1;
             if stable_steps >= 2 {
                 break;
             }
         } else {
             stable_steps = 0;
-            last_undo = undo_now;
+            last_generation = generation;
         }
         assert!(std::time::Instant::now() < deadline, "Edit-mode auto-OCR did not settle before clicking Recognize Text");
     }
-    let undo_before = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
+    let generation_at_click = h.state().session.get(doc_id).unwrap().edit_generation();
     h.get_by_label("Recognize Text…").click();
-    h.run_steps(3);
-    let draft = h.state().ocr_draft.clone();
-    assert_eq!((format!("{:?}", draft.pages), draft.from, draft.to), ("Range".to_string(), 1, 1));
-    let open = h.state().dialogs.open_dialogs();
-    assert_eq!(open.len(), 1, "Recognize Text dialog is open: {open:?}");
-    assert_eq!(open[0].id, dialog_id("ocr.recognize"));
-    assert!(h.state().ocr_run.is_none(), "opening Recognize Text from the menu should not start a run by itself");
-    assert_eq!(h.state().session.get(doc_id).unwrap().can_undo(), undo_before.as_deref());
+    let recognize_id = dialog_id("ocr.recognize");
+    while std::time::Instant::now() < deadline {
+        h.run_steps(1);
+        assert!(h.state().ocr_run.is_none(), "the menu must open the dialog, not start OCR inline");
+        let open = h.state().dialogs.open_dialogs();
+        if open.len() == 1 && open[0].id == recognize_id {
+            let draft = h.state().ocr_draft.clone();
+            assert_eq!((format!("{:?}", draft.pages), draft.from, draft.to), ("Range".to_string(), 1, 1));
+            assert_eq!(h.state().session.get(doc_id).unwrap().edit_generation(), generation_at_click);
+            return;
+        }
+    }
+    panic!("Recognize Text from the picture menu did not open ocr.recognize");
 }
 
 /// The menu is longer than the picture is tall, so most items lie outside it: the pointer moving

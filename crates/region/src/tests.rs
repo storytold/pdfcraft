@@ -8,8 +8,9 @@ use pdfcraft_testkit::Pdf;
 
 use super::{RegionError, extract_region};
 
-fn han_undrawable_in_helv() -> bool {
-    pdfcraft_fonts::document_cjk_font().is_none()
+/// The fixture Han (欢 / U+6B22) cannot be drawn into flattened appearances.
+fn flatten_fixture_han_refused() -> bool {
+    !pdfcraft_fonts::cjk_has('\u{6B22}')
 }
 
 /// The kept area of the fixture: left of the 200 mark, between 20 and 380 up the page.
@@ -213,7 +214,7 @@ fn a_refused_flatten_is_in_the_report_and_the_comment_is_not_in_the_page() {
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
     let saved = saved_text(&out);
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         assert!(!contains(&saved, "/Annots") && !contains(&saved, "FreeText") && !contains(&saved, "6B228FCE"), "the comment is not in the new page");
         let why = report.flatten_error.expect("the refusal is reported");
         assert!(why.contains("U+6B22"), "{why}");
@@ -340,7 +341,7 @@ fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (FIELDSECRET) /V <FEFF6B228FCE> /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
     } else {
         assert_eq!(report.flatten_error, None, "{report:?}");
@@ -348,7 +349,7 @@ fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
     }
     let saved = saved_text(&out);
     assert!(contains(&saved, "30 100 40 40 re"), "the page's own content stays");
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         assert!(!contains(&saved, "FIELDSECRET") && !contains(&saved, "6B228FCE"), "the field is not in the new page");
     } else {
         assert!(contains(&saved, "/PCCj"), "the flattened CJK field draws with the embedded CJK face");
@@ -555,7 +556,7 @@ fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         let why = report.flatten_error.clone().expect("the comment is left out");
         assert!(why.contains("comments") && !why.contains("form fields"), "only the comment is named: {why}");
         assert_eq!((report.flattened, report.annotations_dropped), (1, 1), "{report:?}");
@@ -578,7 +579,7 @@ fn a_hidden_form_field_is_dropped_not_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (H) /V (HIDDENWORD) /Rect [30 70 150 90] /F 2 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         assert_eq!((report.flattened, report.annotations_dropped), (1, 2), "{report:?}");
     } else {
         assert_eq!((report.flattened, report.annotations_dropped), (2, 1), "{report:?}");
@@ -663,7 +664,7 @@ fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
     let saved = saved_text(&out);
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         let why = report.flatten_error.clone().expect("the field is left out");
         assert!(why.contains("form field") && !why.contains("comments"), "only the fields are named: {why}");
         assert_eq!(report.flattened, 1, "{report:?}");
@@ -701,7 +702,7 @@ fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
         assert!(contains(&text, "FIELDWORD") && contains(&text, "COMMENTWORD"), "{rect}: what is inside is in the new page");
     }
     // Inside the area, or able to reach into it from outside, it is reported when Han cannot draw.
-    if han_undrawable_in_helv() {
+    if flatten_fixture_han_refused() {
         for (rect, flags) in [("[30 300 110 330]", "4"), ("[300 300 380 330]", "20")] {
             let why = build(rect, flags).1.flatten_error.expect("what is left out is reported");
             assert!(why.contains("form field") && why.contains("comments"), "{rect} {flags}: {why}");
@@ -711,8 +712,10 @@ fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
             let (out, report) = build(rect, flags);
             assert_eq!(report.flatten_error, None, "{rect} {flags}: {report:?}");
             assert_eq!(report.flattened, 4, "{rect} {flags}: {report:?}");
+            let text = saved_text(&out);
+            assert!(contains(&text, "FIELDWORD") && contains(&text, "COMMENTWORD"), "{rect} {flags}: inside words stay");
             if inside {
-                assert!(contains(&saved_text(&out), "/PCCj"), "{rect} {flags}: flattened CJK draws with /PCCj");
+                assert!(contains(&text, "/PCCj"), "{rect} {flags}: flattened CJK draws with /PCCj");
             }
         }
     }

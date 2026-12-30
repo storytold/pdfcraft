@@ -355,8 +355,8 @@ mod tests {
 
     #[test]
     fn document_cjk_font_follows_embedded_faces() {
-        let embedded_cjk = CRAFT_FONTS.iter().any(|f| f.has_script("Hans") || f.has_script("Hant") || f.has_script("Jpan"));
-        assert_eq!(document_cjk_font().is_some(), embedded_cjk, "document_cjk_font and CRAFT_FONTS CJK embeds must agree");
+        let embeds_document_cjk = CRAFT_FONTS.iter().any(|f| f.has_script("Hans") || f.has_script("Jpan"));
+        assert_eq!(document_cjk_font().is_some(), embeds_document_cjk, "document_cjk_font follows Hans or Jpan embeds, not Hant alone");
     }
 
     #[test]

@@ -223,7 +223,7 @@ fn a_comment_that_could_not_be_flattened_is_named_in_the_result() {
     let mut a = Automation::new().with_root(&dir).unwrap();
     let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
     let r = ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "area.pdf" }));
-    if pdfcraft_fonts::document_cjk_font().is_some() {
+    if pdfcraft_fonts::cjk_has('\u{6B22}') {
         assert!(r.get("flatten_error").is_none() || r["flatten_error"].is_null(), "{r}");
         assert_eq!(r["comments_flattened"], 1, "{r}");
         let saved = recoverable(&std::fs::read(dir.join("area.pdf")).unwrap());

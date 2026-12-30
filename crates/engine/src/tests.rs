@@ -3622,17 +3622,17 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     let brno = normal_appearance(&doc, 6);
     assert!(brno.contains("(Brno") && !brno.contains('?'), "{brno}");
     assert!(normal_appearance(&doc, 11).contains("(Main Street) Tj"), "{}", normal_appearance(&doc, 11));
-    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    let draws_north = pdfcraft_fonts::cjk_has('\u{5317}');
     // Its own appearance only paints a background, so `river` is drawn on first sign.
     let river = normal_appearance(&doc, 12);
-    if has_cjk {
+    if draws_north {
         assert!(river.contains("(O") && river.contains("/PCCj") && river.contains("(ech) Tj") && !river.contains('?'), "{river}");
     } else {
         assert!(river.contains("(O?ech) Tj"), "{river}");
     }
     let city = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().unwrap().get(b"AP").cloned();
     let original = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
-    if has_cjk {
+    if draws_north {
         let city_ap = normal_appearance(&doc, 6);
         assert!(
             city_ap.contains("(Brno ")
@@ -3646,7 +3646,7 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
         assert_eq!(city(&doc), city(&original), "city keeps its own appearance");
     }
     let mark = |d: &pdfcraft_cos::Document, n: u32| d.get(pdfcraft_cos::ObjRef::new(n, 0)).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
-    if has_cjk {
+    if draws_north {
         assert_eq!(mark(&doc, 6), None, "city is drawn with the document CJK face");
         assert_eq!(mark(&doc, 12), None, "river is drawn with PCCj, not left undrawn");
     } else {
@@ -3654,7 +3654,7 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
         assert_eq!(mark(&doc, 12), Some('\u{5317}'), "river shows the drawing with its ?");
     }
     let lake = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(15, 0)).as_dict().unwrap().get(b"AP").cloned();
-    if has_cjk {
+    if draws_north {
         let lake_ap = normal_appearance(&doc, 15);
         assert!(lake_ap.contains("(O") && lake_ap.contains("/PCCj") && lake_ap.contains("(ech) Tj") && !lake_ap.contains('?'), "{lake_ap}");
     } else {
@@ -3679,9 +3679,9 @@ fn the_first_signature_keeps_the_mark_of_an_appearance_it_keeps() {
     let id = s.open("form.pdf", None, marked, None).unwrap();
     let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
     let doc = pdfcraft_cos::Document::open(signed).unwrap();
-    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    let draws_north = pdfcraft_fonts::cjk_has('\u{5317}');
     let city_ap = normal_appearance(&doc, 6);
-    if has_cjk {
+    if draws_north {
         assert!(
             city_ap.contains("(Brno ")
                 && city_ap.contains("/PCCj")
@@ -3822,8 +3822,8 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
     fill(&mut s, "name", FieldValue::Text("张三".into())).unwrap();
     let d = s.get(id).unwrap();
     assert_eq!(d.form[0].value, ["张三"]);
-    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
-    if has_cjk {
+    let draws_zhang = pdfcraft_fonts::cjk_has('张');
+    if draws_zhang {
         assert!(d.edit_notices.is_empty(), "{:?}", d.edit_notices);
         assert!(appears_in_pdf(&s.save_bytes(id).unwrap(), "/PCCj"), "drawn CJK field appearance uses /PCCj");
     } else {
@@ -3835,7 +3835,8 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
     fill(&mut s, "ok", FieldValue::Check(true)).unwrap();
     assert!(s.get(id).unwrap().edit_notices.is_empty(), "an unrelated edit reports nothing");
     fill(&mut s, "name", FieldValue::Text("李四".into())).unwrap();
-    if has_cjk {
+    let draws_li_si = pdfcraft_fonts::cjk_has('李') && pdfcraft_fonts::cjk_has('四');
+    if draws_li_si {
         assert!(s.get(id).unwrap().edit_notices.is_empty());
     } else {
         assert_eq!(s.get(id).unwrap().edit_notices.len(), 1, "a new value is reported again");
@@ -3845,7 +3846,7 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
     fill(&mut s, "name", FieldValue::Text("Ada".into())).unwrap();
     assert!(s.get(id).unwrap().edit_notices.is_empty());
     let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
-    assert_eq!(pdfcraft_forms::need_appearances(&saved), !has_cjk);
+    assert_eq!(pdfcraft_forms::need_appearances(&saved), !(draws_zhang && draws_li_si));
 }
 
 #[test]
@@ -19378,7 +19379,7 @@ fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touch
 
 #[test]
 fn an_area_reports_a_field_value_or_button_caption_its_font_cannot_draw() {
-    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    let has_cjk = pdfcraft_fonts::cjk_has('\u{6B22}');
     for field in ["/FT /Tx /T (name) /V <FEFF6B22>", "/FT /Btn /Ff 65536 /T (go) /MK << /CA <FEFF6B22> >>"] {
         let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
         let bytes = pdf_of_objects(&[
