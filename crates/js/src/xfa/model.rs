@@ -80,6 +80,9 @@ impl XfaEvent {
     }
 }
 
+/// Widget SOM paths by physical page and whether they belong to the page master.
+pub type PageFields = std::collections::HashMap<(usize, bool), HashSet<String>>;
+
 /// About the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
@@ -87,6 +90,8 @@ pub struct XfaDoc {
     /// The current page, 0-based.
     pub page: usize,
     pub page_count: usize,
+    /// Absent when a layout cannot safely be matched to the current instances.
+    pub page_fields: Option<std::sync::Arc<PageFields>>,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
 }

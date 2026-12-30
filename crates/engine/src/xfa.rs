@@ -526,6 +526,33 @@ impl ResetTargets {
     }
 }
 
+/// The generated page annotations hold the widget paths, including the
+/// individual buttons of a radio group. Bound both the walk and the retained
+/// text, rejecting the entire snapshot if it would be incomplete.
+fn page_fields(doc: &pdfcraft_cos::Document) -> Option<pdfcraft_js::xfa::PageFields> {
+    let mut fields = pdfcraft_js::xfa::PageFields::new();
+    let mut remaining = pdfcraft_xfa::MAX_FORM_NODES;
+    let mut bytes = 32usize << 20;
+    for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let Some(annots) = p.dict.get(b"Annots") else { continue };
+        let annots = doc.resolve(annots);
+        let master = p.dict.get(pdfcraft_xfa::AREA_KEY).and_then(|a| a.as_string()).map(|s| s.to_text());
+        for annotation in annots.as_array()? {
+            remaining = remaining.checked_sub(1)?;
+            let annotation = doc.resolve(annotation);
+            let Some(widget) = annotation.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Widget")) else { continue };
+            let Some(path) = widget.get(pdfcraft_xfa::SOM_KEY).and_then(|v| v.as_string()) else { continue };
+            bytes = bytes.checked_sub(path.bytes.len())?;
+            let som = path.to_text();
+            let on_master = master
+                .as_deref()
+                .map_or_else(|| som.starts_with("#pageArea["), |name| som.strip_prefix(name).is_some_and(|tail| tail.starts_with('[')));
+            fields.entry((page, on_master)).or_default().insert(som);
+        }
+    }
+    Some(fields)
+}
+
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
@@ -597,6 +624,8 @@ struct Runner<'a, 'b> {
     defer_relayout: bool,
     /// A deferred layout is owed.
     relayout_owed: bool,
+    /// A removed row can give a surviving field the old row's SOM path.
+    stale_pages: bool,
     dropped_output: usize,
     truncated_warned: bool,
     data: Option<pdfcraft_xfa::DataNode>,
@@ -650,6 +679,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             laid_out: false,
             defer_relayout: false,
             relayout_owed: false,
+            stale_pages: false,
             dropped_output: 0,
             truncated_warned: false,
             data,
@@ -681,11 +711,16 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
         self.session.get_or_insert_with(|| {
+            let doc_info = XfaDoc {
+                page_count: self.run.page_count,
+                highlight: self.run.highlight,
+                page_fields: if self.stale_pages { None } else { page_fields(self.doc).map(Arc::new) },
+                ..Default::default()
+            };
             let session = XfaSession::new(doc_info).with_time_scale(scale);
             #[cfg(not(target_arch = "wasm32"))]
             let session = match prompts {
@@ -922,11 +957,10 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.run.relaid = true;
         self.embedded_changed = false;
         let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
-        if report.pages != self.run.page_count {
-            // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
-            self.run.page_count = report.pages;
-            self.session = None;
-        }
+        // A field may have moved even if the total page count stayed the same.
+        self.run.page_count = report.pages;
+        self.stale_pages = false;
+        self.session = None;
         self.console(report.warnings);
         crate::xfa_redraw(self.doc)?;
         self.console(crate::undrawn_field_warnings(self.doc));
@@ -1097,6 +1131,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                         self.pending_removals.push((path.clone(), som.clone()));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
+                    self.stale_pages = true;
+                    self.session = None;
                     self.changes.rows += 1;
                     relayout = true;
                 }
