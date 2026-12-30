@@ -2658,6 +2658,27 @@ fn save_pages_writes_what_the_grid_shows() {
     assert_eq!(texts_of(&app, 0), ["Page 1", "Page 3"]);
 }
 
+/// Split keeps the accepting action at the trailing edge even on Windows, where
+/// the platform order would put it before Cancel (#9258).
+#[test]
+fn split_keeps_cancel_before_the_action_on_windows() {
+    let mut h = organize(3);
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
+    assert!(h.execute("page.split"));
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Split document");
+    let cancel = dialog.get_by_role_and_label(Role::Button, "Cancel").rect();
+    let split = dialog.get_by_role_and_label(Role::Button, "Split").rect();
+    assert!(cancel.right() <= split.left() && split.center().x > dialog.rect().center().x, "{cancel:?} {split:?}");
+    dialog.get_by_label("File size").click();
+    h.run_steps(2);
+    type_spin(&mut h, "At most", "0.05");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let size = h.get_by_role_and_label(Role::SpinButton, "At most").value().expect("the size limit is a number field");
+    assert!(size.contains("0.05") && size.contains("MB"), "the limit keeps its hundredths and its unit: {size}");
+}
+
 #[test]
 fn split_dialog_writes_one_file_per_part() {
     let dir = temp_path("split-count");
@@ -3271,10 +3292,11 @@ fn the_security_notice_can_be_turned_off_for_good() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
     h.run_steps(2);
-    assert!(h.state().show_secured_notice);
-    h.key_press(Key::Escape);
+    assert!(!h.state().show_secured_notice, "the row waits for OK");
+    h.get_by_label("OK").click();
     h.run_steps(2);
-    assert!(h.state().dialogs.is_empty(), "Escape closes Preferences");
+    assert!(h.state().show_secured_notice);
+    assert!(h.state().dialogs.is_empty(), "OK closes Preferences");
     h.get_by_label_contains("This document is secured");
     // Scriptable, with a clear refusal for anything else.
     let app = h.state_mut();
@@ -5342,14 +5364,12 @@ fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
 
 #[test]
 fn image_right_click_context_menu_items_and_actions() {
-    let mut png = Vec::new();
-    image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "picture.png", None, png.clone()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "picture.pdf", None, crate::object_properties::picture_page()).expect("opens");
             app
         }
     });
@@ -5908,7 +5928,29 @@ fn selected_text_formatting_keeps_the_rest_of_the_paragraph_and_reopens() {
     let saved = h.state_mut().session.save_bytes(id).unwrap();
     let mut reopen = pdfcraft_engine::Session::new();
     let rid = reopen.open("saved.pdf", None, saved, None).unwrap();
-    assert_eq!(reopen.get(rid).unwrap().text_lines(0), lines);
+    // What the file keeps: text, geometry, font and styling. Saving can renumber or rewrite the
+    // font object a line is in, so whole lines are not compared.
+    let kept = |lines: &[pdfcraft_engine::TextLine]| -> Vec<_> {
+        lines
+            .iter()
+            .map(|l| {
+                (
+                    l.text.clone(),
+                    l.rect,
+                    l.ink.clone(),
+                    l.font.clone(),
+                    l.base_font.clone(),
+                    l.size,
+                    l.bold,
+                    l.italic,
+                    l.color,
+                    l.decodable,
+                    l.visual_order,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(kept(&reopen.get(rid).unwrap().text_lines(0)), kept(&lines));
 }
 
 /// Drag with the pointer from `from` to `to` in a few steps.

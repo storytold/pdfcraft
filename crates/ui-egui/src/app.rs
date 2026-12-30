@@ -543,6 +543,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_folders: None,
             agent_input: None,
+            retired_agent_command_guard: None,
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),
@@ -641,7 +642,8 @@ impl PdfCraftApp {
             }
             Arc::new(sizes)
         });
-        let lang = i18n::Lang::from_pref(&self.language);
+        // Open Preferences previews its language pick, reading direction included.
+        let lang = self.drawn_language();
         let direction = if lang.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
         let system = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
@@ -803,6 +805,9 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Apply consent and folder changes before the runtime takes queued synthetic input.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agents::sync(self, ctx);
         // The commands the keys and clicks an agent queued fire here, held to its folders.
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
@@ -880,7 +885,8 @@ impl PdfCraftApp {
         self.poll_script_dialog(ctx);
         // Notices raised outside `ui` (opened files, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);
-        i18n::set_current(lang);
+        // Open Preferences previews its language pick: the saved language would undo it every frame.
+        i18n::set_current(self.drawn_language());
         self.apply_status_captions(lang);
         // Form date fields name months in the date language (Preferences ▸ Date format), which
         // follows the interface language until one is picked (#5303).
@@ -964,9 +970,10 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
-        // The preference can change the translation language immediately. Track font installation
-        // separately so that the next frame also uses the new language's font order.
-        let lang = i18n::Lang::from_pref(&self.language);
+        // The drawn language becomes the current one: the saved language, or the one a staged Preferences pick
+        // previews. Font installation is tracked apart, so the next frame also uses the new language's font
+        // order (the runtime installed the starting language's fonts at creation, L-227).
+        let lang = self.drawn_language();
         i18n::set_current(lang);
         if self.ui_font_language != Some(lang.code()) {
             crate::fonts::ui_fonts(lang).install(&ctx);
