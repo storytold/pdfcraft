@@ -149,6 +149,21 @@ fn aligned_tabs_position_values_by_their_widths_and_decimal_points() {
         let b = anchor("Subtotal\t120.75", "120.75");
         assert!((a - b).abs() < 0.01 && (a - 180.0).abs() < 0.01, "{align}: {a}, {b}");
     }
+    let touching = draw_spans(&one_area_form(
+        "",
+        r#"<draw w="18pt" h="1in"><font typeface="Courier" size="10pt"/>
+        <para tabStops="right 18pt"/><value><text>A	BC</text></value></draw>"#,
+    ));
+    assert!(matches!(touching.as_slice(), [a, b] if a.baseline == b.baseline && (a.x + a.face.width("A") - b.x).abs() < 0.001));
+    for align in ["right", "decimal"] {
+        for body in ["Tax\t1", "Subtotal\t120", "Charge\t178316", "A\t9704"] {
+            let spans = row(align, body, r#"w="2in""#);
+            assert!(
+                matches!(spans.as_slice(), [a, b] if a.baseline == b.baseline && (b.x + b.face.width(&b.text) - a.x - 144.0).abs() < 0.001),
+                "{body:?} {spans:?}"
+            );
+        }
+    }
     let narrow = row("right", "Tax\t1000", r#"w="40pt""#);
     assert!(narrow.iter().all(|s| s.x + s.face.width(s.text.trim_end()) <= 76.01));
     assert_eq!(narrow.iter().map(|s| s.text.as_str()).collect::<String>().replace(' ', ""), "Tax1000");

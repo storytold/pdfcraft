@@ -207,6 +207,9 @@ pub fn prefix(s: &str, max: usize) -> &str {
     s.get(..end).unwrap_or_default()
 }
 
+// Tab placement and wrapping add the same advances in different orders.
+const FIT_EPSILON: f64 = 1e-7;
+
 /// An aligned label and value occupy a single line. If the stop would cause
 /// overlap or overflow, let the ordinary word breaker wrap the text instead.
 fn tab_row(text: &str, face: &Face, tab: crate::model::AlignedTab, room: f64) -> Option<Vec<Word>> {
@@ -222,7 +225,7 @@ fn tab_row(text: &str, face: &Face, tab: crate::model::AlignedTab, room: f64) ->
         AlignedTab::Center(stop) => stop - right / 2.0,
         AlignedTab::Decimal(stop) => stop - value.split_once('.').map_or(right, |(whole, _)| face.width(whole)),
     };
-    if x <= left || x + right > room {
+    if x < left || x + right > room + FIT_EPSILON {
         return None;
     }
     let word = |s: &str, width| Word { text: s.to_string(), face: face.clone(), width, link: None };
@@ -322,12 +325,12 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             // after them still starts past them).
             let ink = ink_width(&w);
             let blank = w.text.trim_end_matches(' ').is_empty();
-            let fits = blank || line.width + ink <= avail - indent(line.first) || line.words.is_empty() && ink <= avail - indent(line.first);
+            let fits = blank || line.width + ink <= avail - indent(line.first) + FIT_EPSILON;
             if !fits && !line.words.is_empty() {
                 let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
                 lines.push((done, p.h_align));
             }
-            if ink > avail - indent(line.first) && line.words.is_empty() {
+            if !blank && ink > avail - indent(line.first) + FIT_EPSILON && line.words.is_empty() {
                 // A word longer than a line: break it by character, a Thai vowel or tone mark
                 // staying on its letter. The piece's advance grows by each character's (widths
                 // add up), so no prefix is measured again.
@@ -337,7 +340,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                     let ch_width = w.face.width(ch);
                     piece.push_str(ch);
                     advance += ch_width;
-                    if advance > avail - indent(line.first) && piece.len() > ch.len() {
+                    if advance > avail - indent(line.first) + FIT_EPSILON && piece.len() > ch.len() {
                         piece.truncate(piece.len() - ch.len());
                         let width = w.face.width(&piece);
                         line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
