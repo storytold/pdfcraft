@@ -1,4 +1,4 @@
-use super::build::{MAX_INDEX, build_children, fresh_datasets};
+use super::build::{CONTROL, MAX_INDEX, build_children, fresh_datasets};
 use super::merge::{Op, Within, merge_all, readable};
 use super::path::path_som;
 use super::values::{FieldDatum, Want, wanted, with_template};
@@ -64,7 +64,8 @@ pub fn write_datasets_with(
 }
 
 /// Give the data the values of `fields`, those of the file as it was saved, that an earlier
-/// version wrote where they are not read. Returns the stream written, if any.
+/// version wrote where they are not read. All of them or none: a value that can't be written
+/// stays where it was. Returns the stream written, if any.
 pub fn update_earlier_data(
     doc: &mut Document,
     tpl: &Template,
@@ -74,8 +75,19 @@ pub fn update_earlier_data(
         return Ok(None);
     }
     let (saved, ops) = super::values::saved_elsewhere(doc, tpl, &fields(doc));
-    let stream = write_data_ops(doc, &ops, None)?.stream;
-    Ok(write_datasets_with(doc, Some(tpl), &saved, stream)?.stream.or(stream))
+    if saved.is_empty() && ops.is_empty() {
+        return Ok(None);
+    }
+    let mut updated = doc.clone();
+    let cleared = write_data_ops(&mut updated, &ops, None)?;
+    let moved = write_datasets_with(&mut updated, Some(tpl), &saved, cleared.stream)?;
+    // A value written without the characters XML can't hold is written.
+    let refused = |warning: &String| !warning.starts_with(CONTROL);
+    if cleared.warnings.iter().chain(&moved.warnings).any(refused) {
+        return Ok(None);
+    }
+    *doc = updated;
+    Ok(moved.stream.or(cleared.stream))
 }
 
 /// Make sure the data has at least `count` instances of `name` under `parent` (a script added

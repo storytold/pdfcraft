@@ -140,9 +140,11 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   and a data description is kept as written, not checked. A field or exclusion group with
   `match="global"` and no data node of its own binds to the value of its name directly under the
   record, else to one beside the record; all such copies, in the body and on master pages, show
-  and keep that one value, and check boxes with different items are a choice between them. Fields
-  with the same data path whose binds carry the same `ref` text share theirs too. Values further
-  up a field's own ancestors are not looked for.
+  and keep that one value, and check boxes with different items are a choice between them. They
+  keep to nodes of their own when a password and another field would share the value, or when a
+  field with a `ref` or `match="none"` has the node's name. Fields with the same data path whose
+  binds carry the same `ref` text share theirs too. Values further up a field's own ancestors are
+  not looked for.
 - **Scripting.** JavaScript (boa) and FormCalc (a native interpreter, `pdfcraft_js::formcalc`)
   share one object model, one set of effects and one set of budgets. FormCalc covers the
   language and the common built-ins (arithmetic, logical, string, date/time, financial, unit);

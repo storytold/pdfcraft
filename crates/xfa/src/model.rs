@@ -470,6 +470,16 @@ impl Node {
         }
     }
 
+    /// Whether the name of this field or exclusion group doesn't say where its value is: its bind is
+    /// `match="none"`, or has a data reference, which is not resolved.
+    pub(crate) fn binds_elsewhere(&self) -> bool {
+        match self {
+            Node::Field(f) => f.data_unbound || f.data_ref.is_some(),
+            Node::ExclGroup(g) => g.bound_elsewhere,
+            _ => false,
+        }
+    }
+
     /// The box a positioned object of `w` by `h` stands in, in its parent: from `x`, `y` and the
     /// anchor, and for a draw, the only object that turns, turned about the anchor.
     pub fn standing_box(&self, w: f64, h: f64) -> Rect {
@@ -602,6 +612,8 @@ pub struct ExclGroup {
     pub required: bool,
     /// Its bind is `match="global"` ([`Node::binds_global`]).
     pub global: bool,
+    /// Its bind is `match="none"` or has a data reference ([`Node::binds_elsewhere`]).
+    pub bound_elsewhere: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

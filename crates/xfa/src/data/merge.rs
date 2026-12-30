@@ -246,7 +246,8 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     edits.sort_by_key(|e| (e.start, e.end));
     let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
     for e in edits {
-        if kept.last().is_some_and(|k| e.start < k.end) {
+        // Two texts put in one empty element are two values of one node too.
+        if kept.last().is_some_and(|k| e.start < k.end || (e.start, e.end) == (k.start, k.end)) {
             if kept.last().is_some_and(|k| k.text != e.text) && !warnings.iter().any(|w| w == CONFLICT) {
                 warnings.push(CONFLICT.into());
             }

@@ -73,6 +73,8 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+    /// Whether text stands beside the children: no value is written over such content.
+    pub mixed: bool,
 }
 
 // Nodes [`DataNode::paths_named`] went through on this thread, for tests that bound its work.
@@ -140,9 +142,10 @@ impl DataNode {
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
     }
 
-    /// Whether a value can be written here: a data group other than a list's picks takes none.
+    /// Whether a value can be written here: a data group other than a list's picks, `value`
+    /// elements of text alone, takes none.
     pub(crate) fn can_hold_value(&self) -> bool {
-        self.children.is_empty() || self.holds_picks()
+        self.children.is_empty() || (!self.mixed && self.holds_picks() && self.children.iter().all(|c| c.children.is_empty()))
     }
 
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.

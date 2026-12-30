@@ -8,7 +8,8 @@ fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     // container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
-    DataNode { name, text, children, group }
+    let mixed = !children.is_empty() && n.children().any(|c| c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty()));
+    DataNode { name, text, children, group, mixed }
 }
 
 /// The `xfa:data` element of the datasets packet in `xdp` (or a bare datasets document), as a
@@ -379,28 +380,29 @@ struct SharingObjects {
     always: bool,
     passwords: usize,
     others: usize,
-    /// Whether the value's node is also the one of a field with `match="none"`.
-    has_unbound: bool,
+    /// Whether an object whose value is elsewhere ([`Node::binds_elsewhere`]) has the node's name.
+    has_stranger: bool,
     /// The on items of the global check boxes.
     items: std::collections::BTreeSet<String>,
 }
 
 impl SharingObjects {
     fn add(&mut self, object: &Node, is_global: bool) {
+        self.has_stranger |= object.binds_elsewhere();
         let Node::Field(f) = object else {
             self.others += 1;
             return;
         };
-        self.has_unbound |= f.data_unbound;
         *if f.ui == Ui::PasswordEdit { &mut self.passwords } else { &mut self.others } += 1;
         if is_global && f.ui == Ui::CheckButton {
             self.items.insert(f.items.first().map(|on| on.trim().to_string()).unwrap_or_default());
         }
     }
 
-    /// Not when a password would show in another field, nor when a field without data has the node.
+    /// Not when a password would show in another field, nor when a field with other data would
+    /// write that to the node.
     fn may_share(&self) -> bool {
-        !self.has_unbound && (self.passwords == 0 || self.others == 0)
+        !self.has_stranger && (self.passwords == 0 || self.others == 0)
     }
 }
 
