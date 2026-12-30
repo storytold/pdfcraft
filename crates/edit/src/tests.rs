@@ -20425,6 +20425,7 @@ fn office_drawings_keep_evidence_before_a_read_error() {
     let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
     assert!(images::reading_artwork(&doc, 0, true, &mut check).is_err());
     assert!(check.found());
+    assert!(check.incomplete());
 }
 
 #[test]
@@ -20437,5 +20438,98 @@ fn office_drawings_skip_word_highlights_and_explicitly_closed_text_boxes() {
         let mut check = images::DrawingCheck::new(&text, &hidden, 1.0);
         images::reading_artwork(&doc, 0, true, &mut check).unwrap();
         assert!(!check.found(), "{path}");
+    }
+}
+
+#[test]
+fn office_drawings_bound_a_radial_shading_with_or_without_a_box() {
+    for (bbox, extend, background, expected) in
+        [(true, false, false, true), (false, false, false, true), (false, true, false, false), (false, false, true, true)]
+    {
+        let mut doc = text_page("/Gradient sh");
+        doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |page| {
+            let mut gradient = Dict::new();
+            gradient.set(b"ShadingType".to_vec(), Object::Int(3));
+            gradient.set(b"Coords".to_vec(), Object::Array([100, 100, 0, 100, 100, 40].map(Object::Int).to_vec()));
+            gradient.set(b"Extend".to_vec(), Object::Array(vec![Object::Bool(false), Object::Bool(extend)]));
+            if bbox {
+                gradient.set(b"BBox".to_vec(), Object::Array([60, 60, 140, 140].map(Object::Int).to_vec()));
+            }
+            if background {
+                gradient.set(b"Background".to_vec(), Object::Array(vec![Object::Int(1)]));
+            }
+            let mut shading = Dict::new();
+            shading.set(b"Gradient".to_vec(), Object::Dict(gradient));
+            let mut resources = Dict::new();
+            resources.set(b"Shading".to_vec(), Object::Dict(shading));
+            page.set(b"Resources".to_vec(), Object::Dict(resources));
+        })
+        .unwrap();
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert_eq!(check.found(), expected, "extend={extend}, background={background}");
+    }
+}
+
+#[test]
+fn office_drawings_report_a_damaged_form_with_a_readable_prefix() {
+    for damaged in [false, true] {
+        let (mut doc, id) = page_with_form(&[], b"q Q", "", None);
+        let Object::Stream(mut stream) = (*doc.resolve(&Object::Ref(id))).clone() else { panic!("expected a form") };
+        if damaged {
+            // A stored Flate block containing "q Q", followed by a reserved block type.
+            stream.raw = vec![0x78, 1, 0, 3, 0, 0xfc, 0xff, b'q', b' ', b'Q', 7].into();
+        }
+        let (prefix, reported) = pdfcraft_cos::DecodeBudget::page().decode_with_damage(&doc, &stream, usize::MAX).unwrap();
+        assert_eq!(prefix, b"q Q");
+        assert_eq!(reported, damaged);
+        doc.set(id, Object::Stream(stream));
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&[], &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert_eq!(check.incomplete(), damaged);
+    }
+}
+
+#[test]
+fn office_drawings_finish_thousands_of_boxes_behind_words() {
+    use std::fmt::Write as _;
+    let mut body = String::from("1 g\n");
+    let sample = reading_blocks(&text_page("BT /F1 8 Tf 10 20 Td (Hi) Tj ET"), 0).unwrap().pop().unwrap();
+    let mut text = Vec::new();
+    for i in 0..4337 {
+        let x = f64::from(i % 64) * 9.0;
+        let y = f64::from(i / 64) * 11.0;
+        writeln!(body, "{x} {y} 8 10 re f").unwrap();
+        text.push(TextBlock { rect: [x, y, x + 8.0, y + 10.0], ..sample.clone() });
+    }
+    for (extra, expected) in [("", false), ("580 20 15 25 re f", true)] {
+        let doc = text_page(&format!("{body}{extra}"));
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&text, &hidden, 1.0);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert!(!check.incomplete());
+        assert_eq!(check.found(), expected);
+    }
+}
+
+#[test]
+fn office_drawings_finish_poster_backgrounds_with_sparse_text() {
+    let body = "1 g 10 10 2364 3350 re f\n".repeat(20);
+    for unit in [1, 100] {
+        let mut doc = text_page(&format!("{body}0 g BT /F1 12 Tf 70 3260 Td (Title) Tj 0 -60 Td (Subtitle) Tj ET"));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |page| {
+            page.set(b"MediaBox".to_vec(), Object::Array([0, 0, 2384, 3370].map(Object::Int).to_vec()));
+            page.set(b"UserUnit".to_vec(), Object::Int(unit));
+        })
+        .unwrap();
+        let text = reading_blocks(&doc, 0).unwrap();
+        assert!(!text.is_empty());
+        let hidden = Default::default();
+        let mut check = images::DrawingCheck::new(&text, &hidden, unit as f64);
+        images::reading_artwork(&doc, 0, true, &mut check).unwrap();
+        assert!(!check.incomplete(), "UserUnit {unit}");
+        assert!(!check.found(), "UserUnit {unit}");
     }
 }

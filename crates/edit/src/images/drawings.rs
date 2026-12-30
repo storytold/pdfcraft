@@ -1,6 +1,6 @@
 //! Office export cannot carry arbitrary paths. Look for likely drawings while the image
 //! reader already has the transformed path, clip and enclosing forms (#11364).
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kurbo::{PathEl, Point, Shape};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -21,6 +21,22 @@ const SIDE_PAD_PT: f64 = 1.0;
 /// Bound repeated comparisons of paths against text and complex ancestor clips, per page.
 const MAX_CHECKS: usize = 200_000;
 
+fn spend(remaining: &mut usize, work: usize) -> bool {
+    *remaining = remaining.saturating_sub(work);
+    *remaining != 0
+}
+
+/// Search nearby words in a grid with cells about one line high. A matching
+/// text block must intersect the rectangle, so they share at least one cell.
+fn cells([l, b, r, t]: [f64; 4], unit: f64) -> (usize, impl Iterator<Item = (i32, i32)>) {
+    let index = |n: f64| (n * unit / 16.0).floor() as i32;
+    let [l, b, r, t] = [l, b, r, t].map(index);
+    let span = |a: i32, b: i32| (a.abs_diff(b) as usize).saturating_add(1);
+    let count = span(l, r).saturating_mul(span(b, t));
+    let xs = l.min(r)..=l.max(r);
+    (count, (b.min(t)..=b.max(t)).flat_map(move |y| xs.clone().map(move |x| (x, y))))
+}
+
 /// A page's missing-drawing check. Text and path geometry are both in PDF user space.
 /// Retain positive evidence even if a later operation stops the image reader.
 pub struct DrawingCheck<'a> {
@@ -28,6 +44,7 @@ pub struct DrawingCheck<'a> {
     hidden: &'a HashSet<ObjRef>,
     unit: f64,
     marks: usize,
+    cells: HashMap<(i32, i32), Vec<&'a TextBlock>>,
     remaining: usize,
     found: bool,
     pub(super) incomplete: bool,
@@ -36,7 +53,7 @@ pub struct DrawingCheck<'a> {
 
 impl<'a> DrawingCheck<'a> {
     pub fn new(text: &'a [TextBlock], hidden: &'a HashSet<ObjRef>, unit: f64) -> Self {
-        Self { text, hidden, unit, marks: 0, remaining: MAX_CHECKS, found: false, incomplete: false, crop: [0.0; 4] }
+        Self { text, hidden, unit, marks: 0, cells: HashMap::new(), remaining: MAX_CHECKS, found: false, incomplete: false, crop: [0.0; 4] }
     }
 
     /// A visible drawing was detected. This is a heuristic, not a fidelity guarantee.
@@ -46,18 +63,7 @@ impl<'a> DrawingCheck<'a> {
 
     /// A limit or damaged stream prevented a full check.
     pub fn incomplete(&self) -> bool {
-        self.incomplete
-    }
-
-    fn spend(&mut self, work: usize) -> bool {
-        if let Some(left) = self.remaining.checked_sub(work).filter(|left| *left > 0) {
-            self.remaining = left;
-            true
-        } else {
-            self.incomplete = true;
-            self.remaining = 0;
-            false
-        }
+        self.incomplete || self.remaining == 0
     }
 
     fn inspect(&mut self, state: &ImageState, bounds: [f64; 4], rectangle: bool, shading: bool) {
@@ -71,7 +77,7 @@ impl<'a> DrawingCheck<'a> {
         // A bounding rectangle alone includes the empty corners and holes of a clip.
         // Sample the overlap, conservatively skipping uncertain slivers.
         for clip in &state.placement.clips {
-            if !self.spend(clip.path.elements().len().saturating_mul(5)) {
+            if !spend(&mut self.remaining, clip.path.elements().len().saturating_mul(5)) {
                 return;
             }
             if ![(0.5, 0.5), (0.1, 0.1), (0.1, 0.9), (0.9, 0.1), (0.9, 0.9)].iter().any(|&(u, v)| {
@@ -81,11 +87,8 @@ impl<'a> DrawingCheck<'a> {
                 return;
             }
         }
-        if rectangle && !shading {
-            for block in self.text {
-                if !self.spend(1) {
-                    return;
-                }
+        if rectangle && !shading && !self.text.is_empty() {
+            let matches = |block: &TextBlock| {
                 let [l, b, r, t] = block.rect;
                 let box_around_text = l >= x0 && b >= y0 && r <= x1 && t <= y1;
                 let behind_words = (l - x0) * self.unit <= SIDE_PAD_PT
@@ -96,8 +99,38 @@ impl<'a> DrawingCheck<'a> {
                     && y0 < t
                     && (b - y0) * self.unit <= HIGHLIGHT_PAD_PT
                     && (y1 - t) * self.unit <= HIGHLIGHT_PAD_PT;
-                if (box_around_text || behind_words) && !block.text.trim().is_empty() {
-                    return;
+                (box_around_text || behind_words) && !block.text.trim().is_empty()
+            };
+            // Scan sparse text directly for large boxes. For thousands of small
+            // word backgrounds, build the grid once under the same page budget.
+            let (count, query) = cells(visible, self.unit);
+            if count >= self.text.len() {
+                for block in self.text {
+                    if !spend(&mut self.remaining, 1) || matches(block) {
+                        return;
+                    }
+                }
+            } else {
+                if self.cells.is_empty() {
+                    for block in self.text {
+                        for cell in cells(block.rect, self.unit).1 {
+                            if !spend(&mut self.remaining, 1) {
+                                return;
+                            }
+                            self.cells.entry(cell).or_default().push(block);
+                        }
+                    }
+                }
+                for cell in query {
+                    if !spend(&mut self.remaining, 1) {
+                        return;
+                    }
+                    let Some(blocks) = self.cells.get(&cell) else { continue };
+                    for block in blocks {
+                        if !spend(&mut self.remaining, 1) || matches(block) {
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -143,6 +176,30 @@ impl<'a> DrawingCheck<'a> {
             }
         }
     }
+}
+
+/// Direct sh ignores Background (ISO 32000-1, Table 78). Without extension
+/// the two endpoint discs bound every intermediate circle of a radial
+/// shading, even when the centres differ.
+fn radial_bounds(doc: &Document, shading: &Dict) -> Option<[f64; 4]> {
+    if doc.resolve(shading.get(b"ShadingType")?).as_int()? != 3 {
+        return None;
+    }
+    if let Some(extend) = shading.get(b"Extend") {
+        let flags = doc.resolve(extend);
+        let [start, end] = flags.as_array()?.as_slice() else { return None };
+        if ![start, end].iter().all(|flag| matches!(&*doc.resolve(flag), Object::Bool(false))) {
+            return None;
+        }
+    }
+    let coords = doc.resolve(shading.get(b"Coords")?);
+    let [x, y, r, u, v, s] = coords.as_array()?.as_slice() else { return None };
+    let number = |value| doc.resolve(value).as_f64().filter(|n| n.is_finite());
+    let (x, y, r, u, v, s) = (number(x)?, number(y)?, number(r)?, number(u)?, number(v)?, number(s)?);
+    if r < 0.0 || s < 0.0 {
+        return None;
+    }
+    Some([(x - r).min(u - s), (y - r).min(v - s), (x + r).max(u + s), (y + r).max(v + s)])
 }
 
 #[derive(Clone, Copy, Default)]
@@ -225,7 +282,8 @@ impl Scope {
                             doc.resolve(d).as_f64()?,
                         ]))
                     });
-                    check.inspect(st, bbox.unwrap_or(st.placement.clip), true, true);
+                    let bounds = bbox.or_else(|| radial_bounds(doc, shading).map(|rect| st.placement.matrix.bbox(rect)));
+                    check.inspect(st, bounds.unwrap_or(st.placement.clip), true, true);
                 }
             }
             b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {

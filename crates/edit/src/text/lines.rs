@@ -749,7 +749,7 @@ pub const MAX_FORM_VISITS: usize = 50_000;
 /// [`MAX_FORM_VISITS`]), the bytes the page's content and forms may still decode to, and whether
 /// a limit left a form unread.
 pub(crate) struct FormBudget {
-    /// A form could not be decoded, independently of the nesting and work limits.
+    /// A form could not be fully decoded, independently of the nesting and work limits.
     pub(crate) unread: bool,
     visits: usize,
     decode: DecodeBudget,
@@ -852,8 +852,11 @@ pub(crate) fn form_call(
         let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
         <[f64; 4]>::try_from(values).ok()
     });
-    let data = match budget.decode.decode(s) {
-        Ok(data) => data,
+    let data = match budget.decode.decode_with_damage(doc, s, usize::MAX) {
+        Ok((data, damaged)) => {
+            budget.unread |= damaged;
+            data
+        }
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;

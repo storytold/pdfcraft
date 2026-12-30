@@ -1194,7 +1194,9 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
 /// Read the same pictures as [`reading_images`] and check for paths left out of Office files.
 /// For Markdown skip collecting pictures. The drawing check survives an image read error.
 pub fn reading_artwork(doc: &Document, page: usize, images: bool, check: &mut DrawingCheck<'_>) -> Result<Vec<PageImage>, EditError> {
-    read_page_art(doc, page, images, Some(check))
+    let result = read_page_art(doc, page, images, Some(check));
+    check.incomplete |= result.is_err();
+    result
 }
 
 fn read_page_art(doc: &Document, page: usize, images: bool, drawings: Option<&mut DrawingCheck<'_>>) -> Result<Vec<PageImage>, EditError> {
