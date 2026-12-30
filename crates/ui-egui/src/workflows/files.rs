@@ -415,15 +415,7 @@ impl PdfCraftApp {
             FilePurpose::Ocr => self.ocr_files(ctx, files),
             FilePurpose::CreateMultiple => self.stage_create_multiple(files.into_iter().map(Ok)),
             FilePurpose::CreateMultipleSeparate => self.ask_separate_folder(files.into_iter().map(Ok)),
-            FilePurpose::RedactWords => {
-                let Some((name, bytes)) = files.into_iter().next() else { return };
-                if bytes.len() > crate::redact_ui::MAX_WORD_LIST_BYTES {
-                    self.notify_fmt("{name} is too large for a word list (at most 1 MB).", &[("name", &name)]);
-                    return;
-                }
-                self.redact_search.words = pdfcraft_engine::redact_word_list(&pdfcraft_engine::decode_text(&bytes)).join("\n");
-                self.redact_search.mode = crate::redact_ui::SearchMode::Words;
-            }
+            FilePurpose::RedactWords => self.import_redact_words(files),
             // Picked by the signing tools with their own requests.
             FilePurpose::DigitalId | FilePurpose::SignGraphic | FilePurpose::SignedCopy => {}
         }
