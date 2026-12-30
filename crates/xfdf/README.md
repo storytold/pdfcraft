@@ -34,6 +34,13 @@ let report = import(&mut doc, &bytes)?;                 // XFDF, FDF, XML, CSV o
   states, the selected stream is written (and import, with no `/AS` in XFDF, refuses a normal
   appearance of several states). Import and FDF import are all or nothing: on an error the
   document is left as it was.
+- **Attached files** (`attached.rs`): a file attachment comment travels with its file, exported,
+  copied or pasted: XFDF names it on `<fileattachment>` (`file`, `mimetype`, `size`, `creation`,
+  `modification`) and holds it in `<data>` (`mode`, `encoding`, `length`, `filter`; written as
+  hexadecimal of Flate data, read in the encodings above), FDF as `/FS` with its embedded file.
+  One export or import holds 32 MiB of files. A file past that, damaged, or encrypted with a
+  password that was not given is left out, the comment is kept, and the import lists it in
+  `Report::files_missing` (the engine puts it in the repair log).
 - **FDF**: fields (with `/Kids` hierarchies) and indirect comments. Nested annotation values
   are copied under FDF object numbers; shared references and cycles remain shared. A stamp's appearance
   (`/AP`, with the forms and images it draws) is copied, as in XFDF, and an `/AP` in the file comes

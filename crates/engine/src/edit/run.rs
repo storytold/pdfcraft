@@ -295,6 +295,22 @@ fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf
     ));
 }
 
+/// The file attachment comments an import brought in without their file, in the repair log as one
+/// line of their own: the comment is there, but there is nothing to open or save behind it.
+fn note_files_missing(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+    let count = report.files_missing.len();
+    if count == 0 {
+        return;
+    }
+    let shown: Vec<String> = report.files_missing.iter().take(5).map(|s| skipped_text(s)).collect();
+    let more = if count > shown.len() { format!("; and {} more", count - shown.len()) } else { String::new() };
+    doc.note_repair(format!(
+        "imported {count} file attachment comment{} without the attached file: {}{more}",
+        if count == 1 { "" } else { "s" },
+        shown.join("; ")
+    ));
+}
+
 /// Up to the first five of `names`, quoted and joined, then how many more there are.
 fn listed_names(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(5).map(|n| format!("\"{}\"", skipped_text(n))).collect();
@@ -810,6 +826,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             note_skipped(doc, &report);
             note_actions_dropped(doc, &report);
+            note_files_missing(doc, &report);
         }
         Edit::AddCustomStamp { page, rect, name, file, author, line } => {
             let src = mark_source(doc, file)?;
@@ -1327,6 +1344,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             }
                             note_skipped(&mut data, &report);
                             note_actions_dropped(&mut data, &report);
+                            note_files_missing(&mut data, &report);
                             note_rejected(&mut data, &report);
                             *doc = data;
                         }
