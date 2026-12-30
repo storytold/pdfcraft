@@ -183,15 +183,18 @@ fn a_cleared_image_keeps_the_entries_it_is_drawn_by() {
     ];
     for (entry, value) in kept {
         for (kind, mut doc) in marked_images(entry, &extra) {
+            let space = |doc: &Document, dict: &Dict| dict.get(b"ColorSpace").map(|cs| in_full(doc, cs));
             let was = named_stream(&doc, 0, b"Im0").unwrap().dict;
+            let drawn_in = space(&doc, &was);
             let report = apply(&mut doc, None).unwrap();
             assert_eq!((report.images_cleared, report.images_removed), (1, 0), "{kind} {entry}: {report:?}");
             let now = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict;
             let key = entry[1..].split(' ').next().unwrap().as_bytes();
             assert_eq!(now.get(key), Some(&value), "{kind} {entry}");
-            for key in [b"Type".as_slice(), b"Subtype", b"Width", b"Height", b"ImageMask", b"BitsPerComponent", b"ColorSpace"] {
+            for key in [b"Type".as_slice(), b"Subtype", b"Width", b"Height", b"ImageMask", b"BitsPerComponent"] {
                 assert_eq!(now.get(key), was.get(key), "{kind} {entry}");
             }
+            assert_eq!(space(&doc, &now), drawn_in, "{kind} {entry}");
         }
     }
 }
@@ -307,12 +310,11 @@ fn a_cleared_images_colour_space_does_not_lead_to_the_original() {
     }
 }
 
-/// Images that share a profile still do once they are cleared, on every page: the profile itself when it
-/// holds nothing else, else one clean copy.
+/// Images that share a profile still do once they are cleared, on every page: one clean copy.
 #[test]
 fn cleared_images_go_on_sharing_a_profile() {
     let samples = [200; 3 * 16 * 16];
-    for (entries, stays) in [("/N 3 /Alternate /DeviceRGB", true), ("/N 3 /OriginalImage 7 0 R", false)] {
+    for entries in ["/N 3 /Alternate /DeviceRGB", "/N 3 /OriginalImage 7 0 R"] {
         let image = |_| stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace [/ICCBased 5 0 R]", samples);
         let page = |k: usize| {
             let names: String = (0..4).map(|n| format!("/Im{n} {} 0 R ", 6 + 4 * k + n)).collect();
@@ -332,7 +334,6 @@ fn cleared_images_go_on_sharing_a_profile() {
         let used: std::collections::HashSet<ObjRef> =
             (0..2).flat_map(|page| [b"PCRedacted1", b"PCRedacted2", b"PCRedacted3", b"PCRedacted4"].map(|name| profile(page, name))).collect();
         assert_eq!(used.len(), 1, "{entries}: {used:?}");
-        assert_eq!(used.contains(&ObjRef::new(5, 0)), stays, "{entries}: {used:?}");
     }
 }
 
@@ -372,6 +373,8 @@ fn a_stream_holds(doc: &Document, part: &[u8]) -> bool {
 fn a_cleared_images_colour_space_does_not_hold_the_original() {
     let samples: Vec<u8> = (1..=32 * 32).map(|k: u32| (k * k).wrapping_mul(0x9E37_79B1).to_be_bytes()[0]).collect();
     let with_samples = |part: &[u8]| [part, &samples].concat();
+    let hex = |data: &[u8]| data.iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes();
+    let with_samples_in_hex = |part: &[u8]| [part, &hex(&samples)].concat();
     let table: Vec<u8> = (0..=255).collect();
     let profile = icc_profile(b"GRAY");
     let sampled = "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [256] /BitsPerSample 8";
@@ -389,6 +392,10 @@ fn a_cleared_images_colour_space_does_not_hold_the_original() {
         ("[/Separation /Spot /DeviceGray 8 0 R]", stream(sampled, with_samples(&table))),
         (stitched, stream(sampled, with_samples(&table))),
         ("[/Separation /Spot /DeviceGray 8 0 R]", stream(&format!("{calculator} /Functions [9 0 R]"), "{ 1 exch sub }")),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples(b"{ 1 exch sub { } if } "))),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples_in_hex(b"{ 1 exch sub } % "))),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, [&with_samples_in_hex(b"{ 1 % "), b"\n exch sub }".as_slice()].concat())),
+        ("[/Indexed /DeviceGray 255 8 0 R]", stream("/Filter /ASCIIHexDecode", with_samples(ascii_hex(&table).as_slice()))),
         ("[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /Functions [9 0 R] >>]", b"null".to_vec()),
     ];
     let removed = [
@@ -397,7 +404,7 @@ fn a_cleared_images_colour_space_does_not_hold_the_original() {
         ("[/Indexed /DeviceGray /Many 9 0 R]", b"null".to_vec()),
         ("[/Separation /Spot /DeviceGray 7 0 R]", b"null".to_vec()),
         ("[/Separation /Spot /DeviceGray 9 0 R]", b"null".to_vec()),
-        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples(b"{ }"))),
+        ("[/Separation /Spot /DeviceGray 8 0 R]", stream(calculator, with_samples(b"{ 1 "))),
         (stitched, stream(calculator, &samples)),
     ];
     let cases = kept.iter().map(|case| (case, 1)).chain(removed.iter().map(|case| (case, 0)));
@@ -416,35 +423,40 @@ fn a_cleared_images_colour_space_does_not_hold_the_original() {
         assert_eq!((report.images_cleared, report.images_removed_whole), (cleared, 1 - cleared), "{case}: {report:?}");
         let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
         // From under the mark, so the cleared copy itself doesn't hold them.
-        assert!(!a_stream_holds(&saved, &picture[14 * 32 + 14..][..4]), "{case}: the original's samples are in the file");
+        let marked = &picture[14 * 32 + 14..][..4];
+        let holds = a_stream_holds(&saved, marked) || a_stream_holds(&saved, &hex(marked));
+        assert!(!holds, "{case}: the original's samples are in the file");
     }
 }
 
-/// A space too large to copy takes its image with it, and nothing half copied is left for the next image.
+/// A space too large to copy takes its image with it, and nothing half copied is left for the next image:
+/// one of many functions, and one that names a function of many numbers over and over.
 #[test]
 fn a_colour_space_past_the_limit_does_not_spoil_a_shared_part() {
     let samples = [200; 16 * 16];
     let image =
         |space: &str| stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {space}"), samples);
-    let many = format!("<< /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Functions [{}] >>", "10 0 R ".repeat(70_000));
-    let function = b"<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_vec();
-    let mut doc = one_page(
-        b"q 300 0 0 300 0 0 cm /Im0 Do /Im1 Do Q",
-        "/XObject << /Im0 7 0 R /Im1 8 0 R >>",
-        vec![
-            image("[/Separation /Spot [/ICCBased 11 0 R] 9 0 R]"),
-            image("[/ICCBased 11 0 R]"),
-            many.into_bytes(),
-            function,
-            stream("/N 1 /Metadata 7 0 R", icc_profile(b"GRAY")),
-        ],
-    );
-    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
-    let report = apply(&mut doc, None).unwrap();
-    assert_eq!((report.images_cleared, report.images_removed_whole), (1, 1), "{report:?}");
-    let space = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"ColorSpace").map(|cs| in_full(&doc, cs));
-    let profile = &space.as_ref().unwrap().as_array().unwrap()[1].as_array().unwrap()[0];
-    assert_eq!(profile.as_dict().unwrap().int(b"N"), Some(1));
+    for (functions, numbers) in [(70_000, 1), (30_000, 30_000)] {
+        let many = format!("<< /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Functions [{}] >>", "10 0 R ".repeat(functions));
+        let function = format!("<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [{}] /Metadata 7 0 R >>", "0 ".repeat(numbers));
+        let mut doc = one_page(
+            b"q 300 0 0 300 0 0 cm /Im0 Do /Im1 Do Q",
+            "/XObject << /Im0 7 0 R /Im1 8 0 R >>",
+            vec![
+                image("[/Separation /Spot [/ICCBased 11 0 R] 9 0 R]"),
+                image("[/ICCBased 11 0 R]"),
+                many.into_bytes(),
+                function.into_bytes(),
+                stream("/N 1 /Metadata 7 0 R", icc_profile(b"GRAY")),
+            ],
+        );
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed_whole), (1, 1), "{functions}: {report:?}");
+        let space = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"ColorSpace").map(|cs| in_full(&doc, cs));
+        let profile = &space.as_ref().unwrap().as_array().unwrap()[1].as_array().unwrap()[0];
+        assert_eq!(profile.as_dict().unwrap().int(b"N"), Some(1), "{functions}");
+    }
 }
 
 /// An image whose profile can't be read is still cleared in place, in the space readers fall back to: the

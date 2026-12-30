@@ -2,8 +2,8 @@
 //! by. An ICC profile's stream, a calibrated space's dictionary, a tint function or a layer's membership
 //! dictionary may hold any other entry, and one that leads to the image as it was (`/OriginalImage`,
 //! `/Metadata`) would keep that image in a full save. As for the image itself, only the entries each part
-//! is defined by are copied, and only data of its own kind and length. What holds nothing else stays the
-//! object it was, so the file still shares it.
+//! is defined by are copied, and only data of its own kind and length. A dictionary that holds nothing else
+//! stays the object it was, so the file still shares it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,17 +41,19 @@ enum Role {
 }
 
 impl Role {
-    /// How much of `data` is of this kind: a reader has no use for what follows. `None` when it is of another.
-    fn length_in(self, data: &[u8]) -> Option<usize> {
-        match self {
+    /// What of `data` is of this kind: a reader has no use for what follows. `None` when it is of another.
+    fn own_data(self, mut data: Vec<u8>) -> Option<Vec<u8>> {
+        let size = match self {
             Self::Profile => {
                 // The size and the signature in the header (ICC.1:2022 §7.2.2 and §7.2.9).
                 let size = usize::try_from(u32::from_be_bytes(*data.first_chunk()?)).ok()?;
-                (data.get(36..40)? == b"acsp" && size >= 128).then_some(size.min(data.len()))
+                (data.get(36..40)? == b"acsp" && size >= 128).then_some(size)?
             }
-            Self::Samples(size) | Self::Lookup(size) => Some(size.min(data.len())),
-            Self::Calculator => (data.trim_ascii_start().starts_with(b"{") && data.is_ascii()).then_some(data.len()),
-        }
+            Self::Samples(size) | Self::Lookup(size) => size,
+            Self::Calculator => return procedure(&data),
+        };
+        data.truncate(size);
+        Some(data)
     }
 }
 
@@ -157,7 +159,7 @@ impl Parts<'_> {
         let profile = at.as_dict()?;
         let alternate = profile.get(b"Alternate").and_then(|a| self.alternate(a));
         let part = alternate.clone().map(|space| (b"Alternate".as_slice(), space));
-        let clean = self.defined_by(profile, &PROFILE_ENTRIES, part);
+        let clean = self.defined_by(profile, &PROFILE_ENTRIES, part)?;
         if let Some(stream) = self.stream(a.get(1)?, clean, Role::Profile) {
             return Some(self.shared(o, Object::Array(vec![Object::name("ICCBased"), stream])));
         }
@@ -180,7 +182,7 @@ impl Parts<'_> {
 
     /// The dictionary of a calibrated or Lab space.
     fn calibrated(&mut self, o: &Object) -> Option<Object> {
-        let clean = self.defined_by(followed(self.doc, o).as_dict()?, &CALIBRATED_ENTRIES, None);
+        let clean = self.defined_by(followed(self.doc, o).as_dict()?, &CALIBRATED_ENTRIES, None)?;
         Some(self.shared(o, Object::Dict(clean)))
     }
 
@@ -189,7 +191,7 @@ impl Parts<'_> {
         self.enter(1, depth).then_some(())?;
         let at = followed(self.doc, o);
         let dict = at.as_dict()?;
-        let clean = self.defined_by(dict, &FUNCTION_ENTRIES, None);
+        let clean = self.defined_by(dict, &FUNCTION_ENTRIES, None)?;
         match clean.int(b"FunctionType")? {
             0 => {
                 let size = table_size(&clean)?;
@@ -200,19 +202,20 @@ impl Parts<'_> {
                 let functions = followed(self.doc, dict.get(b"Functions")?);
                 let functions: Option<Vec<Object>> = functions.as_array()?.iter().map(|f| self.function(f, depth + 1)).collect();
                 let part = Some((b"Functions".as_slice(), Object::Array(functions?)));
-                Some(self.shared(o, Object::Dict(self.defined_by(dict, &FUNCTION_ENTRIES, part))))
+                let clean = self.defined_by(dict, &FUNCTION_ENTRIES, part)?;
+                Some(self.shared(o, Object::Dict(clean)))
             }
             4 => self.stream(o, clean, Role::Calculator),
             _ => None,
         }
     }
 
-    /// The stream `o` refers to, with only the entries `clean` and the data of its `role`: `o` itself when
-    /// it has nothing else, else a copy, one a run for all that refer to it.
+    /// A copy of the stream `o` refers to, with only the entries `clean` and the data of its `role`, one a
+    /// run for all that refer to it. Never the stream itself: its filters may leave some of it unread.
     fn stream(&mut self, o: &Object, clean: Dict, role: Role) -> Option<Object> {
-        let r = o.as_ref()?;
-        if let Some(clean) = self.run.streams.get(&(r, role)) {
-            return Some(Object::Ref(*clean));
+        let key = (o.as_ref()?, role);
+        if let Some(copy) = self.run.streams.get(&key) {
+            return Some(Object::Ref(*copy));
         }
         let at = followed(self.doc, o);
         let Object::Stream(s) = &*at else { return None };
@@ -220,21 +223,15 @@ impl Parts<'_> {
         if s.dict.contains(b"Width") || s.dict.contains(b"Height") {
             return None;
         }
-        let data = self.images.decode(self.doc, s, MAX_DECODED).ok()?;
-        let kept = data.get(..role.length_in(&data)?)?;
-        let as_written = s.dict.iter().all(|(key, value)| match key.as_slice() {
-            b"Length" => value.as_int().is_some(),
-            b"Filter" => is_names(value),
-            key => clean.get(key) == Some(value),
-        });
-        let clean = if as_written && kept.len() == data.len() { r } else { self.doc.add(Object::Stream(Stream::flate(clean, kept))) };
-        self.run.streams.insert((r, role), clean);
-        Some(Object::Ref(clean))
+        let data = role.own_data(self.images.decode(self.doc, s, MAX_DECODED).ok()?)?;
+        let copy = self.doc.add(Object::Stream(Stream::flate(clean, &data)));
+        self.run.streams.insert(key, copy);
+        Some(Object::Ref(copy))
     }
 
     /// `dict` with only its entries `keys` that are numbers, or arrays of them, and with `part` for the
     /// entry of that name.
-    fn defined_by(&self, dict: &Dict, keys: &[&[u8]], part: Option<(&[u8], Object)>) -> Dict {
+    fn defined_by(&mut self, dict: &Dict, keys: &[&[u8]], part: Option<(&[u8], Object)>) -> Option<Dict> {
         let mut clean = Dict::new();
         for (key, value) in dict.iter() {
             let value = match &part {
@@ -243,16 +240,17 @@ impl Parts<'_> {
                 _ => None,
             };
             if let Some(value) = value {
+                self.enter(value.as_array().map_or(1, Vec::len), 0).then_some(())?;
                 clean.set(key.clone(), value);
             }
         }
-        clean
+        Some(clean)
     }
 
     /// A name, or an array of them.
-    fn names(&self, o: &Object) -> Option<Object> {
+    fn names(&mut self, o: &Object) -> Option<Object> {
         let at = followed(self.doc, o);
-        is_names(&at).then(|| self.shared(o, (*at).clone()))
+        (is_names(&at) && self.enter(at.as_array().map_or(1, Vec::len), 0)).then(|| self.shared(o, (*at).clone()))
     }
 
     /// An array of groups.
@@ -316,6 +314,30 @@ impl Parts<'_> {
         });
         o.as_ref().is_some_and(|r| layers.contains(&r))
     }
+}
+
+/// The procedure `data` starts with, a calculator function's (ISO 32000-2 §7.10.5), without its comments and
+/// what follows its last brace. `None` when it isn't one, or has no end.
+fn procedure(data: &[u8]) -> Option<Vec<u8>> {
+    let mut kept = Vec::with_capacity(data.len());
+    let (mut depth, mut comment) = (0_usize, false);
+    for &b in data.trim_ascii_start() {
+        comment = (comment || b == b'%') && !matches!(b, b'\r' | b'\n');
+        if comment {
+            continue;
+        }
+        if !b.is_ascii() || (depth == 0 && b != b'{') {
+            return None;
+        }
+        kept.push(b);
+        match b {
+            b'{' => depth += 1,
+            b'}' if depth == 1 => return Some(kept),
+            b'}' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The bytes in the table of a sampled function (ISO 32000-2 §7.10.2), as its entries `dict` say.
