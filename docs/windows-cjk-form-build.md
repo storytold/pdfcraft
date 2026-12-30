@@ -116,12 +116,13 @@ Outputs appear under `dist\release\`.
 ## Verification
 
 ```powershell
-$repoRoot = Get-Location
 $work = Join-Path $env:TEMP "pdfcraft-cjk-form"
 $cli = (Resolve-Path .\target\release\pdfcraft-cli.exe).Path
 New-Item -ItemType Directory -Force $work | Out-Null
 Copy-Item crates\ui-egui\tests\data\form.pdf (Join-Path $work form.pdf)
-Set-Location $work
+Push-Location $work
+
+try {
 
 $script = @'
 [
@@ -133,7 +134,9 @@ $script = @'
 [System.IO.File]::WriteAllText((Join-Path $work "fill.json"), $script, [System.Text.UTF8Encoding]::new($false))
 
 & $cli run --script fill.json --root . --report
-Set-Location $repoRoot
+} finally {
+    Pop-Location
+}
 ```
 
 Inspect `(Join-Path $work filled.pdf)` (strings or a viewer): `/PCCj` in the saved appearance, Han

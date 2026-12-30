@@ -29,6 +29,19 @@ CI gate; re-run locally when the forms appearance path changes.
 All listed tests **passed**. The 1000-sample test asserts per string: `/V` round-trip, no spurious
 undrawn when every wide char is `cjk_has`, `/AP` contains `/PCCj` and no `?`.
 
+## Windows CLI spot-check (reported)
+
+| Case | Result (reported 2026-12-30) |
+|------|------------------------------|
+| `form_fill` `签名测试` / `簽名測試臺灣` | PCCj, text OK |
+| `fill_sign_add` text | `????`, undrawn warning |
+| `comment_add` textbox | same |
+| `page_add_text` | refused |
+
+Binaries were built from `d937ba2c9` with craft-fonts `1e673fe`. The docs-only `b13813206`
+retest confirmed the same matrix, which matches the out-of-scope list in
+[windows-cjk-form-build.md](windows-cjk-form-build.md).
+
 ## Reproduce
 
 ```bash
