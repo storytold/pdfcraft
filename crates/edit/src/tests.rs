@@ -8923,6 +8923,28 @@ fn a_colour_only_restyle_keeps_a_heading_over_body_together() {
     assert!((steps[1] - steps[0]).abs() <= scale * 0.08 + 0.5, "steps {} and {}, within the heading tolerance", steps[0], steps[1]);
 }
 
+/// Guards the heading guard against normalizing unchanged source spacing: mixed-run rows
+/// (first-character sizes [20, 10, 10, 9], dominant [15, 15, 10, 9]) at steps [18, 9, 9]
+/// already group and already clear their floors, so a colour-only restyle keeps every step
+/// as it was instead of raising the second toward the first and splitting at the heading
+/// check it would newly trip.
+#[test]
+fn unchanged_source_steps_are_not_normalized_by_the_heading_guard() {
+    let mut doc = text_page(
+        "BT /F1 20 Tf 18 TL 100 700 Td (X) Tj /F1 15 Tf ( body body body) Tj 0 -18 Td /F1 10 Tf (X) Tj /F1 15 Tf ( body body body) Tj 0 -9 Td /F1 10 Tf (Third) Tj 0 -9 Td /F1 9 Tf (Fourth) Tj ET",
+    );
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { color: Some([1.0, 0.0, 0.0]), ..styled_range(0..draft.len()) }], ..Default::default() };
+    let (blocks, lines) = rewritten(&mut doc, Some(&draft), &style);
+    assert_eq!(blocks.len(), 1, "the restyled rows reopen as separate paragraphs: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 4, "the four rows stay four rows: {:?}", blocks[0].editor_text);
+    let steps = row_steps(&blocks[0], &lines);
+    for (step, want) in steps.iter().zip([18.0, 9.0, 9.0]) {
+        assert!((step - want).abs() < 0.5, "row step {step}, unchanged from the source {want}");
+    }
+}
+
 #[test]
 fn a_line_drawn_twice_is_replaced_everywhere() {
     // Fake bold: a line drawn twice at the same spot (each copy its own text object). The two

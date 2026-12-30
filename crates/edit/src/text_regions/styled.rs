@@ -1761,6 +1761,10 @@ struct RowSpacing<'a> {
     /// heading tolerance, which joins on adjacent steps staying alike.
     prev_prev_first_size: Option<f64>,
     prev_starts_paragraph: bool,
+    /// Whether the step into the previous row was raised above its intended step by the
+    /// floor or the heading guard. Normalizing this step to match is only warranted then:
+    /// unchanged source steps are already-valid spacing the guard must not rewrite.
+    prev_raised: bool,
     /// Frame step into the last non-empty row: the leading the reader measures this row's
     /// step against at its upper bound, once a step above exists.
     prev_frame_step: Option<f64>,
@@ -1847,6 +1851,7 @@ impl<'a> RowSpacing<'a> {
             prev_first_wrap: None,
             prev_prev_first_size: None,
             prev_starts_paragraph: false,
+            prev_raised: false,
             prev_frame_step: None,
             adjusted_rows: Vec::new(),
         })
@@ -1907,13 +1912,14 @@ impl<'a> RowSpacing<'a> {
         let kept = self.kept.get(row_index).copied().unwrap_or(false);
         let prev_frame = self.last_placed_nonempty.zip(self.prev_first_rise).map(|(placed, rise)| placed + rise);
         let unadjusted = baseline;
+        let mut intended = baseline;
         if non_empty && !kept && self.layout_upright {
             if !self.follow_source
                 && let Some(prev_rise) = self.prev_first_rise
             {
                 baseline += prev_rise - cur_rise;
             }
-            let intended = baseline;
+            intended = baseline;
             if !starts_paragraph
                 && let (Some(placed), Some(prev_rise), Some(prev_size)) = (self.last_placed_nonempty, self.prev_first_rise, self.prev_first_size)
             {
@@ -1923,8 +1929,10 @@ impl<'a> RowSpacing<'a> {
                 // under it when their steps differ by more than 8% + 0.5pt. Floors keyed on
                 // different adjacent sizes can pull two equal source steps apart across
                 // that line; in follow-source placement, keep this step within tolerance
-                // of the step above when the sizes have that shape.
+                // of the step above when the sizes have that shape and the step above was
+                // itself raised by flooring (unchanged source steps need no normalizing).
                 if self.follow_source
+                    && self.prev_raised
                     && !self.prev_starts_paragraph
                     && prev_size < self.prev_prev_first_size.unwrap_or(f64::INFINITY) * 0.9
                     && prev_size.min(cur_size) >= prev_size.max(cur_size) * 0.9
@@ -1959,6 +1967,7 @@ impl<'a> RowSpacing<'a> {
             self.prev_first_rise = Some(cur_rise);
             self.prev_first_wrap = Some(cur_wrap);
             self.prev_starts_paragraph = starts_paragraph;
+            self.prev_raised = effective < intended;
         }
         match self.adjusted_rows.get_mut(row_index) {
             Some(slot) => *slot = adjusted,
