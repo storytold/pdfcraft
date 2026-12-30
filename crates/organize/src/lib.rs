@@ -647,17 +647,16 @@ pub fn move_pages(doc: &mut Document, indices: &[usize], to: usize) -> Result<()
     let mut sorted = indices.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    let moving: Vec<(ObjRef, Dict)> = sorted.iter().map(|i| all[*i].clone()).collect();
-    let mut rest: Vec<(ObjRef, Dict)> = all.iter().enumerate().filter(|(i, _)| !sorted.contains(i)).map(|(_, p)| p.clone()).collect();
-    let at = to.min(rest.len());
-    rest.splice(at..at, moving);
-    rebuild(doc, &rest)
+    let mut order: Vec<usize> = (0..all.len()).filter(|i| sorted.binary_search(i).is_err()).collect();
+    let at = to.min(order.len());
+    order.splice(at..at, sorted);
+    rebuild_reordered(doc, &all, &order)
 }
 
 /// Reverse the order of the pages at `indices` among the positions they occupy; every other
 /// page stays where it is. Fewer than two distinct pages is refused, since nothing would change.
 pub fn reverse_pages(doc: &mut Document, indices: &[usize]) -> Result<(), OrganizeError> {
-    let mut all = walk(doc)?;
+    let all = walk(doc)?;
     check(indices, all.len())?;
     let mut slots = indices.to_vec();
     slots.sort_unstable();
@@ -665,13 +664,26 @@ pub fn reverse_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organi
     if slots.len() < 2 {
         return Err(OrganizeError::Invalid("reversing needs at least two pages".into()));
     }
-    let pages: Vec<(ObjRef, Dict)> = slots.iter().filter_map(|i| all.get(*i).cloned()).collect();
-    for (slot, page) in slots.iter().zip(pages.into_iter().rev()) {
-        if let Some(entry) = all.get_mut(*slot) {
-            *entry = page;
-        }
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    for (&slot, &source) in slots.iter().zip(slots.iter().rev()) {
+        order[slot] = source;
     }
-    rebuild(doc, &all)
+    rebuild_reordered(doc, &all, &order)
+}
+
+/// Rebuild a page permutation and carry explicit labels with the source pages, as extraction
+/// does. Without an explicit label tree, viewers continue to show physical page numbers.
+fn rebuild_reordered(doc: &mut Document, all: &[(ObjRef, Dict)], order: &[usize]) -> Result<(), OrganizeError> {
+    let mut ranges = Vec::new();
+    let mut has_labels = false;
+    if order.iter().copied().ne(0..all.len()) && !page_label_ranges(doc).is_empty() {
+        // Collect before changing the page tree. An excessively fragmented label tree is an
+        // error before the move, not after it has already changed the page order.
+        labels::collect_page_labels(doc, order, 0, &mut ranges, &mut has_labels)?;
+    }
+    let pages: Vec<_> = order.iter().map(|&i| all[i].clone()).collect();
+    rebuild(doc, &pages)?;
+    labels::finish_page_labels(doc, &ranges, has_labels)
 }
 
 /// Duplicate pages: copies of `indices` (in order) are inserted at `at` in the page order

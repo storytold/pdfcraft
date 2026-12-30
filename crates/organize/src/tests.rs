@@ -5930,3 +5930,32 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+#[test]
+fn moving_and_reversing_pages_preserves_explicit_labels() {
+    use crate::{LabelRange, LabelStyle::*};
+    let mut doc = doc_a();
+    let ranges = [
+        LabelRange { start: 0, style: None, prefix: "COVER".into(), first: 1 },
+        LabelRange { start: 1, style: None, prefix: "APPENDIX".into(), first: 1 },
+        LabelRange { start: 2, style: None, prefix: "BODY".into(), first: 1 },
+    ];
+    crate::set_page_label_ranges(&mut doc, &ranges).unwrap();
+    crate::move_pages(&mut doc, &[0], 2).unwrap();
+    assert_eq!(crate::page_labels(&doc).unwrap(), ["APPENDIX", "BODY", "COVER"]);
+    crate::reverse_pages(&mut doc, &[0, 2]).unwrap();
+    assert_eq!(crate::page_labels(&full_roundtrip(&doc)).unwrap(), ["COVER", "BODY", "APPENDIX"]);
+
+    let mut plain = doc_a();
+    crate::reverse_pages(&mut plain, &[0, 1, 2]).unwrap();
+    assert!(crate::page_label_ranges(&plain).is_empty());
+    assert_eq!(crate::page_labels(&plain).unwrap(), ["1", "2", "3"]);
+
+    let mut mixed = doc_a();
+    crate::number_pages(&mut mixed, 0, 0, None, "Front", 1).unwrap();
+    crate::number_pages(&mut mixed, 1, 2, Decimal, "A-", 8).unwrap();
+    crate::move_pages(&mut mixed, &[1, 0], 1).unwrap();
+    assert_eq!(crate::page_labels(&mixed).unwrap(), ["A-9", "Front", "A-8"]);
+    crate::reverse_pages(&mut mixed, &[0, 1, 2]).unwrap();
+    assert_eq!(crate::page_labels(&full_roundtrip(&mixed)).unwrap(), ["A-8", "Front", "A-9"]);
+}
