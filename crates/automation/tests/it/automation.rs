@@ -9777,19 +9777,11 @@ fn text_the_standard_fonts_cannot_draw_is_never_silent_through_tools() {
     assert_eq!(fields["fields"][0]["value"], "张三", "{fields}");
     let out = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "button", "rect": [20, 60, 120, 82], "caption": "提交" }));
     warned(&out, &["\"提\" (U+63D0)"]);
-    // Comments and Fill & Sign text: Han draws when craft-fonts is built in; otherwise kept and warned.
+    // Comments and Fill & Sign text: kept, and said.
     let out = ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [10, 200, 190, 240], "contents": "欢迎" }));
-    if pdfcraft_fonts::document_cjk_font().is_some() {
-        assert!(out.get("warnings").is_none(), "{out}");
-    } else {
-        warned(&out, &["a comment on page 1", "\"欢\" (U+6B22)", "every viewer"]);
-    }
+    warned(&out, &["a comment on page 1", "\"欢\" (U+6B22)", "every viewer"]);
     let out = ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 300], "text": "签名" }));
-    if pdfcraft_fonts::document_cjk_font().is_none() {
-        warned(&out, &["U+7B7E"]);
-    } else {
-        assert!(out.get("warnings").is_none(), "{out}");
-    }
+    warned(&out, &["U+7B7E"]);
     // A sticky note draws an icon, not its text: nothing to say.
     let out = ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "note", "at": [40, 40], "contents": "签名 OK", "author": "Ada" }));
     assert!(out.get("warnings").is_none(), "{out}");
