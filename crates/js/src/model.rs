@@ -187,6 +187,8 @@ pub struct DocInfo {
     pub xfa: bool,
     /// The page templates, with whether each is hidden (`this.templates`, #1429).
     pub templates: Vec<(String, bool)>,
+    /// The host attached this document to a viewer window (`Doc.hidden` is false).
+    pub has_viewer: bool,
     pub zoom: f64,
     pub runtime_highlight: bool,
     /// The document's layers (optional content groups), for `getOCGs`, in the viewer's order.

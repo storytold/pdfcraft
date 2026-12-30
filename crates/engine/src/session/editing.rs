@@ -293,6 +293,7 @@ impl Session {
         let today = self.today();
         let js_off = self.js_off;
         let highlight = self.field_highlight;
+        let has_viewer = self.has_viewer;
         let xfa_time_scale = self.xfa_time_scale.unwrap_or(1);
         let xfa_answers = self.xfa_answers.take().unwrap_or_default();
         let doc = self.doc_mut(id)?;
@@ -319,6 +320,7 @@ impl Session {
         cx.xfa_answers = xfa_answers;
         cx.pages = doc.info.pages.len();
         cx.highlight = highlight;
+        cx.has_viewer = has_viewer;
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
@@ -346,6 +348,7 @@ impl Session {
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
             runner.runtime = doc.js_runtime.clone();
+            runner.doc.has_viewer = has_viewer;
             runner.doc.zoom = doc.js_zoom;
             runner.doc.page = doc.js_page;
             runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -501,6 +504,7 @@ impl Session {
                     datasets: cx.xfa_datasets,
                     ran_away: false,
                     highlight,
+                    has_viewer: cx.has_viewer,
                     time_scale: cx.xfa_time_scale,
                     answers: Default::default(),
                     relaid: false,
@@ -1094,6 +1098,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         datasets: cx.xfa_datasets,
         ran_away: false,
         highlight,
+        has_viewer: cx.has_viewer,
         time_scale: cx.xfa_time_scale,
         answers: Default::default(),
         relaid: false,

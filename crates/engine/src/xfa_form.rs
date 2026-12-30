@@ -260,6 +260,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             datasets: cx.xfa_datasets,
             ran_away: false,
             highlight,
+            has_viewer: cx.has_viewer,
             time_scale: cx.xfa_time_scale,
             answers: Default::default(),
             relaid: false,

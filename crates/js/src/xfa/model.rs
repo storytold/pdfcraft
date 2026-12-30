@@ -89,6 +89,8 @@ pub struct XfaDoc {
     pub page_count: usize,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
+    /// Whether this document has a viewer window, for `event.target.hidden`.
+    pub has_viewer: bool,
 }
 
 /// Something a script changed or asked for.

@@ -19,6 +19,7 @@ pub struct OpenContext {
     js_off: bool,
     trust: Arc<TrustStore>,
     highlight: bool,
+    has_viewer: bool,
     captions: Arc<StatusCaptions>,
     xfa_time_scale: u32,
 }
@@ -74,6 +75,7 @@ impl Session {
             js_off: self.js_off,
             trust: self.trust.clone(),
             highlight: self.field_highlight,
+            has_viewer: self.has_viewer,
             captions: self.captions.clone(),
             xfa_time_scale: self.xfa_time_scale.unwrap_or(1),
         }
@@ -234,6 +236,7 @@ impl Session {
                             datasets: None,
                             ran_away: false,
                             highlight: context.highlight,
+                            has_viewer: context.has_viewer,
                             time_scale: context.xfa_time_scale,
                             answers: Default::default(),
                             relaid: false,

@@ -552,6 +552,7 @@ impl JsRunner {
             return;
         }
         let mut current = Self::new(cos, &self.doc.file_name, self.doc.runtime_highlight);
+        current.doc.has_viewer = self.doc.has_viewer;
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
@@ -585,6 +586,7 @@ impl JsRunner {
             templates,
             zoom: 100.0,
             runtime_highlight: highlight,
+            has_viewer: false,
             icon_epoch: 0,
             icon_versions: Default::default(),
             layers: Vec::new(),
@@ -1224,6 +1226,7 @@ impl Session {
             return Ok(xfa_click_outcome(out));
         }
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
+        runner.doc.has_viewer = self.has_viewer;
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -1842,6 +1845,7 @@ impl Session {
         };
         let cos = &cos;
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.has_viewer = self.has_viewer;
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
@@ -1952,6 +1956,7 @@ impl Session {
             return self.start_xfa_click(id, som);
         }
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.has_viewer = self.has_viewer;
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
