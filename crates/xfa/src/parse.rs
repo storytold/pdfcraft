@@ -1408,6 +1408,31 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Only complete weeks from the locale packet can replace the built-in day names.
+fn weekday_names(root: XmlNode) -> std::collections::BTreeMap<String, [String; 7]> {
+    let mut weeks = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return weeks;
+    }
+    if let Some(set) = child(root, "localeSet") {
+        for locale in children(set, "locale") {
+            let Some(name) = locale.attribute("name").filter(|s| !s.is_empty()) else { continue };
+            let Some(calendar) = children(locale, "calendarSymbols").find(|c| c.attribute("name").unwrap_or("gregorian") == "gregorian") else {
+                continue;
+            };
+            let Some(days) = children(calendar, "dayNames").find(|n| matches!(n.attribute("abbr"), None | Some("0"))) else { continue };
+            let names: Vec<_> = children(days, "day").take(8).map(|d| d.text().unwrap_or("").trim()).collect();
+            // A name can be repeated many times in one picture. Bound the expansion.
+            if names.iter().all(|d| !d.is_empty() && d.len() <= 64)
+                && let Ok(week) = <[&str; 7]>::try_from(names)
+            {
+                weeks.insert(name.to_string(), week.map(str::to_string));
+            }
+        }
+    }
+    weeks
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1479,6 +1504,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        weekdays: weekday_names(root),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
