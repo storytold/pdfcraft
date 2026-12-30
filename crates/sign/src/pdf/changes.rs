@@ -123,7 +123,8 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     if doc.root() != old.root() {
         disallowed.push(kind::STRUCTURE);
     }
-    let field_nodes = signed_field_nodes(&old, &placed_annots);
+    // The signed form fields are judged against only when the resource walk was cut short.
+    let field_nodes = if resources_complete { HashSet::new() } else { signed_field_nodes(&old, &placed_annots) };
     let classifier = ChangedObjectClassifier {
         doc,
         old: &old,
@@ -312,6 +313,7 @@ struct ChangedObjectClassifier<'a> {
     /// that is not named as another signed role cannot be shown not to be one of those resources.
     resources_complete: bool,
     /// The signed form fields: the annotations the signed pages listed and each one's `/Parent`s.
+    /// Empty when `resources_complete`, as nothing is judged against it then.
     field_nodes: &'a HashSet<u32>,
     old_info: Option<u32>,
     old_form: Option<u32>,
@@ -408,9 +410,10 @@ impl ChangedObjectClassifier<'_> {
         } else if previous.is_some() && Some(r.num) == self.old_info {
             // Only the signed revision's own /Info dictionary is a metadata change.
             Some(kind::METADATA)
-        } else if previous.is_some() && !self.resources_complete && !self.field_nodes.contains(&r.num) && !self.dss.contains(&r.num) {
+        } else if before.is_some() && !self.resources_complete && !self.field_nodes.contains(&r.num) && !self.dss.contains(&r.num) {
             // Not a signed role, and the signed pages' resources were not all found: this may be
-            // one of them, and its own keys (written later) would otherwise decide what it is.
+            // one of them (a stream or an array when signed, as resources mostly are), and its
+            // own keys (written later) would otherwise decide what it is.
             Some(kind::PAGE_CONTENT)
         } else {
             Some(change_kind(self.doc, self.old, dict, previous))
@@ -904,8 +907,9 @@ fn is_signature_dict(d: &Dict) -> bool {
 /// everything reached from a container's entries (fonts and their files, XObjects and their own
 /// resources, graphics states and soft masks, colour spaces, patterns, shadings, optional-content
 /// properties), where any change changes what the page shows. Resources are the page's own or
-/// inherited. Bounded by depth and by the number of objects visited; past the bound the rest is
-/// judged as before.
+/// inherited. Bounded by depth and by the number of objects visited; the flag says whether the
+/// walk ran to the end, and when it did not, a changed object of no other signed role is judged
+/// as page content (see [`ChangedObjectClassifier::dictionary_change`]).
 fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> (HashMap<u32, bool>, bool) {
     signed_page_resources_within(old, pages, 50_000)
 }
@@ -1323,6 +1327,39 @@ mod tests {
         assert!(complete && roles.len() == 4, "{roles:?}");
         let (roles, complete) = signed_page_resources_within(&doc, &[page], 2);
         assert!(!complete && roles.len() < 4);
+    }
+
+    /// Past the resource-walk bound, an object that was no dictionary when signed (a form
+    /// XObject, an array) and is one now is page content too: its new keys do not make it a field.
+    #[test]
+    fn a_rewritten_non_dictionary_is_page_content_when_the_resource_walk_was_cut() {
+        let doc = Document::new_empty();
+        let (none, budget, resources) = (HashSet::new(), Cell::new(MAX_ANNOT_ENTRIES), HashMap::new());
+        let mut field = Dict::new();
+        field.set(b"FT".to_vec(), Object::name("Tx"));
+        let was = Object::Array(vec![]);
+        for (complete, expected) in [(false, kind::PAGE_CONTENT), (true, kind::FORM_FILL)] {
+            let classifier = ChangedObjectClassifier {
+                doc: &doc,
+                old: &doc,
+                old_content: &none,
+                old_metadata: None,
+                old_xfa_data: &none,
+                signed_pages: &none,
+                signed_annots: &none,
+                page_nodes: &none,
+                kids_arrays: &none,
+                placed_annots: &none,
+                annot_budget: &budget,
+                signed_resources: &resources,
+                resources_complete: complete,
+                field_nodes: &none,
+                old_info: None,
+                old_form: None,
+                dss: &none,
+            };
+            assert_eq!(classifier.dictionary_change(ObjRef::new(7, 0), &field, Some(&was)), Some(expected), "complete: {complete}");
+        }
     }
 
     #[test]

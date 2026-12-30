@@ -335,6 +335,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         None => format!("{} with {}", cert.public_key.describe(), signed_with.name()),
     });
     info.signer = Some(cert.display_name());
+    // The signature names the certificate it was made for; a substitute with the same name and
+    // key is not it, whatever it verifies.
+    if !sd.names_certificate(&cert) {
+        info.certificate = Some(cert);
+        return invalid(info, Detail::plain("The signer's certificate is not the certificate the signature names."));
+    }
     let mut notes = Vec::new();
     match sd.verify_signature_noting(&cert, &content_digest, &mut notes) {
         // A note is a whole sentence the reader words for itself, like a quirk.
@@ -575,8 +581,9 @@ pub(crate) struct DssEvidence<'a> {
     left: usize,
     /// A cap stopped the array being read in full.
     pub(crate) cut: bool,
-    /// A stream was passed over because it could not be decoded within the evidence size cap.
-    /// Not a cap on the array, so it leaves `cut` alone, but the evidence is not all read.
+    /// A stream was passed over because it could not be decoded within the evidence size cap, so
+    /// the evidence is not all read. The decode it cost spends the byte allowance like a stream
+    /// that was read, so enough of them leave nothing for the next one, and that one sets `cut`.
     pub(crate) skipped: bool,
 }
 
@@ -621,7 +628,9 @@ impl Iterator for DssEvidence<'_> {
             if let Some(r) = item.as_ref() {
                 self.seen.insert(r.num);
             }
-            if self.taken >= MAX_DSS_ENTRIES {
+            // A distinct stream past the entry cap, or arriving once the byte allowance is spent,
+            // is the cut: an allowance that ran out on the last stream cut nothing.
+            if self.taken >= MAX_DSS_ENTRIES || self.left == 0 {
                 self.cut = true;
                 return None;
             }
@@ -632,10 +641,6 @@ impl Iterator for DssEvidence<'_> {
                 // A stream that fails still cost a decode up to the evidence cap, so it spends
                 // that much of the byte allowance: many such streams cannot be decoded for free.
                 self.left = self.left.saturating_sub(crate::revocation::MAX_EVIDENCE);
-                if self.left == 0 {
-                    self.cut = true;
-                    return None;
-                }
                 continue;
             };
             let Some(left) = self.left.checked_sub(bytes.len()) else {

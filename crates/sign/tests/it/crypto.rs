@@ -916,6 +916,8 @@ fn ess_selects_the_matching_certificate_among_identical_key_identifiers() {
     sd.certificates.insert(0, different);
     let selected = sd.signer_certificate().unwrap();
     assert_eq!(selected.raw, id.certificate.raw);
+    assert!(sd.names_certificate(selected));
+    assert!(!sd.names_certificate(&sd.certificates[0]));
     assert!(sd.verify_signature(selected, &digest).unwrap());
     assert!(!sd.verify_signature(&sd.certificates[0], &digest).unwrap());
 }

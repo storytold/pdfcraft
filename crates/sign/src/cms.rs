@@ -189,6 +189,13 @@ impl SignedData {
         std::iter::once(first).chain(matching).find(|c| alg.digest(&[&c.raw]) == *hash).or(Some(first))
     }
 
+    /// Whether `cert` is the certificate the signer signed for: the one the signing-certificate
+    /// attribute's hash names, or any at all when the signature carries no such attribute (or
+    /// one in a form this does not read).
+    pub fn names_certificate(&self, cert: &Certificate) -> bool {
+        self.signer.signing_certificate_hash.as_ref().is_none_or(|(alg, hash)| alg.digest(&[&cert.raw]) == *hash)
+    }
+
     /// Check the signature value with `cert`'s key. `content_digest` is the digest of the
     /// signed content (the document byte ranges) when there are no signed attributes.
     /// `Err(Unsupported)`: the signer's key algorithm can't be checked here.
@@ -202,9 +209,7 @@ impl SignedData {
         let s = &self.signer;
         // A signing-certificate attribute names the certificate the signer signed for: a different
         // one verifying the signature (a substitute with the same key and name) is not it.
-        if let Some((alg, hash)) = &s.signing_certificate_hash
-            && alg.digest(&[&cert.raw]) != *hash
-        {
+        if !self.names_certificate(cert) {
             return Ok(false);
         }
         // EdDSA signs the message itself: with signed attributes, their DER encoding.

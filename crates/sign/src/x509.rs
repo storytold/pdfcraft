@@ -178,15 +178,21 @@ const DOCUMENT_SIGNING_EKUS: [&str; 6] =
 impl Certificate {
     /// Whether this CA certificate's extended key usage, when it has one, leaves room for what
     /// `leaf` is used for: it names anyExtendedKeyUsage, or a purpose `leaf` names too, or, when
-    /// `leaf` names none, a purpose that allows signing documents. A CA with no such extension
-    /// limits nothing. (A trust anchor's own limits are the trust store's business.)
+    /// `leaf` names none or names anyExtendedKeyUsage, a purpose that allows signing documents
+    /// (or time-stamping, for a `leaf` that may stamp time). A CA with no such extension limits
+    /// nothing. (A trust anchor's own limits are the trust store's business.)
     fn purposes_cover(&self, leaf: &Certificate) -> bool {
         let Some(own) = &self.extended_key_usage else { return true };
         if own.iter().any(|o| o == "2.5.29.37.0") {
             return true;
         }
         match &leaf.extended_key_usage {
-            Some(used) if !used.iter().any(|o| o == "2.5.29.37.0") => own.iter().any(|o| used.contains(o)),
+            Some(used) if !used.iter().any(|o| o == "2.5.29.37.0") => {
+                // Looked up in a set: both lists come from the file, and a list search for each
+                // entry made this quadratic in their length.
+                let used: std::collections::HashSet<&str> = used.iter().map(String::as_str).collect();
+                own.iter().any(|o| used.contains(o.as_str()))
+            }
             _ => own.iter().any(|o| DOCUMENT_SIGNING_EKUS.contains(&o.as_str()) || (o == EKU_TIME_STAMPING && leaf.may_timestamp())),
         }
     }
