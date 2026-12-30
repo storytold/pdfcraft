@@ -78,16 +78,19 @@ fn commonest_edge(rows: impl Iterator<Item = (f64, f64)>, own: &Own) -> Option<f
 
 /// Whether another row starts where the one-row `block` does, but has its centre elsewhere: the two
 /// share their left edge, not their centre. Rows centred on one point start together only when they
-/// are equally wide, and then their centres agree too.
+/// are equally wide, and then their centres agree too. Whole rows are compared, not their runs: the
+/// first run of a centred row in two colours has a centre of its own.
 fn in_left_aligned_column(lines: &[TextLine], block: &TextBlock) -> bool {
     const SAME_EDGE: f64 = 0.25;
     const OTHER_CENTRE: f64 = 1.0;
     let centre = (block.rect[0] + block.rect[2]) / 2.0;
-    lines
+    group_blocks(lines)
         .iter()
-        .enumerate()
-        .filter(|(i, line)| !block.lines.contains(i) && line.rotation().abs() < 0.01)
-        .any(|(_, line)| (line.rect[0] - block.rect[0]).abs() <= SAME_EDGE && ((line.rect[0] + line.rect[2]) / 2.0 - centre).abs() > OTHER_CENTRE)
+        .filter(|other| other.rotation.abs() < 0.01)
+        .flat_map(|other| &other.rows)
+        .filter(|row| row.iter().all(|i| !block.lines.contains(i)))
+        .filter_map(|row| row_rect(row, lines))
+        .any(|row| (row[0] - block.rect[0]).abs() <= SAME_EDGE && ((row[0] + row[2]) / 2.0 - centre).abs() > OTHER_CENTRE)
 }
 
 /// Where an alignment picked for a one-row paragraph is measured, as `[left, right]`: the column of

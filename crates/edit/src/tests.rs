@@ -8553,21 +8553,26 @@ fn a_table_cell_near_the_page_centre_keeps_its_left_edge_and_its_row() {
     }
 }
 
-/// Two centred rows of the same width start at the same place, and that makes neither of them left-aligned.
+/// Two centred rows of the same width start at the same place, and that makes neither of them left-aligned, not even
+/// when a change of colour splits the other row into two runs.
 #[test]
 fn a_centred_row_as_wide_as_another_keeps_its_centre() {
-    let src = "BT /F1 12 Tf 1 0 0 1 267 740 Tm (Chapter one) Tj ET\n\
-               BT /F1 12 Tf 1 0 0 1 72 640 Tm (Body text of the first chapter) Tj ET\n\
-               BT /F1 12 Tf 1 0 0 1 72 580 Tm (Body text of the next one) Tj ET\n\
-               BT /F1 12 Tf 1 0 0 1 72 520 Tm (Body text of the last one) Tj ET\n\
-               BT /F1 12 Tf 1 0 0 1 267 440 Tm (Chapter one) Tj ET";
-    let mut doc = text_page(src);
-    let before = text::text_blocks(&doc, 0).unwrap()[0].rect;
-    text::replace_block(&mut doc, 0, 0, "One").unwrap();
-    let doc = reopen(&doc);
-    let after = text::text_blocks(&doc, 0).unwrap().into_iter().find(|b| b.text == "One").expect("the edited row").rect;
-    let centre = |r: [f64; 4]| (r[0] + r[2]) / 2.0;
-    assert!((centre(after) - centre(before)).abs() < 1.0, "centre {} → {}", centre(before), centre(after));
+    for other in ["(Chapter one) Tj", "(Chapter ) Tj 1 0 0 rg (one) Tj"] {
+        let src = format!(
+            "BT /F1 12 Tf 1 0 0 1 267 740 Tm (Chapter one) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 72 640 Tm (Body text of the first chapter) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 72 580 Tm (Body text of the next one) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 72 520 Tm (Body text of the last one) Tj ET\n\
+             BT /F1 12 Tf 1 0 0 1 267 440 Tm {other} ET"
+        );
+        let mut doc = text_page(&src);
+        let before = text::text_blocks(&doc, 0).unwrap()[0].rect;
+        text::replace_block(&mut doc, 0, 0, "One").unwrap();
+        let doc = reopen(&doc);
+        let after = text::text_blocks(&doc, 0).unwrap().into_iter().find(|b| b.text == "One").expect("the edited row").rect;
+        let centre = |r: [f64; 4]| (r[0] + r[2]) / 2.0;
+        assert!((centre(after) - centre(before)).abs() < 1.0, "{other}: centre {} → {}", centre(before), centre(after));
+    }
 }
 
 #[test]
