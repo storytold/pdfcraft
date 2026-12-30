@@ -2369,6 +2369,8 @@ mod tests {
             destination: None,
             progress: Arc::default(),
             stage: Arc::default(),
+            source_len: 0,
+            standards: Vec::new(),
         });
         let err = app.start_ocr(&ctx).unwrap_err();
         assert!(app.clearscan_run.is_none() && app.ocr_run.is_none());
