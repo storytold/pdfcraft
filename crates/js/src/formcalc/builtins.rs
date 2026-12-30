@@ -37,6 +37,58 @@ fn random_uuid(dashed: bool) -> R<String> {
     if dashed { Ok(format!("{}-{}-{}-{}-{}", &digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..])) } else { Ok(digits) }
 }
 
+/// English credit and debit suffixes on fixed-point numbers (XFA 3.3, p. 1178).
+/// Both cases print an uppercase marker. Only uppercase pictures reserve its width.
+struct AccountingPicture<'a> {
+    digits: &'a str,
+    marker: &'static str,
+    blank: &'static str,
+}
+
+impl<'a> AccountingPicture<'a> {
+    fn read(picture: &'a str) -> Option<Self> {
+        let body = match picture.strip_prefix("num{").or_else(|| picture.strip_prefix("num(en_US){")) {
+            Some(body) => body.strip_suffix('}')?,
+            None => picture,
+        };
+        let (digits, suffix) = body.split_at_checked(body.len().checked_sub(2)?)?;
+        let (marker, blank) = match suffix {
+            "CR" => ("CR", "  "),
+            "DB" => ("DB", "  "),
+            "cr" => ("CR", ""),
+            "db" => ("DB", ""),
+            _ => return None,
+        };
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        if !whole.ends_with('9') || !whole.bytes().all(|c| matches!(c, b'9' | b'z' | b',')) || !fraction.bytes().all(|c| c == b'9') {
+            return None;
+        }
+        Some(Self { digits, marker, blank })
+    }
+
+    fn parse(&self, input: &str) -> Option<f64> {
+        let (amount, negative) = match input.strip_suffix(self.marker) {
+            Some(amount) => (amount, true),
+            None => (input.strip_suffix(self.blank)?, false),
+        };
+        // Require the whole magnitude to match. Dropping non-digits here can reverse
+        // the sign of a different marker, or accept a second sign.
+        let mut bytes = amount.bytes().rev();
+        for slot in self.digits.bytes().rev() {
+            match (slot, bytes.next()) {
+                (b'9' | b'z', Some(b'0'..=b'9')) | (b'z' | b',', None) => {}
+                (b'.', Some(b'.')) | (b',', Some(b',')) => {}
+                _ => return None,
+            }
+        }
+        if bytes.next().is_some() || amount.starts_with(',') {
+            return None;
+        }
+        let value = amount.replace(',', "").parse::<f64>().ok()?;
+        value.is_finite().then_some(if negative { -value } else { value })
+    }
+}
+
 impl Interp<'_> {
     /// A built-in function: its result is never a string past [`MAX_STRING`], and work on
     /// long strings is charged to the step budget.
@@ -351,7 +403,9 @@ impl Interp<'_> {
                 if pic.contains('$') {
                     text = format!("${text}");
                 }
-                if num < 0.0 && nonzero {
+                if let Some(account) = AccountingPicture::read(&pic) {
+                    text.push_str(if num < 0.0 && nonzero { account.marker } else { account.blank });
+                } else if num < 0.0 && nonzero {
                     text = format!("-{text}");
                 }
                 Val::Str(text)
@@ -362,6 +416,9 @@ impl Interp<'_> {
                 if pic.to_ascii_uppercase().contains("YY") {
                     // The canonical form of a date is ISO.
                     return Ok(parse_date(&s, &pic).map_or(Val::Null, |(y, m, d)| Val::Str(format_date(y, m, d, "YYYY-MM-DD"))));
+                }
+                if let Some(account) = AccountingPicture::read(&pic) {
+                    return Ok(account.parse(&s).map_or(Val::Null, Val::Num));
                 }
                 let cleaned: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
                 parse_num(&cleaned).map_or(Val::Null, Val::Num)
