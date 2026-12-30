@@ -134,7 +134,7 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         let all = fields(doc);
         let r = scripts.run(event, js, f, &v, &all, doc);
         refresh_field |= r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
-        apply_changes(doc, &r.changes, Some(f.obj), r.rc, scripts)?;
+        apply_changes(doc, &r.changes, Some(f.obj), &|obj| obj == f.obj && r.rc, scripts)?;
         if !r.rc {
             let message = r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name));
             // A keystroke refusal is about the typing; a validate refusal is about the value.
@@ -296,7 +296,7 @@ fn apply_one_change(
     mk_owners: &std::collections::HashMap<ObjRef, Vec<ObjRef>>,
     c: &FieldChange,
     target: Option<ObjRef>,
-    redraw_pending: bool,
+    redraw_pending: &dyn Fn(ObjRef) -> bool,
     scripts: &mut dyn Scripts,
 ) -> Result<(), FormError> {
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
@@ -424,7 +424,7 @@ fn apply_one_change(
     // Format once, after those writes, with the current value and widget geometry.
     // A pending write redraws its target after committing the accepted value.
     if format_after_style
-        && !(own && redraw_pending)
+        && !redraw_pending(f.obj)
         && let Some(current) = fields(doc).into_iter().find(|field| field.obj == f.obj)
     {
         crate::redraw_calculated_value(doc, &current, &current.value, scripts)?;
@@ -499,12 +499,12 @@ fn mark_touched(all: &[Field], touched_objs: &mut HashSet<ObjRef>, touched_names
 
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). The event sets
-/// its own target's value and may still have a redraw pending for that field.
+/// its own target's value. Reset may also have redraws pending for other fields.
 pub(crate) fn apply_changes(
     doc: &mut Document,
     changes: &[FieldChange],
     target: Option<ObjRef>,
-    redraw_pending: bool,
+    redraw_pending: &dyn Fn(ObjRef) -> bool,
     scripts: &mut dyn Scripts,
 ) -> Result<(), FormError> {
     if changes.is_empty() {
@@ -558,7 +558,7 @@ fn js_color(values: &[String]) -> Result<Option<[f64; 3]>, FormError> {
 /// Apply what a button or console script changed (values, read-only, required, visibility),
 /// then recalculate.
 pub fn apply_script_changes(doc: &mut Document, changes: &[FieldChange], scripts: &mut dyn Scripts) -> Result<(), FormError> {
-    apply_changes(doc, changes, None, false, scripts)?;
+    apply_changes(doc, changes, None, &|_| false, scripts)?;
     // Acrobat's automatic calculation is driven by value changes. A keypad caption,
     // position or visibility update must not execute every calculated field again.
     if changes.iter().any(|change| change.value.is_some()) {
@@ -589,7 +589,7 @@ pub fn apply_script_changes_each(
             for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
                 js_color(color)?;
             }
-            apply_one_change(doc, &all, &mk_owners, c, None, false, scripts)
+            apply_one_change(doc, &all, &mk_owners, c, None, &|_| false, scripts)
         })();
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
         value_changed |= c.value.is_some() && res.is_ok();

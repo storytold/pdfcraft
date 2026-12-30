@@ -373,6 +373,39 @@ fn validating_a_font_change_formats_only_the_accepted_value() {
 }
 
 #[test]
+fn reset_formats_each_queued_field_once_after_calculated_font_changes() {
+    struct Recorder(Vec<(String, String)>);
+    impl Scripts for Recorder {
+        fn run(&mut self, event: FieldEvent, _: &str, target: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let mut changes = Vec::new();
+            if event == FieldEvent::Calculate {
+                for name in ["a", "b"] {
+                    changes.push(FieldChange { name: name.into(), text_font: Some("Courier".into()), ..Default::default() });
+                }
+            } else if event == FieldEvent::Format {
+                self.0.push((target.name.clone(), value.into()));
+            }
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes, message: None }
+        }
+    }
+    let mut doc = one_page();
+    for (name, y) in [("a", 700.0), ("b", 650.0)] {
+        add_field(&mut doc, 0, [40.0, y, 200.0, y + 30.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+        set_props(&mut doc, name, &FieldProps { default_value: Some(Some("Default".into())), ..Default::default() }).unwrap();
+        set_value(&mut doc, name, &FieldValue::Text("Before".into())).unwrap();
+        set_field_script(&mut doc, name, "format", Some("event.value = event.value;")).unwrap();
+    }
+    set_field_script(&mut doc, "a", "calculate", Some("event.target.textFont = 'Courier';")).unwrap();
+    let mut scripts = Recorder(Vec::new());
+    reset_with_scripts(&mut doc, None, &mut scripts).unwrap();
+    scripts.0.sort();
+    assert_eq!(scripts.0, [("a".into(), "Default".into()), ("b".into(), "Default".into())]);
+    for field in fields(&doc) {
+        assert_eq!(appearance::field_fonts(&doc, &field).0.as_deref(), Some("Courier"));
+    }
+}
+
+#[test]
 fn script_fonts_read_the_widget_and_reject_a_broken_resource() {
     let mut doc = document(&[
         "<< /Type /Catalog /AcroForm << /Fields [2 0 R] /DA (/Helv 12 Tf) /DR << /Font << /Helv << /BaseFont /Helvetica >> /Alt << /BaseFont /Courier >> /Cour << >> >> >> >> >>".into(),
