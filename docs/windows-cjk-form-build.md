@@ -27,9 +27,11 @@ missing from that face still fail as before.
 This guide does **not** change every surface. Everything else is unchanged:
 
 - **Comb** text fields and **password** fields (masked `*`; no `/PCCj` in comb layout).
-- FreeText / Fill & Sign **text** when built **without** craft-fonts — still `?` + warning as before.
-  **Dates** whose formatted text is not WinAnsi-drawable are **refused** (not saved as `?`), same as
-  before this branch added CJK drawing when craft-fonts are embedded.
+- Builds **without** craft-fonts at compile time: FreeText Han still `?` + warning; non-WinAnsi
+  **dates** are **refused** (not saved as `?`).
+- With craft-fonts, **CJK and Thai** in FreeText and date marks draw when the embedded face has
+  glyphs; **Latin letters outside WinAnsi** (e.g. Romanian `ț`, some Vietnamese weekdays) stay
+  undrawable — use a numeric date format or WinAnsi month names.
 - Page **Add text** (`page_add_text`) — still refused for characters outside the standard Latin faces.
 - Live GUI typing before save — the window paints with UI/system fonts; acceptance is a **saved**
   PDF (`form_fill` or Save) whose field `/AP` contains `/PCCj`, not what you see while editing.
