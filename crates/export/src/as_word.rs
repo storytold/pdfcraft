@@ -244,7 +244,9 @@ impl<'a> Builder<'a> {
             }
             Item::Img(im) => {
                 let Some(media) = self.add_media(im) else { return };
-                self.body.push(Block::Para(picture(media, im, sec)));
+                // RTF's pictures come with their rotation baked in.
+                let turn = if self.rtf.is_none() { frame_turn(im) } else { 0.0 };
+                self.body.push(Block::Para(picture(media, im, turn, sec)));
             }
             Item::PageBreak => {}
         }
@@ -266,19 +268,29 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// A paragraph holding the picture `media`, scaled down to fit between the margins of `sec`, side
-/// to side and top to bottom.
-fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {
+/// How far (degrees clockwise) `im` is turned on the page: 0 for one that is upright, less than a
+/// tenth of a degree off, or not placed at a usable angle and size.
+fn frame_turn(im: &Image) -> f64 {
+    let turn = (-im.rotation).rem_euclid(360.0);
+    let sized = im.size.iter().all(|s| s.is_finite() && *s > 0.0);
+    if sized && turn > 0.1 && turn < 359.9 { turn } else { 0.0 }
+}
+
+/// A paragraph holding the picture `media`, turned by `turn` degrees clockwise and scaled down so
+/// that, as turned, it fits between the margins of `sec`, side to side and top to bottom.
+fn picture(media: String, im: &Image, turn: f64, sec: &SectionProps) -> Paragraph {
     let text_w = f64::from((sec.page_w - sec.margin_left - sec.margin_right).max(1.0));
     let text_h = f64::from((sec.page_h - sec.margin_top - sec.margin_bottom).max(1.0));
     let (w, h) = ((im.rect[2] - im.rect[0]).max(1.0), (im.rect[3] - im.rect[1]).max(1.0));
     let k = (text_w / w).min(text_h / h).min(1.0);
+    // Word turns the picture's own frame, and makes room on the line for the box it then fills.
+    let (w, h) = if turn == 0.0 { (w, h) } else { (im.size[0], im.size[1]) };
     let pic = InlineObject::Image {
         media,
         w: (w * k) as f32,
         h: (h * k) as f32,
         alt: String::new(),
-        float: Float::default(),
+        float: Float { rot: turn as f32, ..Float::default() },
         crop: [0.0; 4],
         fx: Default::default(),
         ole: None,
