@@ -464,7 +464,7 @@ impl Automation {
                     let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
                     Some([r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))])
                 });
-                json!({ "figure": f.obj.num, "page": f.page.map(|p| p + 1), "alt": f.alt, "rect": rect })
+                json!({ "figure": f.obj.num, "page": f.page.map(|p| p + 1), "alt": f.alt, "text_truncated": f.text_truncated, "rect": rect })
             })
             .collect();
         Ok(json!({ "count": list.len(), "figures": list }))
@@ -502,9 +502,10 @@ impl Automation {
             .opt_int("max_depth")?
             .map(|d| usize::try_from(d).map_err(|_| ToolError::InvalidArgs("max_depth must be 0 or more".into())))
             .transpose()?;
-        let matching: Vec<_> = self
-            .doc(a)?
-            .tags()
+        let listed = self.doc(a)?.tags();
+        // Include omissions outside the returned page, including types that could not be filtered.
+        let text_truncated = listed.iter().any(|t| t.text_truncated);
+        let matching: Vec<_> = listed
             .into_iter()
             .filter(|t| types.as_ref().is_none_or(|ty| ty.contains(&t.kind.as_str())))
             .filter(|t| pages.as_ref().is_none_or(|p| t.page.is_some_and(|page| p.contains(&page))))
@@ -522,10 +523,11 @@ impl Automation {
                     "parent": t.parent.map(|p| json!({ "object": p.num, "generation": p.generation })), "depth": t.depth,
                     "title": t.title, "actual_text": t.actual_text, "alternate_text": t.alt,
                     "language": t.language, "summary": t.summary, "scope": t.scope, "page": t.page.map(|p| p + 1),
+                    "text_truncated": t.text_truncated,
                 })
             })
             .collect();
-        Ok(json!({ "count": count, "tags": tags, "next": next }))
+        Ok(json!({ "count": count, "tags": tags, "next": next, "text_truncated": text_truncated }))
     }
 
     pub(crate) fn accessibility_tag_content(&self, a: &Args) -> Result<Value> {

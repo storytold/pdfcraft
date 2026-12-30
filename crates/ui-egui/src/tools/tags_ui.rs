@@ -60,7 +60,9 @@ impl Draft {
                 edits.push(Edit::SetTagProperty { object: tag.object, property, value });
             }
         };
-        add(TagProperty::Type, Some(&tag.kind), &self.kind);
+        if self.kind != tag.kind {
+            add(TagProperty::Type, Some(&tag.kind), &self.kind);
+        }
         add(TagProperty::Title, tag.title.as_deref(), &self.title);
         add(TagProperty::ActualText, tag.actual_text.as_deref(), &self.actual_text);
         add(TagProperty::AlternateText, tag.alt.as_deref(), &self.alt);
@@ -99,6 +101,18 @@ impl State {
             return tags.clone();
         }
         let tags = Arc::new(doc.tags());
+        if let Some((id, _, previous)) = &self.cache
+            && *id == doc.id
+            && let Some(selected) = self.selected
+            && let Some(old) = previous.iter().find(|tag| tag.object == selected)
+            && let Some(new) = tags.iter().find(|tag| tag.object == selected)
+            && (old.text_truncated || new.text_truncated)
+            && old != new
+        {
+            // Changes elsewhere can move this tag's text into or out of the listing budget.
+            // Refresh the draft so a stale preview cannot be saved as an edit.
+            self.draft = Draft::from_tag(new);
+        }
         self.cache = Some((doc.id, generation, tags.clone()));
         tags
     }
@@ -268,6 +282,13 @@ pub(crate) fn panel(
         && Button::new(crate::i18n::fmt(tl!("Go to page {p}"), &[("p", &(p + 1).to_string())])).show(ui).response().clicked()
     {
         page = Some(p);
+    }
+    if tag.text_truncated {
+        Notice::new(
+            Tone::Warn,
+            tl!("Some tag properties are hidden because the listing reached its text limit. Hidden values stay unchanged unless replaced."),
+        )
+        .show(ui);
     }
     let draft = &mut state.draft;
     FieldGroup::new(tl!("Tag properties")).show(ui, |ui, _| {
