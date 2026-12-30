@@ -123,6 +123,54 @@ fn bare_font_size_is_inches_in_template_and_points_in_rich_text_css() {
 }
 
 #[test]
+fn character_advances_agree_across_word_breaks_and_fit_scaling() {
+    let xml = one_area_form(
+        "",
+        r#"<draw w="2in" h="1in"><font typeface="Helvetica" size="10pt" letterSpacing="-3pt"/>
+        <value><text>iiiiWWWW</text></value></draw>"#,
+    );
+    let face = &draw_spans(&xml)[0].face;
+    let combined = face.width("iiiiWWWW");
+    assert!((combined - 4.0 * (face.width("i") + face.width("W"))).abs() < 0.001);
+    for spacing in ["2pt", "0.2em"] {
+        let fit = one_area_form(
+            "",
+            &format!(
+                r#"<draw w="130pt" h="12pt"><font typeface="Courier" size="10pt" letterSpacing="{spacing}"/>
+            <value><text>aaaa aaaa aaaa aaaa</text></value></draw>"#
+            ),
+        );
+        let spans = draw_spans(&fit);
+        assert!(matches!(spans.as_slice(), [s] if s.face.size < 10.0 && s.face.width(&s.text) <= 130.0));
+    }
+}
+
+#[test]
+fn rich_spacing_reserves_caption_width_and_grows_unbound_text() {
+    let form = |spacing| {
+        one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+        <field w="62pt" minH="0pt" access="nonInteractive"><ui><textEdit multiLine="1"/></ui>
+        <font typeface="Courier" size="10pt"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p><span style="letter-spacing:{spacing}">aaaa bbbb</span></p></body></exData></value></field>
+        <field name="next" w="2in" h="1in"><ui><textEdit/></ui><caption placement="left"><font typeface="Courier" size="10pt"/>
+        <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+        <p><span style="letter-spacing:{spacing}">Name:</span></p></body></exData></value></caption></field>"#
+            ),
+        )
+    };
+    let next = |spacing| {
+        let form = layout_xml(&form(spacing)).unwrap();
+        widgets(&form.pages[0])[0].rect
+    };
+    let plain = next("normal");
+    let spaced = next("2pt");
+    assert!(spaced.y > plain.y && spaced.x > plain.x, "{spaced:?} vs {plain:?}");
+}
+
+#[test]
 fn letter_spacing_changes_wrapping_and_stays_with_its_text() {
     let draw = |spacing: &str| {
         one_area_form(

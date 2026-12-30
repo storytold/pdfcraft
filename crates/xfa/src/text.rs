@@ -158,7 +158,8 @@ impl Face {
         let spacing = self.character_spacing();
         shaped_text::thai_width(s, self.size, |t, size| {
             let width = std14.text_width(t, size);
-            if spacing == 0.0 { width } else { (width + spacing * t.chars().count() as f64).max(0.0) }
+            // Keep advances additive even when a narrow glyph moves the pen back.
+            if spacing == 0.0 { width } else { width + spacing * t.chars().count() as f64 }
         }) * self.h_scale
     }
 }

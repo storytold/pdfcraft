@@ -269,7 +269,14 @@ impl Layouter<'_> {
                 };
                 text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed(id, max))
             }
-            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * 0.6),
+            _ => {
+                let face = Face::of(&font);
+                let width = match &cap.value {
+                    Value::Rich(r) => text::natural_width(r, &para, &face, &|id, max| self.embed_in(id, max, &ctx.som)),
+                    other => face.width(&other.plain().unwrap_or_default()).max(0.0),
+                };
+                (width + 2.0).min(inner_w * 0.6)
+            }
         });
         Some((placement, reserve))
     }
@@ -344,8 +351,7 @@ impl Layouter<'_> {
             return 0.0;
         }
         let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
-        let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        let data = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty());
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
         // where it is drawn.
@@ -356,7 +362,15 @@ impl Layouter<'_> {
         let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
         let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
-        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
+        let face = Self::field_text_face(f, &font);
+        if f.access == Access::NonInteractive
+            && data.is_none()
+            && let Value::Rich(r) = &f.value
+        {
+            return text::measure_height(r, w, &ctx.para, &face, &|id, max| self.embed_in(id, max, &ctx.som));
+        }
+        let Some(value) = data.or_else(|| f.value.plain()).filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &face, &|_, _| String::new())
     }
 
     /// The height of an exclusion group's fields at `inner_w`, by the group's layout: stacked
