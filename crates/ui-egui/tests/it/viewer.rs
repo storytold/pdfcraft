@@ -3088,10 +3088,7 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
     let id = dialog_id("ocr.recognize");
     // Held OK (#11382): a menu click can file OK, start the run and close the dialog in the same pass.
     let dialog_open = h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id);
-    assert!(
-        dialog_open || h.state().ocr_run.is_some(),
-        "Recognize Text from the picture menu opens the dialog or starts a run for that page"
-    );
+    assert!(dialog_open || h.state().ocr_run.is_some(), "Recognize Text from the picture menu opens the dialog or starts a run for that page");
     if dialog_open {
         assert_eq!(h.state().dialogs.open_dialogs().len(), 1);
     }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
-use craft::ui::dialog::{dialog_id, HeldOk};
+use craft::ui::dialog::{HeldOk, dialog_id};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
@@ -37,10 +37,7 @@ fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
             break;
         }
     }
-    assert!(
-        pdfcraft_engine::ocr::engine_unavailable_reason(h.state().ocr_draft.engine).is_none(),
-        "an engine must be available for this test"
-    );
+    assert!(pdfcraft_engine::ocr::engine_unavailable_reason(h.state().ocr_draft.engine).is_none(), "an engine must be available for this test");
     h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx);
     for _ in 0..80 {
         h.run_steps(3);
