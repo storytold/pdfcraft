@@ -9350,7 +9350,11 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     let mut cache = FieldAppearanceCache::default();
     for round in 0..2 {
         let copy = with_field_appearances_cached(&doc, &mut cache).expect("a field to draw");
-        assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+        if pdfcraft_fonts::document_cjk_font().is_some() {
+            assert!(undrawn_fields(&copy).is_empty(), "round {round}");
+        } else {
+            assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+        }
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
