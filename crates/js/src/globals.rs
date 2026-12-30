@@ -262,7 +262,8 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     // Either parameter can be omitted. Resolve getters before borrowing the document.
     let first = arg(args, 0);
-    let options = if args.len() == 1 {
+    let boxed_name = first.as_object().is_some_and(|o| o.is::<JsString>());
+    let options = if args.len() == 1 && !boxed_name {
         match named_params(&first, "cBox", ctx)? {
             Some(o) => Some(o),
             None => named_params(&first, "nPage", ctx)?.or_else(|| first.as_object().filter(|o| o.is_ordinary())),

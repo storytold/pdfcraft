@@ -166,15 +166,18 @@ fn page_box_named_parameters_select_the_same_rotated_page_as_positional_argument
     document.page_boxes[1][3] = [4.0, 5.0, 50.0, 80.0];
     document.page_rotations = vec![0, 90];
     let read = |script| run(script, &Event::doc("Console"), &document, &[], &[], Limits::default());
-    assert_eq!(read("getPageBox({})").result, read("getPageBox()").result);
-    assert_eq!(read("getPageBox(new String('Media'))").result, read("getPageBox('Media')").result);
-    let positional = read("getPageBox('Trim', 1)");
-    assert_eq!(positional.error, None);
-    let named = read("getPageBox({ nPage: 1, cBox: 'Trim' })");
-    assert_eq!(named.error, None);
-    assert_eq!(named.result, positional.result);
-    assert_eq!(read("getPageBox({nPage: 1})").result, read("getPageBox('Crop', 1)").result);
-    assert_eq!(read("getPageBox({cBox: 'Media'})").result, read("getPageBox('Media', 0)").result);
+    let result = |script| {
+        let out = read(script);
+        assert_eq!(out.error, None, "{script}");
+        out.result.expect("a page box")
+    };
+    assert_eq!(result("getPageBox({})"), result("getPageBox()"));
+    let media = result("getPageBox('Media')");
+    assert_eq!(result("getPageBox(new String('Media'))"), media);
+    assert_eq!(result("var box = new String('Media'); box.nPage = 1; getPageBox(box)"), media);
+    assert_eq!(result("getPageBox({ nPage: 1, cBox: 'Trim' })"), result("getPageBox('Trim', 1)"));
+    assert_eq!(result("getPageBox({nPage: 1})"), result("getPageBox('Crop', 1)"));
+    assert_eq!(result("getPageBox({cBox: 'Media'})"), result("getPageBox('Media', 0)"));
     for script in ["getPageBox({nPage: 2})", "getPageBox({nPage: 0.5})", "getPageBox({cBox: 'unknown'})"] {
         assert!(read(script).error.is_some(), "{script}");
     }
