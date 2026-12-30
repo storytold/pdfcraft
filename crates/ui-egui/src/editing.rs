@@ -1742,11 +1742,14 @@ impl PdfCraftApp {
             .map(|(i, v)| (v.pane.key, self.queued_choice_form(i), self.queued_scroll_target(i)))
             .collect();
         let mut committed = true;
+        let mut changed_elsewhere = false;
         for (key, options, scroll) in tabs {
             if let Some(i) = self.tab_with_key(key) {
+                let before = self.session.get(id).map(|d| d.edit_generation());
                 self.follow_scroll_target(i, scroll);
                 self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
                 committed = committed && self.commit_typing_of_tab(ctx, i, id);
+                changed_elsewhere |= keep != Some(key) && self.session.get(id).map(|d| d.edit_generation()) != before;
             }
         }
         if !committed {
@@ -1754,8 +1757,17 @@ impl PdfCraftApp {
         }
         if let Some(i) = keep.and_then(|k| self.tab_with_key(k)) {
             self.active = Some(i);
+            // `sync_views` takes the active view for the one that made the change and skips it.
+            if changed_elsewhere && let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
+                view.document_changed(ctx, &doc.info);
+            }
         }
         true
+    }
+
+    /// How many pages document `id` has. Committing typing can change it: an XFA form is laid out again.
+    pub(crate) fn page_count(&self, id: pdfcraft_engine::DocId) -> Option<usize> {
+        self.session.get(id).map(|d| d.info.pages.len())
     }
 
     /// [`Self::commit_typing_in`] for one tab of the document.
@@ -2568,6 +2580,79 @@ mod revert_draft_tests {
             }
             assert_eq!(value_of(&app, "price"), ["7"]);
         }
+    }
+
+    /// A one-page XFA form in two panes, with `lines` lines of text queued in the pane not in use.
+    /// 60 lines lay it out on two pages; a few fit on the first.
+    fn growing_form(ctx: &egui::Context, lines: usize) -> (PdfCraftApp, pdfcraft_engine::DocId) {
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(ctx, "language", "en").unwrap();
+        let notes = r#"<field name="notes" w="7.5in" minH="0.5in"><ui><textEdit multiLine="1"/></ui></field>"#;
+        let xml = pdfcraft_xfa::fixtures::presence_growth_template(false, notes, "", "");
+        app.open_bytes(ctx, "grows.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        let id = app.views[0].id;
+        app.split_tab(ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        app.active = Some(1 - other);
+        let text: String = (1..=lines).map(|i| format!("line {i}\n")).collect();
+        app.views[other].session.pending_edit = Some(Edit::SetFieldValue { name: "notes".into(), value: FieldValue::Text(text) });
+        app.print_draft.printer = Some("Office".into());
+        app.spooler = Some(std::sync::Arc::new(|_, _| Ok(String::new())));
+        assert_eq!(app.page_count(id), Some(1));
+        (app, id)
+    }
+
+    /// Typing in another pane that lays the form out on more pages is not printed unseen: the dialog
+    /// says so, and prints when asked again.
+    #[test]
+    fn typing_in_another_pane_that_adds_a_page_is_shown_before_it_prints() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = growing_form(&ctx, 60);
+        let refused = app.print_now(&ctx).err().unwrap();
+        assert!(refused.contains("number of pages"), "{refused}");
+        assert_eq!(app.page_count(id), Some(2));
+        assert!(app.print_now(&ctx).is_ok());
+    }
+
+    /// Label printing crops to what's on the page after the typing is in the document, not before.
+    #[test]
+    fn label_printing_measures_the_page_again_after_committing_typing() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = growing_form(&ctx, 3);
+        app.print_draft.handling = crate::print_ui::Handling::Label;
+        app.read_label_crops(id);
+        let before = app.print_draft.crops.clone();
+        assert!(app.print_now(&ctx).is_ok());
+        assert_eq!(app.page_count(id), Some(1));
+        assert_ne!(format!("{:?}", app.print_draft.crops), format!("{before:?}"));
+    }
+
+    /// An export of chosen pages, and Print area, stop when the typing moves those pages.
+    #[test]
+    fn chosen_pages_are_not_exported_or_printed_after_the_page_count_changes() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = growing_form(&ctx, 60);
+        app.export_draft.range.scope = craft::pages::PageScope::Current;
+        app.start_export(&ctx, crate::export_ui::ExportKind::Text);
+        assert_eq!(app.page_count(id), Some(2));
+        let said = crate::notices::texts(&mut app, &ctx).join("; ");
+        assert!(said.contains("number of pages"), "{said}");
+        assert!(!app.picks_pending());
+
+        let (mut app, id) = growing_form(&ctx, 60);
+        let active = app.active.unwrap();
+        app.views[active].session.area_pick = Some((0, [10.0, 10.0, 50.0, 50.0]));
+        let note =
+            crate::comments::Composer { page: 0, at: [10.0, 10.0], kind: crate::comments::ComposerKind::Note, text: "draft".into(), focus: true };
+        app.views[active].session.comments.composer = Some(note.clone());
+        app.open_print_area(&ctx, 0, [10.0, 10.0, 50.0, 50.0]);
+        assert_eq!(app.page_count(id), Some(2));
+        assert!(!app.dialogs.is_open::<craft::print::ui::HostedPrint>());
+        assert_eq!(app.active, Some(active));
+        assert_eq!(app.views[active].session.area_pick, None);
+        assert_eq!(app.views[active].session.comments.composer, Some(note));
+        let said = crate::notices::texts(&mut app, &ctx).join("; ");
+        assert!(said.contains("number of pages"), "{said}");
     }
 
     #[test]

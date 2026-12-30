@@ -244,7 +244,8 @@ impl ScanTabState {
                 }
             }
             // Save answers (a saved file, a failed write, a download) never come to an open pick.
-            Picked::Cancelled | Picked::Unavailable(_) | Picked::Saved { .. } | Picked::Failed(_) | Picked::Downloaded(_) => {}
+            Picked::Unavailable(reason) | Picked::Failed(reason) => self.error = Some(reason),
+            Picked::Cancelled | Picked::Saved { .. } | Picked::Downloaded(_) => {}
         }
     }
 
@@ -437,6 +438,23 @@ mod tests {
     use craft::host::{AppInfo, ManualJobs};
 
     use super::*;
+
+    #[test]
+    fn a_refused_photo_dialog_reports_its_reason() {
+        let jobs = Arc::new(ManualJobs::new());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let mut state = scan_tab(jobs, 0, true, wakes);
+        let files = Arc::new(crate::confined_files::ConfinedFiles::new(Arc::new(craft::host::ScriptedFiles::held())));
+        state.host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }).files(files).build());
+        state.pick = Some(crate::agent_scope::confine(Some(&crate::agent_scope::deny_all()), || {
+            state.host.files().pick(craft::host::PickRequest::open("signature.photo"))
+        }));
+        let mut draft = SignatureDraft::default();
+        state.take_pick(&mut draft);
+        assert!(state.pick.is_none());
+        assert!(draft.image.is_none());
+        assert_eq!(state.error.as_deref(), Some(crate::confined_files::AGENT_DIALOG_REFUSAL));
+    }
 
     /// A photo of a signature: two dark strokes on light paper, as a PNG file.
     fn signature_photo() -> image::ImageResult<Vec<u8>> {

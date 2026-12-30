@@ -119,12 +119,6 @@ fn a_quad_list_that_is_not_a_multiple_of_eight_keeps_whole_quads_only() {
         let body = format!("<< /Type /Annot /Subtype /Highlight /Rect [10 20 60 30] /QuadPoints {} >>", String::from_utf8_lossy(values));
         let doc = one_annot(body.as_bytes());
         read_everything(&doc);
-        if String::from_utf8_lossy(values).contains("numbers follow") {
-            // An unparseable token inside the array loses the whole annotation object: see the note
-            // on `an_unparseable_token_...` below. It is listed in /Annots but reads as nothing.
-            assert!(summaries(&doc).is_empty(), "case {n}");
-            continue;
-        }
         let listed = summaries(&doc);
         assert_eq!(listed.len(), 1, "case {n}: the markup is still listed");
         assert_eq!(listed[0].quads.len(), want_quads, "case {n}: {}", String::from_utf8_lossy(values));
@@ -136,46 +130,27 @@ fn a_quad_list_that_is_not_a_multiple_of_eight_keeps_whole_quads_only() {
     }
 }
 
-/// A token the object parser cannot interpret (a bare word that is not a number, name,
-/// reference, string, `true`, `false` or `null`) loses the object it sits in. Inside a page's
-/// `/Annots` that costs the *whole page*: `page_refs()` comes back `Ok([])` and every annotation
-/// on that page disappears — with an empty repair log. Precision matters here: `/Pages` still
-/// shows `Count 1, Kids [3 0 R]`, so it is not that the annotation list alone became
-/// unreachable; the page object itself fails to parse, and nothing downstream sees it.
-/// NOTE: this is `pdfcraft-cos` parser behaviour, reached through the annotation readers. The
-/// bytes below are HAND-BUILT by this test's `open` helper — no writer path emits a bare
-/// keyword there; they model damage an outside editor or a truncated edit leaves behind.
-///
-/// Cross-checked against qpdf core 12.2.0 via pikepdf 9.11 on these exact bytes (sha256
-/// 582e0eb0e8a25e6975c0727d405372d7df6c8dfcb06e0289817f5b28e546b94e, 447 B — hand-built and
-/// not committed; re-create it from the object bodies below, in order). Running qpdf's check,
-/// `pikepdf.Job(["--check", <path>, "/dev/null"])`, exits 3 with warnings on process stderr,
-/// verbatim:
-///   `WARNING: <path> (object 3 0, offset 191): unknown token while reading object; treating as string`
-/// — note `object 3 0` and the offset; there is no `/Annots` in qpdf's wording. qpdf KEEPS the
-/// page, so this loss is ours alone — and qpdf's warning shows it was detectable. The word
-/// 'silently' below refers only to our empty `repair_log()`, never to qpdf, which complains.
-///
-/// The honest claim here is limited to: no panic, an error or an empty page list, and
-/// `add_annotation` refusing cleanly rather than writing onto a page it cannot see. Fixing the
-/// parser should make this test fail, and that is exactly what it is for.
+/// A bare word in an array (not a number, name, reference, string, `true`, `false` or `null`) is
+/// left out and the rest of its object reads, as ISO 32000-2 §7.3.6 allows no such element. The page
+/// keeps its place and its annotations, a comment can be added to it, and the repair is listed.
+/// qpdf 12.2.0 keeps the page too ("unknown token while reading object; treating as string"). The
+/// bytes are hand-built: they model damage an outside editor or a truncated edit leaves behind.
 #[test]
-fn an_unparseable_token_inside_annots_loses_the_page_and_says_nothing() {
-    let doc = open(&[
+fn a_bare_word_inside_annots_is_left_out_and_the_page_is_kept() {
+    let mut doc = open(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R notanumber] >>",
         b"<< /Type /Annot /Subtype /Square /Rect [10 20 60 30] >>",
     ]);
     read_everything(&doc);
-    assert_eq!(page_refs(&doc).map(|p| p.len()), Ok(0), "the page object could not be read");
-    assert!(doc.repair_log().is_empty(), "and nothing was recorded about losing it");
-    assert!(page_object_numbers(&doc).is_empty(), "this file's own page walk agrees there is nothing to read");
-    assert!(summaries(&doc).is_empty());
+    assert_eq!(page_refs(&doc).map(|p| p.len()), Ok(1), "the page is read");
+    assert_eq!(summaries(&doc).len(), 1, "and so is its comment");
+    let repaired = doc.repaired_objects();
+    assert!(repaired.iter().any(|line| line.starts_with("object 3 0")), "the repair is listed: {repaired:?}");
 
-    let mut try_add = doc.clone();
-    let e = add_annotation(
-        &mut try_add,
+    add_annotation(
+        &mut doc,
         &NewAnnotation {
             page: 0,
             shape: Shape::Rectangle { rect: [10.0, 10.0, 40.0, 30.0] },
@@ -185,9 +160,8 @@ fn an_unparseable_token_inside_annots_loses_the_page_and_says_nothing() {
         },
         &Meta { date: None, id: "i".into() },
     )
-    .err();
-    assert_eq!(e, Some(AnnotError::NoSuchPage(0)), "adding to the vanished page refuses rather than inventing a page");
-    assert_eq!(links::list(&doc).len(), 0);
+    .expect("a comment is added to the page");
+    assert_eq!(summaries(&doc).len(), 2);
 }
 
 // ── broken references ──────────────────────────────────────────────────────────────────────────
