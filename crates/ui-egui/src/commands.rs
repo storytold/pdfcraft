@@ -12,6 +12,7 @@ use craft::theme::ModeChoice;
 use craft::ui::runtime::commands::Fired;
 use pdfcraft_engine::Edit;
 use pdfcraft_engine::commands::{self, CommandSpec, Shortcut};
+use pdfcraft_engine::js::PageFit;
 
 use crate::{Mode, PdfCraftApp, PropsTab, RightPanel, SaveTarget};
 
@@ -96,6 +97,20 @@ pub(crate) fn control_label(id: &str) -> String {
 }
 
 impl PdfCraftApp {
+    /// The View commands and a script targeting its own document use the same fitting rules.
+    pub(crate) fn apply_page_fit(&mut self, i: usize, fit: PageFit) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        match fit {
+            PageFit::Page => view.view.fit = crate::canvas::Fit::Page,
+            PageFit::Width => view.view.fit = crate::canvas::Fit::Width,
+            PageFit::Visible => {
+                if let Err(e) = self.fit_visible(i) {
+                    self.notify_fmt("Couldn't fit the visible content: {e}", &[("e", &e.to_string())]);
+                }
+            }
+        }
+    }
+
     /// Runs a command the runtime fired from a key, a menu row, the palette, a component or
     /// automation. The catalog's app-side handlers come first; every other id is a registered
     /// command and goes through [`Self::execute`].
@@ -626,13 +641,7 @@ impl PdfCraftApp {
                 }
             }
             "view.palette" => self.palette_open = !self.palette_open,
-            "view.zoom.actual_size"
-            | "view.zoom.page_level"
-            | "view.zoom.fit_width"
-            | "view.zoom.in"
-            | "view.zoom.out"
-            | "view.rotate.cw"
-            | "view.rotate.ccw" => {
+            "view.zoom.actual_size" | "view.zoom.in" | "view.zoom.out" | "view.rotate.cw" | "view.rotate.ccw" => {
                 use crate::canvas::Fit;
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     match id {
@@ -640,8 +649,6 @@ impl PdfCraftApp {
                             v.view.fit = Fit::None;
                             v.view.zoom = 1.0;
                         }
-                        "view.zoom.page_level" => v.view.fit = Fit::Page,
-                        "view.zoom.fit_width" => v.view.fit = Fit::Width,
                         "view.zoom.in" => v.view.zoom_step(true, &ZoomScheme::PHOTOSHOP),
                         "view.zoom.out" => v.view.zoom_step(false, &ZoomScheme::PHOTOSHOP),
                         "view.rotate.cw" => v.view.rotation = (v.view.rotation + 90) % 360,
@@ -716,11 +723,14 @@ impl PdfCraftApp {
             "view.theme.system" => self.set_theme_preference(ModeChoice::System),
             "view.theme.light" => self.set_theme_preference(ModeChoice::Light),
             "view.theme.dark" => self.set_theme_preference(ModeChoice::Dark),
-            "view.fit_visible" => {
-                if let Some(i) = self.active
-                    && let Err(e) = self.fit_visible(i)
-                {
-                    self.notify_fmt("Couldn't fit the visible content: {e}", &[("e", &e.to_string())]);
+            "view.zoom.page_level" | "view.zoom.fit_width" | "view.fit_visible" => {
+                if let Some(i) = active {
+                    let fit = match id {
+                        "view.zoom.page_level" => PageFit::Page,
+                        "view.zoom.fit_width" => PageFit::Width,
+                        _ => PageFit::Visible,
+                    };
+                    self.apply_page_fit(i, fit);
                 }
             }
             "view.marquee_zoom" => self.quick_tool = crate::QuickTool::MarqueeZoom,

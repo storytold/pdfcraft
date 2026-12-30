@@ -171,8 +171,18 @@ impl PdfCraftApp {
         for e in &out.errors {
             self.js_console.log.push(format!("Error: {e}"));
         }
-        for r in out.requests {
+        // FitVisible renders a page. Only the final zoom choice will be shown, so a
+        // script repeating that request must not multiply the rendering work.
+        let last_zoom = out.requests.iter().rposition(|r| matches!(r, Request::Zoom(_) | Request::Fit(_)));
+        for (at, r) in out.requests.into_iter().enumerate() {
             match r {
+                Request::Fit(fit) => {
+                    if last_zoom == Some(at)
+                        && let Some(i) = view
+                    {
+                        self.apply_page_fit(i, fit);
+                    }
+                }
                 Request::Print => {
                     if let Some(i) = view {
                         // The print dialog reads the active document throughout its lifetime.

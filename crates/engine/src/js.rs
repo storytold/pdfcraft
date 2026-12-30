@@ -7,7 +7,7 @@
 //! off, scripts don't run and AF calls keep working natively.
 
 use pdfcraft_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
-pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
+pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, PageFit, Panel, Request};
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -872,8 +872,12 @@ impl DocumentScriptEvent {
 /// the viewer for: highlighting, zoom, focus and the page shown. Opening a URL, a file, mail or
 /// a dialog needs a click.
 fn unasked_requests(requests: &mut Vec<Request>) {
-    requests
-        .retain(|r| matches!(r, Request::Highlight(_) | Request::Zoom(_) | Request::Focus(_) | Request::FocusField { .. } | Request::GoToPage(_)));
+    requests.retain(|r| {
+        matches!(
+            r,
+            Request::Highlight(_) | Request::Zoom(_) | Request::Fit(_) | Request::Focus(_) | Request::FocusField { .. } | Request::GoToPage(_)
+        )
+    });
 }
 
 impl Session {

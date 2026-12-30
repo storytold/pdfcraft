@@ -353,6 +353,7 @@ pub enum Request {
     },
     Beep,
     Zoom(f64),
+    Fit(PageFit),
     Highlight(bool),
     /// `app.execMenuItem("SaveAs")` (XFA forms' Save buttons).
     SaveAs,
@@ -380,6 +381,14 @@ pub enum Request {
         name: String,
         hidden: bool,
     },
+}
+
+/// A fit mode requested through the viewer menu. The scale depends on the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageFit {
+    Page,
+    Width,
+    Visible,
 }
 
 /// A side panel a script can show or hide (`app.execMenuItem("ShowHideFileAttachment")`, …).

@@ -252,7 +252,13 @@ pub(crate) fn menu_item(name: &str) -> Option<Request> {
 /// Save As too); an unknown name does nothing.
 fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let item = text(&arg(args, 0), ctx)?;
-    if let Some(r) = menu_item(&item) {
+    let request = match item.as_str() {
+        "FitPage" => Some(Request::Fit(crate::PageFit::Page)),
+        "FitWidth" => Some(Request::Fit(crate::PageFit::Width)),
+        "FitVisible" => Some(Request::Fit(crate::PageFit::Visible)),
+        _ => menu_item(&item),
+    };
+    if let Some(r) = request {
         host(ctx)?.borrow_mut().request(r);
     }
     Ok(JsValue::undefined())

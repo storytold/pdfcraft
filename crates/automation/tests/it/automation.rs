@@ -13428,6 +13428,17 @@ fn form_set_script_does_not_return_an_earlier_fills_console_lines() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn js_run_reports_fit_requests_in_order_with_numeric_zoom() {
+    let dir = workdir("js-run-fit");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let script = "app.execMenuItem('FitPage'); this.zoom = 120; app.execMenuItem('FitWidth'); app.execMenuItem('FitVisible');";
+    let out = ok(&mut a, "js_run", json!({ "doc": doc, "script": script }));
+    assert_eq!(out["requests"], json!([{"fit":"page"}, {"zoom":120.0}, {"fit":"width"}, {"fit":"visible"}]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// js_run returns the output of the field scripts that its field changes ran, with the
 /// script's own.
 #[test]

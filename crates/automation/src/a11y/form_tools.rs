@@ -3,7 +3,7 @@ use super::{Args, Automation, Result, ToolError, Value, failed, json, with_warni
 /// A script's request to the viewer as the JSON that running a script reports (page numbers
 /// 1-based); a side panel goes by its fixed id.
 fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
-    use pdfcraft_engine::js::Request as R;
+    use pdfcraft_engine::js::{PageFit, Request as R};
     match r {
         R::Reset(n) => json!({ "reset": n }),
         R::Print => json!({ "print": true }),
@@ -13,6 +13,11 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
         R::Focus(f) => json!({ "focus": f }),
         R::FocusField { name, object_id } => json!({ "focus": name, "field_id": object_id }),
         R::Zoom(z) => json!({"zoom":z}),
+        R::Fit(fit) => json!({"fit": match fit {
+            PageFit::Page => "page",
+            PageFit::Width => "width",
+            PageFit::Visible => "visible",
+        }}),
         R::Beep => json!({ "beep": true }),
         R::Highlight(on) => json!({ "highlight": on }),
         R::SaveAs => json!({ "save_as": true }),
