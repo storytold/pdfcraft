@@ -54,11 +54,26 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     })
 }
 
+/// Predefined British English dates use the existing English month and weekday
+/// names. Keep the four-digit year even in the numeric short form.
+pub(crate) fn predefined_date(clause: &str) -> Option<&'static str> {
+    match clause.trim().strip_prefix("date.")?.strip_suffix("(en_GB){}")? {
+        "short" => Some("dd/mm/yyyy"),
+        "medium" | "default" => Some("d mmm yyyy"),
+        "long" => Some("d mmmm yyyy"),
+        "full" => Some("dddd, d mmmm yyyy"),
+        _ => None,
+    }
+}
+
 /// Whether picture clause `clause` is a date pattern: a `date{…}` clause (with or without a
 /// locale, `date(en_US){…}`), or a bare pattern, which a date field reads as a date. A clause of
 /// another category (`text{…}`, `num{…}`, `time{…}`) is not, whatever its letters.
 fn is_date_clause(clause: &str) -> bool {
     let clause = clause.trim();
+    if predefined_date(clause).is_some() {
+        return true;
+    }
     // date_letters reads only the first braced pattern. A compound picture must
     // neither accept a partial input nor become the destination of a rewrite.
     let Some((head, body)) = clause.split_once('{') else { return true };
@@ -96,6 +111,22 @@ mod tests {
              </subform></template></xdp:xdp>"
         );
         crate::parse(&xml).expect("valid template").0
+    }
+
+    #[test]
+    fn british_date_styles_work_for_script_display_and_alternate_edits() {
+        for (style, expected) in
+            [("short", "01/07/2006"), ("medium", "1 Jul 2006"), ("default", "1 Jul 2006"), ("long", "1 July 2006"), ("full", "Saturday, 1 July 2006")]
+        {
+            let picture = format!("date.{style}(en_GB){{}}");
+            assert_eq!(crate::formatted_value(&picture, "2006-07-01").as_deref(), Some(expected));
+            let tpl = tpl_with_pictures(&[("in", &format!("date{{YYYYMMDD}}|{picture}")), ("out", &format!("{picture}|date{{YYYYMMDD}}"))]);
+            assert_eq!(typed_date(&tpl, "form[0].in[0]", expected).as_deref(), Some("20060701"));
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "20060701").as_deref(), Some(expected));
+        }
+        for bad in ["date.long(xx_XX){}", "date.long(en_GB){} time{HH:MM}", "date.other(en_GB){}"] {
+            assert_eq!(crate::formatted_value(bad, "2006-07-01"), None, "{bad}");
+        }
     }
 
     #[test]
