@@ -194,3 +194,64 @@ fn the_pasted_key_is_returned_when_the_target_listing_leaves_it_out() {
     let out = tool(&mut auto, "attachment_copy", json!({ "doc": crowded, "from": a, "name": "note.txt" }));
     assert_eq!(out["name"], "note.txt", "{out}");
 }
+
+/// `doc` saved as `name` with a second name-tree entry under the same key as the first, its file
+/// specification showing the name `other.txt` (a malformed tree).
+fn share_key(auto: &mut Automation, dir: &std::path::Path, doc: u64, name: &str) -> u64 {
+    use pdfcraft_cos::{Object, PdfString, SaveOptions, write_full};
+    tool(auto, "doc_save", json!({ "doc": doc, "path": name }));
+    let mut d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+    let root = d.root().unwrap();
+    let catalog = d.resolve(&Object::Ref(root));
+    let names = d.resolve(catalog.as_dict().unwrap().get(b"Names").unwrap());
+    let embedded = d.resolve(names.as_dict().unwrap().get(b"EmbeddedFiles").unwrap());
+    let list = d.resolve(embedded.as_dict().unwrap().get(b"Names").unwrap());
+    let (key, first) = (list.as_array().unwrap()[0].clone(), list.as_array().unwrap()[1].clone());
+    let Object::Ref(first) = first else { panic!("indirect specification") };
+    let mut spec = d.resolve(&Object::Ref(first)).as_dict().unwrap().clone();
+    spec.set(b"UF".to_vec(), Object::String(PdfString::text("other.txt")));
+    spec.set(b"F".to_vec(), Object::String(PdfString::text("other.txt")));
+    let second = d.add(Object::Dict(spec));
+    let Some(tree) = names.as_dict().and_then(|n| n.get(b"EmbeddedFiles")).cloned() else { panic!("tree") };
+    let pairs = vec![key.clone(), Object::Ref(first), key, Object::Ref(second)];
+    let mut leaf = embedded.as_dict().unwrap().clone();
+    leaf.set(b"Names".to_vec(), Object::Array(pairs));
+    match tree {
+        Object::Ref(r) => d.update_dict(r, |t| *t = leaf).unwrap(),
+        _ => {
+            let mut n = names.as_dict().unwrap().clone();
+            n.set(b"EmbeddedFiles".to_vec(), Object::Dict(leaf));
+            match catalog.as_dict().unwrap().get(b"Names").unwrap() {
+                Object::Ref(r) => d.update_dict(*r, |t| *t = n).unwrap(),
+                _ => d.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(n))).unwrap(),
+            }
+        }
+    }
+    std::fs::write(dir.join(name), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    tool(auto, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap()
+}
+
+#[test]
+fn a_key_two_attachments_share_is_refused_by_name_or_key_for_copy_and_cut_and_changes_nothing() {
+    let (dir, mut auto, a, b) = pair();
+    let shared = share_key(&mut auto, dir.path(), a, "shared.pdf");
+    assert_eq!(attachments(&mut auto, shared).len(), 2, "both entries are listed");
+    for args in [json!({ "name": "other.txt" }), json!({ "key": "note.txt" }), json!({ "name": "other.txt", "cut": true }), json!({ "key": "note.txt", "cut": true })] {
+        let mut args = args;
+        args["doc"] = json!(b);
+        args["from"] = json!(shared);
+        let why = fails(&mut auto, "attachment_copy", args.clone());
+        assert!(!why.is_empty(), "{args}");
+        assert_eq!(attachments(&mut auto, shared).len(), 2, "the source keeps both files after {args}");
+        assert!(attachments(&mut auto, b).is_empty(), "nothing was pasted after {args}");
+    }
+}
+
+#[test]
+fn a_name_that_picks_out_one_attachment_of_a_unique_key_still_copies() {
+    let (dir, mut auto, a, b) = pair();
+    let out = tool(&mut auto, "attachment_copy", json!({ "doc": b, "from": a, "name": "note.txt", "cut": true }));
+    assert_eq!(out["name"], "note.txt", "{out}");
+    assert!(attachments(&mut auto, a).is_empty());
+    drop(dir);
+}

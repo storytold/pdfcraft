@@ -39,10 +39,10 @@ pub struct AttachmentClip {
 ///
 /// Refused, so a cut that copies first never removes a file that could not be carried: no such
 /// attachment, a file that is not embedded (an external reference), a stream whose filters
-/// cannot be decoded or that decodes past 256 MiB, and a file the document holds encrypted
+/// cannot be decoded or that decodes past 256 MiB, a key shared by more than one entry, and a file the document holds encrypted
 /// because it was opened without the password its embedded files need (§7.6.6).
 pub fn copy_attachment(doc: &Document, key: &str) -> Result<AttachmentClip, OrganizeError> {
-    let (_, value) = find(doc, key)?;
+    let (_, value) = find_unique(doc, key)?;
     let spec = doc.resolve(&value);
     let spec = spec.as_dict().ok_or_else(|| invalid(key, "has an invalid file specification"))?;
     let (stream_ref, stream) = embedded_stream(doc, spec).ok_or_else(|| invalid(key, "is not an embedded file"))?;
@@ -103,6 +103,17 @@ fn find(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
         .into_iter()
         .find(|(k, _)| PdfString::literal(k.clone()).to_text() == key)
         .ok_or_else(|| OrganizeError::Invalid(format!("there is no attachment named {key}")))
+}
+
+/// [`find`], refusing a key that more than one name-tree entry carries (a malformed tree): the
+/// key could not say which file is meant, and a delete by key would remove all of them.
+fn find_unique(doc: &Document, key: &str) -> Result<(Vec<u8>, Object), OrganizeError> {
+    let mut matches = entries(doc).into_iter().filter(|(k, _)| PdfString::literal(k.clone()).to_text() == key);
+    let first = matches.next().ok_or_else(|| OrganizeError::Invalid(format!("there is no attachment named {key}")))?;
+    if matches.next().is_some() {
+        return Err(invalid(key, "is the key of more than one attachment, so one cannot be picked out safely"));
+    }
+    Ok(first)
 }
 
 fn text(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {

@@ -296,3 +296,27 @@ fn adding_an_attachment_still_trims_its_description() {
     assert_eq!(copy_attachment(&doc, "a.txt").unwrap().description.as_deref(), Some("padded"));
     assert_eq!(copy_attachment(&doc, "b.txt").unwrap().description, None);
 }
+
+#[test]
+fn a_key_that_two_entries_carry_is_refused_so_neither_is_taken_for_the_other() {
+    let mut doc = attached("notes.txt", stored(b"x"), &[]);
+    let second = doc.add(Object::Stream(stored(b"y")));
+    let spec = doc.add(dict([
+        ("Type", Object::name("Filespec")),
+        ("UF", text("other.txt")),
+        ("EF", Object::Dict(dict([("F", Object::Ref(second))]))),
+    ]));
+    let root = doc.root().unwrap();
+    let catalog = doc.get(root).as_dict().cloned().unwrap();
+    let names = doc.resolve(catalog.get(b"Names").unwrap()).as_dict().cloned().unwrap();
+    let tree = doc.resolve(names.get(b"EmbeddedFiles").unwrap()).as_dict().cloned().unwrap();
+    let Some(Object::Array(mut pairs)) = tree.get(b"Names").cloned() else { panic!("names") };
+    pairs.extend([text("notes.txt"), Object::Ref(spec)]);
+    let mut tree = tree;
+    tree.set(b"Names".to_vec(), Object::Array(pairs));
+    let mut names = names;
+    names.set(b"EmbeddedFiles".to_vec(), Object::Dict(tree));
+    doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    assert!(copy_attachment(&doc, "notes.txt").is_err());
+    assert_eq!(attachment_keys(&doc), ["notes.txt", "notes.txt"]);
+}
