@@ -509,6 +509,12 @@ fn explicit_dollar_pictures_show_the_same_exact_amount_in_text_and_scripts() {
     .unwrap();
     let bound = crate::layout::layout(&tpl, Some(&data)).unwrap();
     assert_eq!(texts(&bound.pages[0]), ["$1,234.50", "Due $1,234.50"]);
+    for (source, raw, shown) in [(None, "1234567.80", "$1,234,567.80"), (Some(&data), "1234.5", "$1,234.50")] {
+        let live = form_tree(&tpl, source, &Overrides::default());
+        let cost = &live.root.children[0];
+        assert_eq!(cost.value, raw);
+        assert_eq!(crate::formatted_value(cost.display_picture.as_deref().unwrap(), &cost.value).as_deref(), Some(shown));
+    }
     for other in [xml.replace("numericEdit", "textEdit"), xml.replace("</ui>", "</ui><bind><picture>num{999.99}</picture></bind>")] {
         let (tpl, _) = parse(&other).unwrap();
         let live = form_tree(&tpl, None, &Overrides::default());
