@@ -471,6 +471,24 @@ mod tests {
     use craft::host::{AppInfo, Host, ManualJobs, Wake};
     use egui_kittest::Harness;
 
+    /// The words of a signature's state are drawn in the copy: a language change while the Print dialog is open makes
+    /// a new one.
+    #[test]
+    fn new_signature_captions_drop_the_print_previews_copy() {
+        use crate::i18n::Lang;
+        let mut app = PdfCraftApp::for_unit_tests();
+        let words = |w: &str| pdfcraft_engine::StatusCaptions { valid: w.into(), unknown: w.into(), invalid: w.into() };
+        // Words of no language, so that applying one changes them with or without the catalogs.
+        assert!(app.session.set_signature_captions(words("Old")));
+        app.status_captions_lang = None;
+        let copy = app.print_tasks.printed.clone();
+        let key = (DocId(1), 0, Content::Document);
+        let old = copy.of(key);
+        assert!(Arc::ptr_eq(&old, &copy.of(key)), "kept between pictures");
+        app.apply_status_captions(Lang::EN);
+        assert!(!Arc::ptr_eq(&old, &copy.of(key)), "made again with the new words");
+    }
+
     /// Runs frames and the queued jobs until every picture has landed.
     fn settle(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
         for _ in 0..40 {
