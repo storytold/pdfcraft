@@ -177,12 +177,18 @@ mod tests {
         assert!(a.call("pdfx_convert", &req).is_err());
         assert!(!out.exists());
         let profile = pdfcraft_testkit::gray_printer_profile();
-        std::fs::write(dir.path().join("press.icc"), profile).unwrap();
-        for bad in
-            [json!({"doc":doc,"path":"../outside.pdf","profile":"press.icc"}), json!({"doc":doc,"path":"proof.pdf","profile":"../outside.icc"})]
-        {
+        std::fs::write(dir.path().join("press.icc"), &profile).unwrap();
+        // The same usable profile outside the root is not read, as no copy is written outside it.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let stray = elsewhere.path().join("press.icc");
+        std::fs::write(&stray, &profile).unwrap();
+        for bad in [
+            json!({"doc":doc,"path":"../outside.pdf","profile":"press.icc"}),
+            json!({"doc":doc,"path":"proof.pdf","profile":stray.to_str().unwrap()}),
+        ] {
             assert!(a.call("pdfx_convert", &bad).is_err());
         }
+        assert!(!out.exists());
         let result = json(&mut a, "pdfx_convert", req.clone());
         assert_eq!(result["level"], "PDF/X-4");
         let bytes = std::fs::read(&out).unwrap();
