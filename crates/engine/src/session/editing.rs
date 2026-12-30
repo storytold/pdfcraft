@@ -1096,7 +1096,8 @@ fn scope_of_import(edit: &Edit, is_xfa: bool, before: &pdfcraft_cos::Document, a
 
 /// Whether the objects of `after`, a copy of `before` that was edited, differ from it in comments
 /// alone. Each object that differs is one of these:
-/// - a new object, which counts where a page lists it;
+/// - a new object, which counts where a page that changed lists it, and is no annotation other
+///   than a comment or a pop-up (a page that did not change may list its number too);
 /// - a comment or a pop-up that is another comment or pop-up now, with the annotations it had if
 ///   it had any;
 /// - a page of which nothing changed but the comments and pop-ups among its annotations
@@ -1131,7 +1132,10 @@ fn changed_comments_alone(before: &pdfcraft_cos::Document, after: &pdfcraft_cos:
         let alone = match (listed(before, &was), listed(after, &is)) {
             (Listed::Attachment, _) | (_, Listed::Attachment) => false,
             (Listed::Comment, Listed::Comment) => was.as_dict().map(|d| d.get(b"Annots")) == is.as_dict().map(|d| d.get(b"Annots")),
-            _ if matches!(*was, Object::Null) => true,
+            // A page that did not change may list a new object's number, as an entry that led
+            // nowhere, and that page is not read here. A link or a form field there is in lists
+            // that the comment refresh does not read. (A comment there is on two pages: not told.)
+            (_, now) if matches!(*was, Object::Null) => !matches!(now, Listed::Other) || is.as_dict().is_none_or(|d| !d.contains(b"Subtype")),
             (Listed::Comment, _) => false,
             (Listed::Unsure | Listed::Other, _) => differ_in_comments(before, &was, after, &is, &mut comments),
         };
@@ -1154,24 +1158,34 @@ enum Listed {
     /// and a drawn form are among these, which are no entries.
     Unsure,
     /// Anything else: a link, a form field or the child of one (also with the subtype of a
-    /// comment), a 3D model, an entry that is no annotation at all.
+    /// comment or of a pop-up), a 3D model, an entry that is no annotation at all.
     Other,
 }
 
 fn listed(cos: &pdfcraft_cos::Document, object: &pdfcraft_cos::Object) -> Listed {
-    let Some(d) = object.as_dict() else { return Listed::Other };
-    let subtype = d.get(b"Subtype").map(|s| cos.resolve(s));
-    let Some(name) = subtype.as_deref().and_then(|s| s.as_name()) else { return Listed::Other };
-    let written_out = matches!(object, pdfcraft_cos::Object::Dict(_))
-        && d.name(b"Subtype").is_some()
-        && d.get(b"Type").is_none_or(|t| t.as_name() == Some(b"Annot".as_slice()));
-    match name {
-        b"FileAttachment" => Listed::Attachment,
-        name if name != b"Popup" && !pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(name)) => Listed::Other,
-        _ if !written_out => Listed::Unsure,
-        // A field, or the child of one: a comment has no `/Parent`, and a pop-up's is its comment.
-        _ if d.contains(b"FT") || (name != b"Popup" && d.contains(b"Parent")) => Listed::Other,
-        _ => Listed::Comment,
+    // By the object's own entries.
+    fn alone(cos: &pdfcraft_cos::Document, object: &pdfcraft_cos::Object) -> Listed {
+        let Some(d) = object.as_dict() else { return Listed::Other };
+        let subtype = d.get(b"Subtype").map(|s| cos.resolve(s));
+        let Some(name) = subtype.as_deref().and_then(|s| s.as_name()) else { return Listed::Other };
+        let written_out = matches!(object, pdfcraft_cos::Object::Dict(_))
+            && d.name(b"Subtype").is_some()
+            && d.get(b"Type").is_none_or(|t| t.as_name() == Some(b"Annot".as_slice()));
+        match name {
+            b"FileAttachment" => Listed::Attachment,
+            name if name != b"Popup" && !pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(name)) => Listed::Other,
+            _ if !written_out => Listed::Unsure,
+            // A field, or the child of one: a comment has no `/Parent`, and a pop-up's is its comment.
+            _ if d.contains(b"FT") || (name != b"Popup" && d.contains(b"Parent")) => Listed::Other,
+            _ => Listed::Comment,
+        }
+    }
+    let parent = || object.as_dict().and_then(|d| d.get(b"Parent")).map(|parent| cos.resolve(parent));
+    match alone(cos, object) {
+        // A pop-up whose `/Parent` is there and is neither a comment nor one the readers differ on
+        // may be the child of a form field, and have its type from there.
+        Listed::Comment if parent().is_some_and(|parent| parent.as_dict().is_some() && matches!(alone(cos, &parent), Listed::Other)) => Listed::Other,
+        listed => listed,
     }
 }
 

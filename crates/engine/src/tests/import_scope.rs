@@ -67,7 +67,25 @@ fn contents(s: &Session, id: DocId) -> Vec<String> {
 #[test]
 fn an_import_of_comments_alone_does_not_inspect_the_document_again() {
     let pdf = source("<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /P 3 0 R >>", "", &[]);
-    for (name, file) in [("notes.xfdf", XFDF.as_bytes()), ("notes.fdf", FDF), ("review.pdf", &pdf[..])] {
+    // A comment that is drawn brings objects along that are no annotations.
+    let drawn = source(
+        "<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /AP << /N 5 0 R >> /P 3 0 R >>",
+        "",
+        &[
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources 6 0 R /Length 0 >>\nstream\n\nendstream",
+            "<< /ExtGState << /G 7 0 R >> >>",
+            "<< /Type /ExtGState /CA 0.5 >>",
+        ],
+    );
+    // A pop-up whose comment is not in the file is still a pop-up.
+    let orphan = source(
+        "<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /Popup 5 0 R /P 3 0 R >>",
+        "",
+        &["<< /Type /Annot /Subtype /Popup /Rect [40 40 140 100] /Parent 9 0 R >>"],
+    );
+    let files =
+        [("notes.xfdf", XFDF.as_bytes()), ("notes.fdf", FDF), ("review.pdf", &pdf[..]), ("drawn.pdf", &drawn[..]), ("orphan.pdf", &orphan[..])];
+    for (name, file) in files {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("doc.pdf", None, Arc::new(reviewed()), None).unwrap();
         take_full_refreshes();
@@ -354,8 +372,31 @@ fn an_import_shows_what_took_the_number_of_a_missing_annotation() {
     }
 }
 
-/// A form field can have the subtype of a comment or of a pop-up, and so can a child of one. A
-/// value set in it shows in the Fields list.
+/// The missing annotation may be on a page that the import leaves alone, and the link one that the
+/// comment names in an entry of its own: no page that changed lists it.
+#[test]
+fn an_import_shows_a_link_that_took_a_number_on_another_page() {
+    let names_link = "<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /See 5 0 R /P 3 0 R >>";
+    let link = "<< /Type /Annot /Subtype /Link /Rect [50 50 90 70] /A << /S /URI /URI (https://example.org/) >> >>";
+    let file = source(names_link, "", &[link]);
+    let pages = "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 200 300] >>";
+    let first = "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>";
+    // Object 8 is the number the link gets.
+    let second = "<< /Type /Page /Parent 2 0 R /Annots [8 0 R] >>";
+    let doc = pdf_of(&["<< /Type /Catalog /Pages 2 0 R >>", pages, first, NOTE, LINK, second]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("doc.pdf", None, Arc::new(doc), None).unwrap();
+    import(&mut s, id, "review.pdf", &file);
+    assert_eq!(contents(&s, id), ["already here", "brought in"]);
+    let d = s.get(id).unwrap();
+    let read = pdfcraft_render::inspect(d.bytes.clone(), None).unwrap();
+    assert!(read.links.iter().any(|l| l.page == 1), "the link is on the second page");
+    let (shown, read) = shown_and_read(&s, id);
+    assert_eq!(shown, read);
+}
+
+/// A form field can have the subtype of a comment or of a pop-up, and so can a child of one, which
+/// has its type from its parent. A value set in it shows in the Fields list.
 #[test]
 fn an_import_shows_the_value_of_a_field_that_looks_like_a_comment() {
     let field = "<< /Type /Annot /Subtype /Text /FT /Tx /T (name) /Rect [20 100 120 120] /Contents (odd) /P 3 0 R >>";
@@ -366,16 +407,14 @@ fn an_import_shows_the_value_of_a_field_that_looks_like_a_comment() {
         )
     };
     let popup = field.replace("/Text", "/Popup");
+    let popup_child = child.replace("/Text", "/Popup");
+    let form = "<< /FT /Tx /T (form) /Kids [4 0 R] >>";
+    let form_name = data(r#"<field name="form"><field name="name"><value>Ada</value></field></field>"#);
     for (name, fields, annot, more, values) in [
         ("name", "4 0 R", field, "null", data(r#"<field name="name"><value>Ada</value></field>"#)),
         ("name", "4 0 R", popup.as_str(), "null", data(r#"<field name="name"><value>Ada</value></field>"#)),
-        (
-            "form.name",
-            "5 0 R",
-            child,
-            "<< /FT /Tx /T (form) /Kids [4 0 R] >>",
-            data(r#"<field name="form"><field name="name"><value>Ada</value></field></field>"#),
-        ),
+        ("form.name", "5 0 R", child, form, form_name.clone()),
+        ("form.name", "5 0 R", popup_child.as_str(), form, form_name),
     ] {
         let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>");
         let doc = pdf_of(&[&catalog, PAGES, "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>", annot, more]);
