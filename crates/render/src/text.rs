@@ -370,8 +370,12 @@ impl PageText {
     /// turned a quarter or upside down the corners turn with it. Slanted text takes the nearest
     /// quarter turn, as its rectangle does.
     pub fn markup_quads(&self, page: &PageInfo, rects: impl IntoIterator<Item = [f32; 4]>) -> Vec<[f64; 8]> {
-        // Towards the next line: down the page for upright text, whichever way its letters run.
-        let down = |g: &TextGlyph| [g.quad[0][0] - g.quad[3][0], g.quad[0][1] - g.quad[3][1]];
+        // Towards the next line: down the page for upright text, whichever way its letters run. Only
+        // across the writing direction: a sheared letter's sides also lean along its line.
+        let down = |g: &TextGlyph| {
+            let across = [g.quad[0][0] - g.quad[3][0], g.quad[0][1] - g.quad[3][1]];
+            if g.direction[0].abs() >= g.direction[1].abs() { [0.0, across[1]] } else { [across[0], 0.0] }
+        };
         let upright = |[x, y]: [f32; 2]| y >= x.abs();
         // Most pages hold only upright text: their glyphs are read once, not once a rectangle.
         let turned = self.glyphs.iter().any(|g| !upright(down(g)));

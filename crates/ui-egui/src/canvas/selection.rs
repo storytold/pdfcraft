@@ -612,8 +612,7 @@ pub(super) fn selection_bar(
         SelectionAction::Note | SelectionAction::Replace => {
             // Disabled across pages (above).
             let Ok([(page, quads)]) = <[_; 1]>::try_from(marks) else { return false };
-            let last = quads.last().copied().unwrap_or_default();
-            let at = [last[2].max(last[6]), last[1].max(last[3])];
+            let at = comments::text_anchor(info, page, &quads);
             session.clear_selection();
             let kind = if matches!(action, SelectionAction::Replace) {
                 session.comments.replace = Some(quads);

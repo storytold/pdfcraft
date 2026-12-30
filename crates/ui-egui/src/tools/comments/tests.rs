@@ -652,3 +652,21 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
         assert!((got - want).abs() < 0.01, "the stroke's outer edge is the dragged box: {outer:?}, {dragged:?}");
     }
 }
+
+/// The card for a comment on selected text opens at the top right of the text as shown, whichever
+/// way the text reads and the page is turned.
+#[test]
+fn a_text_comments_card_opens_at_the_top_right_of_the_text() {
+    for rotation in [0, 90, 180, 270] {
+        let (width, height) = if rotation % 180 == 0 { (300.0, 400.0) } else { (400.0, 300.0) };
+        let page = PageInfo { width, height, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation };
+        let [tl, tr, bl, br] = [[100.0, 50.0], [200.0, 50.0], [100.0, 60.0], [200.0, 60.0]].map(|[x, y]| page.view_to_user_f64(x, y));
+        let info = DocInfo { pages: vec![page], ..Default::default() };
+        // As upright text, text reading down, upside down and up the page order the corners.
+        for corners in [[tl, tr, bl, br], [tr, br, tl, bl], [br, bl, tr, tl], [bl, tl, br, tr]] {
+            let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = corners;
+            let at = bridge::text_anchor(&info, 0, &[[x0, y0, x1, y1, x2, y2, x3, y3]]);
+            assert!((at[0] - tr[0]).abs() < 0.01 && (at[1] - tr[1]).abs() < 0.01, "page at {rotation}: {at:?}, not {tr:?}");
+        }
+    }
+}

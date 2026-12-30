@@ -3270,12 +3270,15 @@ fn a_mark_on_found_text_follows_it_on_a_rotated_page() {
         let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
         ok(&mut a, "page_rotate", json!({ "doc": doc, "pages": [2], "degrees": degrees }));
         let id = ok(&mut a, "comment_add", json!({ "doc": doc, "page": 2, "type": "strikeout", "find": "Page 2" }))["comment"]["id"].clone();
-        for find in ["Page 2", "Page"] {
-            ok(&mut a, "comment_edit", json!({ "doc": doc, "id": id, "find": find }));
+        // As added, then moved to other text.
+        for find in [None, Some("Page 2"), Some("Page")] {
+            if let Some(find) = find {
+                ok(&mut a, "comment_edit", json!({ "doc": doc, "id": id, "find": find }));
+            }
             let info = &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().info;
             let q = info.annotations.iter().find(|c| c.subtype == "StrikeOut").unwrap().quads[0];
-            assert!((q[5] - q[7]).abs() < 0.1 && q[6] - q[4] > 10.0, "{find} at {degrees}: the bottom edge runs with the text: {q:?}");
-            assert!(q[1] > q[5], "{find} at {degrees}: the first corner is at the top: {q:?}");
+            assert!((q[5] - q[7]).abs() < 0.1 && q[6] - q[4] > 10.0, "{find:?} at {degrees}: the bottom edge runs with the text: {q:?}");
+            assert!(q[1] > q[5], "{find:?} at {degrees}: the first corner is at the top: {q:?}");
         }
     }
 }

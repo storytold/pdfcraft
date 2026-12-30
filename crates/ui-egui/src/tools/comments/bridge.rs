@@ -697,6 +697,16 @@ pub(crate) fn edit_anchor(info: &DocInfo, a: &Annotation) -> [f64; 2] {
     p.view_to_user(u[0].max(v[0]), u[1].min(v[1])).map(f64::from)
 }
 
+/// Where the composer for a comment on the selected text `quads` opens: the top-right corner of the
+/// last one as drawn on the displayed page, whichever way its text reads.
+pub(crate) fn text_anchor(info: &DocInfo, page: usize, quads: &[[f64; 8]]) -> [f64; 2] {
+    let [x0, y0, x1, y1, x2, y2, x3, y3] = quads.last().copied().unwrap_or_default();
+    let Some(p) = info.pages.get(page) else { return [x1, y1] };
+    let shown = [[x0, y0], [x1, y1], [x2, y2], [x3, y3]].map(|[x, y]| p.user_to_view_f64(x, y));
+    let (right, top) = shown.iter().fold((f64::MIN, f64::MAX), |(right, top), [x, y]| (right.max(*x), top.min(*y)));
+    p.view_to_user_f64(right, top)
+}
+
 /// The user-space box of the screen rectangle `r`: the bounds of its corners' user points, for a pop-up's `/Rect`.
 pub(crate) fn screen_to_user_rect(cx: &PageCx<'_>, r: egui::Rect) -> [f64; 4] {
     let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|c| cx.to_user(c));

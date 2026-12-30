@@ -719,6 +719,30 @@ fn markup_quads_turn_with_their_text() {
     }
 }
 
+/// Letters sheared so far that their sides lean more along the line than across it are still marked
+/// along their line, on the side of the next one.
+#[test]
+fn markup_quads_of_sheared_text_run_along_its_line() {
+    let page = PageInfo { width: 400.0, height: 400.0, label: "1".into(), crop: [0.0, 0.0, 400.0, 400.0], rotation: 0 };
+    for [dx, dy] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        let mut text = turned(&["sheared"], 10.0, 15.0, [dx, dy]);
+        for g in &mut text.glyphs {
+            for corner in g.quad.iter_mut().take(2) {
+                *corner = [corner[0] + 20.0 * dx, corner[1] + 20.0 * dy];
+            }
+            let (xs, ys) = (g.quad.map(|p| p[0]), g.quad.map(|p| p[1]));
+            let least = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min);
+            let most = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+            g.rect = [least(xs), least(ys), most(xs), most(ys)];
+        }
+        let q = text.markup_quads(&page, text.line_rects(0..7))[0].map(|v| v as f32);
+        // In user space, whose y runs up: the bottom edge, and from the top corner to it.
+        let (along, below) = ([q[6] - q[4], q[5] - q[7]], [q[4] - q[0], q[1] - q[5]]);
+        assert!(along[0] * dx + along[1] * dy > 80.0 && (along[1] * dx - along[0] * dy).abs() < 0.01, "[{dx}, {dy}]: {q:?}");
+        assert!(below[1] * dx - below[0] * dy > 5.0 && (below[0] * dx + below[1] * dy).abs() < 0.01, "[{dx}, {dy}]: {q:?}");
+    }
+}
+
 /// Upright text keeps its order beside turned text, and right-to-left letters are not taken for
 /// upside-down ones: what counts is where the next line is.
 #[test]
