@@ -561,12 +561,29 @@ fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
         return Some(attr.value().trim_start_matches('#').to_string());
     }
     let id = attr.value().trim().split_once('#').and_then(|(doc, id)| {
-        (matches!(doc, "" | ".") && !id.is_empty() && !id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
+        if !matches!(doc, "" | ".") || id.is_empty() {
+            return None;
+        }
+        // Decode just the fragment, once, before checking the local ID syntax.
+        // An escaped delimiter must not turn a document reference into a local one.
+        let mut bytes = id.bytes();
+        let mut decoded = Vec::with_capacity(id.len());
+        while let Some(b) = bytes.next() {
+            decoded.push(if b == b'%' {
+                let hi = char::from(bytes.next()?).to_digit(16)?;
+                let lo = char::from(bytes.next()?).to_digit(16)?;
+                (hi * 16 + lo) as u8
+            } else {
+                b
+            });
+        }
+        let id = String::from_utf8(decoded).ok()?;
+        (!id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace) && !id.contains(char::is_control)).then_some(id)
     });
     if id.is_none() {
         *skipped_uri = true;
     }
-    id.map(str::to_string)
+    id
 }
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
