@@ -1262,6 +1262,15 @@ fn export_x4_reuses_the_press_and_keeps_unrelated_metadata() {
     assert_eq!(xmp::property(&packet, xmp::DC, "title", &[]).as_deref(), Some("Proof"));
     assert_eq!(packet.matches("GTS_PDFXVersion").count(), 1);
     assert_eq!(packet.matches("xmp:ModifyDate").count(), 1);
+    // A property the file leaves blank is written like a missing one, not kept before the new value.
+    let mut blank = Fixture::new(Level::X4);
+    blank.xmp =
+        blank.xmp.replace("uuid:6f1d1c4e-0000-4000-8000-000000000001", " ").replace("2026-10-15T09:00:00Z</xmp:CreateDate>", "</xmp:CreateDate>");
+    let copy = Document::open(convert_x4(&blank.doc(), None, "Unused", 1_700_000_000).unwrap()).unwrap();
+    let packet = crate::metadata(&copy).unwrap();
+    for (namespace, name) in [(xmp::XMP_MM, "DocumentID"), (xmp::XMP_BASIC, "CreateDate")] {
+        assert!(xmp::property(&packet, namespace, name, &[]).is_some_and(|value| !value.trim().is_empty()), "{name}");
+    }
 }
 
 #[test]
@@ -1302,8 +1311,26 @@ fn export_x4_does_not_silently_discard_unsupported_features() {
         assert!(err.contains(why), "{entry}: {err}");
     }
     f.catalog.clear();
+    // A file attached through an annotation outside the bleed, which the checks let through.
+    let mut attached = f.clone();
+    attached.page = "/Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 0.5 0.5] /F 4 \
+                     /FS << /Type /Filespec /F (a.txt) /EF << /F 11 0 R >> >> >>]"
+        .into();
+    attached.extra = vec![stream("", b"hi")];
+    assert!(convert_x4(&attached.doc(), None, "Doc", 0).unwrap_err().contains("embedded files"));
     f.font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into();
     assert!(convert_x4(&f.doc(), None, "Doc", 0).unwrap_err().contains("font"));
+}
+
+/// A null value is no entry (ISO 32000-1, 7.3.9): it neither stops the export nor stands for a box.
+#[test]
+fn export_x4_takes_a_null_entry_for_a_missing_one() {
+    let mut f = Fixture::new(Level::X4);
+    f.catalog = "/AcroForm null /Names << /EmbeddedFiles null >>".into();
+    f.boxes = "/MediaBox [0 0 620 820] /CropBox null /TrimBox null /ArtBox null".into();
+    let copy = Document::open(convert_x4(&f.doc(), None, "Doc", 0).unwrap()).unwrap();
+    let page = &pdfcraft_model::pages(&copy)[0];
+    assert_eq!(rect(&copy, page.dict.get(b"TrimBox")), Some([0.0, 0.0, 620.0, 820.0]));
 }
 
 #[test]
@@ -1319,6 +1346,12 @@ fn export_x4_checks_the_embedded_profile_and_can_replace_it() {
     let bytes = convert_x4(&doc, Some((&valid, "New press")), "Doc", 0).unwrap();
     let copy = Document::open(bytes).unwrap();
     assert_eq!(crate::declared(&copy).output_intents, ["Custom"]);
+    // The one output intent holds the chosen profile, byte for byte.
+    let intents = copy.resolve(crate::catalog(&copy).get(b"OutputIntents").unwrap());
+    let intent = copy.resolve(&intents.as_array().unwrap()[0]);
+    let embedded = copy.resolve(intent.as_dict().unwrap().get(b"DestOutputProfile").unwrap());
+    let Object::Stream(embedded) = &*embedded else { panic!("the profile is not a stream") };
+    assert_eq!(embedded.decoded_within(MAX_PROFILE_BYTES).unwrap(), valid);
     assert_eq!(crate::declared(&doc).output_intents, ["FOGRA39"]);
     assert_ne!(copy.trailer().get(b"ID"), doc.trailer().get(b"ID"));
     // A copy exports again, and what an export replaces in the metadata does not pile up.

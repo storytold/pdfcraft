@@ -22,24 +22,23 @@ pub fn convert_x4(source: &Document, profile: Option<(&[u8], &str)>, fallback_ti
     let mut doc = source.clone();
     let root = doc.root().ok_or("Missing document catalog")?;
     let mut cat = catalog(&doc);
-    if doc.trailer().get(b"Encrypt").is_some() || cat.get(b"Perms").is_some() {
+    if doc.trailer().get(b"Encrypt").is_some() || entry(&doc, &cat, b"Perms").is_some() {
         return Err("PDF/X export requires an unprotected document".into());
     }
     if !matches!(doc.version(), "1.0" | "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7")
-        || cat
-            .get(b"Version")
+        || entry(&doc, &cat, b"Version")
             .is_some_and(|v| !matches!(doc.resolve(v).as_name(), Some(b"1.0" | b"1.1" | b"1.2" | b"1.3" | b"1.4" | b"1.5" | b"1.6" | b"1.7")))
-        || cat.get(b"Extensions").is_some()
+        || entry(&doc, &cat, b"Extensions").is_some()
     {
         return Err("Cannot safely downgrade this PDF version or its extensions to PDF/X-4".into());
     }
     for key in [b"OCProperties".as_slice(), b"Collection", b"Requirements", b"NeedsRendering", b"AcroForm", b"AF"] {
-        if cat.get(key).is_some() {
+        if entry(&doc, &cat, key).is_some() {
             return Err(format!("PDF/X-4 export cannot yet preserve /{}", String::from_utf8_lossy(key)));
         }
     }
     if let Some(names) = cat.get(b"Names")
-        && doc.resolve(names).as_dict().is_some_and(|n| n.get(b"EmbeddedFiles").is_some())
+        && doc.resolve(names).as_dict().is_some_and(|n| entry(&doc, n, b"EmbeddedFiles").is_some())
     {
         return Err("Remove embedded files before exporting PDF/X-4".into());
     }
@@ -61,19 +60,21 @@ pub fn convert_x4(source: &Document, profile: Option<(&[u8], &str)>, fallback_ti
     }
     for (index, p) in pages.iter().enumerate() {
         let page = index + 1;
-        if p.dict.get(b"OutputIntents").is_some() || p.dict.get(b"PresSteps").is_some() {
+        if entry(&doc, &p.dict, b"OutputIntents").is_some() || entry(&doc, &p.dict, b"PresSteps").is_some() {
             return Err(format!("Page {page} uses a feature that cannot be carried into PDF/X-4"));
         }
         // Never invent bleed or repair a malformed explicit box by guessing.
         for key in ["MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"] {
-            if let Some(value) = p.dict.get(key.as_bytes())
+            if let Some(value) = entry(&doc, &p.dict, key.as_bytes())
                 && !rect(&doc, Some(value)).is_some_and(|[x, y, r, t]| x < r && y < t)
             {
                 return Err(format!("Page {page} has an invalid {key}"));
             }
         }
-        if p.dict.get(b"TrimBox").is_none() && p.dict.get(b"ArtBox").is_none() {
-            let crop = p.dict.get(b"CropBox").or_else(|| p.dict.get(b"MediaBox")).ok_or_else(|| format!("Page {page} has no page size"))?;
+        if entry(&doc, &p.dict, b"TrimBox").is_none() && entry(&doc, &p.dict, b"ArtBox").is_none() {
+            let crop = entry(&doc, &p.dict, b"CropBox")
+                .or_else(|| entry(&doc, &p.dict, b"MediaBox"))
+                .ok_or_else(|| format!("Page {page} has no page size"))?;
             doc.update_dict(p.obj, |d| d.set("TrimBox", crop.clone())).map_err(|e| e.to_string())?;
         }
     }
@@ -87,6 +88,10 @@ pub fn convert_x4(source: &Document, profile: Option<(&[u8], &str)>, fallback_ti
     if reopened.version() != "1.6" || pdfcraft_model::pages(&reopened).len() != pages.len() {
         return Err("PDF/X-4 export changed the page count or wrote the wrong PDF version".into());
     }
+    // A file can also be attached through an annotation or any other file specification.
+    if crate::objects(&reopened).iter().any(|(_, object)| holds_embedded_file(object)) {
+        return Err("Remove embedded files before exporting PDF/X-4".into());
+    }
     let findings = verify(&reopened, Level::X4);
     if let Some(first) = findings.first() {
         let where_ = first.page.map_or_else(String::new, |p| format!(" on page {}", p + 1));
@@ -95,6 +100,33 @@ pub fn convert_x4(source: &Document, profile: Option<(&[u8], &str)>, fallback_ti
     }
     check_embedded_profile(&reopened)?;
     Ok(bytes)
+}
+
+/// The entry `key` of `dict`. A null value is no entry (ISO 32000-1, 7.3.9).
+fn entry<'a>(doc: &Document, dict: &'a Dict, key: &[u8]) -> Option<&'a Object> {
+    dict.get(key).filter(|value| !matches!(*doc.resolve(value), Object::Null))
+}
+
+/// Whether `object`, or anything written inside it, is a file specification that embeds a file
+/// or the stream of an embedded file. References are not followed: every object is asked.
+fn holds_embedded_file(object: &Object) -> bool {
+    let mut inside = vec![object];
+    while let Some(object) = inside.pop() {
+        let dict = match object {
+            Object::Array(items) => {
+                inside.extend(items);
+                continue;
+            }
+            Object::Dict(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        if dict.name(b"Type") == Some(b"EmbeddedFile") || dict.get(b"EF").is_some_and(|files| !matches!(files, Object::Null)) {
+            return true;
+        }
+        inside.extend(dict.iter().map(|(_, value)| value));
+    }
+    false
 }
 
 // The structural checks inspect the ICC header and tag bounds. Also have the colour

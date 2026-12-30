@@ -25,7 +25,12 @@ fn header(el: &El) -> El {
     El { name: el.name.clone(), attrs: el.attrs.clone(), children: Vec::new() }
 }
 
-fn clear_print_fields(tree: &mut El) -> Result<&mut El, String> {
+/// Takes out of `tree` what the export writes anew, and those of the properties named in
+/// `blank` that hold no text.
+fn clear_print_fields<'a>(tree: &'a mut El, blank: &[(&str, &str)]) -> Result<&'a mut El, String> {
+    let gone = |ns: Option<&str>, local: &str, text: &str| {
+        replaced(ns, local) || text.trim().is_empty() && ns.is_some_and(|ns| blank.contains(&(ns, local)))
+    };
     let root = xmp::NsScope::root();
     let before = header(tree);
     let rdf_header;
@@ -54,9 +59,9 @@ fn clear_print_fields(tree: &mut El) -> Result<&mut El, String> {
             continue;
         }
         let held = (desc.attrs.len(), desc.children.len());
-        desc.attrs.retain(|(key, _)| !replaced(ns.attr_ns(key), key.rsplit(':').next().unwrap_or(key)));
+        desc.attrs.retain(|(key, value)| !gone(ns.attr_ns(key), key.rsplit(':').next().unwrap_or(key), value));
         desc.children.retain(|node| match node {
-            Node::El(el) => !replaced(ns.child(el).el_ns(el), el.local()),
+            Node::El(el) => !gone(ns.child(el).el_ns(el), el.local(), &el.deep_text()),
             _ => true,
         });
         let property = |key: &str| key != "xmlns" && !key.starts_with("xmlns:") && !(ns.attr_ns(key) == Some(RDF) && key.ends_with(":about"));
@@ -84,20 +89,27 @@ fn instance_id(doc: &Document, now: i64) -> Result<String, String> {
 pub(super) fn install(doc: &mut Document, cat: &mut Dict, fallback: &str, now: i64) -> Result<(), String> {
     let existing = match cat.get(b"Metadata") {
         None => String::new(),
-        Some(m) => {
-            let m = doc.resolve(m);
-            let Object::Stream(stream) = &*m else { return Err("Malformed XMP metadata".into()) };
-            let bytes = stream.decoded_within(xmp::MAX_XMP_BYTES).map_err(|e| e.to_string())?;
-            String::from_utf8(bytes).map_err(|_| "Cannot safely edit non-UTF-8 XMP metadata")?
-        }
+        Some(m) => match &*doc.resolve(m) {
+            Object::Null => String::new(),
+            Object::Stream(stream) => {
+                let bytes = stream.decoded_within(xmp::MAX_XMP_BYTES).map_err(|e| e.to_string())?;
+                String::from_utf8(bytes).map_err(|_| "Cannot safely edit non-UTF-8 XMP metadata")?
+            }
+            _ => return Err("Malformed XMP metadata".into()),
+        },
     };
     let mut tree = if existing.is_empty() {
         El::new("x:xmpmeta").with_attr("xmlns:x", "adobe:ns:meta/").with_child(El::new("rdf:RDF").with_attr("xmlns:rdf", RDF))
     } else {
         xmp::parse(&existing).ok_or("Cannot safely update the existing XMP metadata")?
     };
-    let rdf = clear_print_fields(&mut tree)?;
     let prop = |ns, key| xmp::property(&existing, ns, key, &[]).filter(|s| !s.trim().is_empty());
+    // A property left blank is written like a missing one. Kept, it would stand before the new value.
+    let blank: Vec<_> = [(xmp::DC, "title"), (xmp::XMP_BASIC, "CreateDate"), (xmp::XMP_MM, "DocumentID")]
+        .into_iter()
+        .filter(|&(ns, key)| prop(ns, key).is_none())
+        .collect();
+    let rdf = clear_print_fields(&mut tree, &blank)?;
     let mut fields = match doc.trailer().get(b"Info") {
         None => Dict::new(),
         Some(i) => doc.resolve(i).as_dict().cloned().ok_or("Malformed document information")?,
