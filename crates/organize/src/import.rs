@@ -19,7 +19,8 @@
 //!   the copies new links (see `tags`);
 //! - named destinations are resolved against the source's name tree and become explicit ones;
 //! - layers (optional content groups) used by the pages are registered in the destination's
-//!   `/OCProperties`, keeping their default on/off state.
+//!   `/OCProperties`, keeping their default on/off state. A document that duplicates its own
+//!   pages keeps its layers as they are, and the copies use them.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -281,6 +282,9 @@ fn import_pages_copied(
     if into_itself {
         // A destination may name a page by any accepted generation, as it does for copied pages.
         copier.staying = existing.iter().flat_map(|(r, _)| std::iter::once(*r).chain(crate::separation::aliases(src, *r))).collect();
+        // Its layers stay one layer each: the copy's content is on the layer the original is on, and
+        // showing or hiding that layer acts on both pages.
+        copier.map.extend(layer_groups(src).unwrap_or_default().into_iter().map(|r| (r, r)));
     }
     // Allocate every destination page first, so destinations between copied pages resolve.
     let targets: Vec<(ObjRef, ObjRef, Dict)> = src_pages
@@ -555,6 +559,14 @@ pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: 
     for k in d.get(b"Kids").map(|k| src.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default() {
         name_tree_entries(src, &k, depth + 1, seen, out);
     }
+}
+
+/// The layers (optional content groups) the document's `/OCProperties` lists.
+fn layer_groups(doc: &Document) -> Option<Vec<ObjRef>> {
+    let catalog = doc.get(doc.root()?);
+    let props = doc.resolve(catalog.as_dict()?.get(b"OCProperties")?);
+    let groups = doc.resolve(props.as_dict()?.get(b"OCGs")?);
+    Some(groups.as_array()?.iter().filter_map(Object::as_ref).collect())
 }
 
 /// Register copied optional content groups in the destination's `/OCProperties`, keeping each
