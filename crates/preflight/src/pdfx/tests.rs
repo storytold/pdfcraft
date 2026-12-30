@@ -1564,3 +1564,38 @@ fn an_output_intent_whose_subtype_is_held_by_reference_is_a_print_intent() {
     // The dialog offers the export with the existing output intent by this.
     assert!(super::super::declared(&f.doc()).pdfx_intent);
 }
+
+#[test]
+fn javascript_written_into_an_outline_item_is_found() {
+    let mut f = Fixture::new(Level::X4);
+    f.catalog = "/Outlines 11 0 R".into();
+    f.extra = vec![
+        b"<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 1 >>".to_vec(),
+        b"<< /Title (Go) /Parent 11 0 R /A << /S /JavaScript /JS (1) >> >>".to_vec(),
+    ];
+    assert!(!only_rule(&f, "pdfx.javascript").is_empty());
+    f.extra[1] = b"<< /Title (Go) /Parent 11 0 R /A << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript /JS (1) >> >> >>".to_vec();
+    assert!(!only_rule(&f, "pdfx.javascript").is_empty());
+    f.extra[1] = b"<< /Title (Go) /Parent 11 0 R /A << /S /GoTo /D [3 0 R /Fit] >> >>".to_vec();
+    clean(&f);
+}
+
+#[test]
+fn spaces_listed_inside_an_inline_type3_font_are_checked() {
+    // Neither the font nor its resources is an object of its own.
+    let form = |space: &str| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /T << /Type /Font /Subtype /Type3 /CharProcs << /A 12 0 R >> \
+                 /Resources << /ColorSpace << /C {space} >> >> >> >> >>"
+            ),
+            b"BT /T 10 Tf (A) Tj ET",
+        )
+    };
+    let mut f = Fixture::new(Level::X4);
+    f.resources = "/XObject << /F 11 0 R >>".into();
+    f.extra = vec![form("/DeviceRGB"), stream("", b"/C cs 1 0 0 sc 0 0 1 1 re f")];
+    assert!(only_rule(&f, "pdfx.colour").iter().any(|a| a.object == Some(11)));
+    f.extra[0] = form("/DeviceCMYK");
+    clean(&f);
+}

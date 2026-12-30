@@ -888,8 +888,10 @@ fn actions(doc: &Document, pages: &[pdfcraft_model::Page], objs: &[(ObjRef, Arc<
             f.add(JAVASCRIPT, "A {} action isn't allowed", Some(kind), None, Some(*r));
         }
         let is_annot = d.name(b"Type") == Some(b"Annot") || page.is_some();
-        // An action written into the annotation or field rather than as an object of its own.
-        if (is_annot || d.get(b"FT").is_some())
+        // An action written into the annotation, field or outline item rather than as an object
+        // of its own. An outline item has no type of its own to go by: it has a title and a parent.
+        let is_outline_item = d.get(b"Title").is_some() && d.get(b"Parent").is_some();
+        if (is_annot || is_outline_item || d.get(b"FT").is_some())
             && let Some(kind) = d.get(b"A").and_then(|a| script_in_chain(doc, a))
         {
             f.add(JAVASCRIPT, "A {} action isn't allowed", Some(kind), page, Some(*r));
@@ -1340,33 +1342,68 @@ fn defined_spaces(
         // The spaces a resource dictionary lists, under its own `Default` spaces.
         let mut found = Vec::new();
         let mut local = Defaults::default();
+        // Resources written into a Type3 font that is itself written into a /Font list: neither
+        // is an object of its own, so their lists are read here, each under its own `Default` spaces.
+        let mut inline = Vec::new();
+        let mut lists = HashSet::new();
         for holder in resource_holders(d).into_iter().flatten() {
             local = local.or(Defaults::of(doc, holder));
-            if let Some(list) = holder.get(b"ColorSpace").map(|c| doc.resolve(c))
-                && let Some(list) = list.as_dict()
-            {
-                for (_, cs) in list.iter() {
-                    families(doc, cs, 0, &mut found);
-                }
-            }
-            // Shadings written into a resource dictionary's /Shading list.
-            if let Some(list) = holder.get(b"Shading").map(|c| doc.resolve(c))
-                && let Some(list) = list.as_dict().filter(|l| l.get(b"ShadingType").is_none())
-            {
-                for (_, shading) in list.iter() {
-                    if let Object::Dict(shading) = shading
-                        && let Some(cs) = shading.get(b"ColorSpace")
-                    {
-                        families(doc, cs, 0, &mut found);
-                    }
-                }
-            }
+            listed_spaces(doc, holder, &mut found);
+            inline_font_resources(doc, holder, &mut lists, &mut inline);
         }
         found.sort_unstable();
         found.dedup();
         uses.extend(found.into_iter().map(|family| SpaceUse { family, at: *r, page, local }));
+        while let Some(resources) = inline.pop() {
+            let mut found = Vec::new();
+            listed_spaces(doc, &resources, &mut found);
+            found.sort_unstable();
+            found.dedup();
+            let local = Defaults::of(doc, &resources);
+            uses.extend(found.into_iter().map(|family| SpaceUse { family, at: *r, page, local }));
+            inline_font_resources(doc, &resources, &mut lists, &mut inline);
+        }
     }
     uses
+}
+
+/// The families of the spaces `holder` lists in /ColorSpace, and of the shadings written into its
+/// /Shading list.
+fn listed_spaces(doc: &Document, holder: &Dict, found: &mut Vec<&'static str>) {
+    if let Some(list) = holder.get(b"ColorSpace").map(|c| doc.resolve(c))
+        && let Some(list) = list.as_dict()
+    {
+        for (_, cs) in list.iter() {
+            families(doc, cs, 0, found);
+        }
+    }
+    if let Some(list) = holder.get(b"Shading").map(|c| doc.resolve(c))
+        && let Some(list) = list.as_dict().filter(|l| l.get(b"ShadingType").is_none())
+    {
+        for (_, shading) in list.iter() {
+            if let Object::Dict(shading) = shading
+                && let Some(cs) = shading.get(b"ColorSpace")
+            {
+                families(doc, cs, 0, found);
+            }
+        }
+    }
+}
+
+/// Adds to `open` the resources written into the Type3 fonts that are written into `holder`'s
+/// /Font list. A list held by reference is read once (`lists`), so fonts that name each other's
+/// list end.
+fn inline_font_resources(doc: &Document, holder: &Dict, lists: &mut HashSet<ObjRef>, open: &mut Vec<Dict>) {
+    let Some(list) = holder.get(b"Font").filter(|l| l.as_ref().is_none_or(|id| lists.insert(id))) else { return };
+    let list = doc.resolve(list);
+    for (_, font) in list.as_dict().into_iter().flat_map(Dict::iter) {
+        if let Object::Dict(font) = font
+            && font.name(b"Subtype") == Some(b"Type3")
+            && let Some(Object::Dict(resources)) = font.get(b"Resources")
+        {
+            open.push(resources.clone());
+        }
+    }
 }
 
 /// PDF/X-1a: CMYK, gray and spot colour only (CGATS notes 3.1.1, 3.3). PDF/X-3 and -4: device
