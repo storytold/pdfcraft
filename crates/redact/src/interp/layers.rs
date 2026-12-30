@@ -1,4 +1,4 @@
-use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope};
+use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope, num};
 
 impl<'a> Scope<'a> {
     /// Is this optional-content reference (an OCG or OCMD) hidden?
@@ -221,13 +221,126 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// What a hidden block leaves behind. Its content isn't drawn, but the graphics state, the
+/// clipping and the text state it sets still apply after it (ISO 32000-2 §8.11.3.2): a colour, a
+/// font or a `cm` set inside the block can be what the visible content after its `EMC` draws with.
+/// Nothing that shows or paints is kept, nor a saved state or a text object that ends in the block.
+#[derive(Default)]
+struct LeftState {
+    ops: Vec<Op>,
+    /// Where in `ops` each `q` still open was put.
+    saves: Vec<usize>,
+    /// Where in `ops` the state a surplus `Q` restored begins.
+    restored: usize,
+    /// Where in `ops` the text object begun in the block was put.
+    text: Option<usize>,
+    /// The current path's operators in the block, and whether it clips.
+    path: Vec<Op>,
+    clips: bool,
+    /// The current path began before the block.
+    path_open: bool,
+}
+
+impl LeftState {
+    /// Take an operator of the hidden block.
+    fn take(&mut self, mut op: Op) {
+        // A state operator takes numbers, names and a dash array of numbers. Anything else before
+        // them is surplus the renderer ignores, and could hold text.
+        let number = |o: &Object| o.as_f64().is_some();
+        op.operands.retain(|o| number(o) || o.as_name().is_some() || o.as_array().is_some_and(|a| a.iter().all(number)));
+        match op.op.as_slice() {
+            o if builds_path(o) => self.path.push(op),
+            b"W" | b"W*" => {
+                self.clips = true;
+                self.path.push(op);
+            }
+            o if ends_path(o) => {
+                // A clipping path is kept without its paint; one begun before the block still ends here.
+                let ends = std::mem::take(&mut self.path_open) || self.clips;
+                if std::mem::take(&mut self.clips) {
+                    self.ops.append(&mut self.path);
+                }
+                self.path.clear();
+                if ends {
+                    self.ops.push(Op { span: op.span, ..Op::new("n", Vec::new()) });
+                }
+            }
+            b"q" => {
+                self.saves.push(self.ops.len());
+                self.ops.push(op);
+            }
+            b"Q" => {
+                // What was set since the matching `q` is undone. A `q` before the block keeps its `Q`.
+                let saved = self.saves.pop();
+                let from = saved.unwrap_or(self.restored);
+                self.ops.truncate(from);
+                self.text = self.text.filter(|&at| at < from);
+                if saved.is_none() {
+                    self.ops.push(op);
+                    self.restored = self.ops.len();
+                }
+            }
+            b"BT" => {
+                self.text = Some(self.ops.len());
+                self.ops.push(op);
+            }
+            b"ET" => match self.text.take().filter(|&at| self.saves.last().is_none_or(|&save| save < at)) {
+                Some(at) => {
+                    let object = self.ops.split_off(at);
+                    self.ops.extend(object.into_iter().filter_map(outlives_text_object));
+                }
+                None => self.ops.push(op),
+            },
+            // These move to the next line before they show their string; `"` sets the spacings too.
+            b"'" => self.ops.push(Op { span: op.span, ..Op::new("T*", Vec::new()) }),
+            b"\"" => {
+                for (name, spacing) in [("Tw", op.num_back(1)), ("Tc", op.num_back(0))] {
+                    self.ops.extend(spacing.map(|v| Op { span: op.span.clone(), ..Op::new(name, vec![num(v)]) }));
+                }
+                self.ops.push(Op { span: op.span, ..Op::new("T*", Vec::new()) });
+            }
+            o if sets_state(o) => self.ops.push(op),
+            _ => {}
+        }
+    }
+}
+
+fn builds_path(op: &[u8]) -> bool {
+    matches!(op, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re")
+}
+
+fn ends_path(op: &[u8]) -> bool {
+    matches!(op, b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n")
+}
+
+/// Graphics state, colour, text state and text position operators, and a Type 3 glyph's metrics.
+fn sets_state(op: &[u8]) -> bool {
+    matches!(op, b"cm" | b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i" | b"gs" | b"d0" | b"d1")
+        || matches!(op, b"CS" | b"cs" | b"SC" | b"SCN" | b"sc" | b"scn" | b"G" | b"g" | b"RG" | b"rg" | b"K" | b"k")
+        || matches!(op, b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" | b"Td" | b"TD" | b"Tm" | b"T*")
+}
+
+/// An operator of a text object that ended, as it still counts after `ET`: the position goes with
+/// the object, and `TD` also sets the leading.
+fn outlives_text_object(op: Op) -> Option<Op> {
+    match op.op.as_slice() {
+        b"BT" | b"Td" | b"Tm" | b"T*" => None,
+        b"TD" => op.num_back(0).map(|y| Op { span: op.span.clone(), ..Op::new("TL", vec![num(-y)]) }),
+        _ => Some(op),
+    }
+}
+
 /// Remove marked-content blocks of hidden layers (`/OC /name BDC … EMC`, nested blocks
-/// included). Returns the remaining operators and how many blocks went.
+/// included), all but the state they leave ([`LeftState`]). Returns the remaining operators and
+/// how many blocks went.
 pub(super) fn strip_hidden_layers(doc: &Document, scope: &mut Scope<'_>, ops: Vec<Op>, props: &Dict) -> (Vec<Op>, usize) {
     let mut out = Vec::with_capacity(ops.len());
     // For each open marked-content block: does it hide its contents?
     let mut stack: Vec<bool> = Vec::new();
     let mut removed = 0;
+    let mut left = LeftState::default();
+    // Whether the visible content has begun a path it hasn't painted or ended yet.
+    let mut path_open = false;
     for op in ops {
         let hidden_now = stack.last().copied().unwrap_or(false);
         match op.op.as_slice() {
@@ -243,6 +356,7 @@ pub(super) fn strip_hidden_layers(doc: &Document, scope: &mut Scope<'_>, ops: Ve
                     };
                 if this && !hidden_now {
                     removed += 1;
+                    left = LeftState { path_open, ..LeftState::default() };
                 }
                 stack.push(hidden_now || this);
                 if !(hidden_now || this) {
@@ -253,15 +367,19 @@ pub(super) fn strip_hidden_layers(doc: &Document, scope: &mut Scope<'_>, ops: Ve
                 let was = stack.pop().unwrap_or(false);
                 if !was {
                     out.push(op);
+                } else if !stack.last().copied().unwrap_or(false) {
+                    path_open = left.path_open;
+                    out.append(&mut left.ops);
                 }
             }
-            _ => {
-                if !hidden_now {
-                    out.push(op);
-                }
+            _ if hidden_now => left.take(op),
+            o => {
+                path_open = builds_path(o) || path_open && !ends_path(o);
+                out.push(op);
             }
         }
     }
+    // What a block the content doesn't close leaves goes too: nothing is drawn after it.
     (out, removed)
 }
 
