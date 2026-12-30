@@ -70,7 +70,9 @@ impl PdfCraftApp {
 
         let view = &self.views[i];
         let current = view.current();
-        let current_view = view.page_xform(current).and_then(|page| {
+        // Organize Pages covers the page, whose place on screen is still the one from before it opened.
+        let shown = if view.organize { None } else { view.page_xform(current) };
+        let current_view = shown.and_then(|page| {
             let visible = page.rect.intersect(view.viewport_rect());
             if !visible.is_finite() || !visible.is_positive() {
                 return None;

@@ -607,6 +607,28 @@ fn current_view_prints_the_visible_region_of_the_active_page() {
     assert_eq!(h.state().session.get(id).unwrap().bytes.as_slice(), original);
 }
 
+/// Organize Pages draws its grid over the page, so there is no view of the page to print.
+#[test]
+fn current_view_is_not_offered_while_organize_pages_covers_the_page() {
+    let bytes = crate::support::fixtures::pdf_pages(2);
+    let mut h = rig_on(saves(0), move |app| {
+        app.open_bytes(&egui::Context::default(), "print-organize.pdf", None, bytes).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "600").unwrap();
+    });
+    h.run_steps(4);
+    for organize in [false, true, false] {
+        if h.state().views[0].organize != organize {
+            assert!(h.execute("page.organize"));
+            h.run_steps(4);
+        }
+        assert_eq!(h.state().views[0].organize, organize);
+        h.open();
+        assert_eq!(h.state().print_draft.current_view.is_none(), organize);
+        assert_eq!(h.query_by_label("Current view").is_none(), organize);
+        h.close();
+    }
+}
+
 #[test]
 fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
     use craft::behavior::{Monitor, MonitorKey};
