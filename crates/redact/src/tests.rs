@@ -569,6 +569,7 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
         removed_room: interp::MAX_REMOVED_BYTES,
         removed_everywhere: HashSet::new(),
         images: pdfcraft_cos::ImageBudget::new(&doc),
+        cleaned: crate::clean_parts::Cleaned::default(),
         removed_appearances: HashSet::new(),
         appearance_scan_limit: false,
         pruned_patterns: Vec::new(),

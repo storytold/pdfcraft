@@ -117,6 +117,7 @@ fn marked_images(entries: &str, extra: &[Vec<u8>]) -> Vec<(&'static str, Documen
 fn a_cleared_image_keeps_no_entry_that_leads_to_the_original() {
     let picture = stream("", THUMB.as_bytes());
     let file = b"<< /Type /Filespec /F (scan.jpg) /EF << /F 9 0 R >> >>".to_vec();
+    let layer = b"<< /Type /OCG /Name (Scan) >>".to_vec();
     for entry in [
         "/PieceInfo << /App << /Private 9 0 R >> >>",
         "/AF [10 0 R]",
@@ -133,10 +134,14 @@ fn a_cleared_image_keeps_no_entry_that_leads_to_the_original() {
         "/Intent 9 0 R",
         "/StructParent 9 0 R",
         "/OC 9 0 R",
+        "/OC << /Type /OCMD /OCGs 11 0 R /Original 9 0 R >>",
+        "/OC << /Type /OCMD /OCGs [11 0 R << /Type /OCG /Original 9 0 R >>] >>",
+        "/OC << /Type /OCMD /VE [/Not 11 0 R << /Original 9 0 R >>] >>",
+        "/OC << /Type /OCG /Name (Scan) /Original 9 0 R >>",
         "/D 9 0 R",
         "/Decode [0 1 9 0 R]",
     ] {
-        for (kind, mut doc) in marked_images(entry, &[picture.clone(), file.clone()]) {
+        for (kind, mut doc) in marked_images(entry, &[picture.clone(), file.clone(), layer.clone()]) {
             // These two have parameters of their own, which a second entry would replace.
             if entry.starts_with("/DecodeParms") && (kind.contains("CCITT") || kind.contains("[/FlateDecode")) {
                 continue;
@@ -167,8 +172,15 @@ fn a_cleared_image_keeps_the_entries_it_is_drawn_by() {
         ("/Intent /Perceptual", Object::name("Perceptual")),
         ("/StructParent 9 0 R", Object::Int(1)),
         ("/OC 12 0 R", Object::Ref(ObjRef::new(12, 0))),
+        ("/OC 13 0 R", Object::Ref(ObjRef::new(13, 0))),
     ];
-    let extra = [b"1".to_vec(), b"[1 0 1 0 1 0]".to_vec(), b"true".to_vec(), b"<< /Type /OCG /Name (Scan) >>".to_vec()];
+    let extra = [
+        b"1".to_vec(),
+        b"[1 0 1 0 1 0]".to_vec(),
+        b"true".to_vec(),
+        b"<< /Type /OCG /Name (Scan) >>".to_vec(),
+        b"<< /Type /OCMD /OCGs [12 0 R] /P /AllOn /VE [/Or 12 0 R [/Not 12 0 R]] >>".to_vec(),
+    ];
     for (entry, value) in kept {
         for (kind, mut doc) in marked_images(entry, &extra) {
             let was = named_stream(&doc, 0, b"Im0").unwrap().dict;
@@ -181,5 +193,168 @@ fn a_cleared_image_keeps_the_entries_it_is_drawn_by() {
                 assert_eq!(now.get(key), was.get(key), "{kind} {entry}");
             }
         }
+    }
+}
+
+/// A layer the catalog lists is kept by its reference, whatever else it holds: the file keeps the
+/// group all the same, and hiding the layer still hides the picture.
+#[test]
+fn a_cleared_image_stays_in_the_layer_the_catalog_lists() {
+    let layer = b"<< /Type /OCG /Name (Scan) /Usage << /Print << /PrintState /OFF >> >> >>".to_vec();
+    for (kind, mut doc) in marked_images("/OC 9 0 R", &[layer]) {
+        let listed = Dict::from_iter([(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(9, 0))]))]);
+        doc.update_dict(ObjRef::new(1, 0), |catalog| catalog.set(b"OCProperties".to_vec(), Object::Dict(listed))).unwrap();
+        apply(&mut doc, None).unwrap();
+        assert_eq!(named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"OC"), Some(&Object::Ref(ObjRef::new(9, 0))), "{kind}");
+    }
+}
+
+/// `o` with every reference in it followed, and a stream as its entries and what it decodes to.
+fn in_full(doc: &Document, o: &Object) -> Object {
+    let dict = |d: &Dict| {
+        let mut full = Dict::new();
+        for (key, value) in d.iter().filter(|(key, _)| !matches!(key.as_slice(), b"Length" | b"Filter" | b"DecodeParms")) {
+            full.set(key.clone(), in_full(doc, value));
+        }
+        Object::Dict(full)
+    };
+    match &*doc.resolve(o) {
+        Object::Array(a) => Object::Array(a.iter().map(|o| in_full(doc, o)).collect()),
+        Object::Dict(d) => dict(d),
+        Object::Stream(s) => Object::Array(vec![dict(&s.dict), Object::Array(s.decoded().unwrap().iter().map(|&b| Object::Int(b.into())).collect())]),
+        o => o.clone(),
+    }
+}
+
+/// The parts of a colour space may lead to the original too: an entry of a profile's stream, of a
+/// calibrated space's dictionary or of a tint function. The copy is drawn in the same space without it,
+/// so the saved file doesn't hold the original's data.
+#[test]
+fn a_cleared_images_colour_space_does_not_lead_to_the_original() {
+    let shades: Vec<u8> = (0..=255).collect();
+    let colours: Vec<u8> = (0..=255).flat_map(|k| [k, 255 - k, 90]).collect();
+    let jpeg = |samples: &[u8], colour| {
+        let mut out = Vec::new();
+        ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode(samples, 16, 16, colour).unwrap();
+        out
+    };
+    let gray = ("/Filter /DCTDecode", jpeg(&shades, ::image::ExtendedColorType::L8));
+    let rgb = ("/Filter /DCTDecode", jpeg(&colours, ::image::ExtendedColorType::Rgb8));
+    let flate = |samples: &[u8]| ("/Filter /FlateDecode", pdfcraft_filters::encode_flate(samples));
+    let (flate_gray, flate_rgb) = (flate(&shades), flate(&colours));
+
+    // `@` is where the entry that leads to the original goes.
+    let cal = "<< /WhitePoint [0.95 1 1.09] /Gamma [2.2 2.2 2.2] /Matrix [1 0 0 0 1 0 0 0 1] @ >>";
+    let profile = |entries: &'static str| (entries, icc_profile(b"RGB "));
+    let table = |entries: &'static str| (entries, colours.clone());
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0.5 0] /N 1 @ >>";
+    let none = ("", Vec::new());
+    let cases = [
+        ("[/ICCBased 8 0 R]".to_string(), &rgb, profile("/N 3 /Alternate /DeviceRGB /Range [0 1 0 1 0 1] @")),
+        ("[/ICCBased 8 0 R]".to_string(), &rgb, profile("/N 3 /Alternate [/CalRGB << /WhitePoint [1 1 1] @ >>]")),
+        ("[/ICCBased 8 0 R]".to_string(), &rgb, profile("/N 3 /DecodeParms << /Predictor 1 @ >>")),
+        ("[/ICCBased 8 0 R @@]".to_string(), &rgb, profile("/N 3")),
+        (format!("[/CalRGB {cal}]"), &rgb, none.clone()),
+        ("[/CalGray << /WhitePoint [0.95 1 1.09] /Gamma 2.2 @ >>]".to_string(), &gray, none.clone()),
+        ("[/ICCBased 8 0 R]".to_string(), &flate_rgb, profile("/N 3 @")),
+        (format!("[/CalRGB {cal}]"), &flate_rgb, none.clone()),
+        ("[/Lab << /WhitePoint [0.95 1 1.09] /Range [-90 90 -90 90] @ >>]".to_string(), &flate_rgb, none.clone()),
+        ("[/DeviceRGB @@]".to_string(), &flate_rgb, none.clone()),
+        ("[/Indexed [/ICCBased 8 0 R] 1 <FF0000 00FF00>]".to_string(), &flate_gray, profile("/N 3 @")),
+        ("[/Indexed /DeviceRGB 255 8 0 R]".to_string(), &flate_gray, table("@")),
+        (format!("[/Indexed [/DeviceN [/Spot] /DeviceRGB {tint} << /Colorants << @ >> >>] 1 <00FF>]"), &flate_gray, none.clone()),
+        (format!("[/Separation /Spot /DeviceRGB {tint}]"), &flate_gray, none.clone()),
+        (
+            format!("[/Separation /Spot [/CalRGB {cal}] << /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Functions [{tint}] >>]"),
+            &flate_gray,
+            none.clone(),
+        ),
+        (
+            "[/Separation /Spot /DeviceGray 8 0 R]".to_string(),
+            &flate_gray,
+            ("/FunctionType 4 /Domain [0 1] /Range [0 1] @", b"{ 1 exch sub }".to_vec()),
+        ),
+    ];
+    for (space, (filter, data), (entries, part)) in &cases {
+        let case = format!("{space} {filter} {entries}");
+        // The page with `leak` where the case has room for it, once the mark is applied.
+        let applied = |leak: &str| {
+            let fill = |text: &str| text.replace("@@", if leak.is_empty() { "" } else { "7 0 R" }).replace('@', leak);
+            let image = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {} {filter}", fill(space));
+            let objects = vec![stream(&image, data), stream(&fill(entries), part)];
+            let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", objects);
+            let was = named_stream(&doc, 0, b"Im0").unwrap().dict.get(b"ColorSpace").filter(|_| leak.is_empty()).map(|cs| in_full(&doc, cs));
+            mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_cleared, report.images_removed), (1, 0), "{case}: {report:?}");
+            let file = write_full(&doc, &SaveOptions::default()).unwrap();
+            let saved = Document::open(Arc::new(file.clone())).unwrap();
+            let copy = named_stream(&saved, 0, b"PCRedacted1").unwrap();
+            // Looked for first: a space that still led to the image would lead back to itself.
+            let holds = file.windows(24).any(|w| w == &data[data.len() / 2..][..24]);
+            assert!(!holds, "{case} {leak}: the original's data is in the file");
+            (copy.decoded().unwrap(), in_full(&saved, copy.dict.get(b"ColorSpace").unwrap()), was)
+        };
+        let (samples, drawn_in, was) = applied("");
+        // Attributes of a DeviceN space say how to preview it, not how to draw it.
+        if !space.contains("/DeviceN") {
+            assert_eq!(Some(&drawn_in), was.as_ref(), "{case}: a space with nothing else in it stays as it is");
+        }
+        for leak in ["/OriginalImage 7 0 R", "/Metadata 7 0 R", "/PieceInfo << /App << /Private [7 0 R] >> >>"] {
+            let (now, space, _) = applied(leak);
+            assert_eq!((&now, &space), (&samples, &drawn_in), "{case} {leak}: the picture and its colours");
+        }
+    }
+}
+
+/// Images that share a profile still do once they are cleared, on every page: the profile itself when it
+/// holds nothing else, else one clean copy.
+#[test]
+fn cleared_images_go_on_sharing_a_profile() {
+    let samples = [200; 3 * 16 * 16];
+    for (entries, stays) in [("/N 3 /Alternate /DeviceRGB", true), ("/N 3 /OriginalImage 7 0 R", false)] {
+        let image = |_| stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace [/ICCBased 5 0 R]", samples);
+        let page = |k: usize| {
+            let names: String = (0..4).map(|n| format!("/Im{n} {} 0 R ", 6 + 4 * k + n)).collect();
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 14 0 R /Resources << /XObject << {names} >> >> >>").into_bytes()
+        };
+        let content = b"q 300 0 0 300 0 0 cm /Im0 Do /Im1 Do /Im2 Do /Im3 Do Q";
+        let first = [b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(), page(0), page(1)];
+        let objects = first.into_iter().chain([stream(entries, icc_profile(b"RGB "))]).chain((0..8).map(image)).chain([stream("", content)]);
+        let mut doc = pdf(objects.collect());
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        mark(&mut doc, 1, &[[125.0, 125.0, 175.0, 175.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 8, "{entries}");
+        let profile = |page, name: &[u8]| {
+            let space = named_stream(&doc, page, name).unwrap().dict.get(b"ColorSpace").cloned();
+            space.unwrap().as_array().unwrap()[1].as_ref().unwrap()
+        };
+        let used: std::collections::HashSet<ObjRef> =
+            (0..2).flat_map(|page| [b"PCRedacted1", b"PCRedacted2", b"PCRedacted3", b"PCRedacted4"].map(|name| profile(page, name))).collect();
+        assert_eq!(used.len(), 1, "{entries}: {used:?}");
+        assert_eq!(used.contains(&ObjRef::new(5, 0)), stays, "{entries}: {used:?}");
+    }
+}
+
+/// Parts that name themselves, over and over, end: the picture is still cleared.
+#[test]
+fn a_cleared_images_colour_space_that_names_itself_ends() {
+    let again = "8 0 R ".repeat(9);
+    for (space, part) in [
+        ("[/ICCBased 8 0 R]", stream("/N 3 /Alternate [/ICCBased 8 0 R] /OriginalImage 7 0 R", icc_profile(b"RGB "))),
+        ("[/CalRGB 8 0 R]", b"<< /WhitePoint [1 1 1] /Alternate [/CalRGB 8 0 R] >>".to_vec()),
+        ("[/Lab 8 0 R]", format!("<< /Functions [{again}] /OriginalImage 7 0 R >>").into_bytes()),
+        ("[/Lab 8 0 R]", stream(&format!("/Functions [{again}]"), "")),
+    ] {
+        let image = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {space} /OC 9 0 R");
+        let layer = format!("<< /Type /OCMD /OCGs [{again}] /VE 10 0 R >>").into_bytes();
+        let expression = format!("[/Or {}]", "10 0 R ".repeat(9)).into_bytes();
+        let mut doc = one_page(
+            b"q 300 0 0 300 0 0 cm /Im0 Do Q",
+            "/XObject << /Im0 7 0 R >>",
+            vec![stream(&image, [200; 3 * 16 * 16]), part, layer, expression],
+        );
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{space}");
     }
 }

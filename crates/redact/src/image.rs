@@ -487,6 +487,7 @@ const DRAWING_ENTRIES: [&[u8]; 10] =
 /// The dictionary of image `s`'s cleared copy: what draws it in the same place, layer and colours. Any
 /// other entry (`/PieceInfo`, `/AF`, `/OPI`, `/Alternates`, `/Metadata`, a producer's own) may lead to
 /// the image as it was, which a full save would then keep. One with `/SMask` or `/Mask` was refused.
+/// `/ColorSpace` and `/OC` are as written: [`crate::clean_parts::clean`] takes the same out of them.
 fn cleared_dict(doc: &Document, s: &Stream, mask: bool) -> Dict {
     let mut dict = Dict::new();
     dict.set(b"Type".to_vec(), Object::name("XObject"));
@@ -496,7 +497,7 @@ fn cleared_dict(doc: &Document, s: &Stream, mask: bool) -> Dict {
             dict.set(key.to_vec(), value);
         }
     }
-    // Kept as written, so the file still shares a profile. An image mask has no colour space.
+    // An image mask has no colour space.
     if let Some(space) = s.dict.get(b"ColorSpace").filter(|_| !mask) {
         dict.set(b"ColorSpace".to_vec(), space.clone());
     }
@@ -509,7 +510,7 @@ fn cleared_dict(doc: &Document, s: &Stream, mask: bool) -> Dict {
 
 /// A number, boolean, name or array of numbers, through any references. Anything else in the array
 /// becomes null, so the numbers keep their places; `None` for a value of another kind.
-fn plain_value(doc: &Document, value: &Object) -> Option<Object> {
+pub(crate) fn plain_value(doc: &Document, value: &Object) -> Option<Object> {
     let number = |v: &Object| Some(crate::globals::followed(doc, v)).filter(|n| n.as_f64().is_some()).map_or(Object::Null, |n| (*n).clone());
     match &*crate::globals::followed(doc, value) {
         Object::Array(a) => Some(Object::Array(a.iter().map(number).collect())),

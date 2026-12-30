@@ -72,7 +72,10 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   twice; for a fax image's code, about a byte per pixel), are removed whole;
   a cleared copy keeps only the entries that say how the image is drawn (size, colour space, `/Decode`,
   `/Interpolate`, `/Intent`, `/OC`, `/StructParent`), so nothing `/Alternates`, `/PieceInfo`, `/AF`, `/OPI`, `/Metadata`
-  or a producer's own entry leads to survives through it;
+  or a producer's own entry leads to survives through it, and the same goes for the ICC profile,
+  calibrated space, lookup table or tint function of its colour space and for its `/OC` membership
+  dictionary: one with any other entry is copied without it, and images that shared a profile share
+  its copy;
   A run that would decode more of its images than one redaction may (`pdfcraft_cos::ImageBudget`,
   filters, decoders and pixels alike) is refused
   and changes nothing: such an image can't be cleared, and removing it whole would take what no mark
