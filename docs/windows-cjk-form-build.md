@@ -11,13 +11,29 @@ Local regression timings (1000 embeddable Han samples, 14 word lists): [cjk-form
 
 ## What it fixes
 
-Chinese and other Han covered by the embedded **Hans** document face in **Helv / WinAnsi** form fields:
-saved `/AP` streams use embedded **PCCj** Type3 glyphs when `CRAFT_FONTS` was present at **build**
-time.
+Chinese and other Han covered by the embedded **Hans** document face in **Helv / WinAnsi** **plain
+text** form fields (not comb cells): saved `/AP` streams use embedded **PCCj** Type3 glyphs when
+`CRAFT_FONTS` was present at **build** time.
 
 **Traditional Chinese:** appearances still use the embedded **Hans** face (for example LXGW WenKai
 Lite from craft-fonts), not a separate **Hant** embed. Many Traditional code points work; glyphs
 missing from that face still fail as before.
+
+## What this does not fix
+
+This guide only changes **AcroForm text-field `/AP` streams** on save. Everything else is unchanged:
+
+- **Comb** text fields and **password** fields (masked `*`; no PCCj in comb layout).
+- Fill & Sign (`fill_sign_add` type `text`) — standard-font / `?` appearances and undrawn notices.
+- Comment text boxes (`comment_add` type `textbox`) — same.
+- Page **Add text** (`page_add_text`) — still refused for characters outside the standard Latin faces.
+- Live GUI typing before save — the window paints with UI/system fonts; acceptance is a **saved**
+  PDF (`form_fill` or Save) whose field `/AP` contains `/PCCj`, not what you see while editing.
+
+`CRAFT_FONTS_DIR` is read **at compile time** when building `pdfcraft-fonts` (see
+[development.md](development.md)). Set it for the `cargo build` that produces both `pdfcraft-cli`
+and `pdfcraft.exe`. Exporting it in one shell session does not re-embed faces into a binary that was
+already built without it.
 
 ## Patch file
 
@@ -100,6 +116,7 @@ Outputs appear under `dist\release\`.
 ## Verification
 
 ```powershell
+$repoRoot = Get-Location
 $work = Join-Path $env:TEMP "pdfcraft-cjk-form"
 $cli = (Resolve-Path .\target\release\pdfcraft-cli.exe).Path
 New-Item -ItemType Directory -Force $work | Out-Null
@@ -116,10 +133,12 @@ $script = @'
 [System.IO.File]::WriteAllText((Join-Path $work "fill.json"), $script, [System.Text.UTF8Encoding]::new($false))
 
 & $cli run --script fill.json --root . --report
+Set-Location $repoRoot
 ```
 
-Inspect `filled.pdf` (strings or a viewer): `/PCCj` in the saved appearance, Han visible in the
-**name** field. The report must show successful `doc_open`, `form_fill`, and `doc_save` steps.
+Inspect `(Join-Path $work filled.pdf)` (strings or a viewer): `/PCCj` in the saved appearance, Han
+visible in the **name** field. The report must show successful `doc_open`, `form_fill`, and
+`doc_save` steps.
 
 ## Rollback
 
