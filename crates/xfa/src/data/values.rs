@@ -236,6 +236,24 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         };
         out.push(Want { som, path, text, ensure: false });
     }
+    // Build creates siblings in encounter order. Rank only fields declared
+    // under ordered parents, with each instance's children kept together.
+    // Unknown siblings keep their relative order after the declared ones.
+    if let Some(order) = tpl.map(|t| &t.data_order.0).filter(|o| !o.is_empty()) {
+        out.sort_by_cached_key(|w| {
+            let mut parent = 0;
+            let mut key = Vec::new();
+            for (name, instance) in w.path.iter().take(super::MAX_DEPTH) {
+                let Some(&pos) = order.get(parent).and_then(|children| children.get(name)) else {
+                    key.push((usize::MAX, 0));
+                    break;
+                };
+                key.push((pos, *instance));
+                parent = pos;
+            }
+            key
+        });
+    }
     out
 }
 

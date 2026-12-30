@@ -923,8 +923,15 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
+/// Child names mapped to their positions in the default data description, in
+/// document order. A position also indexes the next level. Empty for forms
+/// without an ordered description.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DataOrder(pub(crate) Vec<std::collections::BTreeMap<String, usize>>);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
+    pub data_order: DataOrder,
     pub root: Subform,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
