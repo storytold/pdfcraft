@@ -6759,3 +6759,43 @@ fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_
         if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
     }
 }
+
+#[test]
+fn indirect_comment_subtypes_remain_editable_but_noncomments_do_not() {
+    for (subtype, inline) in [("Text", false), ("Text", true), ("FreeText", false), ("Link", false), ("Widget", true)] {
+        let mut doc = fixture();
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        let name = doc.add(Object::name(subtype));
+        d.set(b"Subtype".to_vec(), Object::Ref(name));
+        d.set(b"Rect".to_vec(), num_array(&[100.0, 100.0, 300.0, 150.0]));
+        d.set(b"DA".to_vec(), PdfString::text("/Helv 12 Tf 0 g"));
+        d.set(b"Contents".to_vec(), PdfString::text("before"));
+        let p = page_refs(&doc).unwrap()[0];
+        let mut a = annots(&doc, p);
+        a.push(if inline { Object::Dict(d) } else { Object::Ref(doc.add(Object::Dict(d))) });
+        let idx = a.len() - 1;
+        set_annots(&mut doc, p, a).unwrap();
+        let mut doc = reopen(&doc);
+        if matches!(subtype, "Text" | "FreeText") {
+            set_contents(&mut doc, 0, idx, "edited", &meta("m")).unwrap();
+            let doc = reopen(&doc);
+            let changed = &list(&doc, 0)[idx];
+            assert_eq!(text(changed, b"Contents"), "edited");
+            assert_eq!(doc.resolve(changed.get(b"Subtype").unwrap()).as_name(), Some(subtype.as_bytes()));
+            if subtype == "FreeText" {
+                assert!(ap_content(&doc, changed).contains("edited"));
+            }
+            let mut doc = doc;
+            assert!(props(&doc, 0, idx).is_some());
+            move_annotation(&mut doc, 0, idx, 10.0, 5.0, &meta("m")).unwrap();
+            set_style(&mut doc, 0, idx, StyleChange { color: Some([0.0, 1.0, 0.0]), ..StyleChange::default() }, &meta("m")).unwrap();
+            assert_eq!(doc.resolve(list(&doc, 0)[idx].get(b"Subtype").unwrap()).as_name(), Some(subtype.as_bytes()));
+            delete_annotation(&mut doc, 0, idx).unwrap();
+            assert_eq!(list(&doc, 0).len(), 1);
+        } else {
+            assert_eq!(set_contents(&mut doc, 0, idx, "edited", &meta("m")), Err(AnnotError::NoSuchAnnotation { page: 0, index: idx }));
+            assert_eq!(text(&list(&doc, 0)[idx], b"Contents"), "before");
+        }
+    }
+}

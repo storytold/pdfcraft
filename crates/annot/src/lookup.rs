@@ -157,8 +157,13 @@ pub fn set_annots(doc: &mut Document, page: ObjRef, list: Vec<Object>) -> Result
 }
 
 /// Whether the annotation dictionary `d` has a comment `/Subtype` ([`is_comment_subtype`]).
-pub(crate) fn is_comment_dict(d: &Dict) -> bool {
-    d.name(b"Subtype").is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(s)))
+pub(crate) fn is_comment_dict(doc: &Document, d: &Dict) -> bool {
+    subtype_of(doc, d).is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(&s)))
+}
+
+/// The subtype name as read by the annotation inspector; indirect names are valid PDF objects.
+pub(crate) fn subtype_of(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
+    doc.resolve(d.get(b"Subtype")?).as_name().map(<[u8]>::to_vec)
 }
 
 /// The comment annotation at `(page, index)` as an indirect object (inline dictionaries are promoted).
@@ -167,8 +172,8 @@ pub(crate) fn annot_ref(doc: &mut Document, page: usize, index: usize) -> Result
     let mut list = annots(doc, p);
     let entry = list.get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let r = match entry {
-        Object::Ref(r) if doc.get(r).as_dict().is_some_and(is_comment_dict) => r,
-        Object::Dict(d) if is_comment_dict(&d) => {
+        Object::Ref(r) if doc.get(r).as_dict().is_some_and(|d| is_comment_dict(doc, d)) => r,
+        Object::Dict(d) if is_comment_dict(doc, &d) => {
             let r = doc.add(Object::Dict(d));
             if let Some(slot) = list.get_mut(index) {
                 *slot = Object::Ref(r);

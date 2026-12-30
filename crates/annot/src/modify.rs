@@ -4,7 +4,7 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots, subtype_of};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -22,7 +22,7 @@ fn stamp_drawing_leaves_them_out(doc: &Document, d: &Dict) -> bool {
         let normal = doc.resolve(doc.resolve(d.get(b"AP")?).as_dict()?.get(b"N")?);
         four(&normal.as_dict()?.get(b"BBox")?.as_array()?.iter().map(Object::as_f64).collect::<Option<Vec<_>>>()?)
     };
-    d.name(b"Subtype") == Some(b"Stamp") && boxed().is_some_and(|boxed| appearance::undrawable_in_stamp(d, boxed).is_none())
+    subtype_of(doc, &d).as_deref() == Some(b"Stamp") && boxed().is_some_and(|boxed| appearance::undrawable_in_stamp(d, boxed).is_none())
 }
 
 /// A comment another program drew, whose text the standard fonts can't draw. Redrawing it would
@@ -181,7 +181,7 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
     let mut target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let mut index = index;
     let target_obj = target.as_ref().map_or_else(|| doc.resolve(target), |r| doc.get(super::info::final_ref(doc, r)));
-    if !target_obj.as_dict().is_some_and(super::lookup::is_comment_dict) {
+    if !target_obj.as_dict().is_some_and(|d| super::lookup::is_comment_dict(doc, d)) {
         return Err(AnnotError::NoSuchAnnotation { page, index });
     }
     if let Some(r) = target.as_ref() {
@@ -204,7 +204,7 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
     // Text. Pop-ups follow their comment.
     for (i, e) in list.iter().enumerate().filter(|(i, e)| (*i != index || caret.is_some()) && goes_with(doc, e, &doomed)) {
         let obj = doc.resolve(e);
-        if let Some(d) = obj.as_dict().filter(|d| d.name(b"Subtype") != Some(b"Popup".as_slice()))
+        if let Some(d) = obj.as_dict().filter(|d| subtype_of(doc, &d).as_deref() != Some(b"Popup".as_slice()))
             && annotation_flags(doc, d) & FLAG_LOCKED != 0
         {
             let grouped = is_group_subordinate(d) || caret.is_some_and(|(c, _)| c == i);
@@ -273,9 +273,9 @@ fn seed(doc: &Document, target: &Object) -> Vec<ObjRef> {
 fn replaced_by(doc: &Document, strike: &Object) -> Option<ObjRef> {
     let obj = doc.resolve(strike);
     let d = obj.as_dict()?;
-    let edit = d.name(b"Subtype") == Some(b"StrikeOut") && d.name(b"IT") == Some(b"StrikeOutTextEdit") && d.name(b"RT") == Some(b"Group");
+    let edit = subtype_of(doc, &d).as_deref() == Some(b"StrikeOut") && d.name(b"IT") == Some(b"StrikeOutTextEdit") && d.name(b"RT") == Some(b"Group");
     let caret = d.reference(b"IRT").filter(|_| edit)?;
-    (annot_dict(doc, caret).name(b"Subtype") == Some(b"Caret")).then_some(caret)
+    (subtype_of(doc, &annot_dict(doc, caret)).as_deref() == Some(b"Caret")).then_some(caret)
 }
 
 /// Whether the `/Annots` entry `entry` goes with `going` (from [`with_replies_and_popups`]): it is
@@ -303,7 +303,7 @@ fn hangs_off(doc: &Document, d: &Dict) -> [Option<ObjRef>; 2] {
 fn own_deletion(doc: &Document, d: &Dict) -> bool {
     let edit = |d: &Dict| d.name(b"IT") == Some(b"StrikeOutTextEdit".as_slice());
     let under_edit =
-        || d.name(b"Subtype") == Some(b"Caret".as_slice()) && d.reference(b"IRT").is_some_and(|r| doc.get(r).as_dict().is_some_and(edit));
+        || subtype_of(doc, &d).as_deref() == Some(b"Caret".as_slice()) && d.reference(b"IRT").is_some_and(|r| doc.get(r).as_dict().is_some_and(edit));
     is_group_subordinate(d) && !edit(d) && !under_edit()
 }
 
@@ -344,7 +344,7 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
 pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     let before = annot_dict(doc, r);
-    let free_text = before.name(b"Subtype") == Some(b"FreeText");
+    let free_text = subtype_of(doc, &before).as_deref() == Some(b"FreeText");
     refuse_undrawable_thai(free_text, text)?;
     let snug = free_text && is_snug(doc, &before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
@@ -457,7 +457,7 @@ fn reply(
 ) -> Result<usize, AnnotError> {
     let (p, parent) = annot_ref(doc, page, index)?;
     let pd = annot_dict(doc, parent);
-    if pd.name(b"Subtype") == Some(b"Popup") {
+    if subtype_of(doc, &pd).as_deref() == Some(b"Popup") {
         return Err(AnnotError::Invalid("pop-ups can't be replied to".into()));
     }
     let rect = pd.get(b"Rect").cloned().unwrap_or_else(|| num_array(&[0.0, 0.0, 0.0, 0.0]));
@@ -514,7 +514,7 @@ pub(crate) fn unlocked(doc: &Document, r: ObjRef) -> Result<(), AnnotError> {
 pub fn set_popup(doc: &mut Document, page: usize, index: usize, rect: Option<[f64; 4]>, open: Option<bool>, meta: &Meta) -> Result<(), AnnotError> {
     let (p, r) = annot_ref(doc, page, index)?;
     let d = annot_dict(doc, r);
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     if !is_comment_subtype(&subtype) || subtype == "FreeText" || is_fill_sign(doc, &d) || d.contains(b"IRT") {
         return Err(AnnotError::Invalid(format!("{subtype} comments have no pop-up of their own")));
     }
@@ -597,7 +597,7 @@ pub fn set_locked(doc: &mut Document, page: usize, index: usize, locked: bool) -
 pub fn set_marked(doc: &mut Document, page: usize, index: usize, marked: bool, author: &str, meta: &Meta) -> Result<usize, AnnotError> {
     let (p, parent) = annot_ref(doc, page, index)?;
     let pd = annot_dict(doc, parent);
-    if pd.name(b"Subtype") == Some(b"Popup") {
+    if subtype_of(doc, &pd).as_deref() == Some(b"Popup") {
         return Err(AnnotError::Invalid("pop-ups can't be marked".into()));
     }
     let state = if marked { "Marked" } else { "Unmarked" };
@@ -790,7 +790,7 @@ pub fn set_rect(doc: &mut Document, page: usize, index: usize, rect: [f64; 4], m
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     if subtype == "Stamp" {
         let rect = normalize(rect);
         if !finite(&rect) || rect[2] <= rect[0] || rect[3] <= rect[1] {
@@ -927,7 +927,7 @@ pub fn set_border_shape(doc: &mut Document, page: usize, index: usize, shape: Bo
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    if d.name(b"Subtype") != Some(b"FreeText") || d.contains(b"CL") {
+    if subtype_of(doc, &d).as_deref() != Some(b"FreeText") || d.contains(b"CL") {
         return Err(AnnotError::Invalid("only text boxes and typewriter text have a border shape".into()));
     }
     let tb = text_box_of(&d).ok_or_else(|| AnnotError::Invalid("the text box can't be read".into()))?;
@@ -965,7 +965,7 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     if points.len() > MAX_POINTS {
         return Err(AnnotError::Invalid(format!("at most {MAX_POINTS} points")));
     }
-    if d.name(b"Subtype") == Some(b"FreeText") && callout_line(doc, &d).is_some() {
+    if subtype_of(doc, &d).as_deref() == Some(b"FreeText") && callout_line(doc, &d).is_some() {
         // A callout's points: its arrow point, then optionally its knee (a four-number `/CL`
         // gains one; ISO 32000-2 Table 177 allows both forms). The arrow point alone keeps a knee.
         if !matches!(points.len(), 1 | 2) || !finite(&points.concat()) {
@@ -978,7 +978,7 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     let style = Style { width: appearance::border_width(&d), ..Style::default() };
     let ends = line_endings_of(&d).unwrap_or_default();
     let (start, end) = (ends.first().copied().unwrap_or(LineEnding::None), ends.get(1).copied().unwrap_or(LineEnding::None));
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     // Each checks the points too: finite, and far enough apart to draw.
     let (rect, key): ([f64; 4], &[u8]) = match (subtype.as_str(), points) {
         ("Line", [from, to]) => (rect_for(&Shape::Line { from: *from, to: *to, start, end }, &style)?, b"L"),
@@ -1042,7 +1042,7 @@ pub fn set_quads(doc: &mut Document, page: usize, index: usize, quads: &[[f64; 8
     if annotation_flags(doc, &d) & FLAG_LOCKED != 0 {
         return Err(AnnotError::Invalid("the comment is locked".into()));
     }
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     let kind = match subtype.as_str() {
         "Highlight" => Markup::Highlight,
         "Underline" => Markup::Underline,
@@ -1262,7 +1262,7 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
         _ => (rect, None),
     };
     let (shape, width) = (BorderShape::of(&d), border_width_of(&d));
-    let free_text = d.name(b"Subtype") == Some(b"FreeText");
+    let free_text = subtype_of(doc, &d).as_deref() == Some(b"FreeText");
     let style = if free_text { circle_text_style(doc, &d, shape) } else { None };
     doc.update_dict(r, |d| {
         d.set(b"Rect".to_vec(), num_array(&outer));
@@ -1336,7 +1336,12 @@ pub fn set_style(doc: &mut Document, page: usize, index: usize, change: StyleCha
     // Check the target and every partner before annot_ref can promote an inline target: a
     // refused restyle must not add an object or rewrite /Annots.
     let entry = annots(doc, page_ref(doc, page)?).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    let target = doc.resolve(&entry).as_dict().cloned().filter(crate::lookup::is_comment_dict).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    let target = doc
+        .resolve(&entry)
+        .as_dict()
+        .cloned()
+        .filter(|d| crate::lookup::is_comment_dict(doc, d))
+        .ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     check_style(doc, &target, &change)?;
     let others = replace_text_partners(doc, page, &entry)?;
     for &o in &others {
@@ -1376,7 +1381,7 @@ fn replace_text_partners(doc: &Document, page: usize, entry: &Object) -> Result<
     let own = entry.as_ref();
     let caret = match (replaced_by(doc, entry), own) {
         (Some(c), _) => c,
-        (None, Some(r)) if annot_dict(doc, r).name(b"Subtype") == Some(b"Caret") => r,
+        (None, Some(r)) if subtype_of(doc, &annot_dict(doc, r)).as_deref() == Some(b"Caret") => r,
         _ => return Ok(Vec::new()),
     };
     let list = annots(doc, page_ref(doc, page)?);
@@ -1389,7 +1394,7 @@ fn replace_text_partners(doc: &Document, page: usize, entry: &Object) -> Result<
 /// What a Replace Text partner `o` takes of `change`: colour and opacity, and line width for
 /// its caret only.
 fn partner_change(doc: &Document, o: ObjRef, change: &StyleChange) -> StyleChange {
-    let caret = annot_dict(doc, o).name(b"Subtype") == Some(b"Caret");
+    let caret = subtype_of(doc, &annot_dict(doc, o)).as_deref() == Some(b"Caret");
     StyleChange { color: change.color, opacity: change.opacity, width: change.width.filter(|_| caret), endings: None }
 }
 
@@ -1402,7 +1407,7 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
     if annotation_flags(doc, d) & FLAG_LOCKED != 0 {
         return Err(AnnotError::Invalid("the comment is locked".into()));
     }
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     // A stale appearance would contradict the new style.
     if !crate::draw::can_draw(doc, d) {
         return Err(AnnotError::Unsupported(subtype));
@@ -1426,7 +1431,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
     let d = annot_dict(doc, r);
     check_style(doc, &d, &change)?;
     let StyleChange { color, opacity, width, endings } = change;
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     let free_text = subtype == "FreeText";
     // The face and size the text is drawn in, which the new colour keeps.
     let drawn = text_style::text_style(&d, text_style::dr_face(doc, &d));
@@ -1469,7 +1474,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             bs.set(b"W".to_vec(), Object::Real(w));
             d.set(b"BS".to_vec(), Object::Dict(bs));
             d.remove(b"Border");
-            if d.name(b"Subtype") == Some(b"Ink")
+            if subtype == "Ink"
                 && let Some(rect) = ink_rect_for_width(d, old_w, w)
             {
                 d.set(b"Rect".to_vec(), num_array(&rect));
@@ -1484,7 +1489,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
                 d.set(b"LE".to_vec(), ending_pair(*start, *end));
             }
         }
-        ensure_ending_room(d);
+        ensure_ending_room(d, subtype.as_bytes());
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)
@@ -1504,7 +1509,7 @@ pub fn set_border_color(doc: &mut Document, page: usize, index: usize, color: Op
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    if d.name(b"Subtype") != Some(b"FreeText") {
+    if subtype_of(doc, &d).as_deref() != Some(b"FreeText") {
         return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a border colour".into()));
     }
     if color.is_some_and(|c| !finite(&c)) {
@@ -1536,7 +1541,7 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    if d.name(b"Subtype") != Some(b"FreeText") {
+    if subtype_of(doc, &d).as_deref() != Some(b"FreeText") {
         return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font size".into()));
     }
     // A caller that divided a point size by `/UserUnit` (a float) can land a hair under the
@@ -1578,7 +1583,7 @@ pub fn set_fill(doc: &mut Document, page: usize, index: usize, fill: Option<Rgb>
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     if !fillable(&subtype) {
         return Err(AnnotError::Invalid("only rectangles, ovals, polygons and text boxes can be filled".into()));
     }
@@ -1613,7 +1618,7 @@ pub fn set_part_opacity(doc: &mut Document, page: usize, index: usize, fill: Opt
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let subtype = String::from_utf8_lossy(subtype_of(doc, &d).as_deref().unwrap_or_default()).into_owned();
     if fill.is_some() && !fillable(&subtype) {
         return Err(AnnotError::Invalid("only rectangles, ovals, polygons and text boxes have a fill of their own".into()));
     }
@@ -1662,8 +1667,7 @@ pub(crate) fn set_part_keys(d: &mut Dict, parts: appearance::PartOpacity) {
 }
 
 /// Grow a line or polyline's rectangle so a non-`None` ending is not clipped. Idempotent.
-fn ensure_ending_room(d: &mut Dict) {
-    let subtype = d.name(b"Subtype").unwrap_or_default();
+fn ensure_ending_room(d: &mut Dict, subtype: &[u8]) {
     if !matches!(subtype, b"Line" | b"PolyLine") {
         return;
     }
@@ -1757,7 +1761,7 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    if d.name(b"Subtype") != Some(b"Ink") {
+    if subtype_of(doc, &d).as_deref() != Some(b"Ink") {
         return Err(AnnotError::Invalid("only drawings can be erased".into()));
     }
     if path.is_empty() || !path.iter().all(|p| finite(p)) || !radius.is_finite() || radius <= 0.0 {
