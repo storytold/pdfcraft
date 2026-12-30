@@ -162,9 +162,12 @@ fn get_page_box_returns_supported_boxes_in_rotated_user_space() {
 fn page_box_named_parameters_select_the_same_rotated_page_as_positional_arguments() {
     let mut document = doc();
     document.page_boxes = vec![[[0.0, 0.0, 60.0, 90.0]; 5]; 2];
+    document.page_boxes[0][0] = [0.0, 0.0, 100.0, 120.0];
     document.page_boxes[1][3] = [4.0, 5.0, 50.0, 80.0];
     document.page_rotations = vec![0, 90];
     let read = |script| run(script, &Event::doc("Console"), &document, &[], &[], Limits::default());
+    assert_eq!(read("getPageBox({})").result, read("getPageBox()").result);
+    assert_eq!(read("getPageBox(new String('Media'))").result, read("getPageBox('Media')").result);
     let positional = read("getPageBox('Trim', 1)");
     assert_eq!(positional.error, None);
     let named = read("getPageBox({ nPage: 1, cBox: 'Trim' })");
