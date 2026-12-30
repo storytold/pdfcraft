@@ -48,14 +48,11 @@ fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
     assert!(h.state().dialogs.is_open::<craft::ui::patterns::form_dialogs::HostedParamDialog>(), "the Recognize Text dialog is open");
     let undo_before = recognize_undo_label(h);
     h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx);
-    let mut saw_submission = false;
     while Instant::now() < deadline {
         h.run_steps(3);
         if let Some(held) = h.state().dialogs.held_state(id) {
             match held {
-                HeldOk::Waiting => saw_submission = true,
                 HeldOk::Accepted => {
-                    saw_submission = true;
                     assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx));
                     h.run_steps(3);
                     return;
@@ -68,9 +65,6 @@ fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
             return;
         }
         if recognize_undo_label(h).as_deref() == Some("Recognize text") && undo_before.as_deref() != Some("Recognize text") {
-            return;
-        }
-        if !h.state().dialogs.is_open::<craft::ui::patterns::form_dialogs::HostedParamDialog>() && saw_submission {
             return;
         }
     }

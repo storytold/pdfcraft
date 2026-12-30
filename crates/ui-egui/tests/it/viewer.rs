@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
 use std::sync::{Arc, Mutex};
 
-use craft::host::{Host, Picked, ScriptedFiles, Wake};
+use craft::host::{Host, InlineJobs, Picked, ScriptedFiles, Wake};
 use craft::platform::clipboard::{Clipboard, EventClipboard};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
@@ -80,8 +80,21 @@ fn app_on(files: Arc<ScriptedFiles>, written: &Written) -> PdfCraftApp {
     app_with_intake(files, written).0
 }
 
+/// Like [`app_on`], with inline jobs so Edit-mode OCR does not race background threads in UI tests.
+fn app_on_inline(files: Arc<ScriptedFiles>, written: &Written) -> PdfCraftApp {
+    app_with_intake_jobs(files, written, Some(Arc::new(InlineJobs))).0
+}
+
 /// [`app_on`], and the sender the file intake's opens arrive through.
 fn app_with_intake(files: Arc<ScriptedFiles>, written: &Written) -> (PdfCraftApp, craft::platform::open::IntakeSender) {
+    app_with_intake_jobs(files, written, None)
+}
+
+fn app_with_intake_jobs(
+    files: Arc<ScriptedFiles>,
+    written: &Written,
+    jobs: Option<Arc<dyn craft::host::Jobs>>,
+) -> (PdfCraftApp, craft::platform::open::IntakeSender) {
     let sink = written.0.clone();
     let clipboard = Clipboard::new(EventClipboard::new(
         || 0,
@@ -92,7 +105,11 @@ fn app_with_intake(files: Arc<ScriptedFiles>, written: &Written) -> (PdfCraftApp
     ));
     let (intake, sender) = FileIntake::new(Wake::none());
     let services = AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
-    (PdfCraftApp::with_host(Arc::new(Host::builder(crate::control::info()).files(files).build()), services), sender)
+    let mut host = Host::builder(crate::control::info()).files(files);
+    if let Some(jobs) = jobs {
+        host = host.jobs(jobs);
+    }
+    (PdfCraftApp::with_host(Arc::new(host.build()), services), sender)
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
@@ -2842,7 +2859,7 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            let mut app = app_on_inline(Arc::new(ScriptedFiles::new()), &Written::default());
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "pic.pdf", None, pdf.to_vec()).unwrap();
             app
@@ -3083,28 +3100,29 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
     let (_, mut h) = picture_menu();
     let doc_id = h.state().active_ids().unwrap().1;
     let undo_before = h.state().session.get(doc_id).unwrap().can_undo().map(str::to_string);
+    let ocr_run_before = h.state().ocr_run.is_some();
     h.get_by_label("Recognize Text…").click();
     h.run_steps(1);
     let draft = h.state().ocr_draft.clone();
     assert_eq!((format!("{:?}", draft.pages), draft.from, draft.to), ("Range".to_string(), 1, 1));
     if pdfcraft_engine::ocr::available() {
+        let id = dialog_id("ocr.recognize");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             h.run_steps(3);
-            let undo_after = h.state().session.get(doc_id).unwrap().can_undo();
-            if undo_after == Some("Recognize text") && undo_before.as_deref() != Some("Recognize text") {
-                return;
-            }
-            let id = dialog_id("ocr.recognize");
             if h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id) {
                 assert_eq!(h.state().dialogs.open_dialogs().len(), 1);
                 return;
             }
-            if h.state().ocr_run.is_some() {
+            if h.state().ocr_run.is_some() && !ocr_run_before {
+                return;
+            }
+            let undo_after = h.state().session.get(doc_id).unwrap().can_undo();
+            if undo_after == Some("Recognize text") && undo_before.as_deref() != Some("Recognize text") {
                 return;
             }
         }
-        panic!("Recognize Text from the picture menu did not open or complete OCR");
+        panic!("Recognize Text from the picture menu did not open or start OCR");
     }
 }
 
