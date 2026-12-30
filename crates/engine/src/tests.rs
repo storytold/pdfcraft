@@ -9752,6 +9752,36 @@ fn xfa_data_no_field_binds_to_survives_an_edit_and_save() {
     assert!(doc.xfa_warnings.iter().any(|w| w.contains("structured content")));
 }
 
+#[test]
+fn xfa_click_listeners_keep_their_own_field_and_see_the_source_button() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="where" w="2in" h="0.3in"><ui><textEdit/></ui>
+<event activity="click" ref="go"><script contentType="application/x-javascript">
+this.rawValue = this.name + " from " + xfa.event.target.name;
+</script></event></field>
+<field name="go" w="2in" h="0.3in"><ui><button/></ui></field>
+<field name="copy" w="2in" h="0.3in"><ui><textEdit/></ui>
+<event activity="click" ref="go[0]"><script>$ = Concat(where.rawValue, " via ", $event.target.name)</script></event></field>
+<field name="other" w="2in" h="0.3in"><ui><button/></ui>
+<event activity="click"><script contentType="application/x-javascript">console.println("other")</script></event></field>
+</subform></template>"#;
+    let mut s = Session::new();
+    let id = s.open("listeners.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let value = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.join("");
+    let button = s.get(id).unwrap().form.iter().find(|f| f.name == "go").unwrap();
+    assert!(matches!(button.button, Some(pdfcraft_forms::af::ButtonAction::Script(_))));
+    assert_eq!(s.run_javascript(id, "", Some("other")).unwrap().error, None);
+    assert_eq!(value(&s, "where"), "");
+    let out = s.run_javascript(id, "", Some("go")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(value(&s, "where"), "where from go");
+    assert_eq!(value(&s, "copy"), "where from go via go");
+    s.undo(id).unwrap();
+    assert_eq!(value(&s, "where"), "");
+    assert_eq!(value(&s, "copy"), "");
+}
+
 /// An XFA form's choice lists, signature and picture fields open as their kinds of field, take
 /// values that scripts read, and are saved into the datasets.
 #[test]

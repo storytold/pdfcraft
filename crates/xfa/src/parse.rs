@@ -920,6 +920,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_ref: child(n, "bind").and_then(|b| b.attribute("ref")).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
+        has_click_listener: false,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
@@ -939,7 +940,12 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
     let ct = s.attribute("contentType").unwrap_or("");
-    Script { activity: activity.to_string(), text: text_of(s).trim().to_string(), formcalc: !ct.to_ascii_lowercase().contains("javascript") }
+    Script {
+        click_source: None,
+        activity: activity.to_string(),
+        text: text_of(s).trim().to_string(),
+        formcalc: !ct.to_ascii_lowercase().contains("javascript"),
+    }
 }
 
 /// `<event activity="…"><script>…</script></event>` children.
@@ -951,7 +957,25 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
             // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form
             // is laid out) and form:ready (`$form`).
             let activity = if activity == "ready" && ev.attribute("ref").is_some_and(|r| r.trim() == "$layout") { "layoutReady" } else { activity };
-            scripts.push(parse_script(s, activity));
+            let mut script = parse_script(s, activity);
+            if activity == "click"
+                && n.tag_name().name() == "field"
+                && let Some(reference) = ev.attribute("ref").map(str::trim).filter(|r| !matches!(*r, "" | "$" | "this"))
+            {
+                // A reference we cannot resolve must not fire as a local click.
+                let (name, index) = match reference.split_once('[') {
+                    Some((name, suffix)) => {
+                        let Some(i) = suffix.strip_suffix(']').and_then(|i| i.parse().ok()) else { continue };
+                        (name, i)
+                    }
+                    None => (reference, 0),
+                };
+                if name.is_empty() || name.contains(['.', '$', '#', '[', ']']) {
+                    continue;
+                }
+                script.click_source = Some((name.to_owned(), index));
+            }
+            scripts.push(script);
         }
     }
     scripts
@@ -1084,6 +1108,29 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
                 if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
                     children_out.push(node);
                 }
+            }
+        }
+    }
+    // A button with no local script still needs a click action for its listeners
+    // (XFA 3.3, example 11.5). Match siblings with the same indices as the live form.
+    let sources: std::collections::HashSet<_> = children_out
+        .iter()
+        .filter_map(|node| match node {
+            Node::Field(f) => Some(&f.scripts),
+            _ => None,
+        })
+        .flatten()
+        .filter(|s| !s.text.is_empty())
+        .filter_map(|s| s.click_source.clone())
+        .collect();
+    if !sources.is_empty() {
+        let indices = crate::model::SomIndices::of(&children_out);
+        for (i, node) in children_out.iter_mut().enumerate() {
+            if let Node::Field(f) = node
+                && f.ui == Ui::Button
+                && let Some(name) = &f.common.name
+            {
+                f.has_click_listener = sources.contains(&(name.clone(), indices.at(i)));
             }
         }
     }

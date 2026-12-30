@@ -621,6 +621,8 @@ pub struct ChoiceList {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
+    /// A sibling named by a click event's ref, with its zero-based instance.
+    pub click_source: Option<(String, usize)>,
     pub activity: String,
     pub text: String,
     /// FormCalc (the default language), not JavaScript.
@@ -671,6 +673,8 @@ pub struct Field {
     pub data_picture: Option<String>,
     /// `<event activity="…"><script>`: click, change, exit, initialize, …
     pub scripts: Vec<Script>,
+    /// A sibling field listens to clicks on this button.
+    pub has_click_listener: bool,
     /// `<calculate><script>`: the value is the script's result.
     pub calculate: Option<Script>,
     /// `<validate><script>`: false (or an exception) shows `validate_message`; the value stays,
