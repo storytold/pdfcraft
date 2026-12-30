@@ -7,8 +7,10 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod pages;
 mod similarity;
 
+pub use pages::matching_pages;
 pub use similarity::structural_similarity;
 
 /// A word of one document.

@@ -20,8 +20,10 @@ pub const MAX_EXPORT_IMAGE_BYTES: usize = 512 << 20;
 /// One page of a visual compare ([`Session::compare_visual_pages`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisualPage {
-    /// 0-based page.
+    /// 0-based page of the newer document.
     pub page: usize,
+    /// 0-based page of the older document it was compared with.
+    pub old_page: usize,
     /// Where the newer page looks different, as user-space boxes in the newer document.
     pub regions: Vec<[f64; 4]>,
     /// How alike the two renderings look ([`pdfcraft_compare::structural_similarity`]): 1 for
@@ -65,6 +67,33 @@ fn rects_for_words(words: &[pdfcraft_compare::Word]) -> (Vec<[f64; 4]>, Vec<usiz
         pages.push(w.page);
     }
     (out, pages)
+}
+
+/// For each page of `new`, the page of `old` it goes with, from their words.
+fn matching_pages(
+    old: &crate::Document,
+    old_words: &[pdfcraft_compare::Word],
+    new: &crate::Document,
+    new_words: &[pdfcraft_compare::Word],
+) -> Vec<Option<usize>> {
+    pdfcraft_compare::matching_pages(old_words, old.info.pages.len(), new_words, new.info.pages.len())
+}
+
+/// The words of both documents on the 0-based `pages` of `new` and the pages of `old` that go with
+/// them (every page when empty). A selected number that is no page of `new`, or one that goes with
+/// none, stands for the page of `old` with that number, unless that one goes with another page.
+fn compared_words(old: &crate::Document, new: &crate::Document, pages: &[usize]) -> (Vec<pdfcraft_compare::Word>, Vec<pdfcraft_compare::Word>) {
+    let (mut old_words, mut new_words) = (old.words(), new.words());
+    if !pages.is_empty() {
+        let matching = matching_pages(old, &old_words, new, &new_words);
+        let old_pages: Vec<usize> = pages
+            .iter()
+            .filter_map(|&page| matching.get(page).copied().flatten().or_else(|| (!matching.contains(&Some(page))).then_some(page)))
+            .collect();
+        old_words.retain(|w| old_pages.contains(&w.page));
+        new_words.retain(|w| pages.contains(&w.page));
+    }
+    (old_words, new_words)
 }
 
 fn rects_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
@@ -127,19 +156,10 @@ impl crate::Document {
 
     /// Every word of the document in reading order, with page and box.
     pub fn words(&self) -> Vec<pdfcraft_compare::Word> {
-        self.words_on_pages(&[])
-    }
-
-    /// [`Self::words`] of the 0-based `pages` only (every page when empty): pages not
-    /// selected are skipped before any text is extracted from them.
-    pub fn words_on_pages(&self, pages: &[usize]) -> Vec<pdfcraft_compare::Word> {
         let config = pdfcraft_render::RenderConfig { password: self.password.as_deref().map(Arc::from), ..Default::default() };
         let mut r = pdfcraft_render::PageRenderer::new(self.bytes.clone(), config);
         let mut out = Vec::new();
         for (page, info) in self.info.pages.iter().enumerate() {
-            if !pages.is_empty() && !pages.contains(&page) {
-                continue;
-            }
             let res = r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
             if let Some(t) = res.text {
                 out.extend(crate::js::page_words(&t, info).into_iter().map(|(text, rect)| pdfcraft_compare::Word { text, page, rect }));
@@ -156,14 +176,14 @@ impl Session {
         self.compare_pages(old, new, &[])
     }
 
-    /// [`Session::compare`], restricted to the 0-based `pages` (every page when empty):
-    /// words on other pages take no part in the diff.
+    /// [`Session::compare`], restricted to the 0-based `pages` of `new` and the pages of `old` that
+    /// go with them (every page when empty): words on other pages take no part in the diff.
     pub fn compare_pages(&self, old: DocId, new: DocId, pages: &[usize]) -> Result<Comparison, EditError> {
         let a = self.get(old).ok_or(EditError::NoDocument)?;
         let b = self.get(new).ok_or(EditError::NoDocument)?;
         a.check_copying()?;
         b.check_copying()?;
-        let (old_words, new_words) = (a.words_on_pages(pages), b.words_on_pages(pages));
+        let (old_words, new_words) = compared_words(a, b, pages);
         let mut c = pdfcraft_compare::compare(&old_words, &new_words);
         let new_pages = b.info.pages.len();
         for ch in &mut c.changes {
@@ -188,22 +208,23 @@ impl Session {
         Ok(c)
     }
 
-    /// Visual compare: regions where page n of `new` looks different from page n of `old`
-    /// (rendered at `dpi`), as (page, user-space box in `new`). Every shared page is
-    /// compared when `pages` is empty, otherwise only the selected pages are rendered.
+    /// Visual compare: regions where a page of `new` looks different from the page of `old` it goes
+    /// with ([`pdfcraft_compare::matching_pages`]), rendered at `dpi`, as (page, user-space box in
+    /// `new`). Every page of `new` is compared when `pages` is empty, otherwise only the selected
+    /// pages are rendered. A page that goes with none of `old` is not compared.
     pub fn compare_visual(&self, old: DocId, new: DocId, dpi: f32) -> Result<Vec<(usize, [f64; 4])>, EditError> {
         self.compare_visual_on_pages(old, new, dpi, &[])
     }
 
-    /// [`Session::compare_visual`] of the 0-based `pages` only (every shared page when
-    /// empty): pages not selected are skipped before any of them is rendered.
+    /// [`Session::compare_visual`] of the 0-based `pages` of `new` only (every page when empty):
+    /// pages not selected are skipped before any of them is rendered.
     pub fn compare_visual_on_pages(&self, old: DocId, new: DocId, dpi: f32, pages: &[usize]) -> Result<Vec<(usize, [f64; 4])>, EditError> {
         let pages = self.visual_pages(old, new, dpi, pages, false)?;
         Ok(pages.into_iter().flat_map(|p| p.regions.into_iter().map(move |r| (p.page, r))).collect())
     }
 
     /// [`Session::compare_visual_on_pages`] page by page, with each page's structural
-    /// similarity: one entry for every selected page both documents have, in order.
+    /// similarity: one entry for every selected page that goes with one of `old`, in order.
     pub fn compare_visual_pages(&self, old: DocId, new: DocId, dpi: f32, pages: &[usize]) -> Result<Vec<VisualPage>, EditError> {
         self.visual_pages(old, new, dpi, pages, true)
     }
@@ -220,14 +241,13 @@ impl Session {
         };
         let (mut ra, mut rb) = (renderer(a), renderer(b));
         let scale = dpi.clamp(18.0, 150.0) / 72.0;
+        let matching = matching_pages(a, &a.words(), b, &b.words());
         let mut out = Vec::new();
-        for (page, info) in b.info.pages.iter().enumerate().take(a.info.pages.len()) {
-            if !pages.is_empty() && !pages.contains(&page) {
-                continue;
-            }
-            let req = pdfcraft_render::RenderRequest { page, scale, ..Default::default() };
-            let (x, y) = (ra.render(req), rb.render(req));
-            let mut entry = VisualPage { page, regions: Vec::new(), similarity: None };
+        for ((page, info), old_page) in b.info.pages.iter().enumerate().zip(matching) {
+            let Some(old_page) = old_page.filter(|_| pages.is_empty() || pages.contains(&page)) else { continue };
+            let request = |page| pdfcraft_render::RenderRequest { page, scale, ..Default::default() };
+            let (x, y) = (ra.render(request(old_page)), rb.render(request(page)));
+            let mut entry = VisualPage { page, old_page, regions: Vec::new(), similarity: None };
             if x.error.is_none() && y.error.is_none() {
                 let (x, y) = ((&x.rgba[..], x.width, x.height), (&y.rgba[..], y.width, y.height));
                 entry.similarity = if score { pdfcraft_compare::structural_similarity(x, y) } else { None };
@@ -265,13 +285,10 @@ impl Session {
     /// [`Session::mark_differences`] of the changes on `pages` ([`Session::compare_pages`]).
     pub fn mark_differences_of(&mut self, old: DocId, new: DocId, pages: &[usize]) -> Result<usize, EditError> {
         let c = self.compare_pages(old, new, pages)?;
-        let old_words = {
+        let (old_words, new_words) = {
             let a = self.get(old).ok_or(EditError::NoDocument)?;
-            a.words_on_pages(pages)
-        };
-        let new_words = {
             let b = self.get(new).ok_or(EditError::NoDocument)?;
-            b.words_on_pages(pages)
+            compared_words(a, b, pages)
         };
         let new_page_crops: Vec<Option<[f64; 4]>> =
             self.get(new).map(|d| d.info.pages.iter().map(|info| Some(info.crop.map(f64::from))).collect()).unwrap_or_default();
@@ -664,5 +681,26 @@ mod tests {
         let doc = session.get(new).unwrap();
         assert!((0..2).any(|i| doc.comment_props(1, i).is_some()));
         assert!((0..2).all(|i| doc.comment_props(0, i).is_none()));
+    }
+
+    /// Sheets with the same title block, where one was inserted: each is compared with itself, by its
+    /// look and, when only some pages are chosen, by its text.
+    #[test]
+    fn pages_after_an_inserted_one_are_compared_with_their_own() {
+        let mut session = Session::new();
+        let sheet = |name: &str| format!("Northern line renewal Scale 1:200 Sheet {name}");
+        let open = |session: &mut Session, names: &[&str]| {
+            let text = names.iter().map(|name| sheet(name)).collect::<Vec<_>>().join("\u{c}");
+            let bytes = session.create_from_text("t", &text).unwrap();
+            session.open("t.pdf", None, bytes, None).unwrap()
+        };
+        let old = open(&mut session, &["P1", "P2", "P3"]);
+        let new = open(&mut session, &["P1", "N", "P2", "P3"]);
+        let shown = session.compare_visual_pages(old, new, 72.0, &[]).unwrap();
+        assert_eq!(shown.iter().map(|p| (p.page, p.old_page)).collect::<Vec<_>>(), [(0, 0), (2, 1), (3, 2)]);
+        assert!(shown.iter().all(|p| p.regions.is_empty()), "{shown:?}");
+        assert!(session.compare_pages(old, new, &[2]).unwrap().identical());
+        let inserted = session.compare_pages(old, new, &[1]).unwrap();
+        assert!(inserted.changes.iter().all(|c| c.kind == Kind::Inserted) && !inserted.identical(), "{:?}", inserted.changes);
     }
 }

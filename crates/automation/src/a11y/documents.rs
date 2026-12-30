@@ -262,9 +262,10 @@ impl Automation {
         } else {
             Vec::new()
         };
-        let visual: Vec<Value> = shown.iter().flat_map(|p| p.regions.iter().map(|r| json!({ "page": p.page + 1, "rect": r2(r) }))).collect();
-        let similarity: Vec<Value> =
-            shown.iter().map(|p| json!({ "page": p.page + 1, "ssim": p.similarity.map(|v| (v * 10_000.0).round() / 10_000.0) })).collect();
+        let visual: Vec<Value> =
+            shown.iter().flat_map(|p| p.regions.iter().map(|r| json!({ "page": p.page + 1, "other_page": p.old_page + 1, "rect": r2(r) }))).collect();
+        let ssim = |p: &pdfcraft_engine::compare::VisualPage| p.similarity.map(|v| (v * 10_000.0).round() / 10_000.0);
+        let similarity: Vec<Value> = shown.iter().map(|p| json!({ "page": p.page + 1, "other_page": p.old_page + 1, "ssim": ssim(p) })).collect();
         Ok(json!({
             "visual": visual,
             "similarity": similarity,
