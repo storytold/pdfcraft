@@ -881,3 +881,18 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
+
+#[test]
+fn snapping_resolves_indirect_form_matrix_components() {
+    // All six entries must be read numerically even if stored by reference.
+    for matrix in ["[2 0 0 3 14 15]", "[6 0 R 0 0 7 0 R 8 0 R 9 0 R]"] {
+        let body = "0 0 m 10 0 l S";
+        let form =
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix {matrix} /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let d = fixture("q 1 0 0 1 100 200 cm /Nested Do Q", "", &[&form, "2", "3", "14", "15"]);
+        let geometry = snap::geometry(&d, 0).unwrap();
+        assert_eq!(geometry.segments().next(), Some([[114.0, 215.0], [134.0, 215.0]]), "{matrix}");
+        assert!(geometry.endpoints().any(|p| p == [134.0, 215.0]));
+        assert!(geometry.midpoints().any(|p| p == [124.0, 215.0]));
+    }
+}
