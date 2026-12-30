@@ -13,6 +13,134 @@ use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pdfcraft-cli");
 
+#[test]
+fn normal_entry_rechecks_consent_before_reusing_a_window_session() {
+    use craft::automation::security::{AuthStep, ServerHandshake, generate_token};
+    use craft::control::agents::{Connection, TOKEN_FILE, write_connection};
+    use std::io::{BufRead, BufReader};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let base = temp("window-consent");
+    let scope = base.join("scope");
+    std::fs::create_dir_all(&scope).unwrap();
+    // An owned stand-in window answers only ordinary protocol requests. No real app is used.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let token = generate_token().unwrap();
+    let token_file = base.join("settings").join(TOKEN_FILE);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&token_file).unwrap().write_all(token.as_bytes()).unwrap();
+    write_connection(&base.join("settings"), &Connection::new(port, token_file, "Ordinary test window")).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let connected = connections.clone();
+    let (done, counted) = (stop.clone(), calls.clone());
+    let server = std::thread::spawn(move || {
+        while !done.load(Ordering::SeqCst) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut handshake = ServerHandshake::new();
+            let mut authenticated = false;
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                let reply = if authenticated {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    json!({"id":req["id"],"ok":true,"result":{}})
+                } else {
+                    let (reply, step) = handshake.reply(&line, &token);
+                    authenticated = step == AuthStep::Authenticated;
+                    if authenticated {
+                        connected.fetch_add(1, Ordering::SeqCst);
+                    }
+                    reply
+                };
+                if writeln!(writer, "{reply}").is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let prefs =
+        |consent, control| json!({"connectAgents":consent,"allowAgentControl":control,"readRoot":scope,"writeRoot":scope,"whenAppClosed":"headless"});
+    let request = |id, name| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{}}});
+    for mode in ["plain", "read-only", "common", "standalone"] {
+        for setting in ["consent", "control"] {
+            std::fs::write(base.join("settings/agents.json"), prefs(true, true).to_string()).unwrap();
+            let mut command = Command::new(BIN);
+            let before_connections = connections.load(Ordering::SeqCst);
+            command.arg("mcp");
+            match mode {
+                "read-only" => {
+                    command.arg("--automation-read-root").arg(&scope);
+                }
+                "common" => {
+                    command.arg("--root").arg(&scope);
+                }
+                "standalone" => {
+                    command.args(["--headless", "--root"]).arg(&scope);
+                }
+                _ => {}
+            }
+            let mut child = command
+                .env("HOME", &base)
+                .env("USERPROFILE", &base)
+                .env("CRAFT_FLAGS", "-AI-MCP")
+                .env("CRAFT_MCP_DIR", base.join("launcher"))
+                .env("PDFCRAFT_CONFIG_DIR", base.join("settings"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut exchange = |value: Value| {
+                writeln!(input, "{value}").unwrap();
+                let mut line = String::new();
+                output.read_line(&mut line).unwrap();
+                serde_json::from_str::<Value>(&line).unwrap()
+            };
+            let first = exchange(request(1, "doc_inspect"));
+            assert_eq!(first["result"]["isError"], false, "{mode}: {first}");
+            assert!(mode == "standalone" || connections.load(Ordering::SeqCst) > before_connections, "normal entry used the owned window");
+            std::fs::write(base.join("settings/agents.json"), prefs(setting != "consent", setting != "control").to_string()).unwrap();
+            let next = exchange(request(2, "doc_inspect"));
+            assert_eq!(next["result"]["isError"], mode == "plain", "{mode}: {next}");
+            if mode != "plain" && mode != "standalone" {
+                let reply = exchange(request(3, "agent_folders"));
+                let folders: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(folders["confined"], true);
+                assert_eq!(Path::new(folders["read_folder"].as_str().unwrap()), scope);
+                assert_eq!(folders["write_folder"].is_null(), mode == "read-only");
+            }
+            if mode != "standalone" {
+                let reply = exchange(request(4, "ui_state"));
+                assert_eq!(reply["result"]["isError"], true, "{mode}: {reply}");
+            }
+            drop(input);
+            assert!(child.wait().unwrap().success());
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no window request is dispatched after permission is disabled");
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 fn temp(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pdfcraft-cli-live-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -345,6 +345,8 @@ pub struct LiveSessions {
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
     command_folders: AgentFolders,
+    common_root: Option<PathBuf>,
+    allowed: fn(bool) -> bool,
     session: Option<Automation>,
     /// The folders the session holds now, and whether it is confined.
     applied: Option<(AgentFolders, bool)>,
@@ -364,6 +366,7 @@ impl LiveSessions {
         };
         let command_folders = folders(read_root.clone(), write_root.clone());
         let fallback_config = config_dir.clone();
+        let kept_common_root = common_root.clone();
         let headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
             let prefs = read_prefs(&fallback_config);
             let consent = allowed(prefs.connect_agents) && prefs.settings.allow_agent_control;
@@ -395,7 +398,22 @@ impl LiveSessions {
         shared_cfg.launch_timeout = launch_timeout;
         shared_cfg.default_folder = default_folder.clone();
         let command_folders = folders(read_root, write_root);
-        Self { live: shared::Live::new(shared_cfg), make, config_dir, default_folder, command_folders, session: None, applied: None }
+        Self {
+            live: shared::Live::new(shared_cfg),
+            make,
+            config_dir,
+            default_folder,
+            command_folders,
+            common_root: kept_common_root,
+            allowed,
+            session: None,
+            applied: None,
+        }
+    }
+
+    fn window_allowed_now(&self) -> bool {
+        let prefs = read_prefs(&self.config_dir);
+        (self.allowed)(prefs.connect_agents) && prefs.settings.allow_agent_control
     }
 
     /// Whether the command was given folders of its own: then they alone count, as given (a root
@@ -448,6 +466,18 @@ impl Sessions for LiveSessions {
     fn session(&mut self) -> Result<&mut Automation, String> {
         let (folders, roots) = match self.live.resolve()? {
             Route::Headless(h) => (h.folders.clone(), h.roots.clone()),
+            Route::Window(_) if !self.window_allowed_now() => {
+                // A still-listening window does not authorize reuse of this CLI session.
+                let folders = if self.has_command_folders() {
+                    self.command_folders.clone()
+                } else if let Some(root) = &self.common_root {
+                    folders(Some(root.clone()), Some(root.clone()))
+                } else {
+                    return Err("window automation consent is off or agent control is disabled; restart with --root DIR or explicit automation roots for a scoped document session, or explicit --headless for standalone mode".into());
+                };
+                let roots = roots_for(&folders, true)?;
+                (folders, roots)
+            }
             Route::Window(_) => {
                 let folders = self.window_folders();
                 if self.session.is_some() && self.applied.as_ref().is_some_and(|(kept, confined)| *confined && *kept == folders) {
@@ -507,7 +537,12 @@ impl Sessions for LiveSessions {
                 (method, params)
             };
             match self.live.resolve()? {
-                Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
+                Route::Window(window) => {
+                    if !self.window_allowed_now() {
+                        return Err("window automation consent is off or agent control is disabled; window tools are unavailable".into());
+                    }
+                    window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?)
+                }
                 Route::Headless(_) => Err(format!(
                     "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents let in (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents). The document tools work here."
                 )),
