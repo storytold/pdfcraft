@@ -31,6 +31,8 @@ pub struct XfaNode {
     pub name: String,
     /// The SOM expression naming this instance (`form[0].head[0].familyName[0]`).
     pub som: String,
+    /// Whether this field belongs to a page master rather than the body.
+    pub master_field: bool,
     pub kind: Option<XfaKind>,
     /// Fields: the raw value (ISO dates, on values for buttons); empty when null.
     pub value: String,

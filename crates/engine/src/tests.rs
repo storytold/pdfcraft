@@ -14340,14 +14340,18 @@ fn xfa_page_content_returns_live_fields_from_the_requested_page_and_layer() {
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="master" layout="tb">
  <pageSet><pageArea name="master">
-  <field name="head" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="head" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>header</text></value></field>
   <contentArea x="0.5in" y="0.5in" w="7in" h="9in"/>
  </pageArea></pageSet>
+ <field name="head" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>body</text></value></field>
  <field name="go" w="2in" h="0.3in"><ui><button/></ui>
   <event activity="click"><script contentType="application/x-javascript">
     var body = xfa.layout.pageContent(1, "field");
     var header = xfa.layout.pageContent(1, "field", true);
     var beyond = xfa.layout.pageContent(2, "field");
+    var first = xfa.layout.pageContent(0, "field");
+    var top = xfa.layout.pageContent(0, "field", true);
+    console.println([first.length, first.item(0).rawValue, top.length, top.item(0).rawValue].join("|"));
     body.item(0).rawValue = [body.length, body.item(0).name, header.length, header.item(0).name, beyond.length].join("|");
   </script></event></field>
  <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
@@ -14363,6 +14367,7 @@ fn xfa_page_content_returns_live_fields_from_the_requested_page_and_layer() {
         assert_eq!(out.error, None);
         let later = s.get(id).unwrap().form.iter().find(|f| f.name == "later").unwrap();
         assert_eq!(later.value, ["1|later|1|head|0"]);
+        assert_eq!(out.console, ["2|body|1|header"]);
     }
 }
 

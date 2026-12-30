@@ -184,7 +184,7 @@ fn page_content(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
                 if n.gone {
                     return Err(super::error("pageContent needs a new layout after removing instances"));
                 }
-                if n.kind == super::XfaKind::Field && paths.contains(n.som.as_ref()) {
+                if n.kind == super::XfaKind::Field && n.master_field == master && paths.contains(n.som.as_ref()) {
                     items.push(i);
                 }
             }

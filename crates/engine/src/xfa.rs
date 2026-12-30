@@ -267,6 +267,7 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
     XfaNode {
         name: n.name.clone(),
         som: n.som.clone(),
+        master_field: n.master_field,
         kind: n.kind.map(|k| match k {
             NodeKind::Subform => XfaKind::Subform,
             NodeKind::Field => XfaKind::Field,

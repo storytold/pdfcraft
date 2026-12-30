@@ -13,6 +13,7 @@ use super::{Context, HashMap, JsResult, Message, RefCell, error};
 pub(crate) struct HNode {
     pub(crate) name: Arc<str>,
     pub(crate) som: Arc<str>,
+    pub(crate) master_field: bool,
     pub(crate) kind: XfaKind,
     pub(crate) value: String,
     pub(crate) numeric: bool,
@@ -56,6 +57,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         name: "form".into(),
         som: "".into(),
         kind: XfaKind::Form,
+        master_field: false,
         value: String::new(),
         numeric: false,
         presence: "visible".into(),
@@ -390,6 +392,7 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
     out.push(HNode {
         name: n.name.as_str().into(),
         som: n.som.as_str().into(),
+        master_field: n.master_field,
         kind: n.kind.unwrap_or(XfaKind::Subform),
         value: n.value.clone(),
         numeric: n.numeric,

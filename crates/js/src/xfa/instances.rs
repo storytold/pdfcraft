@@ -160,6 +160,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 name: n.name.clone(),
                 som: "".into(),
                 kind: n.kind,
+                master_field: n.master_field,
                 value: String::new(),
                 numeric: n.numeric,
                 presence: n.presence.clone(),
