@@ -5959,3 +5959,53 @@ fn moving_and_reversing_pages_preserves_explicit_labels() {
     crate::reverse_pages(&mut mixed, &[0, 1, 2]).unwrap();
     assert_eq!(crate::page_labels(&full_roundtrip(&mixed)).unwrap(), ["A-8", "Front", "A-9"]);
 }
+
+#[test]
+fn reorder_does_not_discard_valid_labels_near_overflowing_ones() {
+    let prefix = "p".repeat(1023);
+    for reverse in [false, true] {
+        let mut d = flat_doc(5);
+        let mut spec = Dict::new();
+        spec.set(b"P".to_vec(), Object::String(PdfString::text(&prefix)));
+        spec.set(b"S".to_vec(), Object::name("D"));
+        spec.set(b"St".to_vec(), Object::Int(8));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(spec)]));
+        let tree = d.add(Object::Dict(tree));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+        let before = crate::page_labels(&d).unwrap();
+        assert_eq!(&before[..2], &[format!("{prefix}8"), format!("{prefix}9")]);
+        assert_eq!(&before[2..], &["3", "4", "5"]);
+        if reverse {
+            reverse_pages(&mut d, &[3, 4]).unwrap();
+        } else {
+            move_pages(&mut d, &[4], 3).unwrap();
+        }
+        let back = full_roundtrip(&d);
+        let after = crate::page_labels(&back).unwrap();
+        assert_eq!(&after[..2], &before[..2]);
+        assert_eq!(&after[2..], &["3", "5", "4"]);
+    }
+}
+
+#[test]
+fn reorder_preserves_valid_roman_and_overflow_boundary_labels() {
+    for (style, prefix, first, range_start) in
+        [("r", "r".repeat(1021), 8, 0), ("D", "d".repeat(1023), 8, 1), ("D", String::new(), i64::from(u32::MAX) - 1, 0)]
+    {
+        let mut d = flat_doc(7);
+        let mut spec = Dict::new();
+        spec.set(b"P".to_vec(), Object::String(PdfString::text(&prefix)));
+        spec.set(b"S".to_vec(), Object::name(style));
+        spec.set(b"St".to_vec(), Object::Int(first));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(range_start), Object::Dict(spec)]));
+        let tree = d.add(Object::Dict(tree));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+        let mut expected = crate::page_labels(&d).unwrap();
+        assert!(expected.iter().any(|label| label.len() > 5));
+        expected.swap(5, 6);
+        reverse_pages(&mut d, &[5, 6]).unwrap();
+        assert_eq!(crate::page_labels(&full_roundtrip(&d)).unwrap(), expected);
+    }
+}

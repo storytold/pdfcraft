@@ -679,7 +679,7 @@ fn rebuild_reordered(doc: &mut Document, all: &[(ObjRef, Dict)], order: &[usize]
     if order.iter().copied().ne(0..all.len()) && !page_label_ranges(doc).is_empty() {
         // Collect before changing the page tree. An excessively fragmented label tree is an
         // error before the move, not after it has already changed the page order.
-        labels::collect_page_labels(doc, order, 0, &mut ranges, &mut has_labels)?;
+        labels::collect_reordered_page_labels(doc, order, &mut ranges, &mut has_labels)?;
     }
     let pages: Vec<_> = order.iter().map(|&i| all[i].clone()).collect();
     rebuild(doc, &pages)?;

@@ -519,6 +519,50 @@ fn range_writable(r: &LabelRange, end: usize) -> bool {
     r.label(r.start).is_ok() && check_spans(std::slice::from_ref(r), end).is_ok()
 }
 
+/// Carry one consecutive source span. Usually the whole span is writable as one range. A
+/// label beyond the format limit must not discard its valid neighbours: split only the spans
+/// that need fallback, with one scan of their numbers and no per-page label strings.
+fn push_label_span(
+    out: &mut Vec<LabelRange>,
+    prefix_left: &mut usize,
+    source: &LabelRange,
+    src_start: usize,
+    dst_start: usize,
+    end: usize,
+    split_unwritable: bool,
+) -> Result<(), OrganizeError> {
+    let mapped = |src: usize, dst: usize| {
+        source.number(src).ok().map(|first| LabelRange { start: dst, style: source.style, prefix: source.prefix.clone(), first })
+    };
+    if let Some(range) = mapped(src_start, dst_start)
+        && range_writable(&range, end)
+    {
+        return push_merged_range(out, prefix_left, range);
+    }
+    // Copying into another document retains its established whole-span fallback policy.
+    if !split_unwritable {
+        return push_merged_range(out, prefix_left, source_physical_range(dst_start, src_start));
+    }
+    let can_format = |src: usize| {
+        MAX_LABEL_BYTES
+            .checked_sub(source.prefix.len())
+            .zip(source.number(src).ok())
+            .is_some_and(|(remaining, n)| longest_numeral(source.style, u64::from(n), u64::from(n)) <= remaining as u64)
+    };
+    let mut at = dst_start;
+    while at < end {
+        let src = src_start + (at - dst_start);
+        let valid = can_format(src);
+        let range = if valid { mapped(src, at).unwrap_or_else(|| source_physical_range(at, src)) } else { source_physical_range(at, src) };
+        push_merged_range(out, prefix_left, range)?;
+        at += 1;
+        while at < end && can_format(src_start + (at - dst_start)) == valid {
+            at += 1;
+        }
+    }
+    Ok(())
+}
+
 /// Append the label ranges that `pages` (0-based indices in `src`) carry when placed at
 /// `dst_start` in an output document. Sets `has_labels` when `src` has `/PageLabels`.
 pub(crate) fn collect_page_labels(
@@ -527,6 +571,28 @@ pub(crate) fn collect_page_labels(
     dst_start: usize,
     out: &mut Vec<LabelRange>,
     has_labels: &mut bool,
+) -> Result<(), OrganizeError> {
+    collect_page_labels_inner(src, pages, dst_start, out, has_labels, false)
+}
+
+/// Reordering in the same document must not remove valid existing labels just because a
+/// neighbouring label in a range cannot be formatted. Copying pages retains its own policy.
+pub(crate) fn collect_reordered_page_labels(
+    src: &Document,
+    pages: &[usize],
+    out: &mut Vec<LabelRange>,
+    has_labels: &mut bool,
+) -> Result<(), OrganizeError> {
+    collect_page_labels_inner(src, pages, 0, out, has_labels, true)
+}
+
+fn collect_page_labels_inner(
+    src: &Document,
+    pages: &[usize],
+    dst_start: usize,
+    out: &mut Vec<LabelRange>,
+    has_labels: &mut bool,
+    split_unwritable: bool,
 ) -> Result<(), OrganizeError> {
     if pages.is_empty() {
         return Ok(());
@@ -564,16 +630,15 @@ pub(crate) fn collect_page_labels(
                 .unwrap_or(run_end)
         };
         if let Some(first_range) = src_ranges.get(idx) {
-            let mapped = match first_range.number(src_start) {
-                Ok(first) => LabelRange { start: run_dst, style: first_range.style, prefix: first_range.prefix.clone(), first },
-                Err(_) => source_physical_range(run_dst, src_start),
-            };
-            let mapped = if range_writable(&mapped, span_end(src_ranges.get(idx + 1).map(|r| r.start))) {
-                mapped
-            } else {
-                source_physical_range(run_dst, src_start)
-            };
-            push_merged_range(out, &mut prefix_left, mapped)?;
+            push_label_span(
+                out,
+                &mut prefix_left,
+                first_range,
+                src_start,
+                run_dst,
+                span_end(src_ranges.get(idx + 1).map(|r| r.start)),
+                split_unwritable,
+            )?;
         }
         let tail = src_ranges.get(idx + 1..).unwrap_or_default();
         for (n, r) in tail.iter().enumerate() {
@@ -582,10 +647,8 @@ pub(crate) fn collect_page_labels(
             }
             let Some(delta) = r.start.checked_sub(src_start) else { continue };
             let Some(start) = run_dst.checked_add(delta) else { continue };
-            let inner = LabelRange { start, style: r.style, prefix: r.prefix.clone(), first: r.first };
             let following = tail.get(n + 1).map(|next| next.start);
-            let inner = if range_writable(&inner, span_end(following)) { inner } else { source_physical_range(start, r.start) };
-            push_merged_range(out, &mut prefix_left, inner)?;
+            push_label_span(out, &mut prefix_left, r, r.start, start, span_end(following), split_unwritable)?;
         }
         i += len;
     }
