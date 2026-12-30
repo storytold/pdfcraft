@@ -554,6 +554,7 @@ impl<'a> Inspector<'a> {
                     open: p.get(b"Open").ok().and_then(|o| self.resolve(o).as_bool().ok()).unwrap_or(false),
                 })
             });
+            let has_irt = d.get(b"IRT").is_ok_and(|o| !matches!(self.resolve(o), Object::Null));
             let modified_pdf = self.text(d, b"M");
             let annotation = Annotation {
                 page,
@@ -571,7 +572,7 @@ impl<'a> Inspector<'a> {
                 rect,
                 color,
                 index,
-                state: state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()),
+                state: state_or_default(self.text(d, b"State"), has_irt.then(|| self.text(d, b"StateModel")).flatten().as_deref()),
                 quads,
                 locked: d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0) & 128 != 0,
                 intent: self.name(d, b"IT"),
