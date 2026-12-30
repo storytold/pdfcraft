@@ -8,9 +8,10 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row;
+use craft::ui::list::CommandHighlight;
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::CommandPalette;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
 use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
@@ -108,7 +109,15 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let env = Env::of(ui);
         let view = env.view();
         let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
-        CommandPalette::new(tl!("Find tools and commands"), &entries, &index, Bind::bound(&mut app.palette_open)).show(ui);
+        // The search field keeps the keyboard focus, so no focus ring marks the row Enter runs: that row keeps the accent
+        // fill, as the menus' hover tint alone would not show it (WCAG 1.4.11).
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(CommandHighlight::Accent);
+            },
+            |ui| CommandPalette::new(tl!("Find tools and commands"), &entries, &index, Bind::bound(&mut app.palette_open)).show(ui),
+        );
     }
 }
 
