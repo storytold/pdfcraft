@@ -15,11 +15,14 @@ pub(crate) enum AttachmentClipAction {
     Paste,
 }
 
-/// Which attachments list owns the keyboard, and the row selected in it.
+/// Which attachments list owns the keyboard, the row selected in it, the document it lists and the
+/// pass that last painted it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttachmentsKeys {
     pub(crate) list: egui::Id,
     pub(crate) selected: Option<usize>,
+    pub(crate) doc: DocId,
+    pub(crate) pass: u64,
 }
 
 /// The copied file and, for a cut, the document and name-tree key it leaves once it is pasted.
@@ -74,7 +77,11 @@ impl PdfCraftApp {
     /// What Copy, Cut or Paste (`id`: `edit.copy`, `edit.cut` or `edit.paste`) does while the
     /// Attachments list has the keyboard; `None` when it doesn't, or nothing is selected to copy.
     pub(crate) fn attachment_command(&self, ctx: &egui::Context, id: &str) -> Option<AttachmentClipAction> {
-        let keys = self.attachments_keys.filter(|k| crate::side_panels::attachments_visible(&self.dock) && ctx.memory(|m| m.has_focus(k.list)))?;
+        let active = self.active_ids().map(|(_, doc)| doc);
+        // Painted in this pass or the last, whichever way the panel shows (docked, floating, a flyout), for the active document.
+        let keys = self
+            .attachments_keys
+            .filter(|k| Some(k.doc) == active && ctx.cumulative_pass_nr().saturating_sub(k.pass) <= 1 && ctx.memory(|m| m.has_focus(k.list)))?;
         match id {
             "edit.copy" => keys.selected.map(AttachmentClipAction::Copy),
             crate::menus::CUT => keys.selected.map(AttachmentClipAction::Cut),

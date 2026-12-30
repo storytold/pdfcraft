@@ -1,5 +1,6 @@
 //! Copy, Cut and Paste of an attached file in the Attachments panel, between open documents.
 
+use crate::support::AppHarness as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -217,9 +218,47 @@ fn a_paste_event_with_text_goes_to_the_page_when_the_list_is_not_focused() {
         }
     });
     h.run_steps(2);
-    h.event(egui::Event::Paste("text the system clipboard holds".into()));
+    // Comments copied elsewhere arrive as XFDF text: the page hangs them on the pointer.
+    let xfdf = "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><annots><text page=\"0\" rect=\"10,10,30,30\" name=\"n1\"><contents>Hi</contents></text></annots></xfdf>";
+    assert!(h.state().views[1].session.comments.paste.is_none());
+    h.event(egui::Event::Paste(xfdf.into()));
     h.run_steps(3);
+    assert!(h.state().views[1].session.comments.paste.is_some(), "the paste reached the page");
     assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt"], "no attachment is added: the paste went to the page");
+}
+
+#[test]
+fn the_keys_reach_an_attachments_list_shown_in_a_flyout() {
+    use craft::behavior::dock::{Column, Floating, Group, Layout, Node, PanelState, Workspace};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut h = harness_with_pdf(attachments_pdf());
+    let rect = egui::Rect::from_min_size(egui::pos2(900.0, 150.0), egui::vec2(300.0, 500.0));
+    let mut floating = Floating::single(1, vec![PanelId::Attachments], 0, rect);
+    floating.column = Column::new(vec![Group::new(vec![PanelId::Attachments], 0)]).with_iconic(true);
+    h.state_mut().dock = std::sync::Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![PanelId::Document], 0)), vec![floating])));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Attachments").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Attachments), PanelState::Open, "collapsed, by the layout");
+    let at = row_center(&h, "notes.txt");
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(3);
+    assert!(h.state().has_attachment_clip(), "Ctrl+C copies from the list in the flyout");
+}
+
+#[test]
+fn a_cut_after_a_switch_of_tab_in_the_same_batch_does_not_reach_the_new_document() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", attachments_pdf());
+    show_tab(&mut h, "doc.pdf");
+    let at = row_center(&h, "notes.txt");
+    click_at(&mut h, at);
+    // Another document becomes active after the list was painted and before the command runs.
+    h.state_mut().active = Some(1);
+    h.execute("edit.cut");
+    assert!(!h.state().has_attachment_clip(), "the row belonged to the document just left");
+    assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt"]);
 }
 
 #[test]

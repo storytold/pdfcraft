@@ -113,7 +113,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
     });
     let selected = held.items.first().copied().filter(|i| *i < info.attachments.len());
     *cx.memory.shown::<Selection<usize>>(selection_slot) = held;
-    app.attachments_keys = Some(AttachmentsKeys { list: out.response.id, selected });
+    app.attachments_keys = Some(AttachmentsKeys { list: out.response.id, selected, doc: id, pass: ui.ctx().cumulative_pass_nr() });
     // A double click opens a PDF in a new tab, as Acrobat opens an attachment; any other file is saved,
     // since PdfCraft opens only PDFs.
     // The row the open context menu belongs to lives in the panel body's memory, not in egui's temp data.

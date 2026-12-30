@@ -1109,11 +1109,6 @@ pub(crate) fn right_of(workspace: &Workspace<PanelId>) -> Option<RightPanel> {
     open_side(workspace).and_then(PanelId::side)
 }
 
-/// Whether the Attachments panel is the front tab of its own group, wherever that group is docked.
-pub(crate) fn attachments_visible(workspace: &Workspace<PanelId>) -> bool {
-    workspace.layout().panel_state(&PanelId::Attachments) == PanelState::Front
-}
-
 /// Opens or closes `panel`, telling the user when the dock refuses.
 pub(crate) fn set_panel_visible(app: &mut PdfCraftApp, panel: PanelId, visible: bool) {
     if let Err(error) = show_panel(app, panel, visible) {
