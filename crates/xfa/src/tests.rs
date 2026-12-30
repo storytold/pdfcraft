@@ -8448,6 +8448,25 @@ fn a_positioned_non_interactive_field_turns_with_its_caption_and_border() {
     assert_eq!(widgets(&editable.pages[0]).len(), 1);
 }
 
+#[test]
+fn positioned_group_draws_its_turned_child_above_the_next_field() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <exclGroup name="pick" w="3in" layout="position">
+          <field name="option" access="nonInteractive" y="2in" w="2in" h="0.5in" rotate="90">
+          <ui><checkButton/></ui><border><edge/></border></field>
+        </exclGroup>
+        <field name="next" w="1in" h="0.5in"><ui><textEdit/></ui></field>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let page = &form.pages[0];
+    let child = turned(page)[0];
+    let next = widgets(page).into_iter().find(|w| w.name == "next").unwrap();
+    assert!(child.items.iter().any(|i| matches!(i, Item::Line { .. })));
+    assert!(child.extent.1 <= next.rect.y + 0.01);
+}
+
 /// An interactive field and a draw in a flow stay upright.
 #[test]
 fn only_positioned_draws_turn() {
