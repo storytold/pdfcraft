@@ -7991,8 +7991,10 @@ fn javascript_choice_commit_mode_preserves_other_flags_and_undo() {
     assert_eq!((out.error, out.result.as_deref()), (None, Some("true,true")));
     let changed = flags(&s);
     assert_ne!(original, changed);
-    for f in s.get(id).unwrap().form.iter() {
-        assert_eq!(f.has(pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE), f.name != "note");
+    assert_eq!(changed.len(), original.len());
+    for (f, &before) in s.get(id).unwrap().form.iter().zip(&original) {
+        let added = if f.name == "note" { 0 } else { pdfcraft_forms::flags::COMMIT_ON_SEL_CHANGE };
+        assert_eq!(f.flags, before | added, "{}", f.name);
     }
     s.undo(id).unwrap();
     assert_eq!(flags(&s), original);
