@@ -2444,6 +2444,10 @@ table._row.count"#,
         let failed = run("table._row.addInstance(UnknownFunction())");
         assert!(failed.error.is_some());
         assert!(failed.effects.is_empty());
+        let stopped = run(r#"func Stop() do exit endfunc
+ table._row.insertInstance(Stop(), $host.messageBox("merge"))"#);
+        assert_eq!(stopped.error, None);
+        assert!(stopped.effects.is_empty());
     }
 
     fn assert_formcalc_updates_instances_and_records_requests() {

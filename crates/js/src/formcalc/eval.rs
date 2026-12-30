@@ -369,6 +369,9 @@ impl Interp<'_> {
                     // change the form or fail. Finish the arguments before adding a row.
                     for i in 0..args.len() {
                         self.arg(args, i)?;
+                        if self.exited {
+                            return Ok(Val::Null);
+                        }
                     }
                     Ok(self.h.add_instance(parent, &name).map_or(Val::Null, Val::Node))
                 }
