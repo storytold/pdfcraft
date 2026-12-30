@@ -474,8 +474,9 @@ pub(crate) fn rgb(c: Rgb) -> String {
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/// Expand `<<…>>` tokens for page `index` (0-based within the range) of `count`.
-pub fn expand(template: &str, page_number: u32, count: usize, bates: u64, cx: &Context) -> String {
+/// Expand `<<…>>` tokens for a page showing `page_number` of `count`. `bates_offset` is how many
+/// pages of the range come before it: each Bates token counts up from its own start.
+pub fn expand(template: &str, page_number: u32, count: usize, bates_offset: u64, cx: &Context) -> String {
     let (y, m, d) = cx.date;
     let mut out = String::new();
     let mut rest = template;
@@ -512,10 +513,12 @@ pub fn expand(template: &str, page_number: u32, count: usize, bates: u64, cx: &C
             "yyyy/m/d" => format!("{y}/{m}/{d}"),
             "mmmm d, yyyy" => format!("{} {d}, {y}", MONTHS[(m.clamp(1, 12) - 1) as usize]),
             t if t.starts_with("Bates Number") => {
-                // Bates Number#digits#start#prefix#suffix (start is applied by the caller).
+                // Bates Number#digits#start#prefix#suffix.
                 let parts: Vec<&str> = t.split('#').collect();
                 let digits = parts.get(1).and_then(|d| d.parse::<usize>().ok()).unwrap_or(6).clamp(1, 15);
-                format!("{}{:0digits$}{}", parts.get(3).unwrap_or(&""), bates, parts.get(4).unwrap_or(&""))
+                // The caller has refused a run whose last number doesn't fit.
+                let number = token_start(t).saturating_add(bates_offset);
+                format!("{}{number:0digits$}{}", parts.get(3).unwrap_or(&""), parts.get(4).unwrap_or(&""))
             }
             _ => {
                 // Not a token: emit one `<` and retry, so a later token is still found.
@@ -531,12 +534,25 @@ pub fn expand(template: &str, page_number: u32, count: usize, bates: u64, cx: &C
     out
 }
 
-/// The Bates start number in a template (`<<Bates Number#digits#start#…>>`), if any.
+/// The start number of a Bates token (`Bates Number#digits#start#…`), 1 when it gives none.
+fn token_start(token: &str) -> u64 {
+    token.split('#').nth(2).and_then(|s| s.parse().ok()).unwrap_or(1)
+}
+
+/// The start number of each Bates token in a template, in order.
+pub(crate) fn bates_starts(template: &str) -> impl Iterator<Item = u64> {
+    let mut rest = template;
+    std::iter::from_fn(move || {
+        let (_, after) = rest.split_once("<<Bates Number")?;
+        let (token, left) = after.split_once(">>")?;
+        rest = left;
+        Some(token_start(token))
+    })
+}
+
+/// The start number of the first Bates token in a template, if any.
 pub(crate) fn bates_start(template: &str) -> Option<u64> {
-    let i = template.find("<<Bates Number")?;
-    let t = &template[i + 2..];
-    let t = &t[..t.find(">>")?];
-    t.split('#').nth(2).and_then(|s| s.parse().ok()).or(Some(1))
+    bates_starts(template).next()
 }
 
 #[cfg(test)]

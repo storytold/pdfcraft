@@ -119,7 +119,7 @@ fn tokens_expand() {
     assert_eq!(expand("<<m/d/yyyy>> <<yyyy-mm-dd>> <<mmmm d, yyyy>>", 1, 1, 0, &c), "10/1/2026 2026-10-01 October 1, 2026");
     assert_eq!(expand("<<yyyy/mm/dd>> <<yyyy/m/d>>", 1, 1, 0, &c), "2026/10/01 2026/10/1");
     assert_eq!(expand("<<dd.mm.yyyy>> <<d.m.yyyy>> <<dd.mm.yy>> <<d.m.yy>>", 1, 1, 0, &c), "01.10.2026 1.10.2026 01.10.26 1.10.26");
-    assert_eq!(expand("<<Bates Number#6#100#ABC#-X>>", 1, 1, 104, &c), "ABC000104-X");
+    assert_eq!(expand("<<Bates Number#6#100#ABC#-X>>", 1, 1, 4, &c), "ABC000104-X");
     assert_eq!(expand("keep <<unknown>> and <<unclosed", 1, 1, 0, &c), "keep <<unknown>> and <<unclosed");
     assert_eq!(bates_start("x <<Bates Number#6#100#A#B>>"), Some(100));
 }
@@ -266,6 +266,35 @@ fn header_start_number_that_would_wrap_is_refused_without_drawing() {
     // A single page still fits the start number itself.
     add_header_footer(&mut doc, &[0], &hf, false, &cx()).unwrap();
     assert_eq!(marks_present(&doc).len(), 1);
+}
+
+#[test]
+fn each_bates_token_counts_from_its_own_start() {
+    // Two series in one header, and two more in one footer box.
+    let mut doc = fixture();
+    let mut hf = HeaderFooter::default();
+    hf.text[0] = "<<Bates Number#6#1#A-#>>".into();
+    hf.text[2] = "<<Bates Number#6#500#B-#>>".into();
+    hf.text[4] = "<<Bates Number#4#20#C-#>> / <<Bates Number#4#70#D-#>>".into();
+    add_header_footer(&mut doc, &[0, 2], &hf, false, &cx()).unwrap();
+    let doc = reopen(&doc);
+    for (page, expected) in [(0, ["(A-000001)", "(B-000500)", "(C-0020 / D-0070)"]), (2, ["(A-000002)", "(B-000501)", "(C-0021 / D-0071)"])] {
+        let drawn = streams(&doc, page).concat();
+        for text in expected {
+            assert!(drawn.contains(text), "{text} on page {page}: {drawn}");
+        }
+    }
+}
+
+#[test]
+fn a_later_bates_start_that_would_overflow_is_refused_without_drawing() {
+    // The room for the last page is checked for every token, not only the first of a box.
+    let mut doc = fixture();
+    let mut hf = HeaderFooter::default();
+    hf.text[0] = "<<Bates Number#6#1#A-#>> <<Bates Number#6#18446744073709551615#B-#>>".into();
+    let err = add_header_footer(&mut doc, &[0, 1], &hf, false, &cx()).unwrap_err();
+    assert!(err.to_string().contains("Bates"), "{err}");
+    assert!(marks_present(&doc).is_empty(), "nothing is drawn when the run is refused");
 }
 
 #[test]
