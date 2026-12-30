@@ -9088,3 +9088,22 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+/// Original synthetic form: a named navigation action may store its names by reference.
+#[test]
+fn a_pushbutton_reads_indirect_named_action_values() {
+    for indirect_dictionary in [false, true] {
+        let mut doc = fixture();
+        let go = field(&fields(&doc), "go").obj;
+        let kind = doc.add(Object::name("Named"));
+        let command = doc.add(Object::name("NextPage"));
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::Ref(kind));
+        action.set(b"N".to_vec(), Object::Ref(command));
+        let action = if indirect_dictionary { Object::Ref(doc.add(action)) } else { Object::Dict(action) };
+        doc.update_dict(go, |d| d.set(b"A".to_vec(), action)).unwrap();
+        let doc = reopen(&doc);
+        assert_eq!(field(&fields(&doc), "go").button, Some(af::ButtonAction::Named("NextPage".into())));
+        assert!(field_actions(&doc, "go").unwrap().contains(&(Trigger::MouseUp, FieldAction::Named("NextPage".into()))));
+    }
+}

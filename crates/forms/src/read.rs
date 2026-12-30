@@ -18,13 +18,13 @@ fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Dec
     let a = doc.resolve(&action);
     let a = a.as_dict()?;
     let s = |k: &[u8]| a.get(k).and_then(|v| text_of(&doc.resolve(v)));
-    Some(match a.name(b"S")? {
+    Some(match doc.resolve(a.get(b"S")?).as_name()? {
         b"ResetForm" => {
             let fields = a.get(b"Fields").map(|f| action_fields(doc, f)).unwrap_or_default();
             let exclude = a.get(b"Flags").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0) & 1 != 0;
             af::ButtonAction::Reset { fields, exclude }
         }
-        b"Named" => af::ButtonAction::Named(String::from_utf8_lossy(a.name(b"N")?).into_owned()),
+        b"Named" => af::ButtonAction::Named(String::from_utf8_lossy(doc.resolve(a.get(b"N")?).as_name()?).into_owned()),
         b"URI" => af::ButtonAction::Uri(s(b"URI")?),
         b"SubmitForm" => af::ButtonAction::Submit(
             a.get(b"F")
