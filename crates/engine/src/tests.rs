@@ -11196,6 +11196,36 @@ fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
 }
 
 #[test]
+fn xfa_calculations_keep_percentage_widgets_and_reset_with_raw_rates() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea w="7in" h="9in"/></pageArea></pageSet>
+ <field name="rate" w="2in" h="0.3in"><ui><numericEdit/><picture>num(en_US){zz9.99%}</picture></ui><value><decimal>0.125</decimal></value></field>
+ <field name="copy" w="2in" h="0.3in"><ui><numericEdit/><picture>num(en_US){zz9.99%}</picture></ui>
+  <calculate><script contentType="application/x-javascript">rate.rawValue</script></calculate></field>
+ <field name="total" w="2in" h="0.3in"><ui><numericEdit/></ui>
+  <calculate><script contentType="application/x-javascript">100 * rate.rawValue</script></calculate></field>
+ <field name="reset" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData("rate");</script></event></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+ <form><rate>0.25</rate><copy>0.25</copy><total>25</total></form>
+</xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("rates.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let value = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(value(&s, "copy"), ["25.00%"]);
+    assert!(!s.get(id).unwrap().info.warnings.iter().any(|w| w.contains("changed it on opening")));
+    assert_eq!(s.run_javascript(id, "", Some("reset")).unwrap().error, None);
+    assert_eq!(value(&s, "rate"), ["12.50%"]);
+    assert_eq!(value(&s, "copy"), ["12.50%"]);
+    assert_eq!(value(&s, "total"), ["12.5"]);
+    let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let data = pdfcraft_xfa::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].copy[0]")), Some("0.125"));
+}
+
+#[test]
 fn xfa_focus_follows_the_surviving_row_after_removal() {
     let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
         r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,

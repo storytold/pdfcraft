@@ -529,6 +529,8 @@ impl ResetTargets {
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
+    /// Each widget bound to the same data can have its own edit picture.
+    som: Option<String>,
     kind: pdfcraft_forms::FieldKind,
     value: Vec<String>,
     on_state: String,
@@ -556,7 +558,7 @@ fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
             } else {
                 Vec::new()
             };
-            (f.name, FieldInfo { kind: f.kind, value: f.value, on_state, multi, buttons })
+            (f.name, FieldInfo { som: som_of(f.obj), kind: f.kind, value: f.value, on_state, multi, buttons })
         })
         .collect()
 }
@@ -834,6 +836,12 @@ impl<'a, 'b> Runner<'a, 'b> {
                 // Read-only fields still take values from scripts (calculated totals are
                 // read-only); buttons and signatures hold none.
                 K::PushButton | K::Signature => continue,
+                K::Text => vec![
+                    info.som
+                        .as_deref()
+                        .and_then(|path| pdfcraft_xfa::data::percent_widget_value(self.tpl, path, value))
+                        .unwrap_or_else(|| value.to_owned()),
+                ],
                 K::List if info.multi => value.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
                 _ => vec![value.to_string()],
             };
@@ -841,10 +849,11 @@ impl<'a, 'b> Runner<'a, 'b> {
                 K::CheckBox => info.value.is_empty() == new_value.is_empty(),
                 K::Radio => info.value.first() == new_value.first(),
                 K::List if info.multi => info.value == new_value,
-                _ => info.value.first().map_or(value.is_empty(), |v| v == value),
+                _ => info.value.first().map_or(value.is_empty(), |v| Some(v) == new_value.first()),
             };
             let updated = FieldInfo { value: new_value.clone(), ..info };
-            if primary.as_deref() == Some(name.as_str()) {
+            // A text field's formatted appearance must not replace the script's raw rate.
+            if updated.kind != K::Text && primary.as_deref() == Some(name.as_str()) {
                 text = data_text(&updated);
             }
             if same {
@@ -989,7 +998,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            let text = data_text(info);
+            let raw = pdfcraft_xfa::data::edited_percent(self.tpl, som, &text).unwrap_or(text);
+            self.reset_data(path, raw);
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.

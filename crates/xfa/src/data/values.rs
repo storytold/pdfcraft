@@ -236,10 +236,15 @@ pub(crate) fn percent_edit_text(field: &super::Field, rate: &str) -> Option<Stri
     Some(format!("{units:0>min$}{point}{rest}%"))
 }
 
+/// The widget representation of a script or dataset rate at this field.
+pub fn percent_widget_value(tpl: &Template, som: &str, rate: &str) -> Option<String> {
+    percent_edit_text(super::template_field(tpl, som)?, rate)
+}
+
 /// Shift the digits, so even long decimal rates keep their exact value in the data.
-fn edited_percent(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
+pub fn edited_percent(tpl: &Template, som: &str, text: &str) -> Option<String> {
     let number = text.strip_suffix('%')?;
-    let (min, max, places) = percent_widths(super::template_field(tpl?, som)?)?;
+    let (min, max, places) = percent_widths(super::template_field(tpl, som)?)?;
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     if !(min..=max).contains(&whole.len())
         || fraction.len() != places
@@ -282,7 +287,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => edited_percent(tpl, &som, t).unwrap_or_else(|| t.clone()),
+                None => tpl.and_then(|tpl| edited_percent(tpl, &som, t)).unwrap_or_else(|| t.clone()),
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
@@ -330,7 +335,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
-                None => tpl.and_then(|t| super::template_field(t, &som)).and_then(|f| percent_edit_text(f, text)).unwrap_or_else(|| text.to_string()),
+                None => tpl.and_then(|t| percent_widget_value(t, &som, text)).unwrap_or_else(|| text.to_string()),
             }),
             FieldData::Check(_) => {
                 let (on, _) = items_of(doc, f);

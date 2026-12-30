@@ -42,7 +42,8 @@ pub(crate) use times::{
 };
 pub(crate) use values::percent_edit_text;
 pub use values::{
-    FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_field_values_with, read_values, read_values_with,
+    FieldData, FieldDatum, edited_percent, is_on, name_text, percent_widget_value, radio_dataset_value, radio_state_for_item, read_field_values_with,
+    read_values, read_values_with,
 };
 #[cfg(test)]
 pub(crate) use write::ENSURED;
