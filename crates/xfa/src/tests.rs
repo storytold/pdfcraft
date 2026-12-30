@@ -2494,6 +2494,18 @@ fn static_choice_uses_template_codes_only_for_a_matching_label_list() {
     let mut saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
     assert!(String::from_utf8(xfa_bytes(&saved)).unwrap().contains("<name>JP</name>"));
     assert_eq!(value(&saved), FieldData::Text("Japan".into()));
+    let parent = choice.get(b"Parent").unwrap().as_ref().unwrap();
+    for flag in [1 << 18, 1 << 21] {
+        saved.update_dict(parent, |d| d.set(b"Ff".to_vec(), Object::Int(flag))).unwrap();
+        assert_eq!(value(&saved), FieldData::Text("JP".into()));
+    }
+    saved.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(0))).unwrap();
+    assert_eq!(value(&saved), FieldData::Text("Japan".into()));
+    saved
+        .update_dict(parent, |d| {
+            d.remove(b"Ff");
+        })
+        .unwrap();
     choice.set(b"Opt".to_vec(), Object::Array(vec![text("Canada"), Object::Array(vec![text("JP"), text("Japan")])]));
     saved.set(obj, Object::Dict(choice));
     assert_eq!(value(&saved), FieldData::Text("JP".into()));

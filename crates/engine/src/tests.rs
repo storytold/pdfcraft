@@ -9323,6 +9323,38 @@ fn an_xfa_form_without_fields_that_forbids_dynamic_rendering_keeps_its_pages() {
     assert!(doc.bytes.len() > plain.len() && doc.bytes.starts_with(&plain[..]), "the layout is a revision");
 }
 
+#[test]
+fn static_choice_keeps_distinct_labels_with_outer_spaces_through_save() {
+    use pdfcraft_cos::{Dict, ObjRef, Object, PdfString, Stream};
+    let mut cos =
+        pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>C1</name></page1></form1>"))).unwrap();
+    let xdp = pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp.replace(
+        r#"<subform name="form1"/>"#,
+        r#"<subform name="form1"><subform name="page1"><field name="name"><ui><choiceList/></ui>
+        <items><text> Canada </text><text>Canada</text></items>
+        <items save="1"><text>C1</text><text>C2</text></items></field></subform></subform>"#,
+    );
+    cos.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), xdp.as_bytes())));
+    cos.update_dict(ObjRef::new(8, 0), |d| {
+        d.set(b"FT".to_vec(), Object::name("Ch"));
+        d.set(b"Opt".to_vec(), Object::Array([" Canada ", "Canada"].map(|s| Object::String(PdfString::text(s))).to_vec()));
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &Default::default()).unwrap());
+    let mut session = Session::new();
+    let id = session.open("choice.pdf", None, bytes, None).unwrap();
+    let name = "form1[0].page1[0].name[0]";
+    let choice = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(choice(&session, id), [" Canada "]);
+    session.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].agree[0]".into(), value: FieldValue::Check(true) }).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(name)), Some("C1"));
+    let again = session.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(choice(&session, again), [" Canada "]);
+}
+
 /// A static XFA form's fields take their values from the datasets on opening, and edits are
 /// written back there.
 #[test]

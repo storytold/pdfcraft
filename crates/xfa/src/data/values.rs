@@ -134,14 +134,29 @@ fn items_of(doc: &Document, f: &FieldDatum) -> (String, String) {
     (on, off)
 }
 
+/// Resolve the nearest valid flags before deciding whether a choice can be
+/// mapped. A broken or cyclic parent chain is not safe to reinterpret.
+fn inherited_flags(doc: &Document, mut field: ObjRef) -> Option<u32> {
+    for _ in 0..super::MAX_DEPTH {
+        let object = doc.get(field);
+        let d = object.as_dict()?;
+        if let Some(flags) = d.get(b"Ff").and_then(|v| doc.resolve(v).as_int()).and_then(|v| u32::try_from(v).ok()) {
+            return Some(flags);
+        }
+        let Some(parent) = d.get(b"Parent") else { return Some(0) };
+        field = parent.as_ref()?;
+    }
+    None
+}
+
 /// A static choice with only labels in the PDF, but distinct saved values
 /// in the template. Require a reversible mapping and leave export pairs,
 /// editable choices, multiple selections and generated fields alone.
 fn static_choice<'a>(doc: &Document, f: &FieldDatum, tpl: Option<&'a Template>, som: &str) -> Option<&'a crate::model::Field> {
     let field = doc.get(f.obj);
     let d = field.as_dict()?;
-    const EDIT_OR_MULTI: i64 = (1 << 18) | (1 << 21);
-    if d.contains(crate::SOM_KEY) || d.name(b"FT") != Some(b"Ch") || d.int(b"Ff").unwrap_or_default() & EDIT_OR_MULTI != 0 {
+    const EDIT_OR_MULTI: u32 = (1 << 18) | (1 << 21);
+    if d.contains(crate::SOM_KEY) || d.name(b"FT") != Some(b"Ch") || inherited_flags(doc, f.obj)? & EDIT_OR_MULTI != 0 {
         return None;
     }
     let choice = super::template_field(tpl?, som)?;
