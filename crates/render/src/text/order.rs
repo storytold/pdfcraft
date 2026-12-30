@@ -253,6 +253,8 @@ pub(super) struct Scratch {
     pub(super) text: Vec<Run>,
     /// The left edges of the first and the last ink glyph of each run of `text`, by x ([`ink_ends`]).
     pub(super) ends: Vec<(f32, f32)>,
+    /// The blanks of the runs that have ink too, by left edge.
+    pub(super) word_gaps: Vec<(f32, f32)>,
     /// The glyphs of the zero-width runs, in run order.
     pub(super) marks: Vec<usize>,
     /// Union-find parents over `text`, and for each root the list of its runs through `next`.
@@ -584,7 +586,7 @@ fn keep_taken_back_blanks(glyphs: &[&TextGlyph], placed: &mut [usize]) {
 /// drawn over the digits of an earlier run (a cover headline that overprints a number with spaces) would otherwise sort
 /// between the digits and show as spaces inside the number (#3172). Only other runs' ink counts: a blank its own run's
 /// letters overlap (kerned into a tight word gap) is that run's word break. A blank that stands in a gap is kept,
-/// unless its run is only blanks and it would split another run (#5641). A
+/// unless its run is only blanks and another run has a blank there already (#5641). A
 /// forced word break on a removed blank moves to the next glyph of its run that is kept. Each blank costs two binary
 /// searches over the line's ink, and a blank that ink mostly covers then a scan of the glyphs that can reach it.
 fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
@@ -642,16 +644,24 @@ fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
         }
         sum
     };
+    // The blanks of the runs that have ink too, as disjoint intervals.
+    let has_ink = |run: usize| sc.ends.get(run).is_some_and(|e| e.0 <= e.1);
+    let word_gaps = &mut sc.word_gaps;
+    word_gaps.clear();
+    word_gaps.extend(sc.owner.iter().filter(|&&(i, run)| blank(i) && has_ink(run)).map(|&(i, _)| (glyphs[i].rect[0], glyphs[i].rect[2])));
+    word_gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    word_gaps.dedup_by(|cur, prev| {
+        let overlaps = cur.0 <= prev.1;
+        prev.1 = if overlaps { prev.1.max(cur.1) } else { prev.1 };
+        overlaps
+    });
+    let word_gaps = &sc.word_gaps;
+    let repeats = |l: f32, r: f32| word_gaps.get(word_gaps.partition_point(|gap| gap.1 <= l)).is_some_and(|gap| gap.0 < r);
     sc.merged.clear();
-    // Where the last ink glyph of the runs met so far starts. A run of blanks has none.
-    let mut reach = f32::NEG_INFINITY;
     for &(i, run) in &sc.owner {
         let (l, r) = (glyphs[i].rect[0], glyphs[i].rect[2]);
-        let last = sc.ends.get(run).map_or(f32::NEG_INFINITY, |e| e.1);
-        reach = reach.max(last);
-        let splits = last == f32::NEG_INFINITY && l < reach;
         let overdrawn = || covered(l, r) > 0.5 * (r - l) && covered_by_others(l, r, run) > 0.5 * (r - l);
-        if blank(i) && r - l > 0.0 && (splits || overdrawn()) {
+        if blank(i) && r - l > 0.0 && ((!has_ink(run) && repeats(l, r)) || overdrawn()) {
             sc.merged.push(i);
         }
     }

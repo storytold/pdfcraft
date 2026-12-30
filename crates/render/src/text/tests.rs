@@ -2782,6 +2782,21 @@ fn references_ordinals_and_units_stay_by_their_word() {
     }
 }
 
+/// #5641: a space drawn after the two words it stands between is their only separator, so it stays, also when the gap is
+/// too narrow to read as one by itself.
+#[test]
+fn a_space_drawn_after_its_words_stays_between_them() {
+    let end = page_glyphs(&shown(1, 10.0, 40.0, 300.0, "hello", false)).glyphs.last().map_or(0.0, |g| g.rect[2]);
+    for size in [8.0, 9.0, 10.0, 14.0] {
+        for (gap, shift) in [0.6, 1.0, 1.4].into_iter().flat_map(|gap| [0.0, 0.5].map(|shift| (gap, shift))) {
+            let space = 0.278 * size;
+            let words = shown(1, 10.0, 40.0, 300.0, "hello", false) + &shown(1, 10.0, end + gap * space, 300.0, "world", false);
+            let text = page_text(&(words + &shown(1, size, end, 300.0 + shift, " ", false)));
+            assert_eq!(text.trim(), "hello world", "{size} pt, {gap} of the space, {shift} up");
+        }
+    }
+}
+
 /// #5641: a run of spaces in another size drawn over a line neither splits its words nor doubles its word gaps, also when
 /// the spaces are wider than the words, and the line's own superscript stays by its word.
 #[test]
