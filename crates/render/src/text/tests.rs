@@ -2655,6 +2655,23 @@ fn a_value_of_another_size_drawn_over_a_leader_stays_whole() {
     }
 }
 
+/// #5641: symbols with several spaces between them are a leader as well, down to four of them.
+#[test]
+fn a_value_over_widely_spaced_leader_symbols_stays_whole() {
+    for (gap, count) in (3..=5).flat_map(|gap| [4, 5, 12].map(|count| (gap, count))) {
+        for apart in [false, true] {
+            let leader = format!(".{}", " ".repeat(gap)).repeat(count);
+            // From before the second symbol to past the third: at 10 pt a dot and a space are 2.78 pt wide each.
+            let step = 2.78 * (gap + 1) as f32;
+            let value = "i".repeat((step * 1.6 / 1.776).ceil() as usize + 1);
+            let line = shown(1, 10.0, 40.0, 300.0, &leader, apart);
+            let over = shown(1, 8.0, 40.0 + 0.7 * step, 301.0, &value, apart);
+            let text = page_text(&(line + &over));
+            assert!(text.contains(&value), "{count} dots, {gap} spaces between them, apart {apart}: {text:?}");
+        }
+    }
+}
+
 /// #5641: the characters of a comb field, set apart over a leader, read one after another behind it.
 #[test]
 fn characters_set_apart_over_a_leader_are_not_mixed_with_it() {

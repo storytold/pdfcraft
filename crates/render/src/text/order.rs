@@ -233,8 +233,9 @@ pub(super) const REDRAW_CANDIDATES: usize = 32;
 /// neighbour, so it stays far below this. A segment that needs more is dense, and [`collide`] joins its runs instead.
 const COLLIDE_PAIRS_PER_GLYPH: usize = 16;
 
-/// Glyphs on each side of a glyph that [`in_leader`] looks at.
+/// Ink glyphs on each side of a glyph that [`in_leader`] looks at, and glyphs it passes, blanks too, to find them.
 const LEADER_REACH: usize = 6;
+const LEADER_SCAN: usize = 4 * LEADER_REACH;
 
 /// Glyph positions within a fifth of their height are considered the same for redraws.
 const REDRAW_POSITION_TOLERANCE: f32 = 0.2;
@@ -688,11 +689,14 @@ fn ink_ends(glyphs: &[&TextGlyph], run: Run) -> (f32, f32) {
 /// Whether the ink glyph `i` of `run` is part of a leader: at least three more symbols stand around it, with or without
 /// blanks between them. A bounded look on each side is enough.
 fn in_leader(glyphs: &[&TextGlyph], i: usize, run: Run) -> bool {
-    let ink = |k: &usize| glyphs.get(*k).is_some_and(|g| !g.text.trim().is_empty());
-    let symbol = |k: &usize| glyphs.get(*k).is_some_and(|g| !g.text.contains(char::is_alphanumeric));
-    let before = (run.start..i).rev().take(LEADER_REACH).filter(ink).take_while(symbol).count();
-    let after = (i.saturating_add(1)..run.end).take(LEADER_REACH).filter(ink).take_while(symbol).count();
-    symbol(&i) && before.saturating_add(after) >= 3
+    let is_symbol = |i: usize| glyphs.get(i).is_some_and(|g| !g.text.contains(char::is_alphanumeric));
+    let is_ink = |i: usize| glyphs.get(i).is_some_and(|g| !g.text.trim().is_empty());
+    let symbols = |side: &mut dyn Iterator<Item = usize>| {
+        side.take(LEADER_SCAN).filter(|&i| is_ink(i)).take(LEADER_REACH).take_while(|&i| is_symbol(i)).count()
+    };
+    let before = symbols(&mut (run.start..i).rev());
+    let after = symbols(&mut (i.saturating_add(1)..run.end));
+    is_symbol(i) && before.saturating_add(after) >= 3
 }
 
 /// `place_glyphs` for a segment of two or more text runs. `h` is the segment's line height. Returns whether the segment
