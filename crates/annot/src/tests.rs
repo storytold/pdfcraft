@@ -4082,6 +4082,40 @@ fn an_inline_caption_breaks_the_line_around_its_text() {
 }
 
 #[test]
+fn a_japanese_line_caption_is_laid_out_as_the_question_marks_it_draws() {
+    let caption = |text: &str| {
+        table_178_line(
+            [160.0, 380.0, 184.0, 380.0],
+            &[
+                ("Cap", Object::Bool(true)),
+                ("Contents", Object::String(PdfString::text(text))),
+                ("Rect", Object::Array([160.0, 375.0, 184.0, 385.0].map(Object::Real).to_vec())),
+            ],
+        )
+    };
+    for (japanese, drawn) in [("こんにちは", "?????"), ("長さ 5 mm", "?? 5 mm")] {
+        let d = caption(japanese);
+        let content = line_drawing(&d);
+        assert!(content.contains(&format!("({drawn}) Tj")), "{content}");
+        assert_eq!(content, line_drawing(&caption(drawn)), "{japanese}");
+        let bbox = |d: &Dict| {
+            let s = crate::appearance::build_on_page(&bare_doc(), d, Some([0.0, 0.0, 612.0, 792.0])).expect("the line is drawn");
+            nums_of(&s.dict, b"BBox")
+        };
+        assert_eq!(bbox(&d), bbox(&caption(drawn)), "the box takes in the question marks drawn: {japanese}");
+
+        let measured = |text: &str| table_178_line([72.0, 380.0, 272.0, 380.0], &[("PCMeasureValue", Object::String(PdfString::text(text)))]);
+        assert_eq!(line_drawing(&measured(japanese)), line_drawing(&measured(drawn)), "{japanese}");
+        if pdfcraft_fonts::document_japanese_font().is_some() {
+            let expected = pdfcraft_fonts::shaped_text::markup_pieces(japanese).unwrap();
+            assert!(expected.iter().any(|p| matches!(p, pdfcraft_fonts::shaped_text::Piece::Shaped(_))));
+            let width = pdfcraft_fonts::shaped_text::pieces_width(&expected, 10.0, 0.0, pdfcraft_fonts::helvetica_width);
+            assert_eq!(crate::appearance::text_width(japanese, 10.0), width, "a text box still measures the Japanese face");
+        }
+    }
+}
+
+#[test]
 fn a_top_caption_sits_above_the_unbroken_line() {
     let d = table_178_line(
         [72.0, 300.0, 272.0, 300.0],

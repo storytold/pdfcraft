@@ -260,6 +260,10 @@ pub fn markup_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> 
     if !text.chars().any(|c| is_thai(c) || is_cjk_markup(c)) {
         return latin(text, size);
     }
+    // Without Japanese, the same widths come from the remembered advances of Thai runs (#10396).
+    if !text.chars().any(is_cjk_markup) {
+        return thai_width(text, size, latin);
+    }
     match markup_pieces(text) {
         Ok(pieces) => pieces_width(&pieces, size, 0.0, &latin),
         Err(_) => latin(text, size),
@@ -887,5 +891,35 @@ mod tests {
         }
         assert_eq!(shaped(), after_first, "the runs were shaped once, by the first measuring");
         assert_eq!(thai_width(text, 10.0, latin).to_bits(), first.to_bits());
+    }
+
+    /// Text boxes without Japanese reuse the advances of Thai runs, Hangul included, and text
+    /// with Japanese is measured as the pieces it draws.
+    #[test]
+    fn markup_width_remembers_thai_runs_without_japanese() {
+        let latin = |s: &str, size: f64| s.chars().count() as f64 * size * 0.5;
+        let text = "สวัสดี 한글";
+        let shaped = || SHAPED_FOR_WIDTH.with(std::cell::Cell::get);
+        let before = shaped();
+        let first = markup_width(text, 10.0, latin);
+        assert_eq!(shaped(), before + 1, "each Thai run is shaped once");
+        for size in [10.0, 7.5, 31.0] {
+            let expected = match markup_pieces(text) {
+                Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
+                Err(_) => latin(text, size),
+            };
+            assert_eq!(markup_width(text, size, latin).to_bits(), expected.to_bits(), "at {size}");
+        }
+        assert_eq!(shaped(), before + 1, "repeated measurements reuse the Thai runs");
+        assert_eq!(thai_width(text, 10.0, latin).to_bits(), first.to_bits());
+        assert_eq!(shaped(), before + 1, "the runs share thai_width's cache");
+
+        for text in ["こんにちは", "สวัสดี 日本語", "Hello 世界"] {
+            let expected = match markup_pieces(text) {
+                Ok(pieces) => pieces_width(&pieces, 10.0, 0.0, latin),
+                Err(_) => latin(text, 10.0),
+            };
+            assert_eq!(markup_width(text, 10.0, latin).to_bits(), expected.to_bits(), "{text}");
+        }
     }
 }

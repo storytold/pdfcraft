@@ -30,6 +30,13 @@ pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 
     shaped_text::markup_width(text, size, |s, size| face.text_width(s, size))
 }
 
+/// The width of a line's caption or a measurement's label: `draw_line` and `finish_appearance`
+/// write WinAnsi bytes in Helvetica, with Japanese as `?`. Only text boxes draw Japanese from
+/// the Japanese face. Thai keeps the width captions had before.
+fn caption_width(text: &str, size: f64) -> f64 {
+    shaped_text::thai_width(text, size, pdfcraft_fonts::helvetica_width)
+}
+
 /// A stamp's text line shrinks to this share of its usual size, or to this size in points if that
 /// is smaller, before it is cut: a line that is still legible is shown whole.
 const SMALLEST_STAMP_LINE: (f64, f64) = (1.0 / 3.0, 2.2);
@@ -980,7 +987,7 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             // The caption's box: its width along the text matrix, from the descender to the
             // cap height and a little over (Helvetica, as `draw_line` sets it).
             if let Some((text, m)) = &layout.caption {
-                let width = text_width(text, CAPTION_SIZE);
+                let width = caption_width(text, CAPTION_SIZE);
                 for (x, y) in [(0.0, -0.25), (width, -0.25), (0.0, 1.0), (width, 1.0)].map(|(x, y)| (x, y * CAPTION_SIZE)) {
                     points.extend([m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
                 }
@@ -1092,7 +1099,7 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
-            let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
+            let x = (context.rect[0] + context.rect[2] - caption_width(&value, size)) * 0.5;
             let y = context.rect[3] - 12.0;
             let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
             out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());

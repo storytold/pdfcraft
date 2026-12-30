@@ -239,7 +239,7 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
     let mut gap = None;
     if let Some(text) = line_caption(d) {
         let size = CAPTION_SIZE;
-        let width = text_width(&text, size);
+        let width = super::caption_width(&text, size);
         // Reading direction, and "up" across it.
         let (tx, ty) = if ux < 0.0 || (ux == 0.0 && uy < 0.0) { (-ux, -uy) } else { (ux, uy) };
         let (vx, vy) = (-ty, tx);
