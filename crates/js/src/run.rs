@@ -265,7 +265,20 @@ pub(crate) fn run_in_context(
         .unwrap_or_default();
     let field_keys =
         cached_keys.unwrap_or_else(|| fields.iter().map(|f| crate::host::field_cache_key(&f.name, f.object_id, f.instance_id)).collect());
-    objects.retain(|(field, _), _| field_keys.contains(field));
+    // PDF field identities survive renames, but their former parent objects do
+    // not. Index current names only when the script has cached a section.
+    let names = objects
+        .keys()
+        .any(|(_, parent)| parent.is_some())
+        .then(|| fields.iter().filter_map(|f| Some(((f.object_id?, f.instance_id), f.name.as_str()))).collect::<std::collections::HashMap<_, _>>());
+    objects.retain(|(field, parent), _| {
+        if !field_keys.contains(field) {
+            return false;
+        }
+        let Some(parent) = parent else { return true };
+        let name = field.1.and_then(|id| names.as_ref()?.get(&(id, field.2)).copied()).unwrap_or(&field.0);
+        name.strip_prefix(parent).is_some_and(|tail| tail.starts_with('.'))
+    });
     ctx.insert_data(RefCell::new(Host {
         event_name: String::new(),
         fields,
