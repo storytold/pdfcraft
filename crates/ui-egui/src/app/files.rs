@@ -3,6 +3,8 @@ use super::{DocId, DocView, LeftPanel, Mode, PasswordPrompt, PdfCraftApp, Recent
 use super::{OpenOutcome, OpenRequest, PendingOpen, open_worker};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::OpeningNotice;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::LaunchView;
 use crate::state::{OpenCommand, PendingAttachment};
 use craft::docpath::names::safe_file_name;
 #[cfg(not(target_arch = "wasm32"))]
@@ -332,11 +334,8 @@ impl PdfCraftApp {
                                 self.forget_closed_tab(path);
                             }
                         }
-                        if let Some((layout, continuous)) = pending.display_override
-                            && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
-                        {
-                            (view.view.display, view.view.continuous) = (layout, continuous);
-                            self.launch_display_target = Some(id);
+                        if let Some(launch) = pending.display_override {
+                            self.apply_launch(id, launch);
                         }
                         if let Some(meta) = &pending.recovered {
                             self.finish_recovery(meta);
@@ -967,7 +966,7 @@ impl PdfCraftApp {
                     }
                     self.attach_tab_to_target_group(idx, target_group);
                 }
-                if let Some((layout, continuous)) = p.display_override
+                if let Some((layout, continuous)) = p.display_override.and_then(|launch| launch.display)
                     && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
                 {
                     (view.view.display, view.view.continuous) = (layout, continuous);
@@ -1058,7 +1057,7 @@ impl PdfCraftApp {
         path: &str,
         group_target: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
-        self.open_path_request(path, None, None, group_target)
+        self.open_path_request(path, None, None, group_target.map(crate::last_session::OpenGroup::Existing))
     }
 
     /// Keep a chosen tool with its file until preparation and any password entry finish. The
@@ -1083,11 +1082,10 @@ impl PdfCraftApp {
         &mut self,
         path: &str,
         then: Option<&'static str>,
-        display_override: Option<(canvas::PageDisplay, bool)>,
-        target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+        display_override: Option<LaunchView>,
+        target_group: Option<crate::last_session::OpenGroup>,
     ) -> OpenOutcome {
         let then: Vec<_> = then.into_iter().map(OpenCommand::new).collect();
-        let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
@@ -1117,7 +1115,7 @@ impl PdfCraftApp {
         path: &str,
         after_open: Option<pdfcraft_render::RemoteDestination>,
         then: Vec<OpenCommand>,
-        display_override: Option<(canvas::PageDisplay, bool)>,
+        display_override: Option<LaunchView>,
         target_group: Option<crate::last_session::OpenGroup>,
         policy: OpenPolicy,
     ) -> OpenOutcome {
@@ -1158,14 +1156,13 @@ impl PdfCraftApp {
             if activate {
                 self.active = Some(i);
             }
-            if let Some((layout, continuous)) = display_override
-                && let Some(view) = self.views.get_mut(i)
-            {
-                (view.view.display, view.view.continuous) = (layout, continuous);
-                self.launch_display_target = Some(view.id);
-            }
             if let Some(destination) = after_open {
                 self.apply_destination_at(i, destination);
+            }
+            if let Some(launch) = display_override
+                && let Some(id) = self.views.get(i).map(|view| view.id)
+            {
+                self.apply_launch(id, launch);
             }
             self.attach_tab_to_target_group(i, target_group);
             return OpenOutcome::Focused;
@@ -1294,13 +1291,11 @@ impl PdfCraftApp {
         if request.activate || !request.commands.is_empty() {
             self.active = Some(index);
         }
-        if let Some((layout, continuous)) = request.display {
-            let view = &mut self.views[index];
-            (view.view.display, view.view.continuous) = (layout, continuous);
-            self.launch_display_target = Some(view.id);
-        }
         if let Some(destination) = request.destination {
             self.apply_destination_at(index, destination);
+        }
+        if let Some(launch) = request.display {
+            self.apply_launch(doc, launch);
         }
         self.attach_tab_to_target_group(index, request.group);
         self.run_open_commands(ctx, doc, request.commands);
@@ -1400,6 +1395,20 @@ impl PdfCraftApp {
         Ok(())
     }
 
+    /// Gives launch document `id` its own display and zoom, once, over the zoom of the place it opens at. A zoom chosen
+    /// afterwards stays, whatever the launch's other files do.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_launch(&mut self, id: DocId, launch: LaunchView) {
+        let Some(view) = self.views.iter_mut().find(|view| view.id == id) else { return };
+        view.apply_launch_view(launch.display, launch.zoom);
+        if launch.zoom.is_some()
+            && let Some(pending) = self.pending_destinations.iter_mut().find(|pending| pending.doc == id)
+        {
+            pending.keep_zoom = true;
+        }
+        self.launch_display_target = Some(id);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn settle_launch_layout(&mut self) {
         if self.pending_opens.iter().any(|open| open.display_override.is_some())
@@ -1409,18 +1418,35 @@ impl PdfCraftApp {
         }
         // Follow the existing completion/activation order, not a guessed tab index or path.
         // Failed or cancelled opens cannot cause the layout to land on a restored document.
-        if let Some((layout, continuous)) = self.launch_layout.take()
-            && let Some(id) = self.launch_display_target
+        let layout = self.launch_layout.take();
+        let Some(id) = self.launch_display_target else { return };
+        if layout.is_some()
             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
         {
-            (view.view.display, view.view.continuous) = (layout, continuous);
+            view.apply_launch_view(layout, None);
         }
     }
 
     /// Open one native file with a transient display override, including after a password prompt.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path_with_display(&mut self, path: &str, layout: canvas::PageDisplay, continuous: bool) {
-        self.open_path_request(path, None, Some((layout, continuous)), None);
+        self.open_launch_path(path, Some((layout, continuous)), None);
+    }
+
+    /// Open a command-line PDF with its transient display and zoom, after its own initial view.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_launch_path(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
+        let launch = (display.is_some() || zoom.is_some()).then_some(LaunchView { display, zoom });
+        let group = self.take_launch_group(path);
+        self.open_path_request(path, None, launch, group);
+    }
+
+    /// Track a command-line PDF for an explicit layout, even without a display or zoom override.
+    /// The layout itself is applied once the named opens settle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_launch_path_for_layout(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
+        let group = self.take_launch_group(path);
+        self.open_path_request(path, None, Some(LaunchView { display, zoom }), group);
     }
 
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.

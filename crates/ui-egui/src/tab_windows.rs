@@ -69,7 +69,7 @@ pub(crate) struct WindowOpenRequest {
     pub commands: Vec<crate::state::OpenCommand>,
     pub scope: Option<crate::agent_scope::Guard>,
     pub group: Option<crate::last_session::OpenGroup>,
-    pub display: Option<(crate::canvas::PageDisplay, bool)>,
+    pub display: Option<crate::state::LaunchView>,
     pub activate: bool,
 }
 
@@ -189,6 +189,7 @@ mod native {
         fn swap(root: &mut PdfCraftApp, child: &mut PdfCraftApp) {
             std::mem::swap(&mut root.session, &mut child.session);
             std::mem::swap(&mut root.agent_input, &mut child.agent_input);
+            std::mem::swap(&mut root.retired_agent_command_guard, &mut child.retired_agent_command_guard);
             std::mem::swap(&mut root.watch, &mut child.watch);
             std::mem::swap(&mut root.watch_changes, &mut child.watch_changes);
             std::mem::swap(&mut root.autosave, &mut child.autosave);
@@ -842,6 +843,10 @@ mod native {
             if self.recovered_paths.remove(&id) {
                 child.recovered_paths.insert(id);
             }
+            // An automatic recognition also belongs to this window when it is on the redo stack.
+            if let Some(doc) = self.session.get(id) {
+                child.auto_ocr_steps.extend(self.auto_ocr_steps.extract_if(.., |step| doc.holds_step(*step)));
+            }
             if self.placed_signatures.remove(&id) {
                 child.placed_signatures.insert(id);
             }
@@ -883,6 +888,8 @@ mod native {
                     let fullscreen = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.fullscreen == Some(true));
                     self.set_window_availability(!fullscreen && !self.root.screen_mode.is_full_screen() && WindowHost::of(ctx).opens_windows());
                 }
+                // Only the root owns the agent connection, even when a detached window has focus.
+                crate::agents::sync(&mut self.root, ctx);
                 // Output belongs to the preceding frame, even if OS focus moved meanwhile.
                 self.drain_frame_output(ctx);
                 // Viewport snapshots can lag a focus event by several passes. Use them
@@ -1525,7 +1532,7 @@ mod native {
                     parent,
                     pdfcraft_engine::Edit::AddAttachment {
                         name: "embedded.pdf".into(),
-                        bytes,
+                        bytes: bytes.clone(),
                         description: None,
                         mime: Some("application/pdf".into()),
                     },
@@ -1563,6 +1570,34 @@ mod native {
             assert!(host.windows[0].focus_requested, "GoToE raises the same detached window");
             assert_eq!(host.windows[0].app.views[0].current(), 1);
             assert_eq!(host.root.session.docs().len(), count);
+            assert!(host.root.session.get(id).unwrap().dirty);
+
+            // The same PDF attached to a page under the same name is a distinct attachment.
+            let shape = pdfcraft_engine::Shape::Attachment {
+                at: [20.0, 20.0],
+                icon: pdfcraft_engine::AttachIcon::PushPin,
+                file: "embedded.pdf".into(),
+                data: bytes,
+            };
+            let style = pdfcraft_engine::Style::default_for(&shape);
+            let annotation = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() };
+            host.root.session.apply(parent, pdfcraft_engine::Edit::AddAnnotation(annotation)).unwrap();
+            let attachments = &host.root.session.get(parent).unwrap().info.attachments;
+            let page = attachments.iter().position(|a| matches!(a.source, pdfcraft_render::AttachmentSource::Annotation { .. })).unwrap();
+            let document = attachments.iter().position(|a| matches!(a.source, pdfcraft_render::AttachmentSource::Document { .. })).unwrap();
+            assert_eq!(attachments[page].name, attachments[document].name);
+            host.windows[0].focus_requested = false;
+            host.root.attachment_action(&ctx, parent, page, true);
+            host.route_opens(&ctx);
+            assert_eq!(host.root.session.docs().len(), count + 1);
+            assert!(!host.windows[0].focus_requested);
+            let other = host.root.active_ids().unwrap().1;
+            assert_ne!(id, other);
+            assert!(!host.root.session.get(other).unwrap().dirty);
+            host.root.attachment_action(&ctx, parent, document, true);
+            host.route_opens(&ctx);
+            assert!(host.windows[0].focus_requested);
+            assert_eq!(host.root.session.docs().len(), count + 1);
             assert!(host.root.session.get(id).unwrap().dirty);
         }
 
@@ -2230,6 +2265,39 @@ mod native {
             assert!(host.root.session.get(id).is_some());
             assert!(host.root.attachment_zone(id).is_none());
             assert!(!host.root.attachment_tabs.contains(&id));
+        }
+
+        #[test]
+        fn automatic_ocr_is_still_recognized_after_detaching_with_a_redo_pending() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let (id, key) = (host.root.views[0].id, host.root.views[0].view_key());
+            let kept = host.root.active_ids().unwrap().1;
+            for doc in [id, kept] {
+                let word = pdfcraft_engine::ocr::PlacedWord {
+                    text: "scanned".into(),
+                    origin: [72.0, 200.0],
+                    across: [60.0, 0.0],
+                    up: [0.0, 12.0],
+                    confidence: None,
+                    source: "ocrs".into(),
+                };
+                host.root.session.apply(doc, pdfcraft_engine::Edit::AddOcrText { page: 0, words: vec![word] }).unwrap();
+                host.root.auto_ocr_steps.push(host.root.session.get(doc).unwrap().undo_step().unwrap());
+            }
+            host.root.session.undo(id).unwrap();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let check_undo = |app: &mut PdfCraftApp| {
+                app.posted_notices.clear();
+                app.undo(&ctx);
+                assert!(crate::notices::texts(app, &egui::Context::default()).iter().any(|text| text.contains("Scan & OCR ▸ Recognize text")));
+            };
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                child.redo(&ctx);
+                check_undo(child);
+            }));
+            check_undo(&mut host.root);
         }
 
         #[test]
@@ -2902,6 +2970,12 @@ mod native {
             assert!(host.windows[0].app.views[0].current() > page);
             assert!(!host.root.session.get(id).unwrap().dirty, "Undo ran on the detached document");
             assert!(host.root.session.get(root_id).unwrap().dirty, "the original window's document was untouched");
+            let original_zoom = host.root.views[0].zoom();
+            host.root.open_launch_path(&format!("{path}#page=3"), Some((craft::pages::PageDisplay::TwoUp, false)), Some(1.75));
+            host.route_opens(&ctx);
+            let view = &host.windows[0].app.views[0];
+            assert_eq!((view.current(), view.view.display, view.zoom()), (2, craft::pages::PageDisplay::TwoUp, 1.75));
+            assert_eq!(host.root.views[0].zoom(), original_zoom);
             assert_eq!(host.root.session.docs().len(), count);
             assert!(host.root.pending_opens.is_empty());
             std::fs::remove_file(path).unwrap();
