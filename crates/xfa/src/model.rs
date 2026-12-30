@@ -293,9 +293,18 @@ impl Anchor {
     }
 }
 
+/// One stop whose position depends on the text after the tab, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AlignedTab {
+    Right(f64),
+    Center(f64),
+    Decimal(f64),
+}
+
 /// Paragraph properties as written on an element; `None` inherits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParaSpec {
+    pub aligned_tab: Option<Option<AlignedTab>>,
     pub h_align: Option<HAlign>,
     pub v_align: Option<VAlign>,
     pub line_height: Option<f64>,
@@ -308,6 +317,7 @@ pub struct ParaSpec {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Para {
+    pub aligned_tab: Option<AlignedTab>,
     pub h_align: HAlign,
     pub v_align: VAlign,
     /// `None`: 1.15 × the font size.
@@ -322,6 +332,7 @@ pub struct Para {
 impl Para {
     pub fn apply(&self, spec: &ParaSpec) -> Para {
         Para {
+            aligned_tab: spec.aligned_tab.unwrap_or(self.aligned_tab),
             h_align: spec.h_align.unwrap_or(self.h_align),
             v_align: spec.v_align.unwrap_or(self.v_align),
             line_height: spec.line_height.or(self.line_height),
@@ -836,6 +847,8 @@ pub struct Paragraph {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
     pub text: String,
+    /// A literal tab in plain text. Tabs in XHTML are ordinary whitespace.
+    pub plain_tab: bool,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,

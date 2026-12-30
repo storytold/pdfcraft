@@ -207,13 +207,42 @@ pub fn prefix(s: &str, max: usize) -> &str {
     s.get(..end).unwrap_or_default()
 }
 
+/// An aligned label and value occupy a single line. If the stop would cause
+/// overlap or overflow, let the ordinary word breaker wrap the text instead.
+fn tab_row(text: &str, face: &Face, tab: crate::model::AlignedTab, room: f64) -> Option<Vec<Word>> {
+    use crate::model::AlignedTab;
+    let (label, value) = text.split_once('\t')?;
+    if value.contains('\t') || value.trim().is_empty() {
+        return None;
+    }
+    let left = face.width(label);
+    let right = face.width(value.trim_end_matches(' '));
+    let x = match tab {
+        AlignedTab::Right(stop) => stop - right,
+        AlignedTab::Center(stop) => stop - right / 2.0,
+        AlignedTab::Decimal(stop) => stop - value.split_once('.').map_or(right, |(whole, _)| face.width(whole)),
+    };
+    if x <= left || x + right > room {
+        return None;
+    }
+    let word = |s: &str, width| Word { text: s.to_string(), face: face.clone(), width, link: None };
+    let mut row = Vec::new();
+    if !label.is_empty() {
+        row.push(word(label, left));
+    }
+    row.push(word("", x - left));
+    row.push(word(value, face.width(value)));
+    Some(row)
+}
+
 /// Break the runs of a paragraph into words (spaces stay attached to the word before them).
 /// Embedded values take from `embed_left` bytes and are cut when it runs out; `embed` is asked
 /// for at most that many bytes of each.
-fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed_left: &mut usize) -> Vec<Word> {
+fn words(runs: &[Run], base: &Face, para: &Para, width: f64, embed: &dyn Fn(&str, usize) -> String, embed_left: &mut usize) -> Vec<Word> {
     let mut out = Vec::new();
     for run in runs {
         let face = base.with_run(run);
+        let tab = run.plain_tab && runs.len() == 1 && para.aligned_tab.is_some() && para.text_indent == 0.0 && para.h_align == HAlign::Left;
         let text: String = match &run.embed {
             Some(_) if *embed_left == 0 => String::new(),
             Some(id) => {
@@ -228,6 +257,7 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
                 .text
                 .chars()
                 .filter_map(|c| match c {
+                    '\t' if tab => Some('\t'),
                     '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' | '\u{2009}' | '\u{202F}' | '\u{3000}' => Some(' '),
                     '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' => None,
                     '\u{2010}'..='\u{2013}' => Some('-'),
@@ -236,8 +266,15 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
                 })
                 .collect(),
         };
+        if tab
+            && let Some(stop) = para.aligned_tab
+            && let Some(row) = tab_row(&text, &face, stop, width - para.margin_left - para.margin_right)
+        {
+            return row;
+        }
         let mut cur = String::new();
         for ch in text.chars() {
+            let ch = if ch == '\t' && tab { ' ' } else { ch };
             cur.push(ch);
             if ch == ' ' {
                 let width = face.width(&cur);
@@ -264,7 +301,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     // Every paragraph's words first (the hang depends on the widest glyph), in order, so
     // embedded fields share one text budget as they did paragraph by paragraph.
     let mut embed_left = MAX_EMBEDDED;
-    let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left)).collect();
+    let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, para, rect.w, embed, &mut embed_left)).collect();
     // A negative textIndent is a hanging indent: the first line starts left of the others. It
     // never starts left of the box, so the others move in to make room, as other viewers lay
     // such labels out; never so far that a line after the first has no room for the widest
@@ -364,6 +401,15 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         // Words of one face and one link make one span, so a link's text is a span of its own.
         let mut run: Option<Span> = None;
         for w in line.words {
+            // A tab gap advances the pen but contributes no glyphs or underline.
+            if w.text.is_empty() {
+                if let Some(s) = run.take() {
+                    x += s.face.width(&s.text);
+                    spans.push(s);
+                }
+                x += w.width;
+                continue;
+            }
             match &mut run {
                 Some(s) if s.face == w.face && s.link == w.link => s.text.push_str(&w.text),
                 _ => {
@@ -390,8 +436,11 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
     // box will be as wide as this.
     let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
-    let widest =
-        rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
+    let widest = rich
+        .paragraphs
+        .iter()
+        .map(|p| words(&p.runs, base, para, f64::INFINITY, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>())
+        .fold(0.0, f64::max);
     (margin_left + first_indent + widest + para.margin_right).max(0.0)
 }
 
@@ -446,7 +495,10 @@ pub fn plain(text: &str) -> RichText {
         paragraphs: text
             .replace("\r\n", "\n")
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
+            .map(|l| crate::model::Paragraph {
+                runs: vec![Run { text: l.to_string(), plain_tab: l.contains('\t'), ..Run::default() }],
+                h_align: None,
+            })
             .collect(),
     }
 }
