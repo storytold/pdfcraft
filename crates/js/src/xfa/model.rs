@@ -152,8 +152,8 @@ pub struct XfaOutcome {
     /// Limits the script ran into (too many effects, message boxes or console lines): what
     /// was left out, for the caller to report.
     pub notes: Vec<String>,
-    /// The script ran past its time limit and was left running on its own thread (the engine
-    /// can't interrupt it): the caller should run no more of this form's scripts.
+    /// The caller stopped waiting or the evaluator stopped the script. Discard its effects.
+    /// Do not run more scripts for this form event.
     pub abandoned: bool,
     /// How many message boxes the script showed: the answers it took from
     /// [`XfaEvent::answers`], so the next script of the event starts after them.

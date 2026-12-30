@@ -7,6 +7,7 @@
 //! every script also got a thread of its own and the caller rebuilt the form for each: a form
 //! with hundreds of calculations spent its open-time budget on that.
 //!
+//! An abandoned JavaScript evaluation does not return its buffered effects.
 //! A script that runs past its time limit is abandoned on the thread and the session is dead
 //! from then on. A script that fails from a fault in the engine (a panic) loses only itself:
 //! the thread is replaced for the next script. On wasm there are no threads: scripts run here.
@@ -98,7 +99,7 @@ mod native {
     struct Worker {
         to: Sender<Box<Script>>,
         from: Receiver<Reply>,
-        /// Set when the script is given up on: it stops at its next step and the thread ends.
+        /// The JavaScript evaluator checks this flag between polls.
         stop: Arc<AtomicBool>,
     }
 
@@ -106,7 +107,7 @@ mod native {
     pub struct XfaSession {
         doc: XfaDoc,
         worker: Option<Worker>,
-        /// A script ran past its limit: its thread is left to it and nothing more runs.
+        /// A script was abandoned. Do not send another script for this event.
         dead: Option<String>,
         /// How long the engine has to be ready for a script ([`ENGINE_START_LIMIT`] by default).
         start_limit: Duration,
@@ -230,8 +231,7 @@ mod native {
                 let left = deadline.map_or(limit, |d| d.saturating_duration_since(Instant::now()));
                 match worker.from.recv_timeout(left) {
                     Ok(Reply::Outcome(mut o)) => {
-                        // A FormCalc script its own clock stopped reports as abandoned: the
-                        // session ends as it does when the wait runs out first.
+                        // An evaluator can stop the script before the caller's deadline.
                         if o.abandoned {
                             self.dead = o.error.clone();
                             self.worker = None;
@@ -268,8 +268,7 @@ mod native {
                         } else {
                             format!("the script engine took longer than {:.0} s to start", start_limit.as_secs_f64())
                         };
-                        // The script stops at its next step; dropping the sender then ends the
-                        // thread's loop.
+                        // JavaScript checks the flag between polls. FormCalc uses its own clock.
                         worker.stop.store(true, Ordering::SeqCst);
                         self.dead = Some(why.clone());
                         self.worker = None;
@@ -290,7 +289,7 @@ mod native {
     use super::{Script, run_script};
     use crate::xfa::{XfaDoc, XfaOutcome};
 
-    /// The scripts of one event, run here (no threads on wasm: a script's own limits bound it).
+    /// Scripts run on the caller's thread on wasm.
     pub struct XfaSession {
         doc: XfaDoc,
     }

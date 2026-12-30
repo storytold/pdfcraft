@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::globals::install;
 use super::host::{Shared, XHost};
 use super::model::{XfaDoc, XfaEvent, XfaNode, XfaOutcome, clip_result};
-use super::{Attribute, Context, JsResult, Limits, RefCell, Source, js_string, refuse, s, text};
+use super::{Context, JsResult, Limits, RefCell, Source, refuse, text};
 
 /// Run `script` for `event` on the form `root` (the root subform), from node `event.target`.
 pub fn run_xfa(script: &str, event: &XfaEvent, doc: &XfaDoc, root: &XfaNode, limits: Limits) -> XfaOutcome {
@@ -28,11 +28,9 @@ pub fn run_xfa(script: &str, event: &XfaEvent, doc: &XfaDoc, root: &XfaNode, lim
     run_here(script, event, doc, Arc::new(root.clone()), false, limits, &|| {})
 }
 
-/// [`run_xfa`] with a time limit: a script still running `timeout` after the engine is ready
-/// (loops inside nested function calls can run for hours within the engine's per-frame loop
-/// limit) is left on its thread, which ends when the engine's own limits stop it, and an
-/// outcome with `abandoned` set comes back at once. In the browser build there are no
-/// threads: the script runs to its limits.
+/// On native targets, `timeout` starts when the engine is ready. If it expires, return an abandoned outcome.
+/// The worker checks the stop flag between evaluator polls. A poll has no time limit.
+/// On wasm, evaluation runs on the caller's thread without a wall-clock timeout.
 pub fn run_xfa_within(script: &str, event: &XfaEvent, doc: &XfaDoc, root: XfaNode, limits: Limits, timeout: std::time::Duration) -> XfaOutcome {
     if let Some(why) = refuse(script) {
         return XfaOutcome { error: Some(why), ..Default::default() };
@@ -73,7 +71,7 @@ pub(crate) fn run_within_limits(
         let failed = |why: String| XfaOutcome { error: Some(why), ..Default::default() };
         let abandoned = |why: String| XfaOutcome { error: Some(why), abandoned: true, ..Default::default() };
         let (tx, rx) = std::sync::mpsc::channel();
-        // Set when the caller stops waiting: the script then stops at its next step.
+        // The JavaScript evaluator checks this flag between polls.
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = stop.clone();
         let spawned = std::thread::Builder::new().name(name.into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
@@ -154,14 +152,14 @@ pub(crate) fn run_here(
     let current = host_state.current;
     ctx.insert_data(RefCell::new(host_state));
     let mut out = XfaOutcome::default();
+    let mut interrupted = false;
     let result = (|| -> JsResult<()> {
         install(&mut ctx, event, doc, current)?;
         // Ready for the script: its time starts now, the set-up above not charged to it.
         started();
-        ctx.register_global_property(js_string!("__xfa_src"), s(script), Attribute::CONFIGURABLE)?;
         // Evaluate the source itself: native Function.call and direct eval
         // would both run it synchronously inside a single poll.
-        let r = crate::interrupt::eval(&mut ctx, script)?;
+        let r = crate::interrupt::eval_observed(&mut ctx, script.as_bytes(), crate::interrupt::MAX_STEPS, &mut interrupted)?;
         if !r.is_undefined() {
             // Best effort: a value that can't be made text (a symbol, say) is no failure.
             out.result = Some(text(&r, &mut ctx).unwrap_or_default());
@@ -174,6 +172,9 @@ pub(crate) fn run_here(
         Ok(())
     })();
     if let Err(e) = result {
+        if interrupted {
+            return XfaOutcome { abandoned: true, error: Some("the XFA script was interrupted".into()), ..Default::default() };
+        }
         out.error = Some(e.to_string());
     }
     if let Some(h) = ctx.remove_data::<Shared>() {
@@ -185,4 +186,38 @@ pub(crate) fn run_here(
     }
     clip_result(&mut out);
     out
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::interaction::{InteractiveEvent, set_host};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn only_completed_errors_keep_xfa_effects() {
+        fn run(source: &str) -> XfaOutcome {
+            run_here(source, &XfaEvent::default(), &XfaDoc::default(), Arc::new(XfaNode::default()), false, Limits::default(), &|| {})
+        }
+        let completed = run("xfa.host.resetData('amount'); throw 7;");
+        assert!(completed.error.is_some() && !completed.abandoned);
+        assert_eq!(completed.effects.len(), 1);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        crate::interrupt::set_stop(Some(stop.clone()));
+        set_host(Some(tx));
+        let answer = std::thread::spawn(move || {
+            let Ok(InteractiveEvent::Prompt(_, reply)) = rx.recv_timeout(std::time::Duration::from_secs(5)) else { return false };
+            stop.store(true, Ordering::SeqCst);
+            reply.send(None).is_ok()
+        });
+        let stopped = run("xfa.host.resetData('amount'); app.alert('Continue'); var n = 0; for (var i = 0; i < 2048; i++) n += i; n");
+        set_host(None);
+        crate::interrupt::set_stop(None);
+        assert!(answer.join().unwrap());
+        assert!(stopped.abandoned && stopped.error.is_some());
+        assert!(stopped.effects.is_empty() && stopped.result.is_none());
+        assert_eq!(stopped.messages, 0);
+    }
 }

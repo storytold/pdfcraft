@@ -1,13 +1,8 @@
-//! Cooperative interruption for Boa’s asynchronous evaluation loop.
+//! Cooperative interruption for Boa's outer asynchronous evaluation loop.
 //!
-//! A script's own limits count loop iterations and recursion per call frame, so scripts that
-//! branch into many calls run far longer than any one limit suggests, and a worker whose caller
-//! gave up on it would run on until they ended. A script evaluated here runs in steps the engine
-//! hands back between (`Script::evaluate_async_with_budget`): after each, the thread's stop flag
-//! ([`set_stop`]) and a total allowance of steps are checked, and the script is dropped when
-//! either says so. Boa 0.22 runs native builtins, their nested JS callbacks
-//! and direct eval synchronously. Those calls cannot yield to this check and
-//! their inner cycles do not count toward the step allowance.
+//! The host checks the stop flag and the allowance when an evaluation yields.
+//! A poll can include synchronous native work, nested callbacks, or direct eval.
+//! The host cannot count the inner cycles or stop that work before the poll returns.
 
 use std::future::Future;
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -23,11 +18,10 @@ use std::{
 use boa_engine::error::RuntimeLimitError;
 use boa_engine::{Context, JsResult, JsValue, Script, Source};
 
-/// Engine cycles run between two checks.
+/// Cycle budget requested for an outer poll.
 const STEP: u32 = 1024;
 
-/// Steps one script may take in all: about two billion engine cycles, which the loop-iteration and
-/// recursion limits of a script that does real work never reach.
+/// Maximum yields for one evaluation. Initializers and the action each have a separate allowance.
 pub(crate) const MAX_STEPS: u64 = 1 << 21;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +30,7 @@ thread_local! {
     static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
-/// Make the scripts this thread runs from now on stop when `flag` is set. `None` clears it.
+/// Set or clear the native worker's stop flag.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn set_stop(flag: Option<Arc<AtomicBool>>) {
     STOP.with(|s| *s.borrow_mut() = flag);
@@ -47,15 +41,14 @@ fn stopped() -> bool {
     STOP.with(|s| s.borrow().as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
 }
 
-/// No threads in the browser build: only the step allowance ends a script there.
+/// The browser build has no cross-thread stop flag.
 #[cfg(target_arch = "wasm32")]
 fn stopped() -> bool {
     false
 }
 
-/// `ctx.eval(Source::from_bytes(source))`, but in steps: it ends with a runtime-limit error once
-/// this thread's stop flag is set or [`MAX_STEPS`] steps are used. The context is not used again
-/// after that, as when any limit ends a script part-way.
+/// Evaluate the source with this thread's stop flag and a new yield allowance.
+/// Discard the context if the host drops a pending evaluation.
 pub(crate) fn eval(ctx: &mut Context, source: impl AsRef<[u8]>) -> JsResult<JsValue> {
     eval_within(ctx, source.as_ref(), MAX_STEPS)
 }
@@ -86,29 +79,32 @@ pub(crate) fn eval_observed(ctx: &mut Context, source: &[u8], max_steps: u64, in
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
-    /// Many calls, each within the per-frame loop limit, add up to far more than any one limit;
-    /// the step allowance ends them, and so does the stop flag.
     #[test]
-    fn a_script_stops_at_its_step_allowance_and_when_told_to() {
+    fn a_completed_vm_limit_is_not_a_dropped_evaluation() {
+        let source = b"var n = 0; for (var i = 0; i < 1000; i++) n += i; n";
         let mut ctx = Context::default();
-        assert_eq!(eval_within(&mut ctx, b"var a = 0; for (var i = 0; i < 100; i++) a += i; a", 1 << 20).unwrap().to_i32(&mut ctx).unwrap(), 4950);
-        let forever = b"function f() { for (;;) {} } f()";
-        let mut ctx = Context::default();
+        assert_eq!(eval_within(&mut ctx, source, MAX_STEPS).unwrap().as_number(), Some(499500.0));
+
         let mut interrupted = false;
-        assert!(eval_observed(&mut ctx, b"throw 42", 50, &mut interrupted).is_err());
+        assert!(eval_observed(&mut ctx, b"throw 42", MAX_STEPS, &mut interrupted).is_err());
         assert!(!interrupted);
-        let err = eval_observed(&mut ctx, forever, 50, &mut interrupted).unwrap_err();
-        assert!(interrupted);
-        assert!(err.as_engine().is_some_and(|e| matches!(e, boa_engine::error::EngineError::RuntimeLimit(_))), "{err}");
-        let flag = Arc::new(AtomicBool::new(true));
-        set_stop(Some(flag));
+        ctx.runtime_limits_mut().set_loop_iteration_limit(1);
+        let err = eval_observed(&mut ctx, source, MAX_STEPS, &mut interrupted).unwrap_err();
+        assert!(err.as_engine().is_some_and(|e| matches!(e, boa_engine::error::EngineError::RuntimeLimit(_))));
+        assert!(!interrupted);
+
         let mut ctx = Context::default();
-        assert!(eval_within(&mut ctx, forever, u64::MAX).is_err());
+        assert!(eval_observed(&mut ctx, source, 1, &mut interrupted).is_err());
+        assert!(interrupted);
+
+        let mut ctx = Context::default();
+        set_stop(Some(Arc::new(AtomicBool::new(true))));
+        let result = eval_observed(&mut ctx, source, MAX_STEPS, &mut interrupted);
         set_stop(None);
+        assert!(result.is_err() && interrupted);
     }
 }
