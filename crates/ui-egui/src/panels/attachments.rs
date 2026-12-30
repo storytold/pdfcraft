@@ -1,10 +1,10 @@
 //! The Attachments panel: the document's embedded files and file-attachment annotations, with Save,
-//! Open and Delete on each row and the row's menu.
+//! Open and Delete on each row and the row's menu, which also copies, cuts and pastes files.
 // PLAN: assumed `super::right::PanelResult` and a `BodyCx` passed to `show` (pdf-chrome-w13 calls `show(app, ui)` today).
 
-use craft::behavior::{DisplayOrder, IconId, ItemSource};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{BodyCx, CollectionEvent, Entry, SelectMode, Show as _, ShowCollection as _};
+use craft::ui::contract::{Bind, BodyCx, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
@@ -12,6 +12,7 @@ use craft::ui::primitives::IconSpec;
 use super::right::PanelResult;
 use super::{empty_state, human_size};
 use crate::PdfCraftApp;
+use crate::editing::attachment_clip::{AttachmentClipAction, AttachmentsKeys, attachable};
 
 const SAVE: TrailingPart = TrailingPart::new(0);
 const OPEN: TrailingPart = TrailingPart::new(1);
@@ -22,6 +23,9 @@ const MENU_OPEN: u8 = 0;
 const MENU_SAVE: u8 = 1;
 const MENU_DESCRIBE: u8 = 2;
 const MENU_DELETE: u8 = 3;
+const MENU_COPY: u8 = 4;
+const MENU_CUT: u8 = 5;
+const MENU_PASTE: u8 = 6;
 
 /// The attachments, keyed by position.
 struct Attached(usize);
@@ -53,9 +57,17 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
     let Some((_, id)) = app.active_ids() else { return result };
     let Some(doc) = app.session.get(id) else { return result };
     let info = &doc.info;
-    let attachable = doc.allows_modification() && doc.read_only_reason.is_none();
-    if attachable && Button::new(tl!("Attach a file…").to_string()).show(ui).clicked() {
-        result.command = Some("edit.attach");
+    let attachable = attachable(doc);
+    let can_paste = attachable && app.attachment_clipboard.is_some();
+    if attachable {
+        ui.horizontal_wrapped(|ui| {
+            if Button::new(tl!("Attach a file…").to_string()).show(ui).clicked() {
+                result.command = Some("edit.attach");
+            }
+            if Button::new(tl!("Paste attachment").to_string()).enabled(can_paste).show(ui).clicked() {
+                result.attachment_clip = Some(AttachmentClipAction::Paste);
+            }
+        });
     }
     if info.attachments.is_empty() {
         empty_state(ui, "paperclip", tl!("This document has no attachments."));
@@ -80,25 +92,28 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
         }
         parts.join("  ·  ")
     };
-    let out = List::<usize>::new(tl!("Attachments").to_string()).select(SelectMode::Single).natural_height(true).show_items(
-        ui,
-        &Attached(info.attachments.len()),
-        &mut |key, _| {
-            let Some(a) = info.attachments.get(*key) else { return ListRow::new("") };
-            let mut row = ListRow::new(a.name.clone()).icon(IconSpec::svg(IconId::new("paperclip"))).detail(detail(a)).trailing_part(
-                SAVE,
-                TrailingFace::Icon(IconSpec::svg(IconId::new("file-down"))),
-                tl!("Save attachment…").to_string(),
-            );
-            if is_pdf(a) {
-                row = row.trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(IconId::new("file-input"))), tl!("Open in a new tab").to_string());
-            }
-            if deletable(a).is_some() {
-                row = row.trailing_part(DELETE, TrailingFace::Icon(IconSpec::svg(IconId::new("trash-2"))), tl!("Delete attachment").to_string());
-            }
-            row
-        },
-    );
+    // The selected row is kept here between passes, and the app is told which it is for the keys.
+    let selection_slot = cx.id.with("attachment-selection");
+    let mut held = cx.memory.shown::<Selection<usize>>(selection_slot).clone();
+    let list = List::<usize>::new(tl!("Attachments").to_string()).select(SelectMode::Single).natural_height(true).selection(Bind::bound(&mut held));
+    let out = list.show_items(ui, &Attached(info.attachments.len()), &mut |key, icx| {
+        let Some(a) = info.attachments.get(*key) else { return ListRow::new("") };
+        let mut row = ListRow::new(a.name.clone())
+            .state(icx.row.clone())
+            .icon(IconSpec::svg(IconId::new("paperclip")))
+            .detail(detail(a))
+            .trailing_part(SAVE, TrailingFace::Icon(IconSpec::svg(IconId::new("file-down"))), tl!("Save attachment…").to_string());
+        if is_pdf(a) {
+            row = row.trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(IconId::new("file-input"))), tl!("Open in a new tab").to_string());
+        }
+        if deletable(a).is_some() {
+            row = row.trailing_part(DELETE, TrailingFace::Icon(IconSpec::svg(IconId::new("trash-2"))), tl!("Delete attachment").to_string());
+        }
+        row
+    });
+    let selected = held.items.first().copied().filter(|i| *i < info.attachments.len());
+    *cx.memory.shown::<Selection<usize>>(selection_slot) = held;
+    app.attachments_keys = Some(AttachmentsKeys { list: out.response.id, selected });
     // A double click opens a PDF in a new tab, as Acrobat opens an attachment; any other file is saved,
     // since PdfCraft opens only PDFs.
     // The row the open context menu belongs to lives in the panel body's memory, not in egui's temp data.
@@ -135,12 +150,24 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
     {
         let key = deletable(a);
         let mut entries = Vec::new();
+        let copyable = matches!(a.source, pdfcraft_render::AttachmentSource::Document { .. });
         if is_pdf(a) {
             entries.push(Entry::new(MENU_OPEN, tl!("Open in a new tab").to_string()));
         }
         entries.push(Entry::new(MENU_SAVE, tl!("Save attachment…").to_string()));
         if key.is_some() {
             entries.push(Entry::new(MENU_DESCRIBE, tl!("Edit description").to_string()));
+        }
+        if copyable {
+            entries.push(Entry::new(MENU_COPY, tl!("Copy attachment").to_string()));
+        }
+        if key.is_some() {
+            entries.push(Entry::new(MENU_CUT, tl!("Cut attachment").to_string()));
+        }
+        if attachable {
+            entries.push(Entry::new(MENU_PASTE, tl!("Paste attachment").to_string()).enabled(can_paste));
+        }
+        if key.is_some() {
             entries.push(Entry::new(MENU_DELETE, tl!("Delete attachment").to_string()));
         }
         match Menu::context(tl!("Attachment").to_string(), &out.response).pick(ui, &entries).picked {
@@ -151,6 +178,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
                     describe = Some((doc.edit_generation(), key, a.name.clone(), a.description.clone().unwrap_or_default(), a.has_description));
                 }
             }
+            Some(MENU_COPY) => result.attachment_clip = Some(AttachmentClipAction::Copy(ai)),
+            Some(MENU_CUT) => result.attachment_clip = Some(AttachmentClipAction::Cut(ai)),
+            Some(MENU_PASTE) => result.attachment_clip = Some(AttachmentClipAction::Paste),
             Some(MENU_DELETE) => {
                 if let Some(key) = key {
                     result.edit = Some(pdfcraft_engine::Edit::DeleteAttachment { key });

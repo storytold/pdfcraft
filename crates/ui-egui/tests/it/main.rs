@@ -22,6 +22,7 @@ mod actions;
 mod agents;
 mod animate;
 mod attach_picker_target;
+mod attachment_clipboard;
 mod attachment_row;
 mod bates_files;
 mod bookmark_position;

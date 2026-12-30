@@ -1,0 +1,171 @@
+//! Copy, Cut and Paste of an attached file in the Attachments panel, between open documents.
+
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use pdfcraft_ui_egui::PdfCraftApp;
+
+use super::attachment_row::{attachments_pdf, harness_with_pdf, right_click};
+
+const OTHER: &[u8] = include_bytes!("../data/form.pdf");
+
+type H = Harness<'static, PdfCraftApp>;
+
+/// A second document opened beside `doc.pdf`, which then shows.
+fn open_other(h: &mut H, name: &str, bytes: Vec<u8>) {
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, name, None, bytes).unwrap();
+    h.run_steps(3);
+}
+
+fn show_tab(h: &mut H, name: &str) {
+    // A changed document's tab carries a dot after its name.
+    h.get_by(|n| n.role() == Role::Tab && n.label().is_some_and(|t| t.starts_with(name))).click();
+    h.run_steps(3);
+}
+
+fn menu_pick(h: &mut H, row: &str, entry: &str) {
+    right_click(h, row);
+    h.get_by_role(Role::Menu).get_by_label(entry).click();
+    h.run_steps(3);
+}
+
+/// The names of the attachments of the document in tab `tab`.
+fn names(h: &H, tab: usize) -> Vec<String> {
+    let app = h.state();
+    app.session.get(app.views[tab].id).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect()
+}
+
+/// A document the owner forbids changing.
+fn locked() -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(OTHER.to_vec())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 8,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    })
+    .unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+#[test]
+fn a_copied_attachment_pastes_into_another_document_and_undoes() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    menu_pick(&mut h, "notes.txt", "Copy attachment");
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"]);
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "a copy leaves the original");
+    let app = h.state();
+    let doc = app.session.get(app.views[1].id).unwrap();
+    assert_eq!(doc.info.attachments[0].description.as_deref(), Some("Original"));
+    assert_eq!(doc.can_undo(), Some("Paste attachment notes.txt"));
+    // The clip stays: a second paste into the same document takes a free name.
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt", "notes.txt (2)"]);
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    h.state_mut().undo(&ctx);
+    assert!(names(&h, 1).is_empty());
+}
+
+#[test]
+fn a_cut_attachment_leaves_its_document_only_when_pasted() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "nothing is removed by the cut itself");
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"]);
+    assert_eq!(names(&h, 0), ["inner.pdf"], "the original goes once the paste worked");
+    assert!(!h.state().has_attachment_clip(), "a cut is pasted once");
+    show_tab(&mut h, "doc.pdf");
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "undo in the source brings the file back");
+    assert_eq!(names(&h, 1), ["notes.txt"], "each document has its own history");
+}
+
+#[test]
+fn a_cut_attachment_is_not_pasted_into_its_own_document() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"]);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("moves to another document"), "the user is told why: {notice}");
+    assert!(h.state().has_attachment_clip(), "the clip stays for another document");
+}
+
+#[test]
+fn paste_waits_for_a_copied_attachment_and_a_document_that_can_change() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    assert!(h.get_by_label("Paste attachment").accesskit_node().is_disabled(), "nothing copied");
+    right_click(&mut h, "notes.txt");
+    assert!(h.get_by_role(Role::Menu).get_by_label("Paste attachment").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    menu_pick(&mut h, "notes.txt", "Copy attachment");
+    open_other(&mut h, "locked.pdf", locked());
+    assert!(h.query_by_label("Paste attachment").is_none(), "a document that forbids changes offers no paste");
+    assert!(names(&h, 1).is_empty());
+}
+
+#[test]
+fn a_document_that_forbids_changes_lets_its_file_be_copied_but_not_cut() {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(attachments_pdf())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 8,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    })
+    .unwrap();
+    let mut h = harness_with_pdf(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    right_click(&mut h, "notes.txt");
+    let menu = h.get_by_role(Role::Menu);
+    assert!(menu.query_by_label("Cut attachment").is_none());
+    assert!(menu.query_by_label("Paste attachment").is_none());
+    menu.get_by_label("Copy attachment").click();
+    h.run_steps(3);
+    assert!(h.state().has_attachment_clip());
+}
+
+#[test]
+fn the_keys_copy_cut_and_paste_the_selected_attachment() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", attachments_pdf());
+    show_tab(&mut h, "doc.pdf");
+    let row = |h: &H| h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|t| t.starts_with("notes.txt"))).rect().center();
+    let at = row(&h);
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(3);
+    assert!(h.state().has_attachment_clip(), "Ctrl+C in the list copies the selected row");
+    show_tab(&mut h, "other.pdf");
+    let at = row(&h);
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt", "notes.txt (2)"], "Ctrl+V in the list pastes, taking a free name");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
+    h.run_steps(3);
+    assert_eq!(names(&h, 1).len(), 3, "a cut removes nothing until it is pasted");
+}
+
+fn click_at(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+}

@@ -483,6 +483,13 @@ impl PdfCraftApp {
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
+        if matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE)
+            && let Some(action) = self.attachment_command(ctx, id)
+            && let Some((_, doc)) = self.active_ids()
+        {
+            self.attachment_clip_action(ctx, doc, action);
+            return true;
+        }
         if id == crate::menus::PASTE {
             let Some(i) = self.active.filter(|&i| i < self.views.len()) else { return false };
             if self.views[i].session.forms.focus.is_some() {

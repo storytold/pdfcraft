@@ -18,7 +18,7 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 /// A one-page PDF with two embedded files: `inner.pdf` (a PDF) and `notes.txt`.
-fn attachments_pdf() -> Vec<u8> {
+pub(crate) fn attachments_pdf() -> Vec<u8> {
     let objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 7 0 R] >> >> >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -51,7 +51,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     harness_with_pdf(attachments_pdf())
 }
 
-fn harness_with_pdf(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+pub(crate) fn harness_with_pdf(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     harness_answering(pdf, Arc::new(ScriptedFiles::new()))
 }
 
@@ -118,7 +118,7 @@ fn double_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.run_steps(3);
 }
 
-fn right_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+pub(crate) fn right_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     let at = row_name(h, label);
     h.hover_at(at);
     h.run_steps(1);

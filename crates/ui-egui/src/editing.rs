@@ -6,6 +6,7 @@ use pdfcraft_engine::Edit;
 
 use crate::PdfCraftApp;
 
+pub(crate) mod attachment_clip;
 mod close;
 pub(crate) mod save;
 
