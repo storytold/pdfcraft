@@ -2712,7 +2712,8 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         }
         Some(PageMenuAction::FlattenComments) => {
             app.views[index].session.comments.select(None);
-            app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::Flatten { comments: true, fields: false });
+            app.views[index].session.pending_edit =
+                Some(pdfcraft_engine::Edit::Flatten { comments: true, fields: false, keep_signature_fields: false });
         }
         Some(PageMenuAction::AddBookmark) => {
             app.bookmark_action(ctx, crate::panels::BmAction::New);

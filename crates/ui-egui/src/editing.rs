@@ -3074,7 +3074,7 @@ mod revert_draft_tests {
         let mut app = app();
         let ctx = egui::Context::default();
         scroll_commit_and_edit(&mut app, "Typed");
-        app.views[0].session.pending_edit = Some(Edit::Flatten { comments: false, fields: true });
+        app.views[0].session.pending_edit = Some(Edit::Flatten { comments: false, fields: true, keep_signature_fields: false });
         assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, false));
         app.undo(&ctx);
         assert_eq!(value_of(&app, "name"), ["Typed"], "the commit landed before the flatten");
