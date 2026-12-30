@@ -359,7 +359,7 @@ impl PdfCraftApp {
             || spec.needs == commands::Needs::Redo && self.open_box_can_redo())
             && (spec.id != "edit.copy"
                 || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-                    // Selected text, or a picked picture, which Copy takes in its original format.
+                    // Selected text, or a picked picture, which Copy puts on the system clipboard.
                     !v.organize
                         && (self.is_preparing() && v.session.prepare.selected.is_some()
                             || v.session.all_text

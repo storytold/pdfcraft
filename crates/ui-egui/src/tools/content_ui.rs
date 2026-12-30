@@ -1325,22 +1325,28 @@ impl crate::PdfCraftApp {
 
     /// Copy Image: image `index` on `page`, at its own resolution, to the clipboard.
     pub fn copy_page_image(&mut self, page: usize, index: usize) -> bool {
-        // PLAN: a newer copy wins over a whole-document copy still reading its pages; `text_copies` has no
-        // cancel, so its drain (pdf-shell-w17, pdf-hub-w1) drops a finished copy older than this write.
         let Some((_, id)) = self.active_ids() else { return false };
         if !self.may_copy(id) {
             return false;
         }
         let Some(pixels) = self.session.get(id).map(|d| d.page_image_rgba(page, index)) else { return false };
         let copied = pixels.and_then(|(w, h, rgba)| {
-            let image = ClipboardImage { width: w, height: h, rgba: rgba.clone() };
-            self.clipboard.write_image(&image).map(|_| ()).map_err(|e| e.to_string())?;
-            self.last_copied_file = None;
-            self.last_copied_image = Some((w, h, rgba));
-            Ok((w, h))
+            let image = ClipboardImage { width: w, height: h, rgba };
+            let written = self.clipboard.write_image(&image).map_err(|e| e.to_string())?;
+            if written == craft::platform::clipboard::Written::Fenced {
+                return Ok(None);
+            }
+            self.cancel_text_copies();
+            if let Some(clip) = &mut self.page_clipboard {
+                clip.superseded_by_clip = Some(crate::state::NewerCopy::Image);
+            }
+            self.discard_copied_file();
+            self.last_copied_image = Some((w, h, image.rgba));
+            Ok(Some((w, h)))
         });
         match copied {
-            Ok((w, h)) => {
+            Ok(None) => false,
+            Ok(Some((w, h))) => {
                 self.notify_fmt("The image has been copied ({w} × {h} pixels)", &[("w", &w.to_string()), ("h", &h.to_string())]);
                 true
             }
@@ -1791,6 +1797,98 @@ mod tests {
         let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 128]);
         assert!(app.paste_received_image(&egui::Context::default(), 0, &image));
         assert_eq!(app.last_copied_image.unwrap().2, vec![255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn clearing_the_system_clipboard_after_an_image_copy_does_not_reopen_the_image_or_older_pages() {
+        use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        app.create_blank();
+        let png = crate::create_ui::png_from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+        app.add_image(&ctx, "test.png".into(), png);
+        assert!(app.execute(&ctx, "page.copy"));
+        assert!(app.copy_page_image(0, 0));
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 2);
+        assert!(app.page_clipboard.is_some(), "Organize Pages still owns the copied pages");
+
+        let _ = app.clipboard.write(&[]).unwrap();
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 2, "Create must respect a cleared system clipboard");
+    }
+
+    #[test]
+    fn a_blocked_image_copy_keeps_the_previous_file() {
+        use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        app.create_blank();
+        let png = crate::create_ui::png_from_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+        app.add_image(&egui::Context::default(), "test.png".into(), png);
+        let previous = ("old.png".to_string(), vec![1, 2, 3]);
+        app.last_copied_file = Some(previous.clone());
+        app.clipboard.set_synthetic(true);
+        assert!(!app.copy_page_image(0, 0));
+        assert_eq!(app.last_copied_file, Some(previous));
+        assert!(app.last_copied_image.is_none());
+    }
+
+    #[test]
+    fn create_uses_the_copied_image_on_an_event_clipboard_without_copied_pages() {
+        use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
+
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
+        app.create_blank();
+        let png = crate::create_ui::png_from_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+        app.add_image(&egui::Context::default(), "test.png".into(), png);
+        assert!(app.copy_page_image(0, 0));
+        assert!(app.page_clipboard.is_none());
+        assert!(app.read_clipboard().is_none());
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 2);
+        let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+        assert_eq!(doc.page_image_rgba(0, 0).unwrap(), (1, 1, vec![0, 255, 0, 255]));
+
+        app.clipboard.offer_paste(vec![Flavor::files(&[std::env::temp_dir().join("newer.png")])]);
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 2, "a newer file offer takes precedence over cached pixels");
+    }
+
+    #[test]
+    fn create_does_not_reuse_a_pasted_image_or_an_image_superseded_by_text_or_files() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
+
+        let pass = Arc::new(AtomicUsize::new(0));
+        let clock = pass.clone();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(EventClipboard::new(move || clock.load(Ordering::Relaxed) as u64, |_| Ok(0)));
+        app.create_blank();
+        let mut offered = craft::ui::runtime::commands::ClipContent::default();
+        offered.image = Some(egui::ColorImage::filled([1, 1], egui::Color32::GREEN).into());
+        app.paste_from_clipboard_at(&egui::Context::default(), 0, Some(&offered), None);
+        assert!(app.last_copied_image.is_some());
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 1, "a paste is not an internal copy");
+
+        assert!(app.copy_page_image(0, 0));
+        assert!(app.put_text("newer text"));
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 1, "a later text write supersedes the image");
+
+        assert!(app.copy_page_image(0, 0));
+        app.clipboard.offer_paste(vec![Flavor::files(&[std::env::temp_dir().join("newer.png")])]);
+        app.create_from_clipboard();
+        pass.store(1, Ordering::Relaxed);
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 1, "an expired file offer must not bring back the old image");
     }
 
     #[test]

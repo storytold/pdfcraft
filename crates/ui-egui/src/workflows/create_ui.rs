@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use craft::host::{PickRequest, Picked, WriteIntent};
-use craft::platform::clipboard::TEXT;
+use craft::platform::clipboard::{ClipboardImage, TEXT};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
@@ -193,10 +193,16 @@ impl PdfCraftApp {
     /// Create ▸ Clipboard: a new document from copied pages, or from the image (one page, its
     /// size) or the text on the clipboard, as Acrobat does.
     pub(crate) fn create_from_clipboard(&mut self) {
+        use crate::state::NewerCopy;
+
         let sys_clip = self.read_clipboard();
-        if let Some(clip) = self.page_clipboard.as_ref()
+        if !self.clipboard.readable_any_time() && sys_clip.is_some() {
+            // An offered item can disappear at the next frame. It still supersedes the old copy.
+            self.clipboard.forget_ours();
+        }
+        let pages = self.page_clipboard.as_ref().filter(|c| c.matches_system_clip(&sys_clip));
+        if let Some(clip) = pages
             && clip.superseded_by_clip.is_none()
-            && clip.matches_system_clip(&sys_clip)
         {
             let password = clip.password.as_deref().map(String::as_str);
             let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, password, &clip.pages).map_err(|e| e.to_string());
@@ -205,10 +211,23 @@ impl PdfCraftApp {
             }
             return;
         }
-        let clip = if self.page_clipboard.as_ref().is_some_and(|c| c.matches_system_clip(&sys_clip)) {
-            self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()).or(sys_clip)
-        } else {
-            sys_clip.or_else(|| self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()))
+        let clip = match pages.and_then(|c| c.superseded_by_clip.as_ref()) {
+            None if sys_clip.is_some() => sys_clip,
+            Some(NewerCopy::Text(text)) => Some(Clip::Text(text.clone())),
+            // Only event-based clipboards need the in-app image. On desktop an empty read
+            // must respect a cleared clipboard, even if Organize Pages still holds pages.
+            None | Some(NewerCopy::Image) if sys_clip.is_none() && !self.clipboard.readable_any_time() => {
+                // Paste populates this cache too. The clipboard remembers only the last successful
+                // write, so an external paste or a newer text copy cannot supply stale pixels.
+                self.last_copied_image.as_ref().and_then(|(w, h, rgba)| {
+                    let image = ClipboardImage { width: *w, height: *h, rgba: rgba.clone() };
+                    self.clipboard.is_ours(&image).then_some(Clip::Image { width: *w as usize, height: *h as usize, rgba: image.rgba })
+                })
+            }
+            None => None,
+            Some(NewerCopy::Image) => sys_clip.filter(|c| matches!(c, Clip::Image { .. })),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(NewerCopy::File) => None,
         };
         match clip {
             Some(Clip::Files(_)) | None => self.notify_tr("The clipboard has no image or text"),

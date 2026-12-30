@@ -515,6 +515,10 @@ impl PdfCraftApp {
             last_snapshot_of: None,
             last_copied_image: None,
             last_copied_file: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            clipboard_file: None,
+            #[cfg(any(target_os = "linux", test))]
+            queued_clipboard_images: false,
             clipboard,
             page_props_draft: None,
             delete_pages_draft: None,

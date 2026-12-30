@@ -757,6 +757,11 @@ pub struct PdfCraftApp {
     /// The last image copied in its original format (file name, bytes), also put on the
     /// clipboard as a file.
     pub last_copied_file: Option<(String, Vec<u8>)>,
+    /// Only for cleanup. A paste can clear the in-memory copy before the next image write.
+    #[cfg(not(target_arch = "wasm32"))]
+    clipboard_file: Option<image_pick::ClipboardFile>,
+    #[cfg(any(target_os = "linux", test))]
+    queued_clipboard_images: bool,
     /// The clipboard every copy and paste goes through.
     pub(crate) clipboard: craft::platform::clipboard::Clipboard,
     /// Page Properties: which pages, and the tab order they have.

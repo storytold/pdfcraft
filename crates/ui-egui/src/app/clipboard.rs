@@ -68,6 +68,7 @@ impl PdfCraftApp {
     #[cfg(target_os = "linux")]
     pub fn use_wayland_clipboard(&mut self, ctx: &egui::Context) {
         self.clipboard = wayland::clipboard(ctx);
+        self.queued_clipboard_images = true;
     }
 
     /// Whether text and images may be copied out of document `id`; says why not when they may
@@ -97,6 +98,9 @@ impl PdfCraftApp {
             flavors.push(Flavor::new(RGBA8, data));
         }
         if !flavors.is_empty() {
+            if !self.clipboard.readable_any_time() {
+                self.clipboard.forget_ours();
+            }
             self.clipboard.offer_paste(flavors);
         }
     }
@@ -145,7 +149,7 @@ impl PdfCraftApp {
             match done.result {
                 CopyStep::Done(text) if wanted && !text.is_empty() => {
                     if let Some(clip) = &mut self.page_clipboard {
-                        clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+                        clip.superseded_by_clip = Some(crate::state::NewerCopy::Text(text.clone()));
                     }
                     self.put_text(&text);
                 }
@@ -516,7 +520,7 @@ impl PdfCraftApp {
             return false;
         }
         if let Some(clip) = &mut self.page_clipboard {
-            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+            clip.superseded_by_clip = Some(crate::state::NewerCopy::Text(text.clone()));
         }
         let html = self
             .views

@@ -471,8 +471,8 @@ fn reading_click_on_a_photo_in_page_sized_artwork_picks_the_photo() {
     assert!(left > 50.0 && bottom > 105.0 && right < 250.0 && top < 275.0, "the photo is marked, not the page: {left} {bottom} {right} {top}");
     h.event(egui::Event::Copy);
     h.run_steps(2);
-    let (_, file) = h.state().last_copied_file.clone().expect("the photo was copied");
-    assert_eq!(image::load_from_memory(&file).unwrap().width(), 3, "Copy gives the picture that was clicked");
+    let (width, height, _) = h.state().last_copied_image.as_ref().expect("the photo was copied");
+    assert_eq!((*width, *height), (3, 2), "Copy gives the picture that was clicked");
     // Copy would give the photo here too, so these clicks pick nothing.
     for beside in [at(&h, 50.0, 360.0), at(&h, 150.0, 60.0)] {
         mouse_click(&mut h, beside);
