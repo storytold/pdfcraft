@@ -5,6 +5,7 @@ use pdfcraft_engine::{ColourTarget, ColoursConverted, ConvertColours, DocId, Edi
 
 use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
+use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::notices::PostedNotice;
@@ -134,7 +135,10 @@ fn conversion_notice(found: &ColoursConverted) -> PostedNotice {
     let left =
         (found.images_left != 0).then(|| crate::i18n::fmt(tl!("Pictures left unconverted: {left}"), &[("left", &found.images_left.to_string())]));
     if found.colours == 0 && found.images == 0 {
-        return PostedNotice::new(left.unwrap_or_else(|| tl!("Nothing on those pages needed converting").to_string()));
+        return match left {
+            Some(left) => PostedNotice::new(left).tone(Tone::Warn),
+            None => PostedNotice::new(tl!("Nothing on those pages needed converting").to_string()),
+        };
     }
     let notice = PostedNotice::new(crate::i18n::fmt(
         tl!("Converted {c} colours and {i} pictures on {p} pages"),
@@ -178,7 +182,12 @@ mod tests {
         );
         let generation = app.session.get(id).unwrap().edit_generation();
         app.convert_colours(&ctx);
-        assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Pictures left unconverted: 1")));
+        assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Pictures left unconverted: 1").tone(Tone::Warn)));
+        assert_eq!(app.session.get(id).unwrap().edit_generation(), generation, "no empty undo step");
+
+        app.convert_colours_draft.settings.images = false;
+        app.convert_colours(&ctx);
+        assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Nothing on those pages needed converting")));
         assert_eq!(app.session.get(id).unwrap().edit_generation(), generation, "no empty undo step");
     }
 
