@@ -246,3 +246,34 @@ fn a_file_attached_to_a_comment_cannot_be_copied_or_cut() {
         assert!(!h.state().has_attachment_clip(), "{key:?}: nothing is held");
     }
 }
+
+#[test]
+fn a_cut_whose_original_was_deleted_before_the_paste_pastes_quietly() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    show_tab(&mut h, "doc.pdf");
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    menu_pick(&mut h, "notes.txt", "Delete attachment");
+    assert_eq!(names(&h, 0), ["inner.pdf"], "the original is gone");
+    show_tab(&mut h, "other.pdf");
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["notes.txt"], "the cut file was pasted");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(!notice.contains("could not be"), "nothing is said about the gone original: {notice}");
+}
+
+#[test]
+fn a_cut_whose_source_tab_was_closed_pastes_and_says_the_original_stays() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", OTHER.to_vec());
+    show_tab(&mut h, "doc.pdf");
+    menu_pick(&mut h, "notes.txt", "Cut attachment");
+    h.state_mut().close_tab(0);
+    h.run_steps(3);
+    h.get_by_label("Paste attachment").click();
+    h.run_steps(3);
+    assert_eq!(names(&h, 0), ["notes.txt"], "the cut file was pasted");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("tab was closed"), "the user is told the original stays: {notice}");
+}

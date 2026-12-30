@@ -163,7 +163,8 @@ impl PdfCraftApp {
     }
 
     /// Delete the file `clip` was cut from, when it is still there unchanged: a name since given to
-    /// another file is left alone. A source tab that has been closed has nothing to remove.
+    /// another file is left alone, and so is one that is gone or cannot be read. A source tab that has
+    /// been closed leaves its file where it was.
     fn remove_cut_original(&mut self, ctx: &egui::Context, from: DocId, key: &str, clip: &AttachmentClip) {
         let Some(i) = self.views.iter().position(|v| v.id == from) else {
             self.notify_tr("The original stays in its document: that document's tab was closed.");
@@ -171,14 +172,12 @@ impl PdfCraftApp {
         };
         match self.session.attachment_clip(from, key) {
             Some(Ok(now)) if now == *clip => {}
-            Some(Err(_)) | None => {
-                self.notify_tr("The attachment was pasted, but its original could not be read to remove it from the document it was cut from.");
-                return;
-            }
             Some(Ok(_)) => {
                 self.notify_tr("The original attachment changed since it was cut, so it was left in its document.");
                 return;
             }
+            // Deleted since the cut, or unreadable: there is nothing to remove, and nothing to say.
+            Some(Err(_)) | None => return,
         }
         if self.try_apply_edit_at(ctx, i, Edit::DeleteAttachment { key: key.to_owned() }).is_err() {
             self.notify_tr("The attachment was pasted, but its original could not be removed from the document it was cut from.");
