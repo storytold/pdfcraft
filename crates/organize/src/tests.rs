@@ -3541,6 +3541,77 @@ fn duplicate_pages_keeps_links_naming_a_page_by_another_accepted_generation() {
 }
 
 #[test]
+fn replace_pages_takes_the_source_user_unit_and_keeps_comment_and_link_coordinates() {
+    let mut doc = open(fixture());
+    let mut src = open(fixture());
+    let annots = Object::Array(
+        ["Text", "Link"]
+            .into_iter()
+            .map(|kind| {
+                let mut d = Dict::new();
+                d.set(b"Subtype".to_vec(), Object::name(kind));
+                d.set(b"Rect".to_vec(), Object::Array(vec![10.into(), 20.into(), 30.into(), 40.into()]));
+                Object::Dict(d)
+            })
+            .collect(),
+    );
+    let targets = pages(&doc).unwrap();
+    for (page, unit) in targets.iter().zip([1, 2, 2]) {
+        doc.update_dict(page.obj, |d| {
+            d.set(b"UserUnit".to_vec(), unit);
+            d.set(b"Annots".to_vec(), annots.clone());
+        })
+        .unwrap();
+    }
+    for (page, unit) in pages(&src).unwrap().iter().zip([2, 1]) {
+        src.update_dict(page.obj, |d| d.set(b"UserUnit".to_vec(), unit)).unwrap();
+    }
+    replace_pages(&mut doc, &[0, 1, 2], &src, &[0, 1, 2]).unwrap();
+    let units: Vec<_> = targets
+        .iter()
+        .map(|page| {
+            let obj = doc.get(page.obj);
+            let d = obj.as_dict().unwrap();
+            assert_eq!(d.get(b"Annots"), Some(&annots));
+            d.get(b"UserUnit").map(|u| u.as_int().unwrap())
+        })
+        .collect();
+    assert_eq!(units, [Some(2), Some(1), None]);
+}
+
+#[test]
+fn replace_pages_takes_or_clears_the_source_transparency_group() {
+    // The same red square appears grey in readers that blend the page in DeviceGray.
+    let make = |grouped: bool| {
+        let group = if grouped { "/Group 5 0 R" } else { "" };
+        let art = "1 0 0 rg 10 10 60 60 re f /Over gs 0 0 1 rg 30 30 60 60 re f";
+        open(build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /Over << /ca 0.5 /BM /Multiply >> >> >> /Contents 4 0 R {group} >>"
+                ),
+                format!("<< /Length {} >>\nstream\n{art}\nendstream", art.len()),
+                "<< /Type /Group /S /Transparency /CS /DeviceGray /I true >>".into(),
+            ],
+            "/Root 1 0 R",
+        ))
+    };
+    let groups = [true, false].map(|grouped| {
+        let mut doc = make(!grouped);
+        replace_pages(&mut doc, &[0], &make(grouped), &[0]).unwrap();
+        let saved = open(write_full(&doc, &SaveOptions::default()).unwrap());
+        let obj = saved.get(pages(&saved).unwrap()[0].obj);
+        obj.as_dict().unwrap().get(b"Group").map(|g| {
+            let group = saved.resolve(g);
+            group.as_dict().unwrap().get(b"CS").unwrap().clone()
+        })
+    });
+    assert_eq!(groups, [Some(Object::name("DeviceGray")), None]);
+}
+
+#[test]
 fn replace_pages_swaps_content_but_keeps_annotations() {
     // Page 2 of the target gets an annotation; replacing its content keeps it.
     let mut doc = open(fixture());
