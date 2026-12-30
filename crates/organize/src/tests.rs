@@ -5930,3 +5930,26 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+#[test]
+fn indirect_outline_count_preserves_open_state_through_edits() {
+    for (count, initially_open) in [("1", true), ("-1", false)] {
+        let parent = "<< /Title (Parent) /Parent 3 0 R /First 6 0 R /Last 6 0 R /Count 7 0 R >>";
+        let child = "<< /Title (Child) /Parent 5 0 R /Dest [4 0 R /Fit] >>";
+        let mut d = outline_with(&[parent, child, count]);
+        assert_eq!(crate::bookmarks(&d)[0].open, initially_open);
+        assert_eq!(crate::outline_tree(&d, &[]).unwrap().nodes[0].open, initially_open);
+        let mut toggled = outline_with(&[parent, child, count]);
+        crate::set_bookmark_open(&mut toggled, &[0], !initially_open).unwrap();
+        assert_eq!(crate::bookmarks(&toggled)[0].open, !initially_open);
+        crate::add_bookmark(&mut d, &[], 1, "Sibling", 0).unwrap();
+        assert_eq!(crate::bookmarks(&d)[0].open, initially_open);
+        crate::set_bookmark_open(&mut d, &[0], !initially_open).unwrap();
+        assert_eq!(crate::bookmarks(&d)[0].open, !initially_open);
+        let back = full_roundtrip(&d);
+        assert_eq!(crate::bookmarks(&back)[0].open, !initially_open);
+        let root = back.get(back.root().unwrap()).as_dict().unwrap().reference(b"Outlines").unwrap();
+        assert_eq!(count_of(&back, root), Some(if initially_open { 2 } else { 3 }));
+        assert_eq!(count_of(&back, crate::bookmarks(&back)[0].obj), Some(if initially_open { -1 } else { 1 }));
+    }
+}
