@@ -1,9 +1,9 @@
 # pdfcraft-prc-render
 
-A headless CPU renderer for PRC 3D models read by `pdfcraft-prc`: placed meshes in world space, a fitted camera, a
+A headless CPU renderer for PRC 3D models read by `craft-prc`: placed meshes in world space, a fitted camera, a
 depth-buffered triangle fill and headlight shading, into a straight-RGBA image.
 
-- **Layer:** L3. Depends on `pdfcraft-prc` only.
+- **Layer:** L3. Depends on `craft-prc` only.
 - **Licence:** MIT OR Apache-2.0.
 - `#![forbid(unsafe_code)]`. Never panics on input: image size, triangle count and every index are checked, and
   damage returns `RenderError`.
@@ -14,6 +14,7 @@ depth-buffered triangle fill and headlight shading, into a straight-RGBA image.
 assemble(&PrcFile) -> Result<Vec<WorldMesh>, RenderError>   // every placement's mesh moved into the world and coloured
 place(&TriangleMesh, &Matrix, colour, triangle_colours) -> WorldMesh
 Camera::fit(&Bounds, direction, up, perspective, aspect) / Camera::fit_meshes(&[WorldMesh], ...)
+Camera::from_view(c2w, center_of_orbit, ViewLens, annotation_size, fallback) // a PDF 3D view's camera (§13.6.4)
 render(&[WorldMesh], &Camera, &RenderOptions) -> Result<Image, RenderError>
 nav::Orbit::named(NamedView, perspective, Upright) / nav::Orbit::looking(direction, up, perspective)
 orbit.turn(yaw, pitch) / pan_by([right, up]) / zoom_at(&Bounds, reach, aspect, factor, [right, up]) / anchor_at(&Camera, point) / centre_on / refit

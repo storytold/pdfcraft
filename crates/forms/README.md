@@ -39,6 +39,20 @@ let cells: Vec<table::Cell> = grid.cells_for(names)?;      // "Table1_1", "Table
 
 ## Behaviour
 
+- `fields` and `fields_with_adopted` keep their last reading on each thread with the state of the
+  document it read (`pdfcraft_cos::ReadState`, which any change to the document replaces), and
+  give a copy of it to a document that still reads as that state. A form edit reads the fields in
+  several steps (filling, recalculating, the XFA data, the view), most with nothing changed in
+  between, so it walks a form once (twice on a laid-out XFA form, whose data is written in
+  between); `form_reads_on_this_thread` counts the walks, for tests.
+- Automatic field detection considers the first 2,000 drawn rectangles in input order for
+  combs, check boxes and empty text boxes. Check-box label detection considers at most 2,000
+  drawn/existing widget rectangles combined, before filtering or deduplication. Unusually
+  complex pages may therefore have partial proposals, returned in reading order; existing
+  widgets always exclude overlapping proposals, even beyond the label budget. A balanced
+  spatial index avoids repeated full scans, with a shared 128,000-step query budget. If
+  adversarial geometry exhausts it, unverified proposals are omitted, not accepted. As the input
+  supplies widget geometry only, any existing small square widget can reserve a nearby label.
 - Inheritable attributes (`/FT`, `/Ff`, `/V`, `/DV`, `/DA`, `/Q`, `/MaxLen`) are resolved down the
   field tree; the form's `/DA` and `/Q` are the last fallback.
 - Text and choice fields get new appearance streams (`/Tx BMC … EMC`): auto-size (`0 Tf`), comb
@@ -68,7 +82,7 @@ let cells: Vec<table::Cell> = grid.cells_for(names)?;      // "Table1_1", "Table
   their state are drawn from `/MK` (border, background, and when on the `/MK /CA` ZapfDingbats
   symbol in the `/DA` colour), and with `/NeedAppearances` so is every one that has an `/MK`,
   over the appearance the file carries; push buttons with none are drawn from `/MK`, `/BS` and
-  their caption.
+  their caption. A widget whose text or caption the font can't draw is marked here as above.
 - Check boxes and radio buttons switch `/V` and each widget's `/AS`. Widgets with no appearances
   get PdfCraft's own (a drawn check mark or dot; no symbol font needed).
 - Imported `/MaxLen 0` is treated as unlimited (also clearing an inherited limit), while the

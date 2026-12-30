@@ -1,6 +1,6 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-fn to_node(n: roxmltree::Node, depth: usize) -> DataNode {
+fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
     let children: Vec<DataNode> =
         if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
@@ -17,8 +17,8 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
         return None;
     }
-    let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(xdp, opts).ok()?;
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
     Some(to_node(data, 0))
@@ -33,16 +33,16 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
     if crate::xml_nesting_depth(text) > crate::MAX_XML_DEPTH {
         return None;
     }
-    let opts = || roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
+    let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
     let wrapped;
-    let doc = match roxmltree::Document::parse_with_options(text, opts()) {
+    let doc = match crate::xml::Document::parse_with_options(text, opts()) {
         Ok(d) => d,
         Err(_) => {
             wrapped = format!("{}{text}{}", super::merge::WRAP_OPEN, super::merge::WRAP_CLOSE);
-            roxmltree::Document::parse_with_options(&wrapped, opts()).ok()?
+            crate::xml::Document::parse_with_options(&wrapped, opts()).ok()?
         }
     };
-    let is = |n: &roxmltree::Node, name: &str| n.is_element() && n.tag_name().name() == name;
+    let is = |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().name() == name;
     let datasets = doc
         .descendants()
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
@@ -112,17 +112,26 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
 /// the data path, `None` for any other path. Each page made from a page area has its own SOM
 /// index, so the master content repeated on each page (a page number, an office-use box) binds
 /// apart on every page. A field whose bind shares one data node (`match="global"`, or an
-/// explicit data reference) binds as instance 0 on each page instead, so it shows the same value
-/// on all of them (XFA 3.3, "Page Background": a page-background field binds only through an
-/// explicit data reference).
+/// explicit data reference, which is not resolved) binds as instance 0 on each page instead, so
+/// it shows the same value on all of them (XFA 3.3, "Page Background": a page-background field
+/// binds only through an explicit data reference).
 fn page_area_index(tpl: &Template, segments: &[(String, usize)]) -> Option<usize> {
-    let ((first, instance), rest) = segments.split_first()?;
+    let (_, instance) = segments.first()?;
+    let target = page_area_object(tpl, segments)?;
+    let shared = matches!(target, Some(Node::Field(f)) if f.data_shared);
+    Some(if shared { 0 } else { *instance })
+}
+
+/// For a SOM path that starts at a page area (`Area[n].…`), the template object the rest of the
+/// path names inside the area's own content (`None` inside: the path names the area itself).
+/// `None` for any other path, or one naming an object the area doesn't have.
+fn page_area_object<'a>(tpl: &'a Template, segments: &[(String, usize)]) -> Option<Option<&'a Node>> {
+    let ((first, _), rest) = segments.split_first()?;
     if tpl.root.common.name.as_deref() == Some(first.as_str()) {
         return None;
     }
     let areas = tpl.root.page_set.as_ref()?;
     let area = areas.areas.iter().find(|a| a.name.as_deref() == Some(first.as_str()))?;
-    // The object the rest of the path names, inside the page area's own content.
     let mut nodes: &[Node] = &area.items;
     let mut target = None;
     for (name, index) in rest {
@@ -134,8 +143,51 @@ fn page_area_index(tpl: &Template, segments: &[(String, usize)]) -> Option<usize
             _ => &[],
         };
     }
-    let shared = matches!(target, Some(Node::Field(f)) if f.data_shared);
-    Some(if shared { 0 } else { *instance })
+    Some(target)
+}
+
+/// Whether any field of the template binds to a data node it may share ([`binds_shared_data`]),
+/// so a form without one can skip looking for the copies of a field.
+pub fn has_shared_bindings(tpl: &Template) -> bool {
+    fn any(nodes: &[Node], depth: usize) -> bool {
+        depth <= MAX_DEPTH
+            && nodes.iter().any(|n| match n {
+                Node::Field(f) => f.data_shared,
+                Node::Subform(sf) => {
+                    any(&sf.children, depth + 1) || sf.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| any(&a.items, depth + 1)))
+                }
+                Node::Area(a) => any(&a.children, depth + 1),
+                Node::ExclGroup(_) | Node::Draw(_) => false,
+            })
+    }
+    any(&tpl.root.children, 0) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| any(&a.items, 0)))
+}
+
+/// Whether the field at `som` is bound to a data node that its copies may share (`match="global"`,
+/// or an explicit data reference), rather than to one of its own. Only the field's own
+/// [`data_path`] is used: an explicit reference is not resolved, so two fields count as sharing a
+/// node only when they have the same data path and [`shared_bind`] gives both the same reference
+/// (the copies of a global field on each page a master page lays out). Two global fields in
+/// different subforms, or fields with the same name and different references, stay separate. A
+/// field of the form's own content or of a page area; `false` for anything else.
+pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
+    shared_bind(tpl, som).is_some()
+}
+
+/// What the field at `som` binds shared, as [`binds_shared_data`] finds it: `None` when it does
+/// not; else `Some(reference)`, the text of its explicit data reference (`None` for a bind that
+/// is only `match="global"`, kept as written and not resolved). Fields share a data node only
+/// when their data paths and these references are equal.
+pub fn shared_bind(tpl: &Template, som: &str) -> Option<Option<String>> {
+    let segments = som_to_path(som);
+    let field = match page_area_object(tpl, &segments) {
+        Some(target) => target,
+        None => template_object(tpl, som),
+    };
+    match field {
+        Some(Node::Field(f)) if f.data_shared => Some(f.data_ref.clone()),
+        _ => None,
+    }
 }
 
 enum Container<'a> {
@@ -221,12 +273,17 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     named_at(children, last, *last_index, 0)
 }
 
-/// Every field with an `id`, with the SOM path the layout gives it: the root subform's
-/// fields under the root, a page area's under the area (as master pages lay them out), each
-/// named object adding its name and its number among its siblings (repeating subforms as their
-/// first instance). Bounded by [`MAX_DEPTH`].
+/// Every field with an `id`, with the SOM path [`fields_with_som`] gives it.
 pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(&'a str, String, &'a Field)>, depth: usize) {
+    fields_with_som(tpl).into_iter().filter_map(|(som, f)| Some((f.common.id.as_deref()?, som, f))).collect()
+}
+
+/// Every field, with the SOM path the layout gives it: the root subform's fields under the
+/// root, a page area's under the area (as master pages lay them out), each named object adding
+/// its name and its number among its siblings (repeating subforms as their first instance).
+/// Bounded by [`MAX_DEPTH`].
+pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -238,11 +295,7 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
                 None => som.to_string(),
             };
             match n {
-                Node::Field(f) => {
-                    if let Some(id) = &f.common.id {
-                        out.push((id.as_str(), here, f));
-                    }
-                }
+                Node::Field(f) => out.push((here, f)),
                 Node::Subform(s) => {
                     walk(&s.children, &here, out, depth + 1);
                     if let Some(ps) = &s.page_set {
