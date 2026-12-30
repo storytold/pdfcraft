@@ -258,6 +258,17 @@ fn push_button_caption_methods_read_write_and_reject_other_faces() {
 }
 
 #[test]
+fn literal_dotted_field_names_take_priority_over_widget_indices() {
+    let mut group = FieldState::new("order.item", FieldType::Text, vec!["whole".into()]);
+    group.widgets = [WidgetGeometry { object_id: 17, page: Some(0), rect: [0.0, 10.0, 30.0, 0.0] }].into();
+    let literal = FieldState::new("order.item.0", FieldType::Text, vec!["literal".into()]);
+    let event = Event::doc("Console");
+    let script = "getField('order.item.0').value";
+    assert_eq!(run(script, &event, &doc(), &[group.clone(), literal], &[], Limits::default()).result.as_deref(), Some("literal"));
+    assert_eq!(run(script, &event, &doc(), &[group], &[], Limits::default()).result.as_deref(), Some("whole"));
+}
+
+#[test]
 fn widget_rect_reads_and_writes_a_four_number_array() {
     let o = go(
         "var t = getField('total'); t.rect = [10, 50, 110, 20]; event.value = getField('total').rect.join(',');",
