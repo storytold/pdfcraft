@@ -7621,6 +7621,72 @@ fn changing_a_lists_options_repoints_its_selected_indices() {
     assert_eq!(selection_indices(&doc, &list), None);
 }
 
+/// A form of one choice field, "pick", with these entries, in two widgets on two pages.
+fn choice_on_two_pages(entries: &str) -> Document {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [8 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [9 0 R] >>".into(),
+        "<< /Fields [7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /FT /Ch /T (pick) {entries} /Kids [8 0 R 9 0 R] >>"),
+        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [50 700 250 760] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [50 700 250 760] /P 4 0 R >>".into(),
+    ])
+}
+
+/// `field`'s options as "export=text".
+fn option_pairs(f: &Field) -> Vec<String> {
+    f.options.iter().map(|(export, text)| format!("{export}={text}")).collect()
+}
+
+/// New items as Field Properties gives them: display texts only.
+fn item_texts(items: &[&str]) -> FieldProps {
+    FieldProps { options: Some(items.iter().map(|s| s.to_string()).collect()), ..FieldProps::default() }
+}
+
+#[test]
+fn editing_a_drop_downs_items_keeps_the_export_values_of_those_that_stay() {
+    let mut doc = choice_on_two_pages("/Ff 131072 /Opt [[(ca) (Canada)] [(fr) (France)] [(no) (Norway)]] /V (fr) /DV (ca) /I [1]");
+    // Norway goes, Japan comes, and France moves up.
+    set_props(&mut doc, "pick", &item_texts(&["France", "Canada", "Japan"])).unwrap();
+    let mut doc = reopen(&doc);
+    let f = field(&fields(&doc), "pick").clone();
+    assert_eq!(option_pairs(&f), ["fr=France", "ca=Canada", "Japan=Japan"]);
+    assert_eq!((f.value.clone(), selection_indices(&doc, "pick")), (vec!["fr".to_string()], Some(vec![0])));
+    for w in &f.widgets {
+        assert!(ap(&doc, w).contains("(France)"), "each page shows the item's text: {}", ap(&doc, w));
+    }
+    // The default still names an item, and a pick stores its export value.
+    reset(&mut doc, None).unwrap();
+    assert_eq!((field(&fields(&doc), "pick").value.clone(), selection_indices(&doc, "pick")), (vec!["ca".to_string()], Some(vec![1])));
+    set_value(&mut doc, "pick", &FieldValue::Choice(vec!["France".into()])).unwrap();
+    assert_eq!(field(&fields(&doc), "pick").value, ["fr"]);
+}
+
+#[test]
+fn editing_a_sorted_multi_select_lists_items_keeps_its_export_values_and_selection() {
+    // MultiSelect and Sort.
+    let ff = flags::MULTI_SELECT | flags::SORT;
+    let mut doc = choice_on_two_pages(&format!("/Ff {ff} /Opt [[(1) (Apple)] [(2) (Fig)] [(3) (Pear)]] /V [(1) (3)] /I [0 2]"));
+    set_props(&mut doc, "pick", &item_texts(&["Apple", "Pear", "Banana"])).unwrap();
+    let doc = reopen(&doc);
+    let f = field(&fields(&doc), "pick").clone();
+    assert_eq!(option_pairs(&f), ["1=Apple", "Banana=Banana", "3=Pear"]);
+    assert_eq!((f.value, selection_indices(&doc, "pick")), (vec!["1".to_string(), "3".to_string()], Some(vec![0, 2])));
+}
+
+#[test]
+fn editing_a_lists_items_tells_apart_those_that_share_a_text_or_an_export_value() {
+    // Two items show "Other"; Zeta and Alpha both export "x", and `/I` says Alpha is selected.
+    let mut doc = choice_on_two_pages("/Opt [[(a) (Other)] [(b) (Other)] [(x) (Zeta)] [(x) (Alpha)] (Gone)] /V (x) /I [3]");
+    set_props(&mut doc, "pick", &item_texts(&["Other", "Other", "Zeta", "Alpha", "Other"])).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(option_pairs(field(&fields(&doc), "pick")), ["a=Other", "b=Other", "x=Zeta", "x=Alpha", "Other=Other"]);
+    assert_eq!(selection_indices(&doc, "pick"), Some(vec![3]), "Alpha, not the first item exporting x");
+}
+
 fn top_row(doc: &Document, obj: ObjRef) -> Option<i64> {
     doc.get(obj).as_dict().and_then(|d| d.get(b"TI")).and_then(|o| o.as_int())
 }

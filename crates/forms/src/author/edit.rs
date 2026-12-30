@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
 use super::join::{check_join, join_button_group};
 use super::look::{BorderStyle, da_string, patch_da, patch_widget_look, redraw_widgets};
 use super::tree::{
@@ -36,13 +38,45 @@ fn selected_indices(doc: &Document, field: ObjRef, count: usize) -> Vec<usize> {
     positions.as_array().map(|a| a.iter().filter_map(|o| usize::try_from(o.as_int()?).ok()).filter(|&n| n < count).collect()).unwrap_or_default()
 }
 
-/// The items (export value, display text) "Sort items" orders: the new `props.options`, or else
-/// the field's own, whose selection, `/I` included, moves with them.
-fn items_to_sort(doc: &Document, f: &Field, props: &FieldProps) -> (Vec<(String, String)>, Vec<usize>) {
-    match &props.options {
-        Some(o) => (o.iter().map(|x| (x.clone(), x.clone())).collect(), Vec::new()),
-        None => (f.options.clone(), selected_indices(doc, f.obj, f.options.len())),
+/// A choice field's items (export value, display text) after the edit, and the positions among them
+/// of the items its `/I` selects: the field's own, or the new `props.options`. Those are display
+/// texts only, so each keeps the export value of the item that had this text before (the first new
+/// one that of the first old one, and so on, when items share a text); a text the field didn't have
+/// is its own export value.
+fn edited_items(doc: &Document, f: &Field, props: &FieldProps) -> (Vec<(String, String)>, Vec<usize>) {
+    let selected = selected_indices(doc, f.obj, f.options.len());
+    let Some(texts) = &props.options else { return (f.options.clone(), selected) };
+    let mut before: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    if matches!(f.kind, FieldKind::Combo | FieldKind::List) {
+        for (i, (_, text)) in f.options.iter().enumerate() {
+            before.entry(text).or_default().push_back(i);
+        }
     }
+    let selected: HashSet<usize> = selected.into_iter().collect();
+    let mut kept = Vec::new();
+    let mut items = Vec::with_capacity(texts.len());
+    for (new, text) in texts.iter().enumerate() {
+        let old = before.get_mut(text.as_str()).and_then(VecDeque::pop_front);
+        if old.is_some_and(|i| selected.contains(&i)) {
+            kept.push(new);
+        }
+        let export = old.and_then(|i| f.options.get(i)).map_or(text, |(export, _)| export);
+        items.push((export.clone(), text.clone()));
+    }
+    (items, kept)
+}
+
+/// `/Opt` for `items` (export value, display text): a plain text where the two are the same, a
+/// pair where they differ (ISO 32000-2 Table 234).
+fn opt_array<'a>(items: impl IntoIterator<Item = &'a (String, String)>) -> Object {
+    let entry = |(export, text): &(String, String)| {
+        if export == text {
+            Object::String(PdfString::text(text))
+        } else {
+            Object::Array(vec![Object::String(PdfString::text(export)), Object::String(PdfString::text(text))])
+        }
+    };
+    Object::Array(items.into_iter().map(entry).collect())
 }
 
 /// Sort a choice field's items (export value, display text) by display text, ignoring case, and
@@ -52,17 +86,7 @@ fn write_sorted_opt(d: &mut Dict, items: &[(String, String)], old: &[usize]) -> 
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by_key(|&i| items.get(i).map(|(_, display)| display.to_lowercase()));
     let sorted: Vec<&(String, String)> = order.iter().filter_map(|&i| items.get(i)).collect();
-    let opt = sorted
-        .iter()
-        .map(|(e, disp)| {
-            if e == disp {
-                Object::String(PdfString::text(disp))
-            } else {
-                Object::Array(vec![Object::String(PdfString::text(e)), Object::String(PdfString::text(disp))])
-            }
-        })
-        .collect();
-    d.set(b"Opt".to_vec(), Object::Array(opt));
+    d.set(b"Opt".to_vec(), opt_array(sorted.iter().copied()));
     let carried = old.iter().filter_map(|o| order.iter().position(|i| i == o)).collect();
     (sorted.into_iter().map(|(e, _)| e.clone()).collect(), carried)
 }
@@ -254,7 +278,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         return invalid("only check boxes and radio buttons have a check style");
     }
     let mut list_picked = None;
-    let (sort_items, old_selection) = items_to_sort(doc, &f, props);
+    let (items, old_selection) = edited_items(doc, &f, props);
     let parent_default = ancestor_sets(doc, f.obj, b"DV");
     let parent_limit = ancestor_sets(doc, f.obj, b"MaxLen");
     doc.update_dict(f.obj, |d| {
@@ -282,13 +306,14 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         if let Some(options) = &export_options {
             d.set(b"Opt".to_vec(), Object::Array(options.clone()));
         }
-        if let Some(opts) = &props.options {
-            d.set(b"Opt".to_vec(), Object::Array(opts.iter().map(|o| Object::String(PdfString::text(o))).collect()));
-            new_exports = Some(opts.clone());
+        if props.options.is_some() {
+            d.set(b"Opt".to_vec(), opt_array(&items));
+            new_exports = Some(items.iter().map(|(export, _)| export.clone()).collect());
+            kept.clone_from(&old_selection);
         }
         // "Sort items": the list itself is kept in order (export values stay with their items).
         if ff & flags::SORT != 0 && matches!(f.kind, FieldKind::Combo | FieldKind::List) {
-            let (exports, carried) = write_sorted_opt(d, &sort_items, &old_selection);
+            let (exports, carried) = write_sorted_opt(d, &items, &old_selection);
             new_exports = Some(exports);
             kept = carried;
         }

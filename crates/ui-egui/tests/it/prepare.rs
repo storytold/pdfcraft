@@ -850,6 +850,38 @@ fn choice_option_actions_are_available_without_hover() {
     h.get_by_label("Delete Banana");
 }
 
+/// Deleting one item of a drop-down in Field Properties leaves the others' export values: the saved
+/// file still exports the code of the chosen item, not its text.
+#[test]
+fn deleting_a_drop_downs_item_keeps_the_export_values_of_the_others() {
+    use pdfcraft_engine::{DataFormat, Session};
+    let fixture = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 10 Tf 0 g) >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (country) /Opt [[(ca) (Canada)] [(fr) (France)]] /V (fr) /I [1] /Rect [20 300 150 320] /P 3 0 R >>",
+    ]);
+    let mut h = harness_with("country.pdf", fixture);
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "country");
+    tab(&mut h, "Options");
+    h.get_by_label("Delete Canada").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(!props_open(&h));
+    let app = h.state();
+    let saved = app.session.save_bytes(app.views[0].id).unwrap();
+    let mut session = Session::new();
+    let id = session.open("saved.pdf", None, saved, None).unwrap();
+    let f = session.get(id).unwrap().form.iter().find(|f| f.name == "country").unwrap().clone();
+    assert_eq!(f.options, [("fr".to_string(), "France".to_string())]);
+    assert_eq!(f.selected, [0], "France is still the chosen item");
+    let xfdf = String::from_utf8(session.export_data(id, DataFormat::Xfdf, false, true).unwrap()).unwrap();
+    assert!(xfdf.contains("<value>fr</value>"), "{xfdf}");
+}
+
 /// A drop-down and a list box each take an alignment from the Options tab, keep their items,
 /// value and flags, and write it to the file.
 #[test]
