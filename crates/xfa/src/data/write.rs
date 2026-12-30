@@ -214,8 +214,12 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         Object::Array(items) => {
             // The config packet can use prefixes declared by the XDP preamble.
             // Use the reader's bounded assembly so it sees the same namespaces.
-            let groups = if items.chunks_exact(2).any(|p| p[0].as_string().is_some_and(|s| s.to_text() == "config")) {
-                crate::read_packets(doc)?
+            let groups = if ops.iter().any(|op| matches!(op, Op::Values(_)))
+                && items.chunks_exact(2).any(|p| p[0].as_string().is_some_and(|s| s.to_text() == "config"))
+            {
+                crate::read_packets(doc)
+                    .ok()
+                    .flatten()
                     .and_then(|packets| {
                         if crate::xml_nesting_depth(&packets.xdp) > crate::MAX_XML_DEPTH {
                             return None;
@@ -224,7 +228,10 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                         let xml = crate::xml::Document::parse_with_options(&packets.xdp, opts).ok()?;
                         Some(empty_groups(xml.root_element()))
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| {
+                        warnings.push("The XFA configuration could not be read. Empty-node rules were not applied.".into());
+                        EmptyGroups::new()
+                    })
             } else {
                 EmptyGroups::new()
             };
@@ -253,7 +260,8 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
                     let text =
-                        merge_all(&fresh, Within::Packet, &groups, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
+                        merge_all(&fresh, Within::Packet, &EmptyGroups::new(), ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed)
+                            .unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }

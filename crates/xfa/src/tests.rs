@@ -9315,6 +9315,25 @@ fn configured_empty_groups_take_structured_picks_in_memory_and_on_save() {
         assert_eq!(saved.count(&target, "value"), 0);
     }
 
+    // Intermediate empty nodes were not groups when the batch started.
+    for (initial, mut ops) in [
+        ("<options><note>x</note></options>", vec![DataOp::Remove(som_to_path("form.options.note"))]),
+        ("", vec![DataOp::Instances { parent: som_to_path("form"), name: "options".into(), count: 1 }, DataOp::Remove(som_to_path("form.missing"))]),
+    ] {
+        let input = xml.replace("<options/><options>existing</options>", initial);
+        let mut batch = Document::open(Arc::new(shell(&input))).unwrap();
+        let mut memory = crate::script::data_of(&batch).unwrap();
+        ops.push(DataOp::Value { path: path.clone(), text: picks.into() });
+        for op in &ops {
+            memory.apply(op);
+        }
+        crate::data::write_data_ops(&mut batch, &ops, None).unwrap();
+        let saved = crate::script::data_of(&batch).unwrap();
+        assert_eq!(memory.text_at(&path), Some(picks));
+        assert_eq!(saved.text_at(&path), memory.text_at(&path));
+        assert_eq!(saved.count(&path, "value"), 0);
+    }
+
     // In a packet array the writer receives only the datasets stream for editing.
     let xml = xml
         .replace("<xdp:xdp ", r#"<xdp:xdp xmlns:xci="http://www.xfa.org/schema/xci/3.0/" "#)
@@ -9331,6 +9350,7 @@ fn configured_empty_groups_take_structured_picks_in_memory_and_on_save() {
         parts.push(Object::Ref(stream));
         rest = tail;
     }
+    let template = parts[3].as_ref().unwrap();
     doc.update_dict(doc.root().unwrap(), |catalog| {
         let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
         acro.set(b"XFA".to_vec(), Object::Array(parts));
@@ -9339,6 +9359,16 @@ fn configured_empty_groups_take_structured_picks_in_memory_and_on_save() {
     .unwrap();
     assert!(write_data_value(&mut doc, &path, picks).unwrap().written);
     assert_eq!(crate::script::data_of(&doc).unwrap().count(&path, "value"), 2);
+
+    let original = (*doc.get(template)).clone();
+    let mut broken = Dict::new();
+    broken.set(b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
+    doc.set(template, Object::Stream(pdfcraft_cos::Stream::from_raw(broken, b"broken".to_vec())));
+    let other = som_to_path("form.other");
+    let report = write_data_value(&mut doc, &other, "saved").unwrap();
+    assert!(report.written && report.warnings.iter().any(|w| w.contains("configuration")));
+    doc.set(template, original);
+    assert_eq!(crate::script::data_of(&doc).unwrap().text_at(&other), Some("saved"));
 }
 
 /// A multi-select choice list is bound to a data group of `value` elements, one per pick, and its
