@@ -6,15 +6,17 @@ use std::sync::Arc;
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, CollectionEvent, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Outcome as _, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::list::{List, ListRow};
-use craft::ui::notices::Notice;
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::text::TextField;
 use egui::Ui;
 use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::a11y::{TagContentItem, TagInfo, TagPlacement, TagProperty};
+use pdfcraft_engine::a11y::{Listing, MAX_STRUCTURE_ELEMENTS, TagContentItem, TagInfo, TagPlacement, TagProperty};
 use pdfcraft_engine::{DocId, Edit};
 
 #[derive(Clone, Debug, Default)]
@@ -26,7 +28,7 @@ pub(crate) struct State {
     draft: Draft,
     /// The tag list per (document, edit generation): walking the structure tree is too slow
     /// to repeat every frame on a large tagged PDF.
-    cache: Option<(DocId, u64, Arc<Vec<TagInfo>>)>,
+    cache: Option<(DocId, u64, Arc<Listing<TagInfo>>)>,
     /// The selected tag's marked content per (document, edit generation, tag): reading it parses
     /// page content, so it isn't repeated every frame either.
     content_cache: Option<(DocId, u64, ObjRef, Arc<Vec<TagContentItem>>)>,
@@ -89,8 +91,8 @@ impl State {
         self.content_cache = Some((doc.id, generation, object, content.clone()));
         content
     }
-    /// The document's tags, walked again only after an edit.
-    pub(crate) fn tags(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagInfo>> {
+    /// The document's tags, and whether the walk stopped at its limit; walked again only after an edit.
+    pub(crate) fn tags(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Listing<TagInfo>> {
         let generation = doc.edit_generation();
         if let Some((id, g, tags)) = &self.cache
             && *id == doc.id
@@ -98,7 +100,7 @@ impl State {
         {
             return tags.clone();
         }
-        let tags = Arc::new(doc.tags());
+        let tags = Arc::new(doc.tag_listing());
         self.cache = Some((doc.id, generation, tags.clone()));
         tags
     }
@@ -197,7 +199,7 @@ fn content_label(item: &TagContentItem) -> String {
 pub(crate) fn panel(
     ui: &mut Ui,
     doc: DocId,
-    tags: &[TagInfo],
+    listing: &Listing<TagInfo>,
     content: &[TagContentItem],
     state: &mut State,
     can_edit: bool,
@@ -209,6 +211,20 @@ pub(crate) fn panel(
         state.query.clear();
         state.collapsed.clear();
     }
+    if listing.truncated {
+        // A cut-short list must not pass for the whole tree (AGENTS.md rule 15).
+        Notice::new(
+            Tone::Warn,
+            crate::i18n::fmt(
+                tl!("This document has more than {n} tags, the most PdfCraft reads. Later tags are not listed."),
+                &[("n", &MAX_STRUCTURE_ELEMENTS.to_string())],
+            ),
+        )
+        .layout(NoticeLayout::Inline)
+        .announce(Politeness::Polite)
+        .show(ui);
+    }
+    let tags = listing.items.as_slice();
     if tags.is_empty() {
         Notice::new(Tone::Neutral, tl!("This document has no editable structure tags.")).show(ui);
         return (None, None);
@@ -252,7 +268,7 @@ pub(crate) fn panel(
                     state.collapsed.insert(change.key);
                 }
             }
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(tag) = keys.last().and_then(|key| tags.iter().find(|tag| tag.object == *key)) {
                     state.selected = Some(tag.object);
                     state.draft = Draft::from_tag(tag);
@@ -307,7 +323,7 @@ pub(crate) fn panel(
         .selection(Bind::bound(&mut chosen))
         .show_items(ui, &Positions(content.len()), &mut |key, _| ListRow::new(content.get(*key).map(content_label).unwrap_or_default()));
     for event in &marked.events {
-        if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(item) = keys.last().and_then(|key| content.get(*key))
         {
             page = item.page.or(page);
@@ -355,4 +371,72 @@ fn visible_tags<'a>(tags: &'a [TagInfo], query: &str, collapsed: &BTreeSet<ObjRe
         }
     }
     tags.iter().filter(|tag| show.contains(&tag.object)).collect()
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod tests {
+    use std::sync::Arc;
+
+    use crate::PdfCraftApp;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// One page with a Document tag over two figures, one of them through the role map.
+    pub(crate) const FIGURES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /StructParents 0 /Resources << /XObject << /Im 10 0 R >> >> >> endobj
+4 0 obj << /Length 97 >> stream
+/Figure << /MCID 0 >> BDC q 40 0 0 20 10 150 cm /Im Do Q EMC /Photo << /MCID 1 >> BDC 100 100 50 30 re f EMC
+endstream endobj
+5 0 obj << /Type /StructTreeRoot /K 6 0 R /ParentTree 9 0 R /RoleMap << /Photo /Figure >> >> endobj
+6 0 obj << /S /Document /P 5 0 R /K [7 0 R 8 0 R] >> endobj
+7 0 obj << /S /Figure /P 6 0 R /Pg 3 0 R /K 0 >> endobj
+8 0 obj << /S /Photo /P 6 0 R /Pg 3 0 R /Alt (A bar) /K 1 >> endobj
+9 0 obj << /Nums [0 [7 0 R 8 0 R]] >> endobj
+10 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> stream
+\x00
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+    /// An English app with [`FIGURES`] open.
+    pub(crate) fn figures_app() -> Harness<'static, PdfCraftApp> {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.open_bytes(&cc.egui_ctx, "figures.pdf", None, FIGURES.to_vec()).unwrap();
+            app
+        });
+        h.run_steps(4);
+        h
+    }
+
+    /// The live notices that say a list stops at the structure-walk limit.
+    pub(crate) fn limit_notices(h: &Harness<'static, PdfCraftApp>) -> usize {
+        h.query_all_by_label_contains("the most PdfCraft reads").filter(|n| n.accesskit_node().role() == Role::Status).count()
+    }
+
+    #[test]
+    fn a_tag_list_cut_short_at_the_walk_limit_says_so() {
+        let mut h = figures_app();
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "a11y.tags"));
+        h.run_steps(2);
+        h.get_by_label("Figure · 7");
+        assert_eq!(limit_notices(&h), 0, "a tree read whole shows no notice");
+        // A tree too large to read whole: the same tags, as a walk that stopped at its limit lists them.
+        let id = h.state().views[0].id;
+        let doc = h.state().session.get(id).unwrap();
+        let mut listing = doc.tag_listing();
+        listing.truncated = true;
+        let entry = (id, doc.edit_generation(), Arc::new(listing));
+        h.state_mut().tags_state.cache = Some(entry);
+        h.run_steps(2);
+        assert_eq!(limit_notices(&h), 1, "the panel says its list is cut short");
+        h.get_by_label("Figure · 7");
+    }
 }
