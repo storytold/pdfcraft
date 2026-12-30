@@ -2525,6 +2525,36 @@ fn xfa_bytes(doc: &Document) -> Vec<u8> {
     s.decoded_within(1 << 20).unwrap()
 }
 
+#[test]
+fn cleared_data_uses_the_matching_descriptions_null_mode() {
+    let path = som_to_path("form[0].page1[0].country[0]");
+    let data = "<form><page1><country>CA</country><code>123</code></page1></form>";
+    let xdp = fields_template(data).replace(
+        "<xfa:data>",
+        r#"
+        <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="other"><form/></d:dataDescription>
+        <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
+          <form><page1 d:nullType="xsi"><country/><code d:nullType="empty"/></page1></form>
+        </d:dataDescription><xfa:data>"#,
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    assert!(write_data_value(&mut doc, &path, "").unwrap().written);
+    assert!(write_data_value(&mut doc, &som_to_path("form[0].page1[0].code[0]"), "").unwrap().written);
+    let read = |doc: &Document, name: &str| {
+        let xml = String::from_utf8(xfa_bytes(doc)).unwrap();
+        let tree = crate::xml::Document::parse(&xml).unwrap();
+        let data = tree.descendants().find(|n| n.tag_name().name() == "data").unwrap();
+        let leaf = data.descendants().find(|n| n.tag_name().name() == name).unwrap();
+        (leaf.attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil")).map(str::to_owned), leaf.text().unwrap_or_default().to_owned())
+    };
+    assert_eq!(read(&doc, "country"), (Some("true".into()), String::new()));
+    assert_eq!(read(&doc, "code"), (None, String::new()));
+    assert!(!write_data_value(&mut doc, &path, "").unwrap().written);
+    let mut saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert!(write_data_value(&mut saved, &path, "A&B").unwrap().written);
+    assert_eq!(read(&saved, "country"), (None, "A&B".into()));
+}
+
 /// Writing field values into the datasets keeps every data node no field binds to as written,
 /// changes the bound values in place and adds a missing one beside them. Writing the same values
 /// again changes nothing, and a field bound to structured content is reported, not flattened.

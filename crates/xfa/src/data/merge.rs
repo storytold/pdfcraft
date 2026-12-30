@@ -177,7 +177,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
+            Op::Values(w) => merge_values(src, data, datasets, w, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -309,8 +309,44 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
     Some(Edit { start: at, end: at, text })
 }
 
+const DD: &str = "http://ns.adobe.com/data-description/";
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// Direct unqualified paths in the default description for each record. Ambiguous
+/// siblings have no match. Index once, even when many rows use the same description.
+type Description<'a> = HashMap<(crate::xml::NodeId, &'a str), Option<NullRule>>;
+
+#[derive(Clone, Copy)]
+struct NullRule {
+    id: crate::xml::NodeId,
+    use_xsi: Option<bool>,
+}
+
+fn descriptions(ds: crate::xml::Node<'_>) -> Description<'_> {
+    let rule = |n: crate::xml::Node| NullRule { id: n.id(), use_xsi: n.attribute((DD, "nullType")).map(|t| t == "xsi") };
+    let mut index = Description::new();
+    for d in ds.children().filter(|n| n.tag_name().namespace() == Some(DD) && n.tag_name().name() == "dataDescription") {
+        let Some(name) = d.attribute("name") else { continue };
+        index.entry((ds.id(), name)).and_modify(|v| *v = None).or_insert(Some(rule(d)));
+        for parent in d.descendants().filter(|n| n.is_element()) {
+            for child in parent.children().filter(|n| n.is_element() && n.tag_name().namespace().is_none()) {
+                index.entry((parent.id(), child.tag_name().name())).and_modify(|v| *v = None).or_insert(Some(rule(child)));
+            }
+        }
+    }
+    index
+}
+
 /// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+fn merge_values(
+    src: &str,
+    data: crate::xml::Node,
+    datasets: Option<crate::xml::Node>,
+    wants: &[Want],
+    edits: &mut Vec<Edit>,
+    warnings: &mut Vec<String>,
+) {
+    let rules = datasets.map(descriptions).unwrap_or_default();
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
@@ -322,6 +358,8 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
         let mut node = data;
         let mut depth = 0;
         let mut have = 0;
+        let mut schema = datasets.and_then(|ds| rules.get(&(ds.id(), w.path.first()?.0.as_str())).copied().flatten());
+        let mut use_xsi = schema.and_then(|n| n.use_xsi).unwrap_or(false);
         for (name, idx) in &w.path {
             let kids = index.entry(node.id()).or_insert_with(|| {
                 let mut by: HashMap<String, Vec<crate::xml::NodeId>> = HashMap::new();
@@ -333,6 +371,9 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             let same = kids.get(name.as_str());
             match same.and_then(|v| v.get(*idx)).and_then(|id| tree.get_node(*id)) {
                 Some(next) => {
+                    schema =
+                        schema.filter(|_| next.tag_name().namespace().is_none()).and_then(|n| rules.get(&(n.id, name.as_str())).copied().flatten());
+                    use_xsi = schema.and_then(|n| n.use_xsi).unwrap_or(use_xsi);
                     node = next;
                     depth += 1;
                 }
@@ -397,6 +438,26 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 continue;
             }
             if current == w.text {
+                continue;
+            }
+            // An empty string alone is not null under dd:nullType="xsi". Only
+            // rewrite a changed plain leaf. Metadata children preclude a null value.
+            if schema.is_some()
+                && use_xsi
+                && node.attributes().all(|a| a.namespace() == Some(XSI) && a.name() == "nil")
+                && (w.text.is_empty() || node.attribute((XSI, "nil")).is_some())
+            {
+                let name = node.tag_name().name();
+                let reset = if depth == 1 && data.lookup_namespace_uri(None).is_some() { " xmlns=\"\"" } else { "" };
+                let text = if w.text.is_empty() {
+                    format!("<{name}{reset} xmlns:xsi=\"{XSI}\" xsi:nil=\"true\"/>")
+                } else {
+                    format!("<{name}{reset}>{escaped}</{name}>")
+                };
+                edits.push(Edit { start: node.range().start, end: node.range().end, text });
+                if dropped {
+                    skipped(warnings, CONTROL, &w.som);
+                }
                 continue;
             }
             match replace_edit(src, node, &escaped) {
