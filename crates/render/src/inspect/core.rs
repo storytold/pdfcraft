@@ -396,7 +396,12 @@ impl<'a> Inspector<'a> {
     fn requires_javascript(&self, catalog: &Dictionary) -> Option<bool> {
         const MAX_REQUIREMENTS: usize = 1024;
         let Ok(value) = catalog.get(b"Requirements") else { return Some(false) };
-        let entries = self.resolve(value).as_array().ok()?;
+        let value = self.resolve(value);
+        // A null dictionary value is equivalent to an absent entry (ISO 32000-1 §7.3.7).
+        if matches!(value, Object::Null) {
+            return Some(false);
+        }
+        let entries = value.as_array().ok()?;
         let mut complete = entries.len() <= MAX_REQUIREMENTS;
         for entry in entries.iter().take(MAX_REQUIREMENTS) {
             let kind = self.dict(entry).and_then(|d| d.get(b"S").ok()).and_then(|s| self.resolve(s).as_name().ok());

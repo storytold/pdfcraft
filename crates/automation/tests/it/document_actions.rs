@@ -50,6 +50,27 @@ fn log(a: &mut Automation, doc: u64) -> Value {
 }
 
 #[test]
+fn null_requirements_are_absent_but_broken_requirements_are_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    for (n, entry, expected) in [(0, "null", json!(false)), (1, "4 0 R", json!(false)), (2, "9 0 R", Value::Null), (3, "42", Value::Null)] {
+        let pdf = pdf_of(&[
+            format!("<< /Type /Catalog /Pages 2 0 R /Requirements {entry} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "null".into(),
+        ]);
+        let path = format!("requirements-{n}.pdf");
+        std::fs::write(dir.path().join(&path), pdf).unwrap();
+        let opened = tool(&mut a, "doc_open", json!({ "path": path }));
+        let info = tool(&mut a, "doc_info", json!({ "doc": opened["doc"] }));
+        for response in [opened, info] {
+            assert_eq!(response.get("requires_javascript"), Some(&expected), "{entry}");
+        }
+    }
+}
+
+#[test]
 fn opening_a_document_that_requires_javascript_warns_without_enabling_it() {
     let dir = tempfile::tempdir().unwrap();
     let pdf = pdf_of(&[
