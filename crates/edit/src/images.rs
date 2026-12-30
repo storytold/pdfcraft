@@ -4,7 +4,7 @@
 //! delete, or ungroup grouped artwork (its content drawn in place, see `ungroup`). Only the stream that draws it is rewritten, as a new object.
 
 use kurbo::{BezPath, Point, Shape};
-use pdfcraft_content::{Matrix, Op, parse, serialize_ops};
+use pdfcraft_content::{Matrix, Op, Pieces, parse, serialize_ops};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use std::sync::Arc;
 
@@ -47,9 +47,10 @@ pub struct PageImage {
     pub width: u32,
     pub height: u32,
     /// The content stream its `Do` (its first token) is in, and the `Do`'s index among the
-    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]).
+    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]). For an image inside a
+    /// form ([`reading_images`]), those of the page's `Do` that draws the form.
     pub stream: usize,
-    pub(crate) op: usize,
+    pub op: usize,
     /// CTM before `Do`, excluding a Form's own Matrix.
     draw_matrix: [f64; 6],
     clips: Vec<ClipPath>,
@@ -112,7 +113,7 @@ fn too_many_images() -> EditError {
     EditError::Invalid(format!("the page draws more than {MAX_PAGE_IMAGES} images"))
 }
 
-fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
+pub(crate) fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
     pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
 }
 
@@ -121,6 +122,816 @@ fn xobjects(doc: &Document, page: &Dict) -> Dict {
         .map(|r| doc.resolve(r))
         .and_then(|r| r.as_dict().and_then(|d| d.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())))
         .unwrap_or_default()
+}
+
+const IMAGE_CENSUS_MAX_OBJECTS: usize = 100_000;
+const IMAGE_CENSUS_MAX_BYTES: usize = 128 * 1024 * 1024;
+const IMAGE_CENSUS_MAX_OPERATORS: usize = 5_000_000;
+const IMAGE_CENSUS_MAX_VISITS: usize = 50_000;
+const IMAGE_CENSUS_MAX_DEPTH: usize = 64;
+const IMAGE_CENSUS_MAX_ALIASES: usize = 255;
+const IMAGE_REWRITE_MAX_ENTRIES: usize = 500_000;
+const IMAGE_REWRITE_MAX_CONTAINER_ENTRIES: usize = 100_000;
+const IMAGE_REWRITE_MAX_KEY_BYTES: usize = 16 * 1024 * 1024;
+const IMAGE_REWRITE_MAX_STAGED_OBJECTS: usize = IMAGE_CENSUS_MAX_ALIASES;
+
+/// Separate budget for the conservative cleanup rewrite walk. It counts every array item and
+/// dictionary entry inspected, including primitive values, without recursively visiting scalar
+/// leaves. This work is distinct from the executable-content census budget above.
+#[derive(Default)]
+struct ImageRewriteBudget {
+    entries: usize,
+    key_bytes: usize,
+}
+
+impl ImageRewriteBudget {
+    fn charge_entries(&mut self, count: usize) -> Result<(), ()> {
+        if count > IMAGE_REWRITE_MAX_CONTAINER_ENTRIES {
+            return Err(());
+        }
+        self.entries = self.entries.saturating_add(count);
+        if self.entries > IMAGE_REWRITE_MAX_ENTRIES { Err(()) } else { Ok(()) }
+    }
+
+    fn charge_dict(&mut self, dict: &Dict) -> Result<(), ()> {
+        self.charge_entries(dict.len())
+    }
+
+    fn charge_key_bytes(&mut self, count: usize) -> Result<(), ()> {
+        self.key_bytes = self.key_bytes.saturating_add(count);
+        if self.key_bytes > IMAGE_REWRITE_MAX_KEY_BYTES { Err(()) } else { Ok(()) }
+    }
+}
+
+/// A full-document, bounded census of executable resource consumers. `incomplete` means a
+/// conservative cleanup cannot prove that an image is unused, so callers must leave its bytes.
+struct ImageUseCensus<'a> {
+    doc: &'a Document,
+    target: ObjRef,
+    used: bool,
+    incomplete: bool,
+    bytes: usize,
+    operators: usize,
+    visits: usize,
+}
+
+impl ImageUseCensus<'_> {
+    fn charge_visit(&mut self) -> bool {
+        self.visits = self.visits.saturating_add(1);
+        if self.visits > IMAGE_CENSUS_MAX_VISITS {
+            self.incomplete = true;
+            false
+        } else {
+            true
+        }
+    }
+
+    fn charge_stream(&mut self, stream: &pdfcraft_cos::Stream) -> Option<Vec<u8>> {
+        if !self.charge_visit() {
+            return None;
+        }
+        // A tolerated prefix cannot prove nonuse. Bound allocation by the document's remaining
+        // census allowance, and reject corrupt filters before any destructive cleanup is staged.
+        let remaining = IMAGE_CENSUS_MAX_BYTES.saturating_sub(self.bytes);
+        let data = match self.doc.with_direct_parms(stream).decoded_strict_within(remaining) {
+            Ok(data) => data,
+            Err(_) => {
+                self.incomplete = true;
+                return None;
+            }
+        };
+        self.bytes = self.bytes.saturating_add(data.len());
+        if self.bytes > IMAGE_CENSUS_MAX_BYTES {
+            self.incomplete = true;
+            return None;
+        }
+        Some(data)
+    }
+
+    fn walk_stream(&mut self, object: &Object, inherited: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        if self.used || self.incomplete {
+            return;
+        }
+        if !self.charge_visit() {
+            return;
+        }
+        if depth > IMAGE_CENSUS_MAX_DEPTH {
+            self.incomplete = true;
+            return;
+        }
+        let reference = object.as_ref();
+        if reference == Some(self.target) {
+            self.used = true;
+            return;
+        }
+        if let Some(reference) = reference
+            && !path.insert(reference)
+        {
+            // A cycle could be rendered differently under an inherited resource scope.
+            self.incomplete = true;
+            return;
+        }
+        let resolved = self.doc.resolve(object);
+        let Object::Stream(stream) = &*resolved else {
+            self.incomplete = true;
+            return;
+        };
+
+        // Image masks and alternates are serialized image consumers even though they are not
+        // reached by a `Do` of their own.
+        if stream.dict.name(b"Subtype") == Some(b"Image") {
+            for key in [b"SMask".as_slice(), b"Mask".as_slice()] {
+                let Some(dependency) = stream.dict.get(key) else { continue };
+                if dependency.as_ref() == Some(self.target) {
+                    self.used = true;
+                    return;
+                }
+                match dependency {
+                    Object::Ref(_) => self.walk_stream(dependency, inherited, depth + 1, path),
+                    Object::Null => {}
+                    Object::Name(name) if key == b"SMask" && name == b"None" => {}
+                    Object::Array(values) if key == b"Mask" && values.iter().all(|value| value.as_ref().is_none()) => {}
+                    _ => self.incomplete = true,
+                }
+                if self.incomplete || self.used {
+                    return;
+                }
+            }
+            if let Some(alternates) = stream.dict.get(b"Alternates").map(|o| self.doc.resolve(o)) {
+                let Some(items) = alternates.as_array() else {
+                    self.incomplete = true;
+                    return;
+                };
+                for item in items {
+                    let item = self.doc.resolve(item);
+                    let Some(image) = item.as_dict().and_then(|d| d.get(b"Image")) else {
+                        self.incomplete = true;
+                        return;
+                    };
+                    if image.as_ref() == Some(self.target) {
+                        self.used = true;
+                        return;
+                    }
+                    self.walk_stream(image, inherited, depth + 1, path);
+                    if self.incomplete || self.used {
+                        return;
+                    }
+                }
+            }
+            if let Some(reference) = reference {
+                path.remove(&reference);
+            }
+            return;
+        }
+
+        let subtype = stream.dict.name(b"Subtype");
+        let pattern = stream.dict.get(b"PatternType").map(|o| self.doc.resolve(o)).as_deref().and_then(Object::as_int) == Some(1);
+        if subtype != Some(b"Form") && !pattern {
+            self.incomplete = true;
+            if let Some(reference) = reference {
+                path.remove(&reference);
+            }
+            return;
+        }
+        let resources =
+            stream.dict.get(b"Resources").map(|r| self.doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| inherited.clone());
+        let Some(data) = self.charge_stream(stream) else {
+            if let Some(reference) = reference {
+                path.remove(&reference);
+            }
+            return;
+        };
+        self.walk_content(&data, &resources, depth + 1, path);
+        if let Some(reference) = reference {
+            path.remove(&reference);
+        }
+    }
+
+    fn walk_type3(&mut self, font: &Object, _inherited: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        if !self.charge_visit() {
+            return;
+        }
+        let resolved = self.doc.resolve(font);
+        let Some(dict) = resolved.as_dict() else {
+            self.incomplete = true;
+            return;
+        };
+        if dict.get(b"Subtype").map(|o| self.doc.resolve(o)).as_deref().and_then(Object::as_name) != Some(b"Type3") {
+            return;
+        }
+        let Some(resources) = dict.get(b"Resources").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else {
+            // The selected font survives Form calls, but its glyphs then resolve names in the
+            // text-showing Form's scope. Without tracking that graphics state, nonuse is unproven.
+            self.incomplete = true;
+            return;
+        };
+        let Some(charprocs) = dict.get(b"CharProcs").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else {
+            self.incomplete = true;
+            return;
+        };
+        for (_, charproc) in charprocs.iter() {
+            self.walk_charproc(charproc, &resources, depth + 1, path);
+            if self.used || self.incomplete {
+                return;
+            }
+        }
+    }
+
+    fn walk_charproc(&mut self, object: &Object, inherited: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        if self.used || self.incomplete {
+            return;
+        }
+        if !self.charge_visit() {
+            return;
+        }
+        if depth > IMAGE_CENSUS_MAX_DEPTH {
+            self.incomplete = true;
+            return;
+        }
+        let reference = object.as_ref();
+        if reference.is_some_and(|r| !path.insert(r)) {
+            self.incomplete = true;
+            return;
+        }
+        let resolved = self.doc.resolve(object);
+        let Object::Stream(stream) = &*resolved else {
+            self.incomplete = true;
+            return;
+        };
+        let resources =
+            stream.dict.get(b"Resources").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_else(|| inherited.clone());
+        if let Some(data) = self.charge_stream(stream) {
+            self.walk_content(&data, &resources, depth + 1, path);
+        }
+        if let Some(reference) = reference {
+            path.remove(&reference);
+        }
+    }
+
+    fn walk_resources_for_operator(&mut self, op: &Op, resources: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        if op.is("Tf") {
+            let Some(name) = op.name(0) else {
+                self.incomplete = true;
+                return;
+            };
+            if let Some(fonts) = resources.get(b"Font").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned())
+                && let Some(font) = fonts.get(name)
+            {
+                self.walk_type3(font, resources, depth + 1, path);
+            }
+        } else if op.is("gs") {
+            let Some(name) = op.name(0) else {
+                self.incomplete = true;
+                return;
+            };
+            let states = resources.get(b"ExtGState").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned());
+            let Some(state) = states.as_ref().and_then(|d| d.get(name)).map(|o| self.doc.resolve(o)) else {
+                self.incomplete = true;
+                return;
+            };
+            let Some(state_dict) = state.as_dict() else {
+                self.incomplete = true;
+                return;
+            };
+            if let Some(font_value) = state_dict.get(b"Font") {
+                let font = self.doc.resolve(font_value);
+                let Some(values) = font.as_array() else {
+                    self.incomplete = true;
+                    return;
+                };
+                if values.len() != 2 {
+                    self.incomplete = true;
+                    return;
+                }
+                self.walk_type3(&values[0], resources, depth + 1, path);
+                if self.incomplete || self.used {
+                    return;
+                }
+            }
+            let Some(mask_value) = state_dict.get(b"SMask") else { return };
+            let mask = self.doc.resolve(mask_value);
+            match &*mask {
+                Object::Name(name) if name == b"None" => {}
+                Object::Dict(mask_dict) => {
+                    let Some(group) = mask_dict.get(b"G") else {
+                        self.incomplete = true;
+                        return;
+                    };
+                    let resolved_group = self.doc.resolve(group);
+                    if !matches!(&*resolved_group, Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form")) {
+                        self.incomplete = true;
+                        return;
+                    }
+                    self.walk_stream(group, resources, depth + 1, path);
+                }
+                _ => self.incomplete = true,
+            }
+        } else if op.is("scn") || op.is("SCN") {
+            let Some(name) = op.operands.last().and_then(Object::as_name) else { return };
+            let patterns = resources.get(b"Pattern").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned());
+            if let Some(pattern) = patterns.as_ref().and_then(|d| d.get(name)) {
+                let resolved = self.doc.resolve(pattern);
+                if let Some(dict) = resolved.as_dict() {
+                    let kind = dict.get(b"PatternType").map(|o| self.doc.resolve(o));
+                    match kind.as_deref().and_then(Object::as_int) {
+                        Some(1) => self.walk_stream(pattern, resources, depth + 1, path),
+                        Some(2) if !dict.contains(b"ExtGState") => {}
+                        // A shading pattern's state can select a soft-mask Form. Unknown types
+                        // are consumers too: neither case proves image nonuse.
+                        _ => self.incomplete = true,
+                    }
+                } else {
+                    self.incomplete = true;
+                }
+            }
+        }
+    }
+
+    fn walk_content(&mut self, data: &[u8], resources: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        self.walk_parsed(parse(data), resources, depth, path);
+    }
+
+    fn walk_parsed(&mut self, parsed: pdfcraft_content::Parsed, resources: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        if self.used || self.incomplete {
+            return;
+        }
+        if depth > IMAGE_CENSUS_MAX_DEPTH {
+            self.incomplete = true;
+            return;
+        }
+        self.operators = self.operators.saturating_add(parsed.ops.len());
+        if parsed.skipped != 0 || self.operators > IMAGE_CENSUS_MAX_OPERATORS {
+            self.incomplete = true;
+            return;
+        }
+        for op in &parsed.ops {
+            self.walk_resources_for_operator(op, resources, depth, path);
+            if self.incomplete || self.used {
+                return;
+            }
+            if !op.is("Do") {
+                continue;
+            }
+            let Some(name) = op.name(0) else {
+                self.incomplete = true;
+                return;
+            };
+            let Some(xobjects) = resources.get(b"XObject").map(|o| self.doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else {
+                self.incomplete = true;
+                return;
+            };
+            let Some(xobject) = xobjects.get(name) else {
+                self.incomplete = true;
+                return;
+            };
+            if xobject.as_ref() == Some(self.target) {
+                self.used = true;
+                return;
+            }
+            self.walk_stream(xobject, resources, depth + 1, path);
+            if self.incomplete || self.used {
+                return;
+            }
+        }
+    }
+
+    fn walk_annotation(&mut self, annotation: &Dict, resources: &Dict, path: &mut std::collections::HashSet<ObjRef>) {
+        if let Some(ap) = annotation.get(b"AP") {
+            self.walk_appearances(ap, resources, 0, path);
+        }
+        if let Some(mk) = annotation.get(b"MK").map(|o| self.doc.resolve(o)) {
+            if let Some(characteristics) = mk.as_dict() {
+                // Button icons are Form consumers independently of the /AP states.
+                for key in [b"I".as_slice(), b"RI", b"IX"] {
+                    if let Some(icon) = characteristics.get(key) {
+                        self.walk_stream(icon, resources, 0, path);
+                    }
+                }
+            } else if !matches!(&*mk, Object::Null) {
+                self.incomplete = true;
+            }
+        }
+    }
+
+    fn walk_appearances(&mut self, object: &Object, resources: &Dict, depth: usize, path: &mut std::collections::HashSet<ObjRef>) {
+        if self.used || self.incomplete {
+            return;
+        }
+        if !self.charge_visit() {
+            return;
+        }
+        if depth > IMAGE_CENSUS_MAX_DEPTH {
+            self.incomplete = true;
+            return;
+        }
+        let reference = object.as_ref();
+        match &*self.doc.resolve(object) {
+            Object::Stream(_) => self.walk_stream(object, resources, depth + 1, path),
+            Object::Dict(dict) => {
+                if let Some(reference) = reference
+                    && !path.insert(reference)
+                {
+                    self.incomplete = true;
+                    return;
+                }
+                if dict.contains(b"Resources") {
+                    self.incomplete = true;
+                    return;
+                }
+                for (_, value) in dict.iter() {
+                    self.walk_appearances(value, resources, depth + 1, path);
+                    if self.incomplete || self.used {
+                        return;
+                    }
+                }
+                if let Some(reference) = reference {
+                    path.remove(&reference);
+                }
+            }
+            Object::Array(values) => {
+                if let Some(reference) = reference
+                    && !path.insert(reference)
+                {
+                    self.incomplete = true;
+                    return;
+                }
+                for value in values {
+                    self.walk_appearances(value, resources, depth + 1, path);
+                    if self.incomplete || self.used {
+                        return;
+                    }
+                }
+                if let Some(reference) = reference {
+                    path.remove(&reference);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Remove a deleted/replaced image from every resource dictionary only after a bounded census
+/// proves no page, Form, Type3 glyph, soft mask, tiling pattern, or annotation appearance uses it.
+/// Any unsupported or malformed consumer preserves the image and still lets the edit succeed.
+fn prune_unused_image(doc: &mut Document, target: ObjRef) {
+    let object_count = doc.scan_objects_checked().take(IMAGE_CENSUS_MAX_OBJECTS + 1).count();
+    if object_count > IMAGE_CENSUS_MAX_OBJECTS {
+        return;
+    }
+    let mut census = ImageUseCensus { doc, target, used: false, incomplete: false, bytes: 0, operators: 0, visits: 0 };
+    let mut path = std::collections::HashSet::new();
+    let pages = pdfcraft_model::pages(doc);
+    if pages.len() > IMAGE_CENSUS_MAX_OBJECTS {
+        return;
+    }
+    for page in &pages {
+        let resources = match page.dict.get(b"Resources") {
+            None => Dict::new(),
+            Some(value) => {
+                let resolved = doc.resolve(value);
+                let Some(resources) = resolved.as_dict().cloned() else {
+                    census.incomplete = true;
+                    break;
+                };
+                resources
+            }
+        };
+        let contents_object = page.dict.get(b"Contents").map(|value| doc.resolve(value));
+        let contents: &[Object] = match contents_object.as_deref() {
+            None => &[],
+            Some(Object::Array(items)) => items,
+            Some(value) => std::slice::from_ref(value),
+        };
+        if contents.len() > IMAGE_CENSUS_MAX_VISITS {
+            census.incomplete = true;
+            break;
+        }
+        let mut content_data = Vec::with_capacity(contents.len());
+        for content in contents {
+            let resolved = doc.resolve(content);
+            let Object::Stream(stream) = &*resolved else {
+                census.incomplete = true;
+                break;
+            };
+            if let Some(data) = census.charge_stream(stream) {
+                content_data.push(data);
+            }
+            if census.incomplete {
+                break;
+            }
+        }
+        if !census.incomplete {
+            census.walk_parsed(Pieces::join(&content_data).parse(), &resources, 0, &mut path);
+        }
+        let annots = page.dict.get(b"Annots").map(|o| doc.resolve(o));
+        if let Some(annots) = annots {
+            let Some(items) = annots.as_array() else {
+                census.incomplete = true;
+                break;
+            };
+            if items.len() > IMAGE_CENSUS_MAX_OBJECTS {
+                census.incomplete = true;
+                break;
+            }
+            for item in items {
+                if !census.charge_visit() {
+                    break;
+                }
+                let resolved = doc.resolve(item);
+                let Some(annotation) = resolved.as_dict() else { continue };
+                census.walk_annotation(annotation, &resources, &mut path);
+                if census.incomplete || census.used {
+                    break;
+                }
+            }
+        }
+        if census.incomplete || census.used {
+            break;
+        }
+    }
+    if census.used || census.incomplete {
+        return;
+    }
+
+    // Unknown stream types carrying their own resource namespace could also consume XObjects.
+    let checked: Vec<_> = doc.scan_objects_checked().collect();
+    if checked.len() > IMAGE_CENSUS_MAX_OBJECTS || checked.iter().any(|(_, item)| item.is_err()) {
+        return;
+    }
+    if checked.iter().any(|(_, item)| {
+        item.as_ref().ok().is_some_and(|o| matches!(o.as_ref(), Object::Stream(s) if s.dict.contains(b"Resources") && s.dict.name(b"Subtype") != Some(b"Form") && s.dict.int(b"PatternType") != Some(1)))
+    }) {
+        return;
+    }
+
+    let mut staged = std::collections::HashMap::new();
+    let mut indirect_xobject_dicts = std::collections::HashSet::new();
+    let mut indirect_alternate_arrays = std::collections::HashSet::new();
+    let mut aliases = 0usize;
+    let mut rewrite_budget = ImageRewriteBudget::default();
+    for (reference, item) in checked {
+        let Ok(object) = item else { return };
+        let mut object = (*object).clone();
+        let mappings_changed = match prune_xobject_mappings(&mut object, target, &mut indirect_xobject_dicts, &mut aliases, 0, &mut rewrite_budget) {
+            Ok(changed) => changed,
+            Err(()) => return,
+        };
+        let dependencies_changed =
+            match prune_image_dependencies(&mut object, doc, target, &mut indirect_alternate_arrays, &mut aliases, 0, &mut rewrite_budget) {
+                Ok(changed) => changed,
+                Err(()) => return,
+            };
+        if mappings_changed || dependencies_changed {
+            if aliases > IMAGE_CENSUS_MAX_ALIASES || staged.len() >= IMAGE_REWRITE_MAX_STAGED_OBJECTS {
+                return;
+            }
+            staged.insert(reference, object);
+        }
+    }
+    for reference in indirect_xobject_dicts {
+        let was_staged = staged.contains_key(&reference);
+        let mut object = staged.remove(&reference).unwrap_or_else(|| (*doc.get(reference)).clone());
+        let changed = match remove_target_aliases(object.as_dict_mut(), target, &mut aliases, &mut rewrite_budget) {
+            Ok(changed) => changed,
+            Err(()) => return,
+        };
+        if changed || was_staged {
+            if aliases > IMAGE_CENSUS_MAX_ALIASES || (!was_staged && staged.len() >= IMAGE_REWRITE_MAX_STAGED_OBJECTS) {
+                return;
+            }
+            staged.insert(reference, object);
+        }
+    }
+    for reference in indirect_alternate_arrays {
+        let was_staged = staged.contains_key(&reference);
+        let mut object = staged.remove(&reference).unwrap_or_else(|| (*doc.get(reference)).clone());
+        let changed = match remove_target_alternate_entries(&mut object, doc, target, &mut aliases, &mut rewrite_budget) {
+            Ok(changed) => changed,
+            Err(()) => return,
+        };
+        if changed {
+            if aliases > IMAGE_CENSUS_MAX_ALIASES || (!was_staged && staged.len() >= IMAGE_REWRITE_MAX_STAGED_OBJECTS) {
+                return;
+            }
+            staged.insert(reference, object);
+        } else if !matches!(&object, Object::Array(_)) {
+            // An indirect `/Alternates` value that is not an array is malformed. Since the
+            // census cannot establish whether it retains the target, preserve the whole edit.
+            return;
+        } else if was_staged {
+            staged.insert(reference, object);
+        }
+    }
+    for (reference, object) in staged {
+        doc.set(reference, object);
+    }
+}
+
+fn remove_target_aliases(dict: Option<&mut Dict>, target: ObjRef, aliases: &mut usize, budget: &mut ImageRewriteBudget) -> Result<bool, ()> {
+    let Some(dict) = dict else { return Ok(false) };
+    budget.charge_dict(dict)?;
+    let mut names = Vec::new();
+    for (name, value) in dict.iter() {
+        budget.charge_key_bytes(name.len())?;
+        if value.as_ref() == Some(target) {
+            if aliases.saturating_add(names.len()) >= IMAGE_CENSUS_MAX_ALIASES {
+                return Err(());
+            }
+            names.push(name.clone());
+        }
+    }
+    for name in &names {
+        dict.remove(name);
+    }
+    *aliases = aliases.saturating_add(names.len());
+    Ok(!names.is_empty())
+}
+
+fn prune_xobject_mappings(
+    object: &mut Object,
+    target: ObjRef,
+    indirect: &mut std::collections::HashSet<ObjRef>,
+    aliases: &mut usize,
+    depth: usize,
+    budget: &mut ImageRewriteBudget,
+) -> Result<bool, ()> {
+    if depth > IMAGE_CENSUS_MAX_DEPTH {
+        return Err(());
+    }
+    let mut changed = false;
+    match object {
+        Object::Array(values) => {
+            budget.charge_entries(values.len())?;
+            for value in values.iter_mut().filter(|value| is_container(value)) {
+                changed |= prune_xobject_mappings(value, target, indirect, aliases, depth + 1, budget)?;
+            }
+        }
+        Object::Dict(dict) | Object::Stream(pdfcraft_cos::Stream { dict, .. }) => {
+            if let Some(xobjects) = dict.get_mut(b"XObject") {
+                match xobjects {
+                    Object::Ref(reference) => {
+                        indirect.insert(*reference);
+                    }
+                    Object::Dict(mappings) => changed |= remove_target_aliases(Some(mappings), target, aliases, budget)?,
+                    _ => {}
+                }
+            }
+            let mut keys = Vec::new();
+            budget.charge_dict(dict)?;
+            for (key, value) in dict.iter() {
+                budget.charge_key_bytes(key.len())?;
+                if is_container(value) {
+                    keys.push(key.clone());
+                }
+            }
+            for key in keys {
+                if let Some(value) = dict.get_mut(&key) {
+                    changed |= prune_xobject_mappings(value, target, indirect, aliases, depth + 1, budget)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(changed)
+}
+
+fn contains_target_ref(object: &Object, target: ObjRef, depth: usize, budget: &mut ImageRewriteBudget) -> Result<bool, ()> {
+    if depth > IMAGE_CENSUS_MAX_DEPTH {
+        return Err(());
+    }
+    match object {
+        Object::Ref(reference) => Ok(*reference == target),
+        Object::Array(values) => {
+            budget.charge_entries(values.len())?;
+            for value in values.iter().filter(|value| matches!(value, Object::Array(_))) {
+                if contains_target_ref(value, target, depth + 1, budget)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn alternate_uses_target(object: &Object, doc: &Document, target: ObjRef) -> bool {
+    doc.resolve(object).as_dict().and_then(|dict| dict.get(b"Image")).is_some_and(|image| image.as_ref() == Some(target))
+}
+
+fn remove_target_alternate_entries(
+    object: &mut Object,
+    doc: &Document,
+    target: ObjRef,
+    aliases: &mut usize,
+    budget: &mut ImageRewriteBudget,
+) -> Result<bool, ()> {
+    let Object::Array(entries) = object else { return Ok(false) };
+    budget.charge_entries(entries.len())?;
+    let mut retained = Vec::new();
+    let mut removed = 0;
+    for entry in entries.iter() {
+        if alternate_uses_target(entry, doc, target) {
+            if aliases.saturating_add(removed) >= IMAGE_CENSUS_MAX_ALIASES {
+                return Err(());
+            }
+            removed += 1;
+        } else {
+            retained.push(entry.clone());
+        }
+    }
+    if removed != 0 {
+        *entries = retained;
+        *aliases = aliases.saturating_add(removed);
+    }
+    Ok(removed != 0)
+}
+
+/// Remove dependencies on an image only after the document census proves no active consumer
+/// uses it. The dependent image is left in place, but its stale optional mask/alternate edge is
+/// removed so full-save garbage collection can release the target bytes.
+fn prune_image_dependencies(
+    object: &mut Object,
+    doc: &Document,
+    target: ObjRef,
+    indirect_alternate_arrays: &mut std::collections::HashSet<ObjRef>,
+    aliases: &mut usize,
+    depth: usize,
+    budget: &mut ImageRewriteBudget,
+) -> Result<bool, ()> {
+    if depth > IMAGE_CENSUS_MAX_DEPTH {
+        return Err(());
+    }
+    let mut changed = false;
+    match object {
+        Object::Array(values) => {
+            budget.charge_entries(values.len())?;
+            for value in values.iter_mut().filter(|value| is_container(value)) {
+                changed |= prune_image_dependencies(value, doc, target, indirect_alternate_arrays, aliases, depth + 1, budget)?;
+            }
+        }
+        Object::Dict(dict) | Object::Stream(pdfcraft_cos::Stream { dict, .. }) => {
+            if dict.name(b"Subtype") == Some(b"Image") {
+                for key in [b"SMask".as_slice(), b"Mask".as_slice()] {
+                    let contains_target =
+                        if let Some(value) = dict.get(key) { contains_target_ref(value, target, depth + 1, budget)? } else { false };
+                    if contains_target {
+                        if aliases.saturating_add(1) > IMAGE_CENSUS_MAX_ALIASES {
+                            return Err(());
+                        }
+                        dict.remove(key);
+                        *aliases = aliases.saturating_add(1);
+                        changed = true;
+                    }
+                }
+                match dict.get(b"Alternates") {
+                    Some(Object::Array(_)) => {
+                        let Some(Object::Array(entries)) = dict.get_mut(b"Alternates") else { return Err(()) };
+                        budget.charge_entries(entries.len())?;
+                        let mut retained = Vec::new();
+                        let mut removed = 0;
+                        for entry in entries.iter() {
+                            if alternate_uses_target(entry, doc, target) {
+                                if aliases.saturating_add(removed) >= IMAGE_CENSUS_MAX_ALIASES {
+                                    return Err(());
+                                }
+                                removed += 1;
+                            } else {
+                                retained.push(entry.clone());
+                            }
+                        }
+                        if removed != 0 {
+                            *entries = retained;
+                            *aliases = aliases.saturating_add(removed);
+                            changed = true;
+                        }
+                    }
+                    Some(Object::Ref(reference)) => {
+                        indirect_alternate_arrays.insert(*reference);
+                    }
+                    _ => {}
+                }
+            }
+            let mut keys = Vec::new();
+            budget.charge_dict(dict)?;
+            for (key, value) in dict.iter() {
+                budget.charge_key_bytes(key.len())?;
+                if is_container(value) {
+                    keys.push(key.clone());
+                }
+            }
+            for key in keys {
+                if let Some(value) = dict.get_mut(&key) {
+                    changed |= prune_image_dependencies(value, doc, target, indirect_alternate_arrays, aliases, depth + 1, budget)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(changed)
+}
+
+fn is_container(object: &Object) -> bool {
+    matches!(object, Object::Array(_) | Object::Dict(_) | Object::Stream(_))
 }
 
 fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
@@ -300,18 +1111,19 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Some(resource) = xo.get(name) else { continue };
             let obj = doc.resolve(resource);
             let Object::Stream(s) = &*obj else { continue };
-            let is_form = s.dict.name(b"Subtype") == Some(b"Form");
+            let is_form = crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Form");
             let (matrix, bounds) = if is_form {
                 let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
                     v.as_array().and_then(|a| {
                         if a.len() != 4 {
                             return None;
                         }
-                        let mut b = [0.0; 4];
+                        let mut b = [0.0_f64; 4];
                         for (n, v) in b.iter_mut().zip(a) {
                             *n = v.as_f64()?;
                         }
-                        Some(b)
+                        // Any two opposite corners name the box (ISO 32000-2 §7.9.5).
+                        Some([b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])])
                     })
                 }) else {
                     continue;
@@ -325,7 +1137,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                     None => Matrix::IDENTITY,
                 };
                 (matrix.then(&ctm), bounds)
-            } else if s.dict.name(b"Subtype") == Some(b"Image") {
+            } else if crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                 (ctm, [0.0, 0.0, 1.0, 1.0])
             } else {
                 continue;
@@ -351,8 +1163,8 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                 name: String::from_utf8_lossy(name).into_owned(),
                 object: resource.as_ref(),
                 is_form,
-                width: if is_form { 0 } else { s.dict.int(b"Width").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
-                height: if is_form { 0 } else { s.dict.int(b"Height").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
+                width: if is_form { 0 } else { pixels(doc, &s.dict, b"Width") },
+                height: if is_form { 0 } else { pixels(doc, &s.dict, b"Height") },
                 stream: pieces.piece_of(op.span.start),
                 op: i,
                 draw_matrix: ctm.0,
@@ -361,6 +1173,12 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
         }
     }
     Ok(out)
+}
+
+/// An image's `/Width` or `/Height` (`key`) in pixels, written directly or given by reference
+/// (ISO 32000-2 §7.3.10): 0 when it isn't a non-negative integer, `u32::MAX` past that.
+fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
+    u32::try_from(crate::ungroup::int_of(doc, d, key).unwrap_or(0).max(0)).unwrap_or(u32::MAX)
 }
 
 /// The images page `page` (0-based) shows, in drawing order, including those drawn inside form
@@ -379,7 +1197,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         ops: &[Op],
         resources: &Dict,
         st: &mut ImageState,
-        stream: &dyn Fn(&Op) -> usize,
+        page_do: &dyn Fn(usize, &Op) -> (usize, usize),
         forms: &mut Forms,
         out: &mut Vec<PageImage>,
     ) -> Result<(), EditError> {
@@ -395,16 +1213,33 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     if let Some(r) = form.obj {
                         forms.path.push(r);
                     }
-                    let bounds =
+                    let bbox =
                         drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
                             let a = b.as_array()?;
                             let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some(form.ctm.bbox([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?]))
+                            Some([doc.resolve(x0).as_f64()?, doc.resolve(y0).as_f64()?, doc.resolve(x1).as_f64()?, doc.resolve(y1).as_f64()?])
                         });
+                    let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
-                    let piece = stream(op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_| piece, forms, out)?;
+                    if let Some([x0, y0, x1, y1]) = bbox {
+                        // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
+                        // Keep every ancestor clip too: the next nested Form inherits this exact shape.
+                        let (Some(p0), Some(p1), Some(p2), Some(p3)) =
+                            (inner.point(x0, y0), inner.point(x1, y0), inner.point(x1, y1), inner.point(x0, y1))
+                        else {
+                            return Err(EditError::Invalid("the Form BBox contains invalid coordinates".into()));
+                        };
+                        let mut path = BezPath::new();
+                        path.move_to(p0);
+                        path.line_to(p1);
+                        path.line_to(p2);
+                        path.line_to(p3);
+                        path.close_path();
+                        inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
+                    }
+                    let drawn_by = page_do(i, op);
+                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -413,12 +1248,13 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let Some(r) = drawn.and_then(Object::as_ref) else { continue };
                 let obj = doc.get(r);
                 let Object::Stream(s) = &*obj else { continue };
-                if s.dict.name(b"Subtype") != Some(b"Image") {
+                if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
                 if out.len() >= MAX_PAGE_IMAGES {
                     return Err(too_many_images());
                 }
+                let (stream, op) = page_do(i, op);
                 out.push(PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
@@ -427,10 +1263,10 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     name: String::from_utf8_lossy(name).into_owned(),
                     object: Some(r),
                     is_form: false,
-                    width: s.dict.int(b"Width").unwrap_or(0).max(0) as u32,
-                    height: s.dict.int(b"Height").unwrap_or(0).max(0) as u32,
-                    stream: stream(op),
-                    op: i,
+                    width: pixels(doc, &s.dict, b"Width"),
+                    height: pixels(doc, &s.dict, b"Height"),
+                    stream,
+                    op,
                     draw_matrix: ctm.0,
                     clips: st.placement.clips.clone(),
                 });
@@ -445,7 +1281,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|op| pieces.piece_of(op.span.start), &mut forms, &mut out)?;
+    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
     Ok(out)
 }
 
@@ -477,6 +1313,8 @@ pub enum ImageChange {
     /// Grouped Form artwork only: draw the form's content in place of its `Do`, so its text and
     /// pictures become the page's own and can be edited one by one (#2964).
     Ungroup,
+    /// Draw it at this opacity, 0 (transparent) to 1 (opaque), see [`crate::image_opacities`].
+    Opacity(f64),
 }
 
 /// The user-space transform that maps box `from` onto box `to` (move and resize).
@@ -1012,19 +1850,24 @@ pub(crate) fn extract_scope_state(ops: &[Op], start: usize, target: usize, initi
 }
 
 /// The unit `order` puts the image's unit `target_idx` next to, and whether after it. An image that
-/// shares its unit with other paint at the limit moves within that unit, past or behind the paint.
+/// shares its unit with other paint at the limit moves within that unit, past or behind the paint,
+/// but only when that paint is on the side the move crosses: paint after it for a forward move,
+/// paint before it for a backward move. Otherwise the move would leave paint order unchanged and
+/// is refused, including when that is the only unit.
 fn target_destination_unit<'a>(
     units: &'a [std::ops::Range<usize>],
     target_idx: usize,
     target_unit: &'a std::ops::Range<usize>,
     order: ArrangeOrder,
-    has_other_paint: bool,
+    has_paint_before: bool,
+    has_paint_after: bool,
 ) -> Result<(&'a std::ops::Range<usize>, bool), EditError> {
     let forward = matches!(order, ArrangeOrder::BringToFront | ArrangeOrder::BringForward);
     let refused = || EditError::Invalid(if forward { "the image is already in front" } else { "the image is already at the back" }.into());
     let at_limit = if forward { target_idx.saturating_add(1) >= units.len() } else { target_idx == 0 };
     if at_limit {
-        return if has_other_paint { Ok((target_unit, forward)) } else { Err(refused()) };
+        let effective_in_unit = if forward { has_paint_after } else { has_paint_before };
+        return if effective_in_unit { Ok((target_unit, forward)) } else { Err(refused()) };
     }
     let dest = match order {
         ArrangeOrder::BringToFront => units.last(),
@@ -1204,6 +2047,34 @@ fn build_relocated_unit_ops(
     Ok(unit_ops)
 }
 
+/// Paint inside `target_unit` other than the image at `target`, as `(any, before, after)`: whether
+/// there is any, and whether some of it comes before the image or after it.
+fn arrange_paint_flags(ops: &[Op], target: usize, target_unit: &std::ops::Range<usize>) -> (bool, bool, bool) {
+    let mut has_other_paint = false;
+    let mut has_paint_before = false;
+    let mut has_paint_after = false;
+    // A Form XObject counts as paint whatever the text rendering mode: `Tr 3` hides only the
+    // text it shows, and its paths and images still paint.
+    for (i, op) in ops.iter().enumerate() {
+        if i < target_unit.start || i >= target_unit.end || i == target {
+            continue;
+        }
+        let is_paint = matches!(
+            op.op.as_slice(),
+            b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
+        );
+        if is_paint {
+            has_other_paint = true;
+            if i < target {
+                has_paint_before = true;
+            } else {
+                has_paint_after = true;
+            }
+        }
+    }
+    (has_other_paint, has_paint_before, has_paint_after)
+}
+
 /// Change the stacking order of `img`, drawn on page `p` by its content streams `all`.
 fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStream], img: &PageImage, order: ArrangeOrder) -> Result<(), EditError> {
     let pieces = joined(all);
@@ -1217,20 +2088,12 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
     let Some((target_idx, target_unit)) = units.iter().enumerate().find(|(_, u)| u.contains(&target)) else {
         return Err(EditError::Invalid("the image content unit could not be located".into()));
     };
-    let has_other_paint = ops.iter().enumerate().any(|(i, op)| {
-        i >= target_unit.start
-            && i < target_unit.end
-            && i != target
-            && matches!(
-                op.op.as_slice(),
-                b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
-            )
-    });
-    if units.len() <= 1 && !has_other_paint {
-        return Err(EditError::Invalid("the page has only one content unit to arrange".into()));
-    }
+    // Units are counted inside a page-wide q … Q wrapper, so separate balanced inner units are not
+    // mistaken for one shared unit. A sole shared unit is handled by the directional at-limit check
+    // in `target_destination_unit`: an effective move within it is allowed, an ineffective one is refused.
+    let (has_other_paint, has_paint_before, has_paint_after) = arrange_paint_flags(&ops, target, target_unit);
 
-    let (dest_unit, insert_after) = target_destination_unit(&units, target_idx, target_unit, order, has_other_paint)?;
+    let (dest_unit, insert_after) = target_destination_unit(&units, target_idx, target_unit, order, has_paint_before, has_paint_after)?;
     if !balanced_arrange_span(&ops, target_unit.clone()) || !balanced_arrange_span(&ops, dest_unit.clone()) {
         return Err(EditError::Invalid("cannot arrange an image across graphics or marked-content boundaries".into()));
     }
@@ -1633,10 +2496,15 @@ fn remove_image_crop(doc: &mut Document, p: &pdfcraft_model::Page, all: &[Conten
     let crops_there = crops(crate::text::first_op_after_damage(all, &pieces, &ops))?;
     if crops_there.is_empty() {
         // A crop in a scope that closes past a stream not read whole may clip what that stream draws.
-        return Err(EditError::Invalid(if crops(ops.len())?.is_empty() {
-            "the image has no PdfCraft crop to remove".into()
-        } else {
+        // Enumeration can also see a PdfCraft crop marker whose path (`W q Q n`, for example)
+        // scope detection does not treat as a removable crop; say it cannot be removed rather
+        // than that no crop exists.
+        return Err(EditError::Invalid(if !crops(ops.len())?.is_empty() {
             "the image's crop may also clip what a content stream that is damaged or can't be decoded draws, so it isn't removed".into()
+        } else if img.has_editor_crop() {
+            "the image's PdfCraft crop cannot be safely removed from its current scope".into()
+        } else {
+            "the image has no PdfCraft crop to remove".into()
         }));
     }
     let crops = crops_there;
@@ -1657,6 +2525,8 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
     if !ops.get(img.op).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation is missing".into()));
     }
+    let old_object = img.object;
+    let prune_target = matches!(change, ImageChange::Delete | ImageChange::Replace(_)).then_some(old_object).flatten();
     let mut resources = None;
     let replacement: Vec<Op> = match change {
         ImageChange::Delete => Vec::new(),
@@ -1671,6 +2541,9 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
         }
         ImageChange::Crop(keep) => {
             return crop_image_impl(doc, &p, &all, &img, *keep);
+        }
+        ImageChange::Opacity(alpha) => {
+            return crate::image_opacity::set_image_opacity(doc, page, &img, *alpha);
         }
         ImageChange::Ungroup => {
             if !img.is_form {
@@ -1715,6 +2588,9 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
             d.set(b"Resources".to_vec(), Object::Dict(res));
         }
     })?;
+    if let Some(target) = prune_target {
+        prune_unused_image(doc, target);
+    }
     Ok(())
 }
 
@@ -1911,6 +2787,20 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
+/// For the `Do` at `index` clipped by a path inside a scope that holds only that image: the
+/// scope's range and the `cm` that moves it by `offset`. None when the clip is shared or absent.
+fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> Result<Option<(usize, usize, Matrix)>, EditError> {
+    // Scopes this can't read are left to the move's other paths, which refuse what they must.
+    let Ok(scopes) = image_scopes(ops, index, "moved", hidden) else { return Ok(None) };
+    let (true, Some((start, end, placement))) = (scopes.clipped, scopes.isolated) else { return Ok(None) };
+    let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
+    let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+    if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+        return Err(EditError::Invalid("the image move is too large".into()));
+    }
+    Ok(Some((start, end, local)))
+}
+
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
@@ -2002,6 +2892,15 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             None => clips.insert(at, (c, true)),
         };
     }
+    // A clip drawn inside a scope that holds only this image (`q re W n cm q gs Do Q Q`) belongs
+    // to it too: the scope moves, not the `Do` alone.
+    for index in plans.keys().copied().collect::<Vec<_>>() {
+        let Some(&(_, _, offset)) = plans.get(&index) else { continue };
+        let Some((start, end, local)) = own_clip_scope(&ops, index, offset, hidden)? else { continue };
+        crop_starts.insert(start, local);
+        crop_ends.insert(end);
+        plans.remove(&index);
+    }
     // An image already alone in `q cm Do Q` moves by changing that `cm`, not by nesting another.
     for index in 0..ops.len() {
         let Some(&(movement, _, _)) = plans.get(&index) else { continue };
@@ -2083,5 +2982,13 @@ mod allocation_tests {
         let before = tracker.current_state.clone();
         tracker.step(&op, &states, &doc, Matrix::translate(50.0, 0.0)).unwrap();
         assert!(before.visually_differs(&tracker.current_state), "the same mask established under a different CTM is a different effective mask");
+    }
+
+    #[test]
+    fn arrange_paint_flags_counts_a_form_drawn_in_invisible_text_mode() {
+        // `Tr 3` hides text, not the paths and images a Form draws.
+        let ops =
+            vec![Op::new("Do", vec![Object::name("Target")]), Op::new("Tr", vec![Object::Real(3.0)]), Op::new("Do", vec![Object::name("Form")])];
+        assert_eq!(arrange_paint_flags(&ops, 0, &(0..ops.len())), (true, false, true));
     }
 }

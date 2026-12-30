@@ -30,6 +30,8 @@ pub(super) struct Extracted {
     pub(super) glyph_ops: usize,
     /// Glyph-carrying operators whose text could not be decoded.
     pub(super) undecodable_ops: usize,
+    /// Those of them whose every code is known to be white space.
+    pub(super) blank_ops: usize,
     /// Per region asked about: glyphs whose centre this extractor places inside it.
     pub(super) shown_in: Vec<usize>,
     /// Glyph-carrying operators drawn where this extractor can't place them (tiling patterns,
@@ -147,7 +149,7 @@ impl Font {
         let mut f = Font { dec, widths: HashMap::new(), default_width: FLAT_WIDTH, vertical: false };
         let num = |o: &Object| doc.resolve(o).as_f64();
         if font.name(b"Subtype") == Some(b"Type0") {
-            f.vertical = font.get(b"Encoding").map(|e| doc.resolve(e)).and_then(|e| e.as_name().map(|n| n.ends_with(b"-V"))).unwrap_or(false);
+            f.vertical = crate::interp::is_vertical(doc, font);
             let desc = font.get(b"DescendantFonts").map(|d| doc.resolve(d)).and_then(|d| d.as_array().and_then(|a| a.first().cloned()));
             let desc = desc.and_then(|d| doc.resolve(&d).as_dict().cloned());
             if let Some(d) = desc {
@@ -431,15 +433,35 @@ pub(crate) fn matrix_of(doc: &Document, dict: &Dict) -> Result<Matrix, ()> {
 }
 
 /// A form's `/BBox` as `[x0 y0 x1 y1]`: absent is `None`, present but malformed is an error.
-pub(super) fn bbox_of(doc: &Document, dict: &Dict) -> Result<Option<[f64; 4]>, ()> {
+pub(crate) fn bbox_of(doc: &Document, dict: &Dict) -> Result<Option<[f64; 4]>, ()> {
     let Some(b) = dict.get(b"BBox") else { return Ok(None) };
-    let b = doc.resolve(b);
-    let v: Vec<f64> =
-        b.as_array().ok_or(())?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite()).ok_or(())).collect::<Result<_, _>>()?;
-    match v[..] {
-        [a, b, c, d] => Ok(Some([a.min(c), b.min(d), a.max(c), b.max(d)])),
-        _ => Err(()),
+    // Only a reference is resolved; a direct value is read in place, since `resolve` copies it.
+    // The walk reads the box at every `Do`, and a direct array of any length (or an entry that is
+    // itself a large array) would be copied each time.
+    let held;
+    let b = match b {
+        Object::Ref(_) => {
+            held = doc.resolve(b);
+            &*held
+        }
+        direct => direct,
+    };
+    // A null value is no entry (ISO 32000-2 §7.3.9), whether given directly or by reference.
+    if matches!(b, Object::Null) {
+        return Ok(None);
     }
+    // The length is checked before any entry is read.
+    let items = b.as_array().filter(|a| a.len() == 4).ok_or(())?;
+    let mut v = [0.0; 4];
+    for (value, item) in v.iter_mut().zip(items) {
+        let n = match item {
+            Object::Ref(_) => doc.resolve(item).as_f64(),
+            direct => direct.as_f64(),
+        };
+        *value = n.filter(|n| n.is_finite()).ok_or(())?;
+    }
+    let [a, b, c, d] = v;
+    Ok(Some([a.min(c), b.min(d), a.max(c), b.max(d)]))
 }
 
 /// The content streams of a page as `(raw object, decoded)`, a missing or unreadable entry an
@@ -577,6 +599,8 @@ impl Extractor<'_> {
             _ => op.operands.last().into_iter().collect(),
         };
         let mut any_text = false;
+        // Whether every code shown is known, so that text without a letter is white space.
+        let (mut codes_shown, mut all_known) = (false, true);
         for it in items {
             if let Some(n) = it.as_f64() {
                 let d = -n / 1000.0 * gs.size;
@@ -586,10 +610,13 @@ impl Extractor<'_> {
             }
             let Some(s) = it.as_string() else { continue };
             let t = font.dec.decode(&s.bytes);
-            any_text |= !squash(&t).is_empty();
             push_squashed(&mut self.out.text, &t);
             push_squashed(&mut self.out.raw, &latin1(&s.bytes));
-            for (code, text) in font.dec.split(&s.bytes) {
+            let codes = font.dec.split(&s.bytes);
+            any_text |= !squash(&t).is_empty();
+            codes_shown |= !codes.is_empty();
+            all_known &= codes.iter().all(|(_, text)| text.is_some());
+            for (code, text) in codes {
                 let w = font.width(code);
                 let space = text.as_deref().is_some_and(|t| t == " ");
                 // The glyph's centre, in text space (the box runs from 0.2 em below the
@@ -617,6 +644,7 @@ impl Extractor<'_> {
             self.out.glyph_ops += 1;
             if !any_text {
                 self.out.undecodable_ops += 1;
+                self.out.blank_ops += usize::from(codes_shown && all_known);
             }
             if !placed {
                 self.out.unplaced += 1;

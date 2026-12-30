@@ -2,14 +2,31 @@
 
 use crate::RenderError;
 use crate::raster::channel;
-use pdfcraft_prc::{Matrix, PrcFile, Rgba, Tessellation, TriangleMesh};
+use craft_prc::{Matrix, PrcFile, Rgba, Tessellation, TriangleMesh};
 
 /// The most triangles [`assemble`] places, over every placement: a tessellation many
 /// occurrences draw is copied once per occurrence.
 pub const MAX_ASSEMBLED_TRIANGLES: usize = 1 << 24;
 
 /// The most positions, normals and texture coordinates [`assemble`] copies, over every placement.
+/// The points of the wires it decodes count too, with their polylines and every tessellation's
+/// slot: nothing draws them, but they are held.
 pub const MAX_ASSEMBLED_VERTICES: usize = 1 << 24;
+
+/// What one point of a wire or entry of a mesh weighs, in bytes: the unit of
+/// [`MAX_ASSEMBLED_VERTICES`].
+const VERTEX_BYTES: usize = std::mem::size_of::<[f64; 3]>();
+
+/// What a tessellation's slot in its file structure's list costs, in vertex entries, whether it
+/// is a mesh, a wire, a markup or a compressed mesh.
+const SLOT_VERTICES: usize = std::mem::size_of::<Tessellation>().div_ceil(VERTEX_BYTES);
+
+/// What a wire's polyline costs on top of its points, in vertex entries: its `Vec` header, which
+/// an empty polyline still holds. A run of colours costs the same on top of its colours.
+const POLYLINE_VERTICES: usize = std::mem::size_of::<Vec<[f64; 3]>>().div_ceil(VERTEX_BYTES);
+
+/// How many of a wire's point colours weigh what one vertex entry does.
+const COLOURS_PER_VERTEX: usize = VERTEX_BYTES / std::mem::size_of::<[u8; 4]>();
 
 /// A triangle mesh in world coordinates with the colours it draws in.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -74,16 +91,30 @@ pub fn assemble(prc: &PrcFile) -> Result<Vec<WorldMesh>, RenderError> {
 }
 
 /// Each file structure's tessellations, decoded one structure at a time and charged to `budget`
-/// as they are, so decoding stops at the structure that passes a ceiling.
+/// as they are, so decoding stops at the structure that passes a ceiling. Every tessellation is
+/// charged for its slot, and a wire for its polylines' headers and points and for its colours.
 pub(crate) fn decode(
-    structures: impl IntoIterator<Item = Result<Vec<Tessellation>, pdfcraft_prc::PrcError>>,
+    structures: impl IntoIterator<Item = Result<Vec<Tessellation>, craft_prc::PrcError>>,
     mut budget: Budget,
 ) -> Result<Vec<Vec<Tessellation>>, RenderError> {
     let mut out = Vec::new();
     for tessellations in structures {
         let tessellations = tessellations?;
-        for mesh in tessellations.iter().filter_map(as_mesh) {
-            budget.spend(mesh)?;
+        for tessellation in &tessellations {
+            // Every tessellation holds its slot, whatever it is, even a markup that carries nothing.
+            budget.spend_vertices([SLOT_VERTICES])?;
+            match tessellation {
+                Tessellation::Mesh(mesh) => budget.spend(mesh)?,
+                // Nothing draws a wire, but its polylines stay in memory until the placements are
+                // read: each one for its header, empty or not, and for its points. Its colours
+                // stay with them, a run for each polyline.
+                Tessellation::Wire(wire) => {
+                    budget.spend_vertices(wire.polylines.iter().map(|polyline| POLYLINE_VERTICES.saturating_add(polyline.len())))?;
+                    budget.spend_vertices(wire.colours.iter().map(|run| POLYLINE_VERTICES.saturating_add(run.len().div_ceil(COLOURS_PER_VERTEX))))?;
+                }
+                // Markups and compressed meshes that were not rebuilt carry no arrays.
+                _ => {}
+            }
         }
         out.push(tessellations);
     }
@@ -105,7 +136,7 @@ type FaceColours<'a> = dyn Fn(&TriangleMesh) -> Option<Vec<Option<Rgba>>> + 'a;
 
 /// Each item's mesh moved into the world and coloured, appended to `out`. Items naming a wire,
 /// markup or compressed tessellation are skipped; an item naming no tessellation at all is
-/// [`PrcError::Malformed`](pdfcraft_prc::PrcError::Malformed).
+/// [`PrcError::Malformed`](craft_prc::PrcError::Malformed).
 pub(crate) fn place_items<'a>(
     tessellations: &[Vec<Tessellation>],
     items: impl IntoIterator<Item = Item<'a>>,
@@ -115,7 +146,7 @@ pub(crate) fn place_items<'a>(
     for p in items {
         let Some(tessellation) = tessellations.get(p.file_structure).and_then(|t| t.get(p.tessellation)) else {
             let what = format!("tessellation {} of file structure {}, which has none by that index", p.tessellation, p.file_structure);
-            return Err(pdfcraft_prc::PrcError::Malformed(what).into());
+            return Err(craft_prc::PrcError::Malformed(what).into());
         };
         let Some(mesh) = as_mesh(tessellation) else {
             continue;
@@ -144,6 +175,16 @@ impl Budget {
             .filter(|&n| n <= MAX_ASSEMBLED_VERTICES)
             .ok_or(RenderError::TooManyVertices)?;
         (self.triangles, self.vertices) = (triangles, vertices);
+        Ok(())
+    }
+
+    /// `counts` more vertex entries that belong to no mesh.
+    fn spend_vertices(&mut self, counts: impl IntoIterator<Item = usize>) -> Result<(), RenderError> {
+        self.vertices = counts
+            .into_iter()
+            .try_fold(self.vertices, usize::checked_add)
+            .filter(|&n| n <= MAX_ASSEMBLED_VERTICES)
+            .ok_or(RenderError::TooManyVertices)?;
         Ok(())
     }
 }
