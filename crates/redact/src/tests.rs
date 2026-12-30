@@ -6977,6 +6977,34 @@ fn thai_overlay_text_is_drawn_from_the_thai_face() {
     assert!(content(&reopen(&doc), 0).matches("( \\(X\\)) Tj").count() > 5);
 }
 
+/// Rows of repeated Thai overlay text keep their stacked marks and descenders: none is cut by the
+/// box, and no row runs into the next.
+#[test]
+fn repeated_thai_overlay_rows_stay_in_the_box_and_apart() {
+    let thai = "ฎู น้ำ";
+    let Some([below, above]) = pdfcraft_fonts::shaped_text::thai_reach(thai) else { return };
+    // Each height holds a whole number of 1.2 em rows, so nothing is left over around them.
+    for (height, size) in [(28.8, 12.0), (43.2, 12.0), (24.0, 10.0), (72.0, 0.0), (14.4, 0.0)] {
+        let mut doc = one_page(b"BT /F1 12 Tf 20 250 Td (Secret salary figures) Tj ET", "", Vec::new());
+        let look = pdfcraft_annot::OverlayLook { repeat: true, size, ..Default::default() };
+        let (bottom, top) = (200.0, 200.0 + height);
+        let shape = Shape::Redact { quads: vec![rect_quad([10.0, bottom, 290.0, top])], overlay: thai.into(), look };
+        let style = Style::default_for(&shape);
+        add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "T".into() }, &Meta::default()).unwrap();
+        apply(&mut doc, None).unwrap();
+        let c = content(&reopen(&doc), 0);
+        let (_, shown) = c.rsplit_once("re W n BT ").unwrap();
+        let size: f64 = shown.split_once(" Tf").unwrap().0.rsplit(' ').next().unwrap().parse().unwrap();
+        let mut rows: Vec<f64> =
+            shown.split(" Tm").filter_map(|s| s.rsplit_once("1 0 0 1 ")).map(|(_, at)| at.split(' ').nth(1).unwrap().parse().unwrap()).collect();
+        rows.dedup();
+        assert_eq!(rows.len(), ((height / size / (above - below).max(1.2)) as usize).max(1), "{height}: {rows:?}");
+        assert!(rows[0] + above * size <= top + 0.01, "{height}: the first row is cut: {rows:?}");
+        assert!(rows[rows.len() - 1] + below * size >= bottom - 0.01, "{height}: the last row is cut: {rows:?}");
+        assert!(rows.windows(2).all(|r| r[0] - r[1] >= (above - below) * size - 0.01), "{height}: rows overlap: {rows:?}");
+    }
+}
+
 /// Overlay text that mixes Thai and English without spaces: each part starts where the one before
 /// it ends, in every overlay font. Letters no standard font has are still refused beside Thai.
 #[test]

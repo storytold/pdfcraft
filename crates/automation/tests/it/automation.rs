@@ -14354,8 +14354,13 @@ fn thai_in_redaction_overlays_is_drawn_and_found() {
         assert!(text.lines().any(|l| l.trim() == overlay), "{overlay}: {text}");
         assert_eq!(ok(&mut a, "text_find", json!({"doc": reopened, "query": overlay}))["count"], 1, "{overlay}");
     }
-    let rendered = a.call("page_render", &json!({"doc": reopened, "page": 1, "dpi": 144})).unwrap();
-    assert!(rendered.iter().any(|c| matches!(c, Content::Png { data, .. } if !data.is_empty())));
+    // The Thai of the first box, which has no other text, is seen: red on the black fill.
+    let (width, _, pixels) = a.render_pixels(reopened, 1, 1.0).unwrap();
+    let red = (60..90).flat_map(|y| (60..400).map(move |x| (x, y))).filter(|(x, y)| {
+        let at = (y * width as usize + x) * 4;
+        pixels[at] > 128 && pixels[at + 1] < 64
+    });
+    assert!(red.count() > 50);
 }
 
 /// Thai typed into Fill & Sign text, a text box, a form field, a footer and a watermark (#2354) is

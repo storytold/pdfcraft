@@ -35,6 +35,18 @@ struct ThaiLine {
     reach: [f64; 2],
 }
 
+impl ThaiLine {
+    /// How far apart its rows are in a box `height` ems high, and how far below a row's top its
+    /// baseline is, in ems: as for other text, or further when its marks need it.
+    fn row(&self, height: f64) -> (f64, f64) {
+        let [below, above] = self.reach;
+        let lead = (above - below).max(1.2);
+        let rise = lead / 2.0 + BASELINE;
+        // A box lower than a row has one, centred as its size was chosen for.
+        (lead, if height < lead { rise } else { rise.min(lead + below).max(above) })
+    }
+}
+
 impl<'a> ThaiText<'a> {
     /// Shape the Thai of `marks`' overlay texts, its fonts under names not in `taken` (the marked
     /// pages' fonts). Refused when this build can't draw it.
@@ -199,7 +211,8 @@ pub(super) fn content(marks: &[&Mark], thai: &ThaiText, remaining: &mut usize) -
             }
             // How far apart the text's repeats on a row start, and how many rows and repeats there are.
             let unit = width(&m.overlay, size) + latin_width(" ", size);
-            let down = (h / (size * 1.2)).floor().max(1.0);
+            let (lead, rise) = thai_line.map_or((1.2, 0.95), |line| line.row(h / size));
+            let down = (h / (size * lead)).floor().max(1.0);
             let (encoded, across, count, lw) = if thai_line.is_some() {
                 let (across, down) = if look.repeat { (((w - 2.0) / unit.max(0.01)).floor().max(1.0), down) } else { (1.0, 1.0) };
                 // Checked before casting; each repeat takes more than a byte.
@@ -230,8 +243,8 @@ pub(super) fn content(marks: &[&Mark], thai: &ThaiText, remaining: &mut usize) -
                 2 => r[2] - 1.0 - lw,
                 _ => r[0] + (w - lw) / 2.0,
             };
-            let block = count as f64 * size * 1.2;
-            let mut y = r[1] + (h + block) / 2.0 - size * 0.95;
+            let block = count as f64 * size * lead;
+            let mut y = r[1] + (h + block) / 2.0 - size * rise;
             if !lw.is_finite() || !x.is_finite() || !y.is_finite() {
                 return Err(RedactError::OverlayLimit);
             }
@@ -252,7 +265,7 @@ pub(super) fn content(marks: &[&Mark], thai: &ThaiText, remaining: &mut usize) -
                     c.push(&encoded)?;
                     c.push(b" Tj ")?;
                 }
-                y -= size * 1.2;
+                y -= size * lead;
             }
             c.push(b"ET Q\n")?;
         }
