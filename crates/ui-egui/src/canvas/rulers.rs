@@ -282,7 +282,7 @@ pub(super) fn show(
     let tick_major = token_color(colors.text.muted.0);
     let tick_minor = token_color(colors.line.control_edge.0);
     let label_ink = token_color(colors.text.normal.0);
-    let accent = token_color(colors.accent.solid.0);
+    let accent = token_color(colors.accent.indicator.0);
     let thin = env.tokens.stroke.thin.max(1.0);
 
     let mut font: FontId = egui::TextStyle::Small.resolve(ui.style());
