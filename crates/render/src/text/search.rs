@@ -4,7 +4,9 @@
 //! separated by one space, except where a line of Chinese or Japanese runs on to the next: a break
 //! between two such characters is no word break, so it reads as nothing and "検知機構" is found
 //! when the line ends after "検知". A Latin compatibility ligature (U+FB00–U+FB06) reads as its
-//! letters in the page and in the query, so "office" finds "o\u{FB03}ce". A word divided by a
+//! letters in the page and in the query, so "office" finds "o\u{FB03}ce". A typographic
+//! apostrophe or quotation mark reads as the straight one that keyboards type, on both sides too,
+//! so "l'eau" finds "l\u{2019}eau". A word divided by a
 //! hyphen at the end of a line is also found whole: where a line ends in a hyphen between two
 //! letters, the text is searched a second time without the hyphen and the line break ("example"
 //! finds "exam-" + "ple") and a third time with the hyphen but without the break ("exam-ple"). A
@@ -32,6 +34,29 @@ fn is_hyphen(c: char) -> bool {
     matches!(c, '-' | '\u{2010}')
 }
 
+/// `s` as search compares it, in the page and in the query alike: ligatures as their letters, curly
+/// quotes as straight ones, and case folded unless `sensitive`.
+fn fold(s: &str, sensitive: bool) -> String {
+    let mut letters = ligature_letters(s.to_owned());
+    // Called once per glyph, and few have a quote: the others are not copied again.
+    if letters.chars().any(|c| straight_quote(c) != c) {
+        letters = letters.chars().map(straight_quote).collect();
+    }
+    if sensitive { letters } else { fold_case(&letters) }
+}
+
+/// A typographic apostrophe or quotation mark as the straight one a keyboard types, and any other
+/// character as it is. Word processors curl the quotes as they are typed, so the page has
+/// U+2019 where the person searching types an apostrophe. Guillemets and primes stay: they are
+/// characters of their own, not another shape of these.
+fn straight_quote(c: char) -> char {
+    match c {
+        '\u{2018}'..='\u{201B}' => '\'',
+        '\u{201C}'..='\u{201F}' => '"',
+        _ => c,
+    }
+}
+
 /// Whether a line break separates glyph `i` from the glyph before it.
 fn breaks_before(page: &PageText, i: usize) -> bool {
     i.checked_sub(1).and_then(|previous| page.line_of.get(previous)).zip(page.line_of.get(i)).is_some_and(|(a, b)| a != b)
@@ -41,7 +66,7 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
+    let fold = |s: &str| fold(s, sensitive);
     let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
     let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() {
@@ -90,7 +115,7 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
+    let fold = |s: &str| fold(s, sensitive);
     let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
     let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() {
