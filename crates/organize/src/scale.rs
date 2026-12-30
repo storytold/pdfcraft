@@ -298,11 +298,12 @@ fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<P
     Some(Placement { scale: 1.0, dx: x - r[0], dy: y - r[3], size: p.size }).filter(|q| real(&q.dx) && real(&q.dy))
 }
 
-/// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
-/// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's fitted `/PCMeasurePoints`,
-/// the arrays of point arrays `/InkList` and `/Path`, and the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
-/// corner and keeps its size: its points move with that corner and its lengths stay. An
-/// appearance follows its `/Rect` by itself (§12.5.5).
+/// Move one annotation's geometry, returning `None` when there is none we recognise.
+/// Move `/Rect`, the point arrays `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's
+/// fitted `/PCMeasurePoints`, and the arrays of point arrays `/InkList` and `/Path`. Scale the
+/// lengths `/RD`, `/LL`, `/LLE`, `/LLO` and the line caption offset `/CO` without translating them.
+/// A NoZoom annotation moves by its upper-left corner and keeps its size. Its points move
+/// with that corner and its lengths stay. An appearance follows its `/Rect` by itself (§12.5.5).
 fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> {
     let mut out = annot.clone();
     let mut changed = false;
@@ -337,6 +338,16 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
     let rd = annot.get(b"RD").map(|o| doc.resolve(o));
     if let Some(m) = rd.as_deref().and_then(Object::as_array).and_then(|a| a.iter().map(scaled).collect::<Option<Vec<f64>>>()) {
         out.set(b"RD".to_vec(), reals(m));
+        changed = true;
+    }
+    // Both distances are relative to the line, along it and perpendicular to it.
+    if p.scale != 1.0
+        && let Some(offset) = annot.get(b"CO")
+        && annot.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"Line"))
+        && let Some([along, across]) = doc.resolve(offset).as_array().map(Vec::as_slice)
+        && let (Some(along), Some(across)) = (scaled(along), scaled(across))
+    {
+        out.set(b"CO".to_vec(), reals([along, across]));
         changed = true;
     }
     for key in [&b"LL"[..], b"LLE", b"LLO"] {

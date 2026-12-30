@@ -4511,6 +4511,37 @@ fn page_duplicate_at_inserts_the_copies_there() {
 }
 
 #[test]
+fn page_scale_keeps_the_line_caption_in_place_after_save_and_undo() {
+    let dir = workdir("scale-line-caption");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources <<>> /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Line /Rect [20 30 190 170] /L [40 100 160 100] /C [0 0 0] /Cap true /Contents (ABC) /CO [30 24] /CP /Top /F 4 >>",
+    ]);
+    std::fs::write(dir.join("line.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "line.pdf" }))["doc"].as_u64().unwrap();
+    // Check for black caption text just above the expected centre, away from the line.
+    let ink = |rgba: &[u8], w: u32, x: usize, y: usize| (y - 12..y).any(|row| (x - 10..x + 10).any(|col| rgba[(row * w as usize + col) * 4] < 128));
+    let before = a.render_pixels(doc, 1, 1.0).unwrap();
+    assert!(ink(&before.2, before.0, 130, 76), "missing caption in the original");
+    ok(&mut a, "page_scale", json!({ "doc": doc, "width": 400, "height": 400 }));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert!(a.render_pixels(doc, 1, 1.0).unwrap() == before, "undo must put the line and its caption back");
+    ok(&mut a, "edit_redo", json!({ "doc": doc }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "scaled.pdf" }));
+    let mut reopened = auto(&dir);
+    let saved = ok(&mut reopened, "doc_open", json!({ "path": "scaled.pdf" }))["doc"].as_u64().unwrap();
+    let (w, h, rgba) = reopened.render_pixels(saved, 1, 1.0).unwrap();
+    assert_eq!((w, h), (400, 400));
+    // The horizontal line is centred at (200,200). The caption belongs just above
+    // (260,152) in the rendered page, twice the original 30 right and 24 up.
+    assert!(ink(&rgba, w, 260, 152), "missing caption at the scaled offset");
+    assert!(!ink(&rgba, w, 230, 176), "caption stayed at the old offset");
+}
+
+#[test]
 fn scaling_pages_to_a_size_through_tools() {
     let dir = workdir("scale");
     let mut a = auto(&dir);

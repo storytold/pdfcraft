@@ -185,6 +185,47 @@ fn every_box_present_becomes_the_new_page_and_an_offset_crop_is_what_scales() {
 }
 
 #[test]
+fn line_caption_offsets_scale_along_and_across_the_line_without_translation() {
+    for factor in [0.5, 2.0] {
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [\
+             << /Subtype /Line /Rect [0 0 180 180] /L [20 60 160 60] /Cap true /CO [30 24] >> \
+             << /Subtype /Line /Rect [0 0 180 180] /L [20 30 160 120] /Cap true /CO 5 0 R >> \
+             << /Subtype /Line /Rect [0 0 180 180] /L [20 30 160 120] /Cap true /CO 5 0 R /F 8 >> \
+             << /Subtype /Line /Rect [0 0 180 180] /L [20 60 160 60] /Cap true /CO [0 0] >> ] >>",
+            CONTENT,
+            "[-20 6 0 R]",
+            "10",
+        ]);
+        // Fit adds a vertical shift, which must not be added to a relative offset.
+        scale_pages(&mut doc, &[0], request(200.0 * factor, 200.0 * factor + 40.0)).unwrap();
+        let page = page(&doc, 0);
+        let annots = page.get(b"Annots").unwrap().as_array().unwrap();
+        let offsets: Vec<Vec<_>> = annots
+            .iter()
+            .map(|a| {
+                let co = doc.resolve(a.as_dict().unwrap().get(b"CO").unwrap());
+                co.as_array().unwrap().iter().map(|v| number(&doc, v).unwrap()).collect()
+            })
+            .collect();
+        assert_eq!(offsets, [[30.0 * factor, 24.0 * factor], [-20.0 * factor, 10.0 * factor], [-20.0, 10.0], [0.0, 0.0]]);
+    }
+}
+
+#[test]
+fn malformed_line_caption_offsets_are_left_alone() {
+    for co in ["[10]", "[1 2 3]", "[10 /Unknown]", "12"] {
+        let mut doc = letter(&format!("/Annots [<< /Subtype /Line /Rect [0 0 180 180] /L [20 60 160 60] /Cap true /CO {co} >>]"));
+        let offset = |doc: &Document| page(doc, 0).get(b"Annots").unwrap().as_array().unwrap()[0].as_dict().unwrap().get(b"CO").cloned();
+        let before = offset(&doc);
+        scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+        assert_eq!(offset(&doc), before, "{co}");
+    }
+}
+
+#[test]
 fn annotation_geometry_moves_and_no_zoom_keeps_its_size() {
     let annots = "/Annots [<< /Subtype /Ink /Rect [0 0 100 100] /InkList [[0 0 100 100]] /RD [10 10 10 10] >> \
                   << /Subtype /Text /F 8 /Rect [300 300 320 320] >> \
