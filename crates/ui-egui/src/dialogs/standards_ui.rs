@@ -1,5 +1,6 @@
 //! Standards ▸ PDF/A: what the document declares, verifying it against PDF/A-2b or 3b, and
-//! fixing what can be fixed (Save as PDF/A).
+//! fixing what can be fixed (Save as PDF/A). Standards ▸ PDF/X: verifying it against PDF/X-1a,
+//! PDF/X-3 or PDF/X-4.
 
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Show as _, ShowCollection as _, ShowContainer as _, WordSetCx as _};
@@ -12,6 +13,7 @@ use craft::ui::pickers::Select;
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::Ui;
 use pdfcraft_engine::pdfa::{Issue, Level};
+use pdfcraft_engine::pdfx;
 
 use crate::PdfCraftApp;
 
@@ -73,7 +75,7 @@ fn removal() -> pdfcraft_engine::Edit {
 
 impl PdfCraftApp {
     /// What the active document declares: the text, the removal button's label and the output intents.
-    fn pdfa_declared(&self) -> Shown {
+    fn standards_declared(&self) -> Shown {
         let doc = self.active_ids().and_then(|(_, id)| self.session.get(id));
         // Without an object graph the declaration was never read; that is not "none".
         if doc.is_some_and(|d| !d.editable()) {
@@ -82,6 +84,7 @@ impl PdfCraftApp {
         let declared = doc.map(|d| d.standards()).unwrap_or_default();
         let mut standards: Vec<String> = declared.pdfa.iter().map(|(p, c)| format!("PDF/A-{p}{}", c.to_lowercase())).collect();
         standards.extend(declared.pdfua.map(|p| format!("PDF/UA-{p}")));
+        standards.extend(declared.pdfx.clone());
         let text = if standards.is_empty() { tl!("none").to_string() } else { standards.join(", ") };
         // Worded as Edit ▸ Undo will name it.
         let remove = declared.pdfa.is_some().then(|| crate::i18n::edit_label(&removal().label()));
@@ -90,7 +93,7 @@ impl PdfCraftApp {
 
     /// Opens the PDF/A dialog on the remembered level, with nothing verified yet.
     pub(crate) fn open_pdfa(&mut self) {
-        let dialog = PdfaDialog { id: dialog_id("pdfa"), form: LevelForm { level: self.pdfa.level }, shown: self.pdfa_declared(), action: None };
+        let dialog = PdfaDialog { id: dialog_id("pdfa"), form: LevelForm { level: self.pdfa.level }, shown: self.standards_declared(), action: None };
         // PLAN: assumed `fn open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D)` (pdf-hub-w2)
         crate::dialogs::host::open(self, dialog);
     }
@@ -140,7 +143,7 @@ impl PdfCraftApp {
             Some(Action::Remove) => self.apply_edit(ctx, removal()).then_some(None),
             None => None,
         };
-        let current = self.pdfa_declared();
+        let current = self.standards_declared();
         if let Some(d) = self.dialogs.get_mut::<PdfaDialog>() {
             let kept = d.shown.issues.take();
             d.shown = Shown { issues: issues.unwrap_or(kept), ..current };
@@ -232,6 +235,142 @@ fn finding(id: u64, i: &Issue) -> Finding {
     let page = i.page.map(|p| crate::i18n::fmt(tl!(" (page {p})"), &[("p", &(p + 1).to_string())])).unwrap_or_default();
     let fix = if i.fixable { String::new() } else { tl!("  · not fixable here").to_string() };
     Finding::new(id, Severity::Error, format!("{}{page}", i.said(&crate::i18n::words))).detail(format!("ISO 19005 {}{fix}", i.clause))
+}
+
+/// The PDF/X level as the value the form binds.
+#[derive(Clone, Debug, PartialEq)]
+struct PdfxForm {
+    level: pdfx::Level,
+}
+
+impl Default for PdfxForm {
+    fn default() -> Self {
+        PdfxForm { level: pdfx::Level::X4 }
+    }
+}
+
+/// The document a result is about, and its edit generation when it was verified.
+type Verified = (pdfcraft_engine::DocId, u64);
+
+/// Standards ▸ PDF/X, owned by the dialog host. Verification only: nothing is changed.
+pub(crate) struct PdfxDialog {
+    id: DialogId,
+    form: PdfxForm,
+    declared: String,
+    intents: Vec<String>,
+    /// The last verification and what it is about: shown only while that document, unchanged, is
+    /// the active one. `None` until Verify runs and after the level changes.
+    found: Option<(Verified, Vec<pdfx::Finding>)>,
+    verify: bool,
+}
+
+impl PdfCraftApp {
+    /// Standards ▸ PDF/X: opens the dialog on the level the document declares, else PDF/X-4.
+    pub(crate) fn open_pdfx(&mut self) {
+        let declared = self.active_ids().and_then(|(_, id)| self.session.get(id)).and_then(|d| d.pdfx_declared());
+        let form = declared.map_or_else(PdfxForm::default, |level| PdfxForm { level });
+        let Shown { declared, intents, .. } = self.standards_declared();
+        crate::dialogs::host::open(self, PdfxDialog { id: dialog_id("pdfx"), form, declared, intents, found: None, verify: false });
+    }
+
+    /// Runs what the open PDF/X dialog asked for and refreshes what it shows of the document.
+    pub(crate) fn pdfx_pass(&mut self) {
+        let Some((level, verify)) = self.dialogs.get_mut::<PdfxDialog>().map(|d| (d.form.level, std::mem::take(&mut d.verify))) else { return };
+        let doc = self.active_ids().and_then(|(_, id)| self.session.get(id).map(|d| (id, d)));
+        let about = doc.map(|(id, d)| (id, d.edit_generation()));
+        let found = doc.filter(|_| verify).map(|(_, d)| d.pdfx_verify(level));
+        let Shown { declared, intents, .. } = self.standards_declared();
+        if let Some(d) = self.dialogs.get_mut::<PdfxDialog>() {
+            (d.declared, d.intents) = (declared, intents);
+            if let Some(found) = &found {
+                d.found = about.zip(found.clone());
+            }
+            // A result about another document, or about this one before it changed, is not shown:
+            // the dialog asks for Verify again.
+            d.found.take_if(|(verified, _)| Some(*verified) != about);
+        }
+        // Nothing to verify in a document PdfCraft can't read for editing (an empty list would
+        // say it conforms): the notice says why.
+        if matches!(found, Some(None)) {
+            self.notify_tr("This document can't be checked: it couldn't be read for editing");
+        }
+    }
+}
+
+impl StackDialog for PdfxDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let PdfxDialog { form, declared, intents, found, verify, .. } = self;
+        let before = form.level;
+        let out = FormDialog::new("PDF/X", Bind::bound(&mut *form))
+            .ok_label(tl!("Verify").to_string())
+            .accept_stays_open(true)
+            .cancel_label(tl!("Close").to_string())
+            .alt_resets(false)
+            .show(ui, |ui, _, f| {
+                Text::new(crate::i18n::fmt(tl!("Declared conformance: {shown}"), &[("shown", declared)])).show(ui);
+                if !intents.is_empty() {
+                    let list = intents.join(", ");
+                    Text::new(crate::i18n::fmt(tl!("Output intent: {list}"), &[("list", &list)])).shade(Shade::Muted).show(ui);
+                }
+                let levels = pdfx::Level::ALL.map(|l| Entry::new(l, l.label().to_string()));
+                let caption = tl!("Conformance level:").to_string();
+                Field::new(caption.clone()).show(ui, |ui, _| {
+                    if let Some(l) = Select::new(caption.clone(), Bind::given(f.level), &levels).show(ui).value().copied() {
+                        f.level = l;
+                    }
+                });
+                match found {
+                    None => {
+                        Text::new(tl!("Verify to see what the document needs.").to_string()).shade(Shade::Muted).show(ui);
+                    }
+                    Some((_, v)) if v.is_empty() => {
+                        Text::new(crate::i18n::fmt(
+                            tl!("PdfCraft's checks found no problems for {level}. This is not a validator result."),
+                            &[("level", f.level.label())],
+                        ))
+                        .show(ui);
+                    }
+                    Some((_, v)) => {
+                        let findings: Vec<Finding> = v.iter().enumerate().map(|(n, i)| pdfx_finding(n as u64, before, i)).collect();
+                        FindingsSummary::new(&findings).show(ui);
+                        FindingsList::new(tl!("PDF/X problems").to_string()).natural_height(true).show_items(
+                            ui,
+                            &Findings::new(&findings),
+                            &mut |key, icx| findings[*key as usize].row(&icx.words::<FindingsWords>()),
+                        );
+                    }
+                }
+                true
+            });
+        if form.level != before {
+            *found = None;
+        }
+        if out.accepted.is_some() || out.picked == Some(0) {
+            *verify = true;
+            None
+        } else {
+            out.closed.map(|_| DialogResult::Cancel)
+        }
+    }
+}
+
+/// A PDF/X problem as a finding, with where the rule comes from and the object it was found in as
+/// PDF names them: the same in every language.
+fn pdfx_finding(id: u64, level: pdfx::Level, f: &pdfx::Finding) -> Finding {
+    let page = f.page.map(|p| crate::i18n::fmt(tl!(" (page {p})"), &[("p", &(p + 1).to_string())])).unwrap_or_default();
+    let object = f.object.map(|n| format!(" · {n} 0 obj")).unwrap_or_default();
+    Finding::new(id, Severity::Error, format!("{}{page}", f.said(&crate::i18n::words))).detail(format!(
+        "{} · {} · {}{object}",
+        level.standard(),
+        f.clause,
+        f.rule
+    ))
 }
 
 #[cfg(test)]
