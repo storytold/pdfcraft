@@ -3468,6 +3468,71 @@ fn duplicating_a_field_across_pages_shares_its_value() {
     assert!(duplicate_field(&mut doc.clone(), &name, &[7]).is_err());
 }
 
+/// `/Opt` holds one export value per button, so a button added to a radio group, or a box or button
+/// shown on another page, keeps the export values set before it came.
+#[test]
+fn added_and_duplicated_buttons_keep_the_export_values() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ];
+    let mut doc = document(&objs.map(String::from));
+    let export = |doc: &mut Document, name: &str, i: usize, value: &str| {
+        set_props(doc, name, &FieldProps { export_value: Some((i, value.into())), ..FieldProps::default() }).unwrap();
+    };
+    let exports = |doc: &Document, name: &str| -> Vec<String> {
+        let all = fields(doc);
+        let f = field(&all, name);
+        (0..f.widgets.len()).filter_map(|i| f.export_of(i).map(str::to_owned)).collect()
+    };
+    let radio = |group: Option<&str>, export: &str| NewField::Radio { group: group.map(String::from), export: export.into() };
+
+    let group = add_field(&mut doc, 0, [50.0, 600.0, 64.0, 614.0], &radio(None, "Choice1"), None).unwrap();
+    export(&mut doc, &group, 0, "Oui");
+    add_field(&mut doc, 0, [80.0, 600.0, 94.0, 614.0], &radio(Some(&group), "Choice2"), None).unwrap();
+    assert_eq!(exports(&doc, &group), ["Oui", "Choice2"], "the first button keeps its export value");
+    export(&mut doc, &group, 1, "Non");
+    // Another button of the first one's state is the same choice.
+    add_field(&mut doc, 0, [110.0, 600.0, 124.0, 614.0], &radio(Some(&group), "Choice1"), None).unwrap();
+    assert_eq!(exports(&reopen(&doc), &group), ["Oui", "Non", "Oui"]);
+    duplicate_field(&mut doc, &group, &[1]).unwrap();
+    assert_eq!(exports(&reopen(&doc), &group), ["Oui", "Non", "Oui", "Oui"], "the copy is of the first button");
+
+    let check = add_field(&mut doc, 0, [50.0, 500.0, 64.0, 514.0], &NewField::CheckBox, None).unwrap();
+    export(&mut doc, &check, 0, "Accepted");
+    duplicate_field(&mut doc, &check, &[1]).unwrap();
+    assert_eq!(exports(&reopen(&doc), &check), ["Accepted", "Accepted"]);
+    // One choice still: the export value ticks both boxes.
+    set_value(&mut doc, &check, &FieldValue::Text("Accepted".into())).unwrap();
+    let all = fields(&reopen(&doc));
+    assert!(field(&all, &check).widget_on(0) && field(&all, &check).widget_on(1));
+}
+
+/// A radio group of one button can be one dictionary, field and widget at once, as a pasted button
+/// is. A button added to it joins the first one instead of taking its place.
+#[test]
+fn a_button_added_to_a_radio_group_of_one_joins_the_first() {
+    let mut doc = two_radio_groups("Choice1", "Choice1");
+    set_props(&mut doc, "Group1", &FieldProps { export_value: Some((0, "Oui".into())), ..FieldProps::default() }).unwrap();
+    let group = paste_field(&mut doc, "Group1", &[], 0, [0.0, -100.0]).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, &group).widgets[0].obj, field(&all, &group).obj, "field and widget in one dictionary");
+    set_value(&mut doc, &group, &FieldValue::Widget(0)).unwrap();
+
+    let second = NewField::Radio { group: Some(group.clone()), export: "Choice2".into() };
+    add_field(&mut doc, 0, [80.0, 500.0, 94.0, 514.0], &second, None).unwrap();
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    let f = field(&all, &group);
+    assert_eq!((f.export_of(0), f.export_of(1)), (Some("Oui"), Some("Choice2")));
+    assert!(f.widget_on(0) && !f.widget_on(1), "the first button stays selected");
+    set_value(&mut doc, &group, &FieldValue::Widget(1)).unwrap();
+    let all = fields(&doc);
+    assert!(!field(&all, &group).widget_on(0) && field(&all, &group).widget_on(1), "only one is on");
+}
+
 /// Fields with the same fully qualified name are one field (§12.7.3.1): a parent whose widgets are
 /// its kids, as Duplicate Across Pages writes it, and separate field dictionaries that repeat the
 /// same `/T`, as other writers do. Filling the name fills every one of them.

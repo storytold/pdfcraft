@@ -23,6 +23,18 @@ fn widget_dict(page: ObjRef, rect: [f64; 4]) -> Dict {
     d
 }
 
+/// The `/Opt` of the check box or radio group `f` with `added` more buttons of the on state `state`
+/// at the end of its `/Kids`. `/Opt` holds one export value per button (ISO 32000-2 Table 230), and
+/// one with fewer is not read, so the export values set before would be lost. A new button exports
+/// what the others of its state do, or else its state. `None` when `f` has no such `/Opt`.
+fn opt_with_added(f: &Field, state: &str, added: usize) -> Option<Object> {
+    let exports = f.button_exports()?;
+    let same = f.widgets.iter().position(|w| w.on_state.as_deref() == Some(state));
+    let export = same.and_then(|i| f.export_of(i)).unwrap_or(state);
+    let all = exports.iter().map(|(e, _)| e.as_str()).chain(std::iter::repeat_n(export, added));
+    Some(Object::Array(all.map(|e| Object::String(PdfString::text(e))).collect()))
+}
+
 /// Add a field on `page` (0-based) in `rect` (user space). Returns its full name.
 pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewField, name: Option<&str>) -> Result<String, FormError> {
     let pages = page_refs(doc);
@@ -141,7 +153,16 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
     match kind {
         NewField::Radio { export, .. } => {
             let group = match &radio_group {
-                Some(g) => g.obj,
+                Some(g) => {
+                    // A group of one can be its button too: that button becomes a kid, or it would
+                    // no longer count as one of the group's.
+                    if let [only] = g.widgets.as_slice()
+                        && only.obj == g.obj
+                    {
+                        split_merged(doc, g, only)?;
+                    }
+                    g.obj
+                }
                 None => {
                     let mut g = Dict::new();
                     g.set(b"FT".to_vec(), Object::name("Btn"));
@@ -155,10 +176,14 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
                 }
             };
             doc.update_dict(widget, |d| d.set(b"Parent".to_vec(), Object::Ref(group)))?;
+            let opt = radio_group.as_ref().and_then(|g| opt_with_added(g, export, 1));
             doc.update_dict(group, |d| {
                 let mut kids = d.get(b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
                 kids.push(Object::Ref(widget));
                 d.set(b"Kids".to_vec(), Object::Array(kids));
+                if let Some(opt) = opt {
+                    d.set(b"Opt".to_vec(), opt);
+                }
             })?;
             let w = Widget {
                 obj: widget,
@@ -546,10 +571,14 @@ pub fn duplicate_field(doc: &mut Document, name: &str, pages: &[usize]) -> Resul
         }
         added.push(wr);
     }
+    let opt = model.on_state.as_deref().and_then(|state| opt_with_added(&f, state, added.len()));
     doc.update_dict(f.obj, |d| {
         let mut kids = d.get(b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
         kids.extend(added.iter().map(|r| Object::Ref(*r)));
         d.set(b"Kids".to_vec(), Object::Array(kids));
+        if let Some(opt) = opt {
+            d.set(b"Opt".to_vec(), opt);
+        }
     })?;
     redraw_field(doc, name)?;
     Ok(added.len())
