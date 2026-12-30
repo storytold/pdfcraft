@@ -313,6 +313,15 @@ pub(crate) fn cloud_bump(w: f64, intensity: f64) -> f64 {
     cloud_radius(w) * intensity.clamp(0.5, 2.0)
 }
 
+/// The box that holds what the strokes of `d` cover: the points it is drawn through
+/// ([`drawn_points`]) with its line width, line endings and cloud bumps around them. `None` for
+/// annotations drawn within `/Rect` and points that can't be used.
+pub(crate) fn stroke_box(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
+    let (points, margin) = drawn_points(doc, d)?;
+    let bounds = super::create::bounds(points.as_chunks::<2>().0.iter().copied())?;
+    Some(super::create::grow(bounds, margin))
+}
+
 /// How far past its outline a cloud with bumps of radius `bump` around an outline `perimeter`
 /// long can reach. `cloud_path` rounds each edge to whole bumps, so one may span up to three
 /// radii and bulge 1.5 radii; it also grows the radius to keep within its bump budget.

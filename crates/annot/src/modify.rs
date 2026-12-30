@@ -1487,7 +1487,28 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
         ensure_ending_room(d);
         touch(d, meta);
     })?;
+    if width.is_some() && matches!(subtype.as_str(), "Line" | "PolyLine" | "Polygon") {
+        ensure_stroke_room(doc, r)?;
+    }
     redraw_or_restore(doc, r, before)
+}
+
+/// Grow the rectangle of the line, connected lines, polygon or cloud `r` to hold its strokes at
+/// the width they have now, with the same room as a new one of that width. The appearance is
+/// clipped to `/Rect`, so without it a thicker line shows only its middle. Never shrinks it: a
+/// larger rectangle may hold a caption or another program's drawing.
+fn ensure_stroke_room(doc: &mut Document, r: ObjRef) -> Result<(), AnnotError> {
+    let d = annot_dict(doc, r);
+    // Points, width and rectangle may be given by reference (ISO 32000-2 §7.3.10).
+    let direct = crate::draw::with_direct_values(doc, &d);
+    let nums: Option<Vec<f64>> = direct.get(b"Rect").and_then(Object::as_array).and_then(|a| a.iter().map(Object::as_f64).collect());
+    let Some(rect) = nums.and_then(|v| <[f64; 4]>::try_from(v).ok()).map(normalize) else { return Ok(()) };
+    let Some(need) = appearance::stroke_box(doc, &direct).map(|b| grow(b, 1.0)).filter(|b| finite(b)) else { return Ok(()) };
+    let room = [rect[0].min(need[0]), rect[1].min(need[1]), rect[2].max(need[2]), rect[3].max(need[3])];
+    if room != rect {
+        doc.update_dict(r, |d| d.set(b"Rect".to_vec(), num_array(&room)))?;
+    }
+    Ok(())
 }
 
 /// A FreeText's `/DA`: the text colour, the border's own colour when it has one (the stroking

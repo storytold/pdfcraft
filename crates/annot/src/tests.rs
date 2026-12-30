@@ -6759,3 +6759,34 @@ fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_
         if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
     }
 }
+
+/// A line, connected lines, a polygon and a cloud made thicker in Properties get the room a new one
+/// of that width has: their appearance is clipped to `/Rect`, so in the old one a thick line showed
+/// only its middle and a cloud only the ends of its bumps.
+#[test]
+fn a_thicker_line_or_cloud_is_not_clipped_to_its_old_rectangle() {
+    let corners = || vec![[100.0, 100.0], [200.0, 100.0], [200.0, 180.0], [100.0, 180.0]];
+    let mut doc = fixture();
+    for shape in [
+        Shape::Line { from: [100.0, 300.0], to: [300.0, 300.0], start: LineEnding::None, end: LineEnding::None },
+        Shape::PolyLine { vertices: corners(), start: LineEnding::None, end: LineEnding::None },
+        Shape::Polygon { vertices: corners(), cloud: false },
+        Shape::Polygon { vertices: corners(), cloud: true },
+    ] {
+        let label = format!("{shape:?}");
+        let mut add = |shape, width| {
+            let mut a = new(0, shape);
+            a.style.width = width;
+            add_annotation(&mut doc, &a, &meta(&format!("{label} {width}"))).unwrap()
+        };
+        let (thin, thick) = (add(shape.clone(), 1.0), add(shape, 12.0));
+        set_style(&mut doc, 0, thin, StyleChange::new(None, None, Some(12.0), None), &meta("")).unwrap();
+        let now = list(&doc, 0);
+        let (restyled, made) = (nums_of(&now[thin], b"Rect"), nums_of(&now[thick], b"Rect"));
+        assert!(restyled.iter().zip(&made).all(|(a, b)| (a - b).abs() < 1e-3), "{label}: {restyled:?}, a new one has {made:?}");
+        // Thinner again it still holds its strokes; a new colour leaves the rectangle alone.
+        set_style(&mut doc, 0, thin, StyleChange::new(None, None, Some(1.0), None), &meta("")).unwrap();
+        set_style(&mut doc, 0, thin, StyleChange::new(Some([0.0, 0.0, 1.0]), None, None, None), &meta("")).unwrap();
+        assert_eq!(nums_of(&list(&doc, 0)[thin], b"Rect"), restyled, "{label}");
+    }
+}
