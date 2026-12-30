@@ -70,4 +70,5 @@ export added, so exported data imports back unchanged.
 Import replaces comments with the same `/NM` and removes the old pop-up. It keeps the supplied
 appearance or draws one if possible. Import uses the built-in format, range and option checks.
 It does not run custom JavaScript keystroke or validation scripts. It recalculates the form once
-after the batch. Read-only fields accept imported values. `roxmltree` reads the XML.
+after the batch only if at least one value was written. Read-only fields accept imported values.
+`roxmltree` reads the XML.
