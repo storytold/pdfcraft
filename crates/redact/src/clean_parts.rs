@@ -91,11 +91,12 @@ struct Parts<'a> {
 }
 
 impl Parts<'_> {
-    /// Takes `n` values out of the room: `false` when there is no more, or at a `depth` too great.
+    /// Takes `n` values out of the room, and as many steps out of the run's image allowance: `false` when
+    /// there is no more, or at a `depth` too great.
     fn enter(&mut self, n: usize, depth: usize) -> bool {
         let left = self.room.checked_sub(n);
         self.room = left.unwrap_or(0);
-        left.is_some() && depth <= MAX_DEPTH
+        left.is_some() && depth <= MAX_DEPTH && self.images.spend(n as u64)
     }
 
     /// `clean`, or `o` itself when it refers to just that.
@@ -232,6 +233,7 @@ impl Parts<'_> {
     /// `dict` with only its entries `keys` that are numbers, or arrays of them, and with `part` for the
     /// entry of that name.
     fn defined_by(&mut self, dict: &Dict, keys: &[&[u8]], part: Option<(&[u8], Object)>) -> Option<Dict> {
+        self.enter(dict.iter().count(), 0).then_some(())?;
         let mut clean = Dict::new();
         for (key, value) in dict.iter() {
             let value = match &part {
@@ -295,12 +297,14 @@ impl Parts<'_> {
     /// A group, which is known by its reference, so it can't be copied: one the catalog lists, and so
     /// keeps in the file whatever the image does, or one that holds nothing but its name.
     fn group(&mut self, o: &Object, depth: usize) -> Object {
-        let named = |(key, value): (&Vec<u8>, &Object)| match key.as_slice() {
-            b"Type" | b"Intent" => is_names(value),
-            b"Name" => matches!(value, Object::String(..)),
-            _ => false,
-        };
-        let keeps = self.enter(1, depth) && matches!(&*followed(self.doc, o), Object::Dict(d) if self.listed(o) || d.iter().all(named));
+        let at = followed(self.doc, o);
+        let Some(dict) = at.as_dict().filter(|_| self.enter(1, depth)) else { return Object::Null };
+        let keeps = self.listed(o)
+            || dict.iter().all(|(key, value)| match key.as_slice() {
+                b"Type" | b"Intent" => value.as_ref().is_none() && self.names(value).is_some(),
+                b"Name" => matches!(value, Object::String(..)),
+                _ => false,
+            });
         if keeps { o.clone() } else { Object::Null }
     }
 

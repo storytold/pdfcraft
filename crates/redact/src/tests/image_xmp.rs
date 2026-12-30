@@ -430,15 +430,17 @@ fn a_cleared_images_colour_space_does_not_hold_the_original() {
 }
 
 /// A space too large to copy takes its image with it, and nothing half copied is left for the next image:
-/// one of many functions, and one that names a function of many numbers over and over.
+/// one of many functions, and one that names a function of many numbers or entries over and over.
 #[test]
 fn a_colour_space_past_the_limit_does_not_spoil_a_shared_part() {
     let samples = [200; 16 * 16];
     let image =
         |space: &str| stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace {space}"), samples);
-    for (functions, numbers) in [(70_000, 1), (30_000, 30_000)] {
+    let numbers = format!("/C0 [{}]", "0 ".repeat(30_000));
+    let entries: String = (0..30_000).map(|k| format!("/K{k} 0 ")).collect();
+    for (functions, function) in [(70_000, ""), (30_000, &numbers), (5_000, &entries)] {
         let many = format!("<< /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Functions [{}] >>", "10 0 R ".repeat(functions));
-        let function = format!("<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [{}] /Metadata 7 0 R >>", "0 ".repeat(numbers));
+        let function = format!("<< /FunctionType 2 /Domain [0 1] /N 1 {function} /Metadata 7 0 R >>");
         let mut doc = one_page(
             b"q 300 0 0 300 0 0 cm /Im0 Do /Im1 Do Q",
             "/XObject << /Im0 7 0 R /Im1 8 0 R >>",
@@ -456,6 +458,22 @@ fn a_colour_space_past_the_limit_does_not_spoil_a_shared_part() {
         let space = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"ColorSpace").map(|cs| in_full(&doc, cs));
         let profile = &space.as_ref().unwrap().as_array().unwrap()[1].as_array().unwrap()[0];
         assert_eq!(profile.as_dict().unwrap().int(b"N"), Some(1), "{functions}");
+    }
+}
+
+/// A layer that names a group of many intents over and over is not read to its end.
+#[test]
+fn a_cleared_images_layer_past_the_limit_is_not_kept() {
+    for (times, kept) in [(3, true), (30_000, false)] {
+        let image = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray /OC 8 0 R";
+        let layer = format!("<< /Type /OCMD /OCGs [{}] >>", "9 0 R ".repeat(times)).into_bytes();
+        let group = format!("<< /Type /OCG /Name (Scan) /Intent [{}] >>", "/View ".repeat(times)).into_bytes();
+        let objects = vec![stream(image, [200; 16 * 16]), layer, group];
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", objects);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{times}");
+        let layer = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"OC").cloned();
+        assert_eq!(layer == Some(Object::Ref(ObjRef::new(8, 0))), kept, "{times}");
     }
 }
 
