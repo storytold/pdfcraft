@@ -51,12 +51,14 @@ impl Layouter<'_> {
         let (w, h) = self.size_at(k, (inner.w - c.x.unwrap_or(0.0)).max(1.0), ctx, depth + 1, sib);
         let (x, y) = c.top_left(w, h);
         let rect = Rect::new(inner.x + x, inner.y + y, w, h);
-        let start = self.item_count();
-        self.draw_node(k, rect, ctx, depth + 1, sib)?;
         if c.rotate != 0 && matches!(k, Node::Draw(_)) {
+            let start = self.item_count();
             let stands = k.standing_box(w, h);
-            let extent = (inner.y + stands.y, inner.y + stands.bottom());
-            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
+            let bounds = Rect::new(inner.x + stands.x, inner.y + stands.y, stands.w, stands.h);
+            self.draw_node_at(k, (rect, bounds), ctx, depth + 1, sib)?;
+            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, (bounds.y, bounds.bottom()));
+        } else {
+            self.draw_node(k, rect, ctx, depth + 1, sib)?;
         }
         Ok(())
     }
@@ -77,6 +79,11 @@ impl Layouter<'_> {
     /// invisible object that `relevant` prints is drawn for print only, and one shown nowhere
     /// draws nothing.
     pub(super) fn draw_node(&mut self, node: &Node, rect: Rect, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+        self.draw_node_at(node, (rect, rect), ctx, depth, sib)
+    }
+
+    /// Draw in the original rectangle, but check the bounds as they stand on the page.
+    fn draw_node_at(&mut self, node: &Node, (rect, bounds): (Rect, Rect), ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         if depth > MAX_DEPTH {
             return Ok(());
         }
@@ -87,7 +94,8 @@ impl Layouter<'_> {
             return Ok(());
         }
         let outer = std::mem::replace(&mut self.views, views);
-        if rect.right() > self.cursor().0.right() + 0.01 {
+        let area = self.cursor().0;
+        if bounds.right() > area.right() + 0.01 || bounds.x < area.x - 0.01 {
             self.refit_valid = false;
         }
         let drawn = self.draw_node_in(node, rect, ctx, depth, sib);

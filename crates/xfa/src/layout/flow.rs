@@ -54,6 +54,11 @@ impl Layouter<'_> {
             .map(|e| e.1)
             .fold(y + h, f64::max);
         if y + h <= rect.bottom() + 0.01 && drawn <= page_h + 0.01 {
+            // A fixed-height block can fit while its contents extend into the page margin.
+            // Keep normal placement and frame borders, but reject this single-page retry.
+            if drawn > rect.bottom() + 0.01 {
+                self.refit_valid = false;
+            }
             self.leaves.clear();
             self.place(h);
             return Ok(());

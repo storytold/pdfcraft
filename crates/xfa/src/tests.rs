@@ -3587,6 +3587,28 @@ fn single_page_retry_respects_explicit_breaks_nested_sets_and_overflowing_rows()
 }
 
 #[test]
+fn single_page_retry_checks_drawn_bounds_inside_a_fixed_height_block() {
+    let master = |child: &str| {
+        let xml = format!(
+            r#"<template><subform name="form" layout="tb"><pageSet relation="simplexPaginated">
+            <pageArea name="normal"><contentArea w="250pt" h="250pt"/></pageArea>
+            <pageArea name="single" pagePosition="only"><contentArea x="50pt" y="12pt" w="100pt" h="100pt"/></pageArea>
+            </pageSet><subform w="100pt" h="100pt">{child}</subform></subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        assert_eq!(form.pages.len(), 1);
+        assert!(!form.pages[0].items.is_empty());
+        form.pages[0].area.clone().unwrap()
+    };
+    let turned = |w, h| format!(r#"<draw x="80pt" y="{w}pt" rotate="90" w="{w}pt" h="{h}pt"><value><text>Label</text></value></draw>"#);
+    assert_eq!(master(&turned(100, 20)), "single");
+    assert_eq!(master(&turned(20, 100)), "normal");
+    let field = |y| format!(r#"<field name="line" y="{y}pt" w="1in" h="20pt"><ui><textEdit/></ui></field>"#);
+    assert_eq!(master(&field(80)), "single");
+    assert_eq!(master(&field(90)), "normal");
+}
+
+#[test]
 fn single_page_master_reflows_only_when_the_body_still_fits() {
     let pages = |relation: &str, height: u32, rows: usize| {
         let blank = if relation == "orderedOccurrence" { "" } else { r#"<pageArea name="blank" pagePosition="only" blankOrNotBlank="blank"/>"# };
