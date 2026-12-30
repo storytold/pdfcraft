@@ -1540,6 +1540,42 @@ fn props_cost(props: &Props) -> (usize, usize) {
     total
 }
 
+/// In link mode the saved URI replaces any old picture (XFA 3.3 p. 753).
+/// Leave resolution to the bounded XFAImages lookup inside the PDF.
+fn saved_image_link(saved: XmlNode, f: &mut Field) {
+    if f.ui != Ui::ImageEdit {
+        return;
+    }
+    let ui = f.common.props.elements.iter().find(|p| p.tag == "ui");
+    let edit = ui.and_then(|u| u.children.iter().find(|p| p.tag == "imageEdit"));
+    if !edit.is_some_and(|p| p.attrs.iter().any(|(k, v)| k == "data" && v.trim() == "link")) {
+        return;
+    }
+    let Some(image) = child(saved, "value").and_then(|v| child(v, "image")) else { return };
+    let Some(href) = image.attribute("href").map(str::trim).filter(|s| !s.is_empty()) else { return };
+    let content_type = image.attribute("contentType").unwrap_or("");
+    if href.len().saturating_add(content_type.len()) > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    let mut props = (*f.common.props).clone();
+    let mut attrs = vec![("href".into(), href.into())];
+    if !content_type.is_empty() {
+        attrs.push(("contentType".into(), content_type.into()));
+    }
+    let image = Prop { tag: "image".into(), attrs, ..Default::default() };
+    if let Some(value) = props.elements.iter_mut().find(|p| p.tag == "value") {
+        value.children = vec![image];
+    } else {
+        props.elements.push(Prop { tag: "value".into(), children: vec![image], ..Default::default() });
+    }
+    let (elements, bytes) = props_cost(&props);
+    if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    f.common.props = std::sync::Arc::new(props);
+    f.value = Value::Image { content_type: content_type.into(), data: Vec::new(), href: Some(href.into()) };
+}
+
 /// A saved plain tooltip replaces the template text for the widget and for
 /// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
 /// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
@@ -1644,6 +1680,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                     f.access = a;
                 }
                 if auto && c.tag_name().name() == "field" {
+                    saved_image_link(c, f);
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.

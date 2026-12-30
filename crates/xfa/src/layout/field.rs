@@ -100,6 +100,9 @@ impl Layouter<'_> {
                 let box_ = ui.inset(&f.ui_margin);
                 match (&from_data, &f.value) {
                     (Some(d), _) => self.draw_image(d, "", box_)?,
+                    (None, Value::Image { data, href: Some(_), .. }) if data.is_empty() => {
+                        self.warn_once("a linked field picture is unavailable in the PDF and is left out");
+                    }
                     (None, Value::Image { content_type, data, .. }) => self.draw_image(data, content_type, box_)?,
                     _ => {}
                 }

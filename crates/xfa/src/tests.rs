@@ -7379,6 +7379,41 @@ fn a_flowed_cell_taller_than_the_page_huge_margins_and_deep_nesting_stay_bounded
     assert!(layout_xml(&one_area_form(r#"layout="tb""#, &deep)).is_ok());
 }
 
+#[test]
+fn saved_linked_image_replaces_the_template_picture_on_automatic_restore() {
+    use base64::Engine;
+    let doc = Document::open(Arc::new(crate::fixtures::linked_image_shell())).unwrap();
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        &format!(
+            r#"<field name="logo" w="2in" h="1in"><ui><imageEdit data="link"/></ui>
+        <value><image contentType="image/gif">{}</image></value></field>"#,
+            base64::engine::general_purpose::STANDARD.encode(TINY_GIF)
+        ),
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <field name="logo"><value><image href=".\logo.png" contentType="image/png"/></value></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let shown = |xml: &str| {
+        let (mut tpl, _) = parse(xml).unwrap();
+        crate::linked_images::resolve(&mut tpl, &doc);
+        let form = crate::layout::layout(&tpl, None).unwrap();
+        let missing = xml.contains("missing.png");
+        assert_eq!(form.warnings.iter().any(|w| w.contains("linked field picture")), missing);
+        form.pages[0].items.iter().find_map(|i| match i {
+            Item::Image { data, .. } => Some(data.as_ref().clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(shown(&xml), Some(tiny_png()));
+    assert_eq!(shown(&xml.replace("auto", "manual")).as_deref(), Some(TINY_GIF));
+    assert_eq!(shown(&xml.replace("data=\"link\"", "data=\"embed\"")).as_deref(), Some(TINY_GIF));
+    assert_eq!(shown(&xml.replace("logo.png", "missing.png")), None);
+}
+
 /// A picture the template links (`href`) is drawn from the `XFAImages` name tree the PDF keeps
 /// it in (XFA 3.3 pp. 257–258), through the tree's `Kids`. A link the file holds nothing for
 /// stays out, as before, and is never looked for outside the file.
