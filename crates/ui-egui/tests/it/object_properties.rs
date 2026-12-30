@@ -7,11 +7,16 @@ use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
 
 use crate::support::AppHarness as _;
 
-/// An 80 x 40 picture opened as a document, the Edit tool on it and the picture selected, the panel open.
+/// [`picture_page`] opened, the Edit tool on it and the picture selected, the panel open.
 fn with_selected_picture() -> Harness<'static, PdfCraftApp> {
-    let mut png = Vec::new();
-    image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-    with_selected("picture.png", png)
+    with_selected("picture.pdf", picture_page())
+}
+
+/// An 80 x 40 picture in the middle of a 200 x 100 page. It covers less than half of the page: Edit
+/// recognizes the text of a page that is mostly a picture, where an OCR engine is installed, and
+/// the words it adds would be on the page with the picture.
+pub(crate) fn picture_page() -> Vec<u8> {
+    pdf_with_picture("q 80 0 0 40 60 30 cm /Im0 Do Q")
 }
 
 /// The file `name` holding `bytes` opened, the Edit tool on it, the picture at the page's centre
