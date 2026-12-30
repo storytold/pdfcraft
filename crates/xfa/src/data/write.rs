@@ -220,8 +220,18 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let root_name = if text.contains("dataDescription") {
-                        crate::read_packets(doc)?.and_then(|p| super::merge::packet_template_name(&p.xdp))
+                    // Only a value write needs the optional template. Other
+                    // packets may be unreadable or lack an enclosing XDP.
+                    let root_name = if text.contains("dataDescription") && ops.iter().any(|op| matches!(op, Op::Values(_))) {
+                        let name = items
+                            .chunks_exact(2)
+                            .find(|pair| pair[0].as_string().is_some_and(|s| s.to_text() == "template"))
+                            .and_then(|pair| packet_text(doc, &pair[1], &mut Vec::new()))
+                            .and_then(|(template, _)| super::merge::packet_template_name(&template));
+                        if name.is_none() {
+                            warnings.push("The XFA template root could not be identified. Schema null rules were not applied.".into());
+                        }
+                        name
                     } else {
                         None
                     };

@@ -2526,6 +2526,47 @@ fn xfa_bytes(doc: &Document) -> Vec<u8> {
 }
 
 #[test]
+fn array_null_rules_use_only_the_named_template_packet() {
+    let template = r#"<template><subform name="form"/></template>"#;
+    let data = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <d:dataDescription xmlns:d="http://ns.adobe.com/data-description/" name="form">
+        <master><stamp d:nullType="xsi"/></master></d:dataDescription>
+        <xfa:data><master><stamp>old</stamp></master></xfa:data></xfa:datasets>"#;
+    let mut doc = Document::open(Arc::new(shell(template))).unwrap();
+    let mut broken = Dict::new();
+    broken.set(b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
+    let broken = pdfcraft_cos::Stream::from_raw(broken, b"broken".to_vec());
+    let mut parts = Vec::new();
+    for (name, packet) in [("template", Some(template)), ("config", None), ("datasets", Some(data))] {
+        let stream = packet.map_or_else(|| broken.clone(), |xml| pdfcraft_cos::Stream::flate(Dict::new(), xml.as_bytes()));
+        parts.push(Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())));
+        parts.push(Object::Ref(doc.add(Object::Stream(stream))));
+    }
+    let template_ref = parts[1].as_ref().unwrap();
+    doc.update_dict(doc.root().unwrap(), |catalog| {
+        let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    let path = som_to_path("master.stamp");
+    let report = write_data_value(&mut doc, &path, "").unwrap();
+    assert!(report.written && report.warnings.is_empty());
+    let packet = doc.get(report.stream.unwrap());
+    let Object::Stream(stream) = &*packet else { panic!("a stream") };
+    let xml = String::from_utf8(stream.decoded_within(1 << 20).unwrap()).unwrap();
+    let tree = crate::xml::Document::parse(&xml).unwrap();
+    let leaf = tree.descendants().find(|n| n.tag_name().name() == "data").unwrap().descendants().find(|n| n.tag_name().name() == "stamp").unwrap();
+    assert_eq!(leaf.attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil")), Some("true"));
+
+    doc.set(template_ref, Object::Stream(broken));
+    let report = write_data_value(&mut doc, &path, "new").unwrap();
+    assert!(report.written && report.warnings.iter().any(|w| w.contains("template")));
+    let report = remove_data_instance(&mut doc, &path).unwrap();
+    assert!(report.written && report.warnings.is_empty());
+}
+
+#[test]
 fn cleared_data_uses_the_matching_descriptions_null_mode() {
     let path = som_to_path("form[0].page1[0].country[0]");
     let data = "<form><page1><country>CA</country><code>123</code></page1></form>";

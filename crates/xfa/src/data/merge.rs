@@ -321,7 +321,11 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// The default description belongs to the root subform even for page-area
 /// fields whose data path starts with another record.
 fn template_name(root: crate::xml::Node<'_>) -> Option<&str> {
-    let template = root.children().find(|n| n.is_element() && n.tag_name().name() == "template")?;
+    let template = match root.tag_name().name() {
+        "template" => root,
+        "xdp" => root.children().find(|n| n.is_element() && n.tag_name().name() == "template")?,
+        _ => return None,
+    };
     template.children().find(|n| n.is_element() && n.tag_name().name() == "subform")?.attribute("name")
 }
 
