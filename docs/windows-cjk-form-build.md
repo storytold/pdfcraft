@@ -27,7 +27,9 @@ missing from that face still fail as before.
 This guide does **not** change every surface. Everything else is unchanged:
 
 - **Comb** text fields and **password** fields (masked `*`; no `/PCCj` in comb layout).
-- FreeText / Fill & Sign when built **without** craft-fonts — same `?` + warning as before.
+- FreeText / Fill & Sign **text** when built **without** craft-fonts — still `?` + warning as before.
+  **Dates** whose formatted text is not WinAnsi-drawable are **refused** (not saved as `?`), same as
+  before this branch added CJK drawing when craft-fonts are embedded.
 - Page **Add text** (`page_add_text`) — still refused for characters outside the standard Latin faces.
 - Live GUI typing before save — the window paints with UI/system fonts; acceptance is a **saved**
   PDF (`form_fill` or Save) whose field `/AP` contains `/PCCj`, not what you see while editing.
