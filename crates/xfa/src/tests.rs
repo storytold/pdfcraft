@@ -4357,6 +4357,34 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 }
 
 #[test]
+fn saved_field_alignment_reaches_widgets_and_script_properties() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <field name="amount" w="2in" h="20pt"><ui><textEdit/></ui><para hAlign="left" vAlign="middle" marginLeft="2pt"/></field>
+        <field name="amount" w="2in" h="20pt"><ui><textEdit/></ui></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+          <field name="amount"><para hAlign="right" vAlign="bad"/></field>
+          <field name="amount"><para hAlign="center" vAlign="bottom"/></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let alignments = |xml: &str| widgets(&layout_xml(xml).unwrap().pages[0]).iter().map(|w| w.h_align).collect::<Vec<_>>();
+    assert_eq!(alignments(&xml), [HAlign::Right, HAlign::Center]);
+    assert_eq!(alignments(&xml.replace("auto", "manual")), [HAlign::Left, HAlign::Left]);
+    let (tpl, _) = parse(&xml).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let attrs = |path| &node_at(&live.root, path).unwrap().props.elements.iter().find(|p| p.tag == "para").unwrap().attrs;
+    let first = attrs("form[0].amount[0]");
+    assert!(first.contains(&("hAlign".into(), "right".into())));
+    assert!(first.contains(&("vAlign".into(), "middle".into())));
+    assert!(first.contains(&("marginLeft".into(), "2pt".into())));
+    assert!(attrs("form[0].amount[1]").contains(&("vAlign".into(), "bottom".into())));
+}
+
+#[test]
 fn the_form_packet_restores_field_and_group_tooltips_for_widgets_and_scripts() {
     let xml = one_area_form(
         r#"layout="tb" restoreState="auto""#,
