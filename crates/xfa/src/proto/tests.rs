@@ -127,6 +127,20 @@ fn what_an_element_declares_overrides_what_it_inherits() {
 }
 
 #[test]
+fn an_escaped_period_selects_a_dotted_prototype_instead_of_a_nested_one() {
+    let styles = r#"<field name="Tax.Rate" w="20mm"/><field name="Tax.Rate" w="30mm"/>
+        <subform name="Tax"><field name="Rate" w="40mm"/></subform>"#;
+    let body = r##"<field name="first" use="$template.form1.designer__stylesheet.Tax\.Rate"/>
+        <field name="second" usehref="#som($template.form1.designer__stylesheet.Tax\.Rate[1])"/>
+        <field name="nested" use="$template.form1.designer__stylesheet.Tax.Rate"/>"##;
+    let (t, warnings) = parse(&form(styles, body)).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for (name, width) in [("first", 20.0), ("second", 30.0), ("nested", 40.0)] {
+        assert!(close(field(&t, name).common.w, width * MM), "{name}");
+    }
+}
+
+#[test]
 fn prototypes_inherit_from_prototypes() {
     // Example 6.5: a font prototype using another, the second by a bare id.
     let styles = r##"<font id="HELV" typeface="Helvetica" size="10pt"/>
