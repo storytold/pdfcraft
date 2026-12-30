@@ -6871,19 +6871,34 @@ fn creating_from_text_refuses_what_the_font_cannot_draw() {
     let dir = workdir("create-undrawable");
     std::fs::write(dir.join("kr.txt"), "ABC 제안서 시험").unwrap();
     let mut a = auto(&dir);
+    let hangul = "ABC 제안서 시험";
+    let hangul_draws = pdfcraft_fonts::cjk_has('제');
     let refused = |r: Result<Vec<Content>, ToolError>| match r {
         Err(ToolError::InvalidArgs(m) | ToolError::Failed(m)) => assert!(m.contains("U+C81C"), "{m}"),
         other => panic!("expected a refusal, got {other:?}"),
     };
-    assert!(matches!(a.call("doc_create", &json!({ "from": "text", "text": "ABC 제안서 시험" })), Err(ToolError::InvalidArgs(_))));
-    refused(a.call("doc_create", &json!({ "from": "text", "text": "ABC 제안서 시험" })));
-    refused(a.call("doc_create", &json!({ "from": "text", "path": "kr.txt" })));
+    if hangul_draws {
+        ok(&mut a, "doc_create", json!({ "from": "text", "text": hangul }));
+        ok(&mut a, "doc_create", json!({ "from": "text", "path": "kr.txt" }));
+    } else {
+        assert!(matches!(a.call("doc_create", &json!({ "from": "text", "text": hangul })), Err(ToolError::InvalidArgs(_))));
+        refused(a.call("doc_create", &json!({ "from": "text", "text": hangul })));
+        refused(a.call("doc_create", &json!({ "from": "text", "path": "kr.txt" })));
+    }
     // WinAnsi characters, line breaks and tabs are still fine.
     let d = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Price: 5 € at café\r\n\tnext\u{c}page two" }))["doc"].as_u64().unwrap();
     assert_eq!(page_text(&mut a, d).len(), 2);
-    // #959: page_add_text refuses it too.
+    // #959: page_add_text refuses Hangul the CJK face lacks.
     let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
-    refused(a.call("page_add_text", &json!({ "doc": doc, "page": 1, "text": "ABC 제안서 시험", "at": [20, 20] })));
+    if hangul_draws {
+        ok(&mut a, "page_add_text", json!({ "doc": doc, "page": 1, "text": hangul, "at": [20, 20] }));
+    } else {
+        refused(a.call("page_add_text", &json!({ "doc": doc, "page": 1, "text": hangul, "at": [20, 20] })));
+    }
+    if pdfcraft_fonts::document_cjk_font().is_some() && pdfcraft_fonts::cjk_has('中') {
+        let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "page_add_text", json!({ "doc": doc, "page": 1, "text": "简体中文", "at": [20, 80], "width": 200 }));
+    }
 }
 
 #[test]

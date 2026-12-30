@@ -255,14 +255,28 @@ pub(super) struct DrawnItem {
 /// face draws: the text is set in the embedded face, as `doc_create` does. Arabic, Hebrew and
 /// Thai go to their own shaped face (or are drawn as `?` when it's missing), not the Inter face.
 fn needs_inter_face(t: &AddedText) -> bool {
-    t.text.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+    t.text.chars().any(|c| {
+        !matches!(c, '\n' | '\r')
+            && !pdfcraft_fonts::win_ansi_encodable(c)
+            && !is_arabic(c)
+            && !is_hebrew(c)
+            && !is_thai(c)
+            && !pdfcraft_fonts::shaped_text::cjk_fallback(c)
+    })
 }
 
 /// Whether a run the shaped layout leaves as a `Piece::Latin` must be drawn with the bundled Inter
 /// face instead of WinAnsi: it holds a character WinAnsi cannot encode that the shaped face does
 /// not shape (Greek or Cyrillic). WinAnsi-encodable and shaped-script runs stay on WinAnsi.
 fn piece_needs_inter_face(s: &str) -> bool {
-    s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+    s.chars().any(|c| {
+        !matches!(c, '\n' | '\r')
+            && !pdfcraft_fonts::win_ansi_encodable(c)
+            && !is_arabic(c)
+            && !is_hebrew(c)
+            && !is_thai(c)
+            && !pdfcraft_fonts::shaped_text::cjk_fallback(c)
+    })
 }
 
 /// Copy the page's own `PCFull*` fonts into `fonts` before the bundled face is embedded. `embed`
@@ -428,6 +442,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
             if t.text.chars().any(is_thai)
                 || face_or_new(is_arabic, pdfcraft_fonts::document_arabic_font().is_some())
                 || face_or_new(is_hebrew, pdfcraft_fonts::document_hebrew_font(false).is_some())
+                || face_or_new(pdfcraft_fonts::shaped_text::cjk_fallback, pdfcraft_fonts::document_cjk_font().is_some())
             {
                 draw_shaped(doc, t, taken, &mut fonts, &mut out)?;
                 res.set(b"Font".to_vec(), Object::Dict(fonts));

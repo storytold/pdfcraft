@@ -26,7 +26,8 @@ This guide only changes **AcroForm text-field `/AP` streams** on save. Everythin
 - **Comb** text fields and **password** fields (masked `*`; no PCCj in comb layout).
 - Fill & Sign (`fill_sign_add` type `text`) — standard-font / `?` appearances and undrawn notices.
 - Comment text boxes (`comment_add` type `textbox`) — same.
-- Page **Add text** (`page_add_text`) — still refused for characters outside the standard Latin faces.
+- Page **Add text** without craft-fonts at build time — still refused for Han (same as before).
+  With craft-fonts at build time, Add Text uses the document CJK face (draft follow-up on #11403).
 - Live GUI typing before save — the window paints with UI/system fonts; acceptance is a **saved**
   PDF (`form_fill` or Save) whose field `/AP` contains `/PCCj`, not what you see while editing.
 
