@@ -10322,6 +10322,40 @@ fn saves_and_reopens(s: &mut Session, id: DocId, pages: usize) {
     s.close(again);
 }
 
+#[test]
+fn xfa_script_cell_spans_move_the_next_field_and_survive_reopening() {
+    for (language, script) in [
+        ("application/x-javascript", "first.colSpan += 1; first.colSpan = 0; first.rawValue = first.colSpan;"),
+        ("application/x-formcalc", "first.colSpan = first.colSpan + 1\nfirst.colSpan = 0\nfirst.rawValue = first.colSpan"),
+    ] {
+        let table = format!(
+            r#"<subform name="table" layout="table" columnWidths="1in 2in 1in">
+            <subform name="row" layout="row">
+              <field name="first" h="0.3in"><ui><textEdit/></ui></field>
+              <field name="expand" h="0.3in"><ui><button/></ui>
+                <event activity="click"><script contentType="{language}">{script}</script></event>
+              </field>
+            </subform>
+        </subform>"#
+        );
+        let template = pdfcraft_xfa::fixtures::presence_growth_template(false, &table, "", "");
+        let mut s = Session::new();
+        let id = s.open("cells.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let edge = |s: &Session, doc| field_place(s, doc, "expand").1.unwrap()[0];
+        let before = edge(&s, id);
+        let out = s.run_javascript(id, "", Some("expand")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        let after = edge(&s, id);
+        assert!(after > before, "{language} failed to move the next cell");
+        assert_eq!(field_text(&s, id, "first"), "2");
+        let bytes = s.save_bytes(id).unwrap();
+        let again = s.open("saved.pdf", None, bytes, None).unwrap();
+        assert_eq!(edge(&s, again), after);
+        s.undo(id).unwrap();
+        assert_eq!(edge(&s, id), before);
+    }
+}
+
 /// A check box's change script that shows a hidden section lays the form out onto a second
 /// page: the view's pages and fields are rebuilt, the file saves and reopens, undo and redo
 /// rebuild them too, and hiding the section again takes the page away.

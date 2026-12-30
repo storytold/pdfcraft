@@ -109,11 +109,12 @@ pub(crate) struct Changes {
     pub values: usize,
     pub rows: usize,
     pub visibility: usize,
+    pub spans: usize,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.values == 0 && self.rows == 0 && self.visibility == 0
+        self.values == 0 && self.rows == 0 && self.visibility == 0 && self.spans == 0
     }
 
     /// "3 values, 1 row" — what changed, for a note.
@@ -125,6 +126,9 @@ impl Changes {
         }
         if self.rows > 0 {
             parts.push(n(self.rows, "added or removed row", "added or removed rows"));
+        }
+        if self.spans > 0 {
+            parts.push(n(self.spans, "changed column span", "changed column spans"));
         }
         if self.visibility > 0 {
             parts.push(n(self.visibility, "shown, hidden or locked object", "shown, hidden or locked objects"));
@@ -278,6 +282,7 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         numeric: n.numeric,
         presence: n.presence.clone(),
         access: n.access.clone(),
+        col_span: n.col_span,
         repeatable: n.repeatable,
         occur_min: n.occur_min,
         occur_max: n.occur_max,
@@ -1062,6 +1067,15 @@ impl<'a, 'b> Runner<'a, 'b> {
                     if self.ov.presence.insert(som.clone(), presence.clone()).as_ref() != Some(presence) {
                         self.ov_dirty = true;
                         self.changes.visibility += 1;
+                        self.invalidate();
+                        relayout = true;
+                    }
+                }
+                XfaEffect::SetColSpan { som, span } => {
+                    let value = span.to_string();
+                    if self.ov.col_span.insert(som.clone(), value.clone()).as_ref() != Some(&value) {
+                        self.ov_dirty = true;
+                        self.changes.spans += 1;
                         self.invalidate();
                         relayout = true;
                     }

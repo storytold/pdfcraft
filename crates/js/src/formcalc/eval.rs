@@ -440,6 +440,10 @@ impl Interp<'_> {
                             self.h.set_state(i, XfaEffect::SetPresence { som, presence: p });
                         }
                     }
+                    "colSpan" => {
+                        let value = self.to_str(&v);
+                        self.h.set_col_span(i, &value);
+                    }
                     "access" => {
                         let a = self.to_str(&v);
                         if matches!(a.as_str(), "open" | "readOnly" | "protected" | "nonInteractive") {

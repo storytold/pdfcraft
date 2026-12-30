@@ -329,6 +329,7 @@ impl Interp<'_> {
             "index" | "instanceIndex" => Val::Num(n.index as f64),
             "presence" => Val::Str(n.presence.to_string()),
             "access" => Val::Str(n.access.to_string()),
+            "colSpan" if let Some(span) = n.col_span => Val::Num(span as f64),
             "isNull" => Val::Num(if n.value.is_empty() { 1.0 } else { 0.0 }),
             "mandatory" => Val::Str("disabled".into()),
             "parent" => n.parent.map_or(Val::Null, Val::Node),

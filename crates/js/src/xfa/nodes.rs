@@ -225,9 +225,20 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let snapshot = {
         let h = host(ctx)?.borrow();
         let Some(n) = h.nodes.get(idx) else { return Ok(JsValue::undefined()) };
-        (n.name.clone(), n.som.clone(), n.kind, n.value.clone(), n.presence.clone(), n.access.clone(), n.index, n.parent, n.children.clone())
+        (
+            n.name.clone(),
+            n.som.clone(),
+            n.kind,
+            n.value.clone(),
+            n.presence.clone(),
+            n.access.clone(),
+            n.col_span,
+            n.index,
+            n.parent,
+            n.children.clone(),
+        )
     };
-    let (name, som, kind, value, presence, access, index, parent, children) = snapshot;
+    let (name, som, kind, value, presence, access, col_span, index, parent, children) = snapshot;
     // A child named like one of the members read from the properties comes first, as for the
     // properties themselves (XFA 3.3 p. 99).
     let shadowing = if props::NODE_MEMBERS.contains(&key.as_str()) { child_named(&host(ctx)?.borrow(), idx, &key) } else { None };
@@ -244,6 +255,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "index" | "instanceIndex" => JsValue::from(index as f64),
         "presence" => s(&presence),
         "access" => s(&access),
+        "colSpan" if let Some(span) = col_span => JsValue::from(span as f64),
         "isNull" => JsValue::from(value.is_empty()),
         "mandatory" => s(&props::node_mandatory(&host(ctx)?.borrow(), idx)),
         "fillColor" | "fontColor" | "borderColor" => {
@@ -337,6 +349,7 @@ fn node_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             };
             h.set_state(idx, XfaEffect::SetPresence { som, presence: p });
         }
+        "colSpan" => h.set_col_span(idx, &value),
         "access" => {
             let a = match value.as_str() {
                 "open" | "readOnly" | "protected" | "nonInteractive" => value.clone(),
