@@ -306,7 +306,7 @@ impl PdfCraftApp {
                     show_text: true,
                     show_visual: true,
                 });
-                self.shade_compare(i);
+                self.shade_compare();
                 self.set_right(Some(RightPanel::Compare));
                 self.notify(if n == 0 {
                     tl!("The text is the same").to_string()
@@ -346,7 +346,7 @@ impl PdfCraftApp {
             PanelAction::Show { text, visual } => {
                 s.show_text = text;
                 s.show_visual = visual;
-                self.shade_compare(index);
+                self.shade_compare();
             }
             PanelAction::Mark => match self.session.mark_differences_of(old, new, &pages) {
                 Ok(n) => {
@@ -371,10 +371,7 @@ impl PdfCraftApp {
             },
             PanelAction::Clear => {
                 self.compare = None;
-                self.views[index].session.compare_marks.clear();
-                if let Some(oi) = self.views.iter().position(|v| v.id == old) {
-                    self.views[oi].session.compare_marks.clear();
-                }
+                self.shade_compare();
                 self.set_right(None);
             }
         }
@@ -382,17 +379,25 @@ impl PdfCraftApp {
 }
 
 impl PdfCraftApp {
-    /// Shade the comparison on the new file's pages (view `index`) and, when it is open, the old
-    /// file's, with the kinds of change the filter shows.
-    fn shade_compare(&mut self, index: usize) {
-        let Some(s) = self.compare.as_ref() else { return };
-        let old = s.old;
-        let (old_marks, new_marks) = (shading(s, true), shading(s, false));
-        if let Some(v) = self.views.get_mut(index) {
-            v.session.compare_marks = new_marks;
+    /// Shade the comparison on every view of its two files, with the kinds of change the filter
+    /// shows, and take the shading off all other views: an earlier comparison may have left it there.
+    fn shade_compare(&mut self) {
+        let marks = self.compare.as_ref().map(|s| (s.old, shading(s, true), s.new, shading(s, false)));
+        for v in &mut self.views {
+            v.session.compare_marks = match &marks {
+                Some((_, _, new, new_marks)) if *new == v.id => new_marks.clone(),
+                Some((old, old_marks, _, _)) if *old == v.id => old_marks.clone(),
+                _ => Vec::new(),
+            };
         }
-        if let Some(v) = self.views.iter_mut().find(|v| v.id == old) {
-            v.session.compare_marks = old_marks;
+    }
+
+    /// Document `closed` is no longer open. If it was the new file of the comparison, the
+    /// comparison ends: only that file's Compare panel can clear the old file's shading.
+    pub(crate) fn end_comparison_of(&mut self, closed: DocId) {
+        if self.compare.as_ref().is_some_and(|c| c.new == closed) {
+            self.compare = None;
+            self.shade_compare();
         }
     }
 }
@@ -476,7 +481,77 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
 
 #[cfg(test)]
 mod tests {
-    use super::similarity_percent;
+    use super::{PanelAction, similarity_percent};
+    use crate::PdfCraftApp;
+
+    /// The app with one tab for each word, whose text differs only in that word. The last is active.
+    fn versions(words: &[&str]) -> PdfCraftApp {
+        let mut app = PdfCraftApp::for_unit_tests();
+        for word in words {
+            let bytes = app.session.create_from_text("t", &format!("Delivery within {word} days.")).unwrap().to_vec();
+            app.open_bytes(&egui::Context::default(), &format!("{word}.pdf"), None, bytes).unwrap();
+        }
+        app
+    }
+
+    /// Compares tab `old` with the active one.
+    fn compare_with(app: &mut PdfCraftApp, old: usize) {
+        app.compare_old = Some(app.views[old].id);
+        app.run_compare(&egui::Context::default());
+    }
+
+    /// For each tab, whether its pages are shaded.
+    fn shaded(app: &PdfCraftApp) -> Vec<bool> {
+        app.views.iter().map(|v| !v.session.compare_marks.is_empty()).collect()
+    }
+
+    #[test]
+    fn closing_the_new_file_ends_the_comparison_and_closing_the_old_one_does_not() {
+        let mut app = versions(&["five", "three"]);
+        compare_with(&mut app, 0);
+        assert_eq!(shaded(&app), [true, true]);
+        app.close_tab(1);
+        assert!(app.compare.is_none());
+        assert_eq!(shaded(&app), [false], "the old file kept shading that nothing could clear");
+
+        let mut app = versions(&["five", "three"]);
+        compare_with(&mut app, 0);
+        app.close_tab(0);
+        assert!(app.compare.is_some(), "the new file's panel still lists the differences");
+        assert_eq!(shaded(&app), [true]);
+    }
+
+    #[test]
+    fn another_comparison_and_clear_leave_no_shading_behind() {
+        let mut app = versions(&["five", "three", "nine"]);
+        compare_with(&mut app, 0);
+        assert_eq!(shaded(&app), [true, false, true]);
+        compare_with(&mut app, 1);
+        assert_eq!(shaded(&app), [false, true, true], "the first old file is no longer compared");
+        app.compare_action(&egui::Context::default(), 2, PanelAction::Clear);
+        assert_eq!(shaded(&app), [false, false, false]);
+    }
+
+    /// Split view: the new file shown in both panes is shaded and cleared in both, and closing one
+    /// of its two views leaves the comparison.
+    #[test]
+    fn both_views_of_a_compared_file_are_shaded_and_cleared_together() {
+        let ctx = egui::Context::default();
+        let mut app = versions(&["five", "three"]);
+        compare_with(&mut app, 0);
+        app.split_tab(&ctx, 1, false);
+        assert_eq!((app.views.len(), app.active), (3, Some(2)), "a second view of the new file, active");
+        app.compare_action(&ctx, 2, PanelAction::Show { text: false, visual: false });
+        assert_eq!(shaded(&app), [false, false, false]);
+        app.compare_action(&ctx, 2, PanelAction::Show { text: true, visual: true });
+        assert_eq!(shaded(&app), [true, true, true]);
+        app.close_tab(2);
+        assert!(app.compare.is_some(), "the new file is still open in the other pane");
+        assert_eq!(shaded(&app), [true, true]);
+        app.split_tab(&ctx, 1, false);
+        app.compare_action(&ctx, 2, PanelAction::Clear);
+        assert_eq!(shaded(&app), [false, false, false]);
+    }
 
     #[test]
     fn percent_never_reads_100_for_a_page_with_a_listed_difference() {

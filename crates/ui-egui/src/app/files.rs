@@ -1294,6 +1294,7 @@ impl PdfCraftApp {
             self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
+            self.end_comparison_of(id);
         }
         self.active = match self.active {
             _ if self.views.is_empty() => None,
