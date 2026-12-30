@@ -5241,7 +5241,7 @@ fn styling_around_a_stroked_row_preserves_its_graphics_transform_dash_and_cap() 
                     state.3 = 1;
                     state.4 = 4.5;
                 }
-                b"Tj" if op.operands[0].as_string().is_some_and(|s| s.to_text() == "Middle") => return state,
+                b"Tj" if op.operands[0].as_string().is_some_and(|s| matches!(s.to_text().as_str(), "Middle" | "Mid")) => return state,
                 _ => {}
             }
         }
@@ -5249,10 +5249,14 @@ fn styling_around_a_stroked_row_preserves_its_graphics_transform_dash_and_cap() 
     };
     let round = "[3 1] 0 d 2 J 1 j 4.5 M";
     let plain = "[] 0 d 0 J 0 j 10 M";
-    for (inner, outer) in [(round, plain), (plain, round), ("/Round gs", plain)] {
+    let single = "(Middle) Tj";
+    let multiple = "(Mid) Tj (dle) Tj";
+    for (inner, outer, show) in
+        [(round, plain, single), (plain, round, single), ("/Round gs", plain, single), (round, plain, multiple), (plain, round, multiple)]
+    {
         let mut doc = text_page(&format!(
             "1 Tr 1 w {outer} BT /F1 10 Tf 72 700 Td (First) Tj ET
-            q 2 0 0 2 0 0 cm {inner} BT /F1 5 Tf 36 345.5 Td (Middle) Tj ET Q
+            q 2 0 0 2 0 0 cm {inner} BT /F1 5 Tf 36 345.5 Td {show} ET Q
             BT /F1 10 Tf 72 682 Td (Third) Tj ET"
         ));
         if inner == "/Round gs" {
@@ -5273,7 +5277,8 @@ fn styling_around_a_stroked_row_preserves_its_graphics_transform_dash_and_cap() 
         assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, draft);
         text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
         let saved = reopen(&doc);
-        assert_eq!(middle(&saved), before);
+        assert_eq!(text::text_blocks(&saved, 0).unwrap()[0].editor_text, draft);
+        assert_eq!(middle(&saved), before, "{show} with {inner}");
         assert!(close(text::text_lines(&saved, 0).unwrap()[1].rect, rect));
     }
 }

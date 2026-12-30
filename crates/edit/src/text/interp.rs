@@ -19,7 +19,7 @@ pub(super) struct TextState {
     pub(super) stroke: Vec<Op>,
     pub(super) line_width: Option<f64>,
     ext_gstate: Vec<GsSelection>,
-    /// The dash pattern, line cap, join and miter limit in force (see [`Ts`]), restored on carried rows.
+    /// The dash pattern, line cap, join and miter limit in force (see [`Ts`]), restored on stroked text.
     pub(super) dash: Dash,
     pub(super) line_cap: i64,
     pub(super) line_join: i64,
@@ -105,6 +105,23 @@ impl TextState {
         let width = self.line_width.unwrap_or(1.0);
         if reselected || width != current.line_width.unwrap_or(1.0) {
             v.push(Op::new("w", vec![n(width)]));
+        }
+        // A reselected ExtGState can also override the outline settings.
+        // Restore them for both verbatim shows and reconstructed text runs.
+        if matches!(self.render_mode, 1 | 2) {
+            if reselected || self.dash != current.dash {
+                let (dash, phase) = &self.dash;
+                v.push(Op::new("d", vec![Object::Array(dash.iter().map(|v| n(*v)).collect()), n(*phase)]));
+            }
+            if reselected || self.line_cap != current.line_cap {
+                v.push(Op::new("J", vec![Object::Int(self.line_cap)]));
+            }
+            if reselected || self.line_join != current.line_join {
+                v.push(Op::new("j", vec![Object::Int(self.line_join)]));
+            }
+            if reselected || self.miter_limit != current.miter_limit {
+                v.push(Op::new("M", vec![n(self.miter_limit)]));
+            }
         }
         if (0..=2).contains(&self.render_mode) && self.render_mode != current.render_mode {
             v.push(Op::new("Tr", vec![Object::Int(self.render_mode)]));

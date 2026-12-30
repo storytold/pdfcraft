@@ -2277,6 +2277,36 @@ fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
     [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
+/// Include every interior row in the ordered splice, retaining the original
+/// show for rows that can be replayed as a single operation.
+fn carried_shows<'a>(
+    source_block: &TextBlock,
+    source_lines: &'a [TextLine],
+    ops: &'a [Op],
+    kept: &mut [bool],
+) -> HashMap<usize, (&'a super::super::Origin, &'a Op)> {
+    // All changed rows are emitted together at the last change. Leaving a source row
+    // between changes in place would paint it before the first change (#11706). Include
+    // that interval in the splice, keeping the prefix and suffix in their original places.
+    // Carry a self-contained show along verbatim, including TJ kerning. More complex runs
+    // go through the ordinary styled writer, as when a quote operator forces a rewrite.
+    let mut carried = HashMap::new();
+    if let (Some(start), Some(end)) = (kept.iter().position(|k| !k), kept.iter().rposition(|k| !k)) {
+        for (i, keep) in kept.iter_mut().enumerate().take(end).skip(start) {
+            if std::mem::take(keep)
+                && let Some([run]) = source_block.rows.get(i).map(Vec::as_slice)
+                && let Some(line) = source_lines.get(*run)
+                && !line.actual_text
+                && let [at] = line.ops.as_slice()
+                && let Some(show) = ops.get(*at).filter(|op| op.is("Tj") || op.is("TJ"))
+            {
+                carried.insert(i, (&line.origin, show));
+            }
+        }
+    }
+    carried
+}
+
 /// Replay an unchanged row in its own graphics state at the splice point.
 fn carry_show(
     block_ops: &mut Vec<Op>,
@@ -2296,13 +2326,6 @@ fn carry_show(
         block_ops.push(Op::new("cm", relative.0.iter().map(|v| n(*v)).collect()));
     }
     block_ops.extend(source.state.paint_ops(drawn_from, relative.then(&Matrix(run_ctm)).0));
-    if matches!(source.state.render_mode, 1 | 2) {
-        let (dash, phase) = &source.state.dash;
-        block_ops.push(Op::new("d", vec![Object::Array(dash.iter().map(|v| n(*v)).collect()), n(*phase)]));
-        block_ops.push(Op::new("J", vec![Object::Int(source.state.line_cap)]));
-        block_ops.push(Op::new("j", vec![Object::Int(source.state.line_join)]));
-        block_ops.push(Op::new("M", vec![n(source.state.miter_limit)]));
-    }
     block_ops.push(Op::new("BT", vec![]));
     block_ops.extend(source.state.ops());
     if source.state.fill.is_empty() && !drawn_from.fill.is_empty() {
@@ -2482,25 +2505,7 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
-    // All changed rows are emitted together at the last change. Leaving a source row
-    // between changes in place would paint it before the first change (#11706). Include
-    // that interval in the splice, keeping the prefix and suffix in their original places.
-    // Carry a self-contained show along verbatim, including TJ kerning. More complex runs
-    // go through the ordinary styled writer, as when a quote operator forces a rewrite.
-    let mut carried = HashMap::new();
-    if let (Some(start), Some(end)) = (kept.iter().position(|k| !k), kept.iter().rposition(|k| !k)) {
-        for (i, keep) in kept.iter_mut().enumerate().take(end).skip(start) {
-            if std::mem::take(keep)
-                && let Some([run]) = source_block.rows.get(i).map(Vec::as_slice)
-                && let Some(line) = source_lines.get(*run)
-                && !line.actual_text
-                && let [at] = line.ops.as_slice()
-                && let Some(show) = ops.get(*at).filter(|op| op.is("Tj") || op.is("TJ"))
-            {
-                carried.insert(i, (&line.origin, show));
-            }
-        }
-    }
+    let carried = carried_shows(source_block, source_lines, &ops, &mut kept);
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
@@ -2633,7 +2638,21 @@ pub(crate) fn rewrite_styled_block(
             // object (`gs`, stroke, line width, `Tr`; #3508/#3509) from the state the rewrite is
             // drawn in: a `gs` has no inverse, so one run's ExtGState would stay for the next.
             block_ops.push(Op::new("q", vec![]));
-            block_ops.extend(state.paint_ops(drawn_from, run_ctm));
+            // A text matrix positions the glyph but does not scale its outline.
+            // Put the source transform back around stroked runs and compensate
+            // in the text matrix so the laid-out glyphs stay in place.
+            let restore_ctm = matches!(state.render_mode, 1 | 2) && source.origin.ctm != o.ctm;
+            let paint_ctm = if restore_ctm {
+                let relative = Matrix(source.origin.ctm).then(&inverse);
+                let undo = relative.invert().ok_or_else(|| EditError::Invalid("the stroked text has a singular transform".into()))?;
+                tm = Matrix(tm).then(&undo).0;
+                block_ops.push(Op::new("q", vec![]));
+                block_ops.push(Op::new("cm", relative.0.iter().map(|v| n(*v)).collect()));
+                relative.then(&Matrix(run_ctm)).0
+            } else {
+                run_ctm
+            };
+            block_ops.extend(state.paint_ops(drawn_from, paint_ctm));
             if let Some(shaped) = shaped_runs.get(&(row_index, pos)) {
                 let resources = glyph_resources.get(&(row_index, pos)).ok_or_else(|| EditError::Invalid("shaped font is missing".into()))?;
                 let drawing = ShapedRunDrawing {
@@ -2660,6 +2679,9 @@ pub(crate) fn rewrite_styled_block(
                     state.word_spacing,
                 )?);
                 block_ops.push(Op::new("ET", vec![]));
+            }
+            if restore_ctm {
+                block_ops.push(Op::new("Q", vec![]));
             }
             // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
             // own style for the underline. Stroke each run of one underline style separately.
