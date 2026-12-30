@@ -874,7 +874,58 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
                 Some(state) => FieldValue::Text(state),
                 None => f.check_box_value(Some(first.as_str())),
             },
-            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
+            FieldKind::Radio => {
+                // An explicit /Opt export identifies only the widgets carrying that export,
+                // even if other widgets share their appearance state. Prefer a compatible
+                // active widget, else choose a compatible one, never an unrelated state twin.
+                let pick =
+                    if !first.is_empty() && first != "Off" && !f.has(pdfcraft_forms::flags::RADIOS_IN_UNISON) && f.options.len() == f.widgets.len() {
+                        if let Some(i) = f.options.iter().position(|(e, _)| e == &first) {
+                            // Read the current AS from the document, not the initial field
+                            // snapshot: previous entries (or field actions) may have changed it.
+                            let current_v = doc.get(f.obj).as_dict().and_then(|d| d.get(b"V")).map(|v| doc.resolve(v));
+                            let value = current_v
+                                .as_ref()
+                                .and_then(|v| v.as_name().map(pdfcraft_forms::name_text))
+                                .or_else(|| if current_v.is_none() { f.value.first().cloned() } else { None });
+                            let mut missing = None;
+                            let mut active = None;
+                            for (j, w) in f.widgets.iter().enumerate() {
+                                let Some(on) = w.on_state.as_deref() else { continue };
+                                let state = doc.get(w.obj).as_dict().and_then(|d| d.get(b"AS")).map(|s| doc.resolve(s));
+                                let state = state.as_ref().and_then(|s| s.as_name());
+                                if state.is_some_and(|s| s == pdfcraft_forms::name_bytes(on)) {
+                                    active = Some(j);
+                                    break;
+                                }
+                                if state.is_none() && value.as_deref() == Some(on) && missing.is_none() {
+                                    missing = Some(j);
+                                }
+                            }
+                            let active = active.or(missing);
+                            if active.is_some_and(|j| f.export_of(j) == Some(first.as_str()) && f.widgets[j].on_state == value) {
+                                // Reimport of the current selection is a successful no-op, including
+                                // a selected read-only widget. Do not ask the setter to pick it again.
+                                report.fields += 1;
+                                continue;
+                            }
+                            let matching = (i..f.widgets.len()).find(|&j| f.export_of(j) == Some(first.as_str()));
+                            if matching.is_none() {
+                                report.rejected.push(name.clone());
+                                continue;
+                            }
+                            matching
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                match pick {
+                    Some(i) => FieldValue::Widget(i),
+                    None => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
+                }
+            }
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
             // (as export_data writes them); split it into the field's options unless the whole
             // cell is one option.

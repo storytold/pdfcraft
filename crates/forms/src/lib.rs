@@ -276,7 +276,29 @@ impl Field {
     /// Values for data export, resolving button appearance names through /Opt.
     pub fn export_values(&self) -> Vec<String> {
         if matches!(self.kind, FieldKind::CheckBox | FieldKind::Radio) {
-            self.value.iter().map(|v| self.export_for_state(v).to_string()).collect()
+            self.value
+                .iter()
+                .map(|v| {
+                    // In an exclusive radio group sharing an on-state, /AS identifies the widget
+                    // whose per-widget export value represents the selection. Match explicit /AS
+                    // before the first widget without /AS, as widget_on does, in O(widgets).
+                    if self.kind == FieldKind::Radio && !self.has(flags::RADIOS_IN_UNISON) && self.button_exports().is_some() {
+                        let mut missing = None;
+                        for (i, w) in self.widgets.iter().enumerate().filter(|(_, w)| w.on_state.as_deref() == Some(v.as_str())) {
+                            if w.state.as_deref() == Some(v.as_str()) {
+                                return self.export_of(i).unwrap_or(v).to_string();
+                            }
+                            if w.state.is_none() && missing.is_none() {
+                                missing = Some(i);
+                            }
+                        }
+                        if let Some(i) = missing {
+                            return self.export_of(i).unwrap_or(v).to_string();
+                        }
+                    }
+                    self.export_for_state(v).to_string()
+                })
+                .collect()
         } else {
             self.value.clone()
         }

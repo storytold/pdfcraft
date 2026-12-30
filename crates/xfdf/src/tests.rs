@@ -3377,3 +3377,165 @@ fn a_check_box_group_value_selects_its_own_box_on_import() {
         assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
     }
 }
+
+#[test]
+fn shared_radio_state_round_trips_selected_export_in_all_formats() {
+    let mut doc = blank();
+    add_field(&mut doc, 0, [80.0, 650.0, 94.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "S".into() }, None).unwrap();
+    add_field(&mut doc, 0, [100.0, 650.0, 114.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "L".into() }, None).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+    doc.update_dict(f.obj, |d| {
+        d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text("Small")), Object::String(PdfString::text("Large"))]))
+    })
+    .unwrap();
+    for selected in [0, 1] {
+        let expected = ["Small", "Large"][selected];
+        set_value(&mut doc, "Size", &FieldValue::Widget(selected)).unwrap();
+        let data = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&data).into_iter().find(|f| f.name == "Size").unwrap();
+        assert_eq!(f.widgets[0].on_state, f.widgets[1].on_state);
+        assert!(f.widget_on(selected) && !f.widget_on(1 - selected));
+        let mut exports = vec![export_xfdf(&data, false, true, "").into_bytes(), export_fdf(&data, false, true, "").unwrap()];
+        exports.extend([Format::Xml, Format::Csv, Format::Txt].map(|format| export_data(&data, format).into_bytes()));
+        for (index, bytes) in exports.into_iter().enumerate() {
+            if index < 2 {
+                let v = data_values(&bytes).unwrap();
+                assert_eq!(v.iter().find(|(n, _)| n == "Size").unwrap().1, vec![expected]);
+            } else {
+                assert!(std::str::from_utf8(&bytes).unwrap().contains(expected));
+            }
+            let mut target = Document::open(Arc::new(write_full(&data, &SaveOptions::default()).unwrap())).unwrap();
+            set_value(&mut target, "Size", &FieldValue::Widget(1 - selected)).unwrap();
+            import(&mut target, &bytes).unwrap();
+            let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+            assert!(f.widget_on(selected) && !f.widget_on(1 - selected), "format {index}");
+            assert_eq!(f.export_values(), vec![expected]);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_radio_export_preserves_active_widget_in_every_format() {
+    let mut doc = blank();
+    add_field(&mut doc, 0, [80.0, 650.0, 94.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "S".into() }, None).unwrap();
+    add_field(&mut doc, 0, [100.0, 650.0, 114.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "L".into() }, None).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+    doc.update_dict(f.obj, |d| {
+        d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text("X")), Object::String(PdfString::text("X"))]))
+    })
+    .unwrap();
+    for selected in [1, 0] {
+        set_value(&mut doc, "Size", &FieldValue::Widget(selected)).unwrap();
+        let data = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let mut exports = vec![export_xfdf(&data, false, true, "").into_bytes(), export_fdf(&data, false, true, "").unwrap()];
+        exports.extend([Format::Xml, Format::Csv, Format::Txt].map(|format| export_data(&data, format).into_bytes()));
+        for (index, bytes) in exports.into_iter().enumerate() {
+            for locked in [false, true] {
+                let mut target = Document::open(Arc::new(write_full(&data, &SaveOptions::default()).unwrap())).unwrap();
+                let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+                // Indirect AS is still the actual selection. A read-only selected button
+                // must not be changed or spuriously rejected by an ambiguous imported value.
+                let on = target.add(Object::name(f.widgets[selected].on_state.as_deref().unwrap()));
+                target
+                    .update_dict(f.widgets[selected].obj, |d| {
+                        d.set(b"AS".to_vec(), Object::Ref(on));
+                        if locked {
+                            d.set(b"Ff".to_vec(), Object::Int(1));
+                        }
+                    })
+                    .unwrap();
+                let check = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+                assert!(check.widget_on(selected) && !check.widget_on(1 - selected));
+                assert_eq!(check.widgets[selected].read_only, locked);
+                let report = import(&mut target, &bytes).unwrap();
+                assert!(report.rejected.is_empty(), "format {index}, locked={locked}: {report:?}");
+                let target = Document::open(Arc::new(write_full(&target, &SaveOptions::default()).unwrap())).unwrap();
+                let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+                assert!(f.widget_on(selected) && !f.widget_on(1 - selected), "format {index}, locked={locked}, selected={selected}");
+                assert_eq!(f.export_values(), vec!["X"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_radio_export_never_selects_incompatible_button() {
+    let mut doc = blank();
+    for (i, state) in ["Y", "X1", "X2"].into_iter().enumerate() {
+        let x = 80.0 + 20.0 * i as f64;
+        add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: state.into() }, None).unwrap();
+    }
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    for w in &f.widgets[1..] {
+        doc.update_dict(w.obj, |d| d.set(b"AP".to_vec(), appearance.clone())).unwrap();
+    }
+    doc.update_dict(f.obj, |d| {
+        d.set(b"Opt".to_vec(), Object::Array(["Y", "X", "X"].map(|s| Object::String(PdfString::text(s))).to_vec()));
+        d.set(b"Ff".to_vec(), Object::Int(pdfcraft_forms::flags::RADIO as i64));
+    })
+    .unwrap();
+    set_value(&mut doc, "Size", &FieldValue::Widget(2)).unwrap();
+    let src = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let exports = |d: &Document| {
+        let mut data = vec![export_xfdf(d, false, true, "").into_bytes(), export_fdf(d, false, true, "").unwrap()];
+        data.extend([Format::Xml, Format::Csv, Format::Txt].map(|format| export_data(d, format).into_bytes()));
+        data
+    };
+    for (format, bytes) in exports(&src).into_iter().enumerate() {
+        for initial in [None, Some(0), Some(1), Some(2)] {
+            let mut target = Document::open(Arc::new(write_full(&src, &SaveOptions::default()).unwrap())).unwrap();
+            let value = initial.map(FieldValue::Widget).unwrap_or(FieldValue::Radio(None));
+            set_value(&mut target, "Size", &value).unwrap();
+            let report = import(&mut target, &bytes).unwrap();
+            assert!(report.rejected.is_empty(), "format {format}, initial={initial:?}: {report:?}");
+            let target = Document::open(Arc::new(write_full(&target, &SaveOptions::default()).unwrap())).unwrap();
+            let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+            assert!(!f.widget_on(0), "format {format}, initial={initial:?}");
+            assert_eq!(f.export_values(), vec!["X"], "format {format}, initial={initial:?}");
+            assert_ne!(f.widget_on(1), f.widget_on(2));
+            if let Some(i @ (1 | 2)) = initial {
+                assert!(f.widget_on(i));
+            }
+        }
+        // Already-selected unique read-only export is a successful no-op; trying to
+        // change from its locked selection to X cannot change its state.
+        let mut target = Document::open(Arc::new(write_full(&src, &SaveOptions::default()).unwrap())).unwrap();
+        set_value(&mut target, "Size", &FieldValue::Widget(0)).unwrap();
+        let unique = exports(&target).remove(format);
+        let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+        target.update_dict(f.widgets[0].obj, |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
+        let locked = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+        assert!(locked.widgets[0].read_only && locked.widget_on(0));
+        assert!(import(&mut target, &unique).unwrap().rejected.is_empty(), "same read-only selection, format {format}");
+        assert!(import(&mut target, &bytes).unwrap().rejected.contains(&"Size".to_string()), "changing the locked selection, format {format}");
+        let target = Document::open(Arc::new(write_full(&target, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+        assert!(f.widgets[0].read_only && f.widget_on(0) && !f.widget_on(1) && !f.widget_on(2));
+        assert_eq!(f.export_values(), vec!["Y"]);
+    }
+}
+
+#[test]
+fn repeated_radio_import_entries_use_live_selection_not_initial_snapshot() {
+    let mut doc = blank();
+    add_field(&mut doc, 0, [80.0, 650.0, 94.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "S".into() }, None).unwrap();
+    add_field(&mut doc, 0, [100.0, 650.0, 114.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "L".into() }, None).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+    doc.update_dict(f.obj, |d| d.set(b"Opt".to_vec(), Object::Array(["Y", "X"].map(|s| Object::String(PdfString::text(s))).to_vec()))).unwrap();
+    set_value(&mut doc, "Size", &FieldValue::Widget(1)).unwrap();
+    let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>Y</value></field><field name="Size"><value>X</value></field></fields></xfdf>"#;
+    let report = import(&mut doc, xml).unwrap();
+    assert!(report.rejected.is_empty());
+    assert_eq!(report.fields, 2);
+    let doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    assert!(!f.widget_on(0) && f.widget_on(1), "last entry wins");
+    assert_eq!(f.export_values(), vec!["X"]);
+}
