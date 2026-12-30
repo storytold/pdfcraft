@@ -225,6 +225,7 @@ impl<'a> Scope<'a> {
 /// clipping and the text state it sets still apply after it (ISO 32000-2 §8.11.3.2): a colour, a
 /// font or a `cm` set inside the block can be what the visible content after its `EMC` draws with.
 /// Nothing that shows or paints is kept, nor a saved state or a text object that ends in the block.
+/// Nor is a path begun in the block and painted after it, which content may not do (§8.2).
 #[derive(Default)]
 struct LeftState {
     ops: Vec<Op>,
@@ -239,6 +240,8 @@ struct LeftState {
     clips: bool,
     /// The current path began before the block.
     path_open: bool,
+    /// Where the source operator that ended that path starts: its `n` outlives a `Q`.
+    path_end: Option<usize>,
 }
 
 impl LeftState {
@@ -256,7 +259,11 @@ impl LeftState {
             }
             o if ends_path(o) => {
                 // A clipping path is kept without its paint; one begun before the block still ends here.
-                let ends = std::mem::take(&mut self.path_open) || self.clips;
+                let outer = std::mem::take(&mut self.path_open);
+                if outer {
+                    self.path_end = Some(op.span.start);
+                }
+                let ends = outer || self.clips;
                 if std::mem::take(&mut self.clips) {
                     self.ops.append(&mut self.path);
                 }
@@ -273,8 +280,11 @@ impl LeftState {
                 // What was set since the matching `q` is undone. A `q` before the block keeps its `Q`.
                 let saved = self.saves.pop();
                 let from = saved.unwrap_or(self.restored);
-                self.ops.truncate(from);
-                self.text = self.text.filter(|&at| at < from);
+                let undone = self.ops.split_off(from);
+                self.ops.extend(outlive_restore(undone, self.path_end));
+                if self.text.is_some_and(|at| at >= from) {
+                    self.text = self.ops.iter().rposition(|op| op.is("BT"));
+                }
                 if saved.is_none() {
                     self.ops.push(op);
                     self.restored = self.ops.len();
@@ -284,7 +294,7 @@ impl LeftState {
                 self.text = Some(self.ops.len());
                 self.ops.push(op);
             }
-            b"ET" => match self.text.take().filter(|&at| self.saves.last().is_none_or(|&save| save < at)) {
+            b"ET" => match self.text.take().filter(|&at| at >= self.restored && self.saves.last().is_none_or(|&save| save < at)) {
                 Some(at) => {
                     let object = self.ops.split_off(at);
                     self.ops.extend(object.into_iter().filter_map(outlives_text_object));
@@ -318,6 +328,20 @@ fn sets_state(op: &[u8]) -> bool {
     matches!(op, b"cm" | b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i" | b"gs" | b"d0" | b"d1")
         || matches!(op, b"CS" | b"cs" | b"SC" | b"SCN" | b"sc" | b"scn" | b"G" | b"g" | b"RG" | b"rg" | b"K" | b"k")
         || matches!(op, b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" | b"Td" | b"TD" | b"Tm" | b"T*")
+}
+
+/// What a `Q` doesn't undo of the operators since its `q`: the end of the path begun before the
+/// block (`path_end`), and the `ET` of a text object begun before the `q` or the `BT` of one still
+/// open. Whole text objects between them count for nothing.
+fn outlive_restore(undone: Vec<Op>, path_end: Option<usize>) -> impl Iterator<Item = Op> {
+    let text = |op: &Op| op.is("BT") || op.is("ET");
+    let closes = undone.iter().position(text).filter(|&i| undone[i].is("ET"));
+    let opens = undone.iter().rposition(text).filter(|&i| undone[i].is("BT"));
+    undone
+        .into_iter()
+        .enumerate()
+        .filter(move |(i, op)| Some(*i) == closes || Some(*i) == opens || op.is("n") && Some(op.span.start) == path_end)
+        .map(|(_, op)| op)
 }
 
 /// An operator of a text object that ended, as it still counts after `ET`: the position goes with

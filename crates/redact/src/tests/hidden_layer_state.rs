@@ -56,6 +56,9 @@ fn what_follows_a_removed_layer_looks_the_same() {
         "q 1 0 0 rg 2 0 0 2 0 0 cm /OC /L BDC 0 1 0 rg Q EMC 20 20 40 40 re f",
         // The layer paints a path begun before it: the next paint must not draw that path.
         "10 10 30 30 re /OC /L BDC f EMC 1 0 0 rg 100 100 30 30 re f",
+        // Nor when a `Q` in the layer undoes what came with that paint.
+        "10 10 30 30 re /OC /L BDC f Q EMC 1 0 0 rg 100 100 30 30 re f",
+        "10 10 30 30 re /OC /L BDC q f Q EMC 1 0 0 rg 100 100 30 30 re f",
     ] {
         removed(content);
     }
@@ -72,6 +75,17 @@ fn a_layer_that_restores_its_state_goes_whole() {
     ] {
         let after = removed(&format!("/OC /L BDC {block} EMC {kept}"));
         assert_eq!(after.split_whitespace().collect::<Vec<_>>().join(" "), kept, "{block}");
+    }
+}
+
+/// `q` and `Q` may cross the ends of a text object in the layer: its `BT` and `ET` stay paired.
+#[test]
+fn a_restore_across_a_text_object_leaves_it_balanced() {
+    for (block, left) in
+        [("BT q ET Q", "BT ET"), ("q BT Q ET", ""), ("BT q ET BT Q ET", "BT ET"), ("BT q ET BT ET Q", "BT ET"), ("BT Q ET Q", "BT Q ET Q")]
+    {
+        let after = removed(&format!("/OC /L BDC {block} EMC 20 20 40 40 re f"));
+        assert_eq!(after.split_whitespace().collect::<Vec<_>>().join(" "), format!("{left} 20 20 40 40 re f").trim_start(), "{block}");
     }
 }
 
