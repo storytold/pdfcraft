@@ -988,6 +988,34 @@ fn one_field_text_data_keeps_its_commas() {
     }
 }
 
+/// A one-field text export has no tab delimiter. Its literal quotes must not be interpreted
+/// as CSV delimiters when the application's own export is imported again.
+#[test]
+fn one_field_text_data_keeps_literal_quotes() {
+    for value in ["A \"quoted\" word", "\"leading and trailing\"", "trailing\"", "\"leading", "a, \"b\"", "a \"b\", c", "a \"b\"\nnext"] {
+        let mut src = one_field();
+        set_value(&mut src, "Name", &FieldValue::Text(value.into())).unwrap();
+        for format in [Format::Txt, Format::Csv] {
+            let data = export_data(&src, format);
+            let mut dst = one_field();
+            let report = import(&mut dst, data.as_bytes()).unwrap();
+            assert_eq!(report.fields, 1, "{format:?}: {data:?}");
+            let expected = if format == Format::Txt { value.replace(['\t', '\n', '\r'], " ") } else { value.to_string() };
+            assert_eq!(values(&dst)[0].1, [expected], "{format:?}: {data:?}");
+        }
+    }
+    // A real multi-field TSV is still text; a real multi-field CSV keeps its escapes.
+    let mut src = filled();
+    let value = "\"leading, trailing\"";
+    set_value(&mut src, "Name", &FieldValue::Text(value.into())).unwrap();
+    for format in [Format::Txt, Format::Csv] {
+        let data = export_data(&src, format);
+        let mut dst = blank();
+        assert!(import(&mut dst, data.as_bytes()).unwrap().fields >= 2);
+        assert_eq!(values(&dst)[0].1, [value], "{format:?}: {data:?}");
+    }
+}
+
 /// A one-column CSV is still CSV: quotes come off, and a quoted value keeps its commas and line
 /// breaks.
 #[test]

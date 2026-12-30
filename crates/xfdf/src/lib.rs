@@ -154,6 +154,17 @@ pub fn export_data(doc: &Document, format: Format) -> String {
                 let s = if csv_guarded(s) { format!("'{s}") } else { s.to_string() };
                 s.replace(['\t', '\n', '\r'], " ")
             };
+            // A one-field text export has no tab to distinguish it from CSV (#1321).
+            // A literal opening quote would otherwise be read as CSV quoting. Encode both
+            // cells as one-column CSV when either starts with a quote; normal text exports
+            // keep their original spelling.
+            if let [(name, value)] = fields.as_slice() {
+                let (name, value) = (clean(name), clean(value));
+                if name.starts_with('"') || value.starts_with('"') {
+                    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+                    return format!("{}\n{}\n", quote(&name), quote(&value));
+                }
+            }
             format!(
                 "{}\n{}\n",
                 fields.iter().map(|f| clean(&f.0)).collect::<Vec<_>>().join("\t"),
@@ -324,7 +335,9 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
                     cur.push('"');
                     chars.next();
                 }
-                '"' => {
+                // CSV quotes start at a cell boundary. A quote inside an unquoted cell is
+                // literal text, including one-column text exports (which have no tab).
+                '"' if quoted || cur.is_empty() => {
                     quoted = !quoted;
                     has_quotes = true;
                 }
