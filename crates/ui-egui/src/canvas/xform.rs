@@ -206,4 +206,18 @@ impl PageXform {
         mesh.add_triangle(0, 2, 3);
         painter.add(egui::Shape::mesh(mesh));
     }
+
+    /// Draw over the screen rectangle `to` what a texture of the whole page shows under the screen
+    /// rectangle `from`, rotated with the view.
+    pub(crate) fn paint_part(&self, painter: &egui::Painter, tex: egui::TextureId, from: Rect, to: Rect) {
+        let mut mesh = egui::Mesh::with_texture(tex);
+        let corners = |r: Rect| [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+        for (source, pos) in corners(from).into_iter().zip(corners(to)) {
+            let (u, v) = self.screen_to_norm(source);
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v), color: Color32::WHITE });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    }
 }
