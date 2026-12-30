@@ -123,7 +123,9 @@ pub fn initial_view(doc: &Document) -> InitialView {
     // read here are where the document opens. A name that names nothing reads as page 1.
     let dest = c.get(b"OpenAction").map(|o| doc.resolve(o)).and_then(|o| match &*o {
         Object::Array(_) | Object::Name(_) | Object::String(_) => crate::outline::resolve_dest(doc, &o),
-        Object::Dict(d) if d.name(b"S") == Some(b"GoTo") => d.get(b"D").and_then(|x| crate::outline::resolve_dest(doc, x)),
+        Object::Dict(d) if d.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GoTo")) => {
+            d.get(b"D").and_then(|x| crate::outline::resolve_dest(doc, x))
+        }
         _ => None,
     });
     if let Some(d) = dest {
@@ -136,13 +138,13 @@ pub fn initial_view(doc: &Document) -> InitialView {
                 _ => None,
             })
             .unwrap_or(0);
-        let kind = d.get(1).and_then(|k| k.as_name().map(<[u8]>::to_vec));
+        let kind = d.get(1).and_then(|k| doc.resolve(k).as_name().map(<[u8]>::to_vec));
         v.magnification = match kind.as_deref() {
             Some(b"Fit") => Magnification::FitPage,
             Some(b"FitH") => Magnification::FitWidth,
             Some(b"FitV") => Magnification::FitHeight,
             Some(b"FitB" | b"FitBH" | b"FitBV") => Magnification::FitVisible,
-            Some(b"XYZ") => match d.get(4).and_then(|z| z.as_f64()) {
+            Some(b"XYZ") => match d.get(4).and_then(|z| doc.resolve(z).as_f64()) {
                 Some(z) if z > 0.0 && (z - 1.0).abs() < 1e-6 => Magnification::ActualSize,
                 Some(z) if z > 0.0 => Magnification::Percent(z * 100.0),
                 _ => Magnification::Default,
@@ -211,7 +213,8 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
     let open_action_is_dest = match c.get(b"OpenAction").map(|o| doc.resolve(o)) {
         None => true,
         Some(o) => {
-            matches!(&*o, Object::Array(_) | Object::Name(_) | Object::String(_)) || o.as_dict().is_some_and(|d| d.name(b"S") == Some(b"GoTo"))
+            matches!(&*o, Object::Array(_) | Object::Name(_) | Object::String(_))
+                || o.as_dict().is_some_and(|d| d.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GoTo")))
         }
     };
     let dest = match v.magnification {
