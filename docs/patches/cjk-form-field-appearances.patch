@@ -734,7 +734,7 @@ index cde0e063b..11b5cc9f5 100644
          '\u{1100}'..='\u{115f}' // Hangul Jamo initials
          | '\u{2e80}'..='\u{303e}' // CJK radicals, Kangxi, ideographic description, CJK symbols
 diff --git a/crates/fonts/src/shaped_text.rs b/crates/fonts/src/shaped_text.rs
-index c5daee1f5..9d1b9bb56 100644
+index c5daee1f5..df63c00ea 100644
 --- a/crates/fonts/src/shaped_text.rs
 +++ b/crates/fonts/src/shaped_text.rs
 @@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
@@ -860,7 +860,7 @@ index c5daee1f5..9d1b9bb56 100644
          Ok(pieces) => pieces_width(&pieces, size, 0.0, standard),
          Err(_) => standard(text, size),
      }
-@@ -388,26 +439,49 @@ impl ShapedFonts {
+@@ -388,26 +439,53 @@ impl ShapedFonts {
      }
  }
  
@@ -882,7 +882,11 @@ index c5daee1f5..9d1b9bb56 100644
 +/// The width of `text` at `size` as [`appearance_lines`] splits it (Thai and CJK shaped, the rest
 +/// measured by `standard`).
 +pub fn appearance_width(text: &str, size: f64, standard: impl Fn(&str, f64) -> f64) -> f64 {
-+    fallback_width(text, size, true, false, true, Some(&appearance_cjk_gate), standard)
++    if text.chars().any(appearance_cjk_gate) {
++        fallback_width(text, size, true, false, true, Some(&appearance_cjk_gate), standard)
++    } else {
++        thai_width(text, size, standard)
++    }
  }
  
  /// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
@@ -924,7 +928,7 @@ index c5daee1f5..9d1b9bb56 100644
      match ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), shaped_glyph, &Dict::new(), fonts, prefix, &mut |o| o).map_err(|(e, _)| e) {
          Ok(shaped) => (pieces, shaped),
          Err(_) => (lines.iter().map(plain).collect(), ShapedFonts::default()),
-@@ -420,9 +494,21 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
+@@ -420,9 +498,21 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
      if !line.chars().any(is_thai) {
          return None;
      }
@@ -948,7 +952,7 @@ index c5daee1f5..9d1b9bb56 100644
          for (id, [_, dy]) in &c.glyphs {
              let g = shaped_glyph(c.script, *id).ok()?;
              if !g.contours.is_empty() {
-@@ -434,6 +520,18 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
+@@ -434,6 +524,18 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
      reach
  }
  
@@ -967,7 +971,7 @@ index c5daee1f5..9d1b9bb56 100644
  /// The first character of `s` a generated appearance would draw as `?`: one the standard fonts
  /// (WinAnsiEncoding) can't draw and that isn't Thai, or Thai on a line the Thai face can't draw
  /// (this build has none, or it lacks a character). Line breaks don't count.
-@@ -447,6 +545,25 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
+@@ -447,6 +549,25 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
      line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
  }
  
@@ -993,7 +997,7 @@ index c5daee1f5..9d1b9bb56 100644
  /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
  /// face lacks a character. For tools that refuse such text rather than write `?`; `None` when all
  /// of its Thai draws, or it has none.
-@@ -454,6 +571,13 @@ pub fn thai_refusal(text: &str) -> Option<String> {
+@@ -454,6 +575,13 @@ pub fn thai_refusal(text: &str) -> Option<String> {
      text.split(['\n', '\r']).filter(|l| l.chars().any(is_thai)).find_map(|l| thai_pieces(l).err().map(|e| thai_message(e, l)))
  }
  
@@ -1007,7 +1011,7 @@ index c5daee1f5..9d1b9bb56 100644
  /// [`type3_font`] written into `doc`, with its glyphs, descriptor and ToUnicode as objects of their
  /// own: for content that draws `clusters` (at most [`GLYPHS_PER_FONT`]) as codes 1… directly.
  pub fn add_type3_font(
-@@ -524,6 +648,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
+@@ -524,6 +652,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
                  ShapedScript::Hebrew => "Hebrew",
                  ShapedScript::Thai => "Thai",
                  ShapedScript::Latin => "Inter",
@@ -1015,7 +1019,7 @@ index c5daee1f5..9d1b9bb56 100644
              },
              |f| f.family,
          ),
-@@ -690,10 +815,10 @@ mod tests {
+@@ -690,10 +819,10 @@ mod tests {
          assert!(latin_fallback('Γ') && latin_fallback('ř') && latin_fallback('ж'));
          assert!(!latin_fallback('é') && !latin_fallback('a') && !latin_fallback('\n') && !latin_fallback('北') && !latin_fallback('ก'));
          // Text WinAnsi holds is one piece for the standard font, measured by it.
@@ -1029,7 +1033,7 @@ index c5daee1f5..9d1b9bb56 100644
          assert!(
              matches!(&pieces[..], [Piece::Shaped(a), Piece::Latin(sp), Piece::Shaped(b)] if sp == " " && a.len() == 4 && b.len() == 3),
              "{pieces:?}"
-@@ -701,26 +826,107 @@ mod tests {
+@@ -701,26 +830,107 @@ mod tests {
          let text: String = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
          assert_eq!(text, "Γειάσου", "each character copies once");
          assert!(clusters([pieces.as_slice()]).all(|c| c.script == ShapedScript::Latin && c.advance > 0.0));
