@@ -395,6 +395,39 @@ pub(super) fn noop(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
+/// Connection names are unique in their packet. A named lookup can match at most one
+/// object, which has no index in the live Form DOM.
+fn resolve_connection(ctx: &mut Context, rest: &str, many: bool) -> JsResult<JsValue> {
+    let root = ctx.global_object().get(js_string!("$connectionSet"), ctx)?;
+    let value = if let Some(name) = rest.strip_prefix('.') {
+        let name = name.strip_suffix("[0]").or_else(|| name.strip_suffix("[*]")).unwrap_or(name);
+        if name.contains('[') || som_segments(name, false).nth(1).is_some() {
+            JsValue::undefined()
+        } else if let Some(set) = root.as_object() {
+            set.get(JsString::from(name.replace("\\.", ".")), ctx)?
+        } else {
+            JsValue::undefined()
+        }
+    } else {
+        root
+    };
+    if value.is_undefined() {
+        return if many { list_object(ctx, &[]) } else { Ok(JsValue::null()) };
+    }
+    if !many {
+        return Ok(value);
+    }
+    fn item(_: &JsValue, args: &[JsValue], node: &JsValue, ctx: &mut Context) -> JsResult<JsValue> {
+        Ok(if arg(args, 0).to_number(ctx)? == 0.0 { node.clone() } else { JsValue::null() })
+    }
+    let get = function(ctx, NativeFunction::from_copy_closure_with_captures(item, value));
+    Ok(ObjectInitializer::new(ctx)
+        .property(js_string!("length"), 1, Attribute::READONLY)
+        .property(js_string!("item"), get, Attribute::all())
+        .build()
+        .into())
+}
+
 /// `resolveNode(som)` / `resolveNodes(som)` bound to node `from`.
 pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<JsValue> {
     let key = ObjectInitializer::new(ctx)
@@ -405,6 +438,13 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
         let from = key.get(js_string!("from"), ctx)?.to_number(ctx)? as usize;
         let many = key.get(js_string!("many"), ctx)?.to_boolean();
         let expr = text(&arg(args, 0), ctx)?;
+        for prefix in ["$connectionSet", "xfa.connectionSet"] {
+            if let Some(rest) = expr.trim().strip_prefix(prefix)
+                && (rest.is_empty() || rest.starts_with('.'))
+            {
+                return resolve_connection(ctx, rest, many);
+            }
+        }
         let found = resolve_som(&host(ctx)?.borrow(), from, &expr);
         // An expression that runs into an object's properties (`ui.#textEdit`, `border.edge[1]`),
         // for some of the objects it names at least: a child named as the property comes first

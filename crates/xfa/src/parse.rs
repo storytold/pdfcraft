@@ -1408,6 +1408,39 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Only the XDP packet supplies connections (XFA 3.3, chapter 20). Keep no endpoints or
+/// credentials. Bound the work to expose the declarations anew for each script.
+fn connections(root: XmlNode<'_>, warnings: &mut Vec<String>) -> std::collections::BTreeMap<String, &'static str> {
+    let mut names = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return names;
+    }
+    let Some(set) = children(root, "connectionSet")
+        .find(|n| n.tag_name().namespace().is_some_and(|ns| ns.starts_with("http://www.xfa.org/schema/xfa-connection-set/")))
+    else {
+        return names;
+    };
+    let mut omitted = false;
+    for node in set.children().filter(|n| n.is_element() && n.tag_name().namespace() == set.tag_name().namespace()) {
+        let class = match node.tag_name().name() {
+            "xmlConnection" => "xmlConnection",
+            "xsdConnection" => "xsdConnection",
+            "wsdlConnection" => "wsdlConnection",
+            _ => continue,
+        };
+        let Some(name) = node.attribute("name").filter(|s| !s.is_empty()) else { continue };
+        if names.len() >= 128 || name.len() > 256 {
+            omitted = true;
+            continue;
+        }
+        names.entry(name.to_owned()).or_insert(class);
+    }
+    if omitted {
+        warnings.push("Some XFA connection names exceed the limits for scripts".into());
+    }
+    names
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1479,6 +1512,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        connections: connections(root, &mut warnings).into(),
         page_roles,
         embedded,
         embedded_paths: Default::default(),

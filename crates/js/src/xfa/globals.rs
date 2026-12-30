@@ -205,6 +205,22 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
     (name, Some("Field"))
 }
 
+/// Both aliases and SOM lookups share the same read-only objects. A missing name should
+/// never resolve to an inherited method, even for an empty connection set.
+fn connection_set(ctx: &mut Context, doc: &XfaDoc) -> JsResult<super::JsObject> {
+    use boa_engine::object::IntegrityLevel;
+    let set = super::JsObject::with_null_proto();
+    for (name, class) in doc.connections.iter() {
+        let node = super::JsObject::with_null_proto();
+        node.create_data_property_or_throw(js_string!("name"), s(name), ctx)?;
+        node.create_data_property_or_throw(js_string!("className"), s(class), ctx)?;
+        node.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+        set.create_data_property_or_throw(JsString::from(name.as_str()), node, ctx)?;
+    }
+    set.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    Ok(set)
+}
+
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
@@ -300,7 +316,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let template = sink(ctx)?;
     let resolve_one = xfa_resolve(ctx, false)?;
     let resolve_many = xfa_resolve(ctx, true)?;
+    let connections = connection_set(ctx, doc)?;
+    ctx.register_global_property(js_string!("$connectionSet"), connections.clone(), Attribute::READONLY)?;
     let xfa = ObjectInitializer::new(ctx)
+        .property(js_string!("connectionSet"), connections, Attribute::READONLY)
         .property(js_string!("form"), form.clone(), rw)
         .property(js_string!("host"), host_obj, rw)
         .property(js_string!("layout"), layout, rw)
@@ -370,6 +389,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // is reached as `this.parent.Date` or by resolveNode.
     const RESERVED: &[&str] = &[
         "xfa",
+        "$connectionSet",
         "event",
         "app",
         "console",

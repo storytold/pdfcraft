@@ -925,6 +925,8 @@ pub struct PageArea {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
+    /// Named connections declared in the XDP, by name and class only.
+    pub connections: std::sync::Arc<std::collections::BTreeMap<String, &'static str>>,
     pub root: Subform,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
