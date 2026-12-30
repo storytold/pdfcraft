@@ -326,7 +326,8 @@ impl PageText {
             return None;
         }
         let (a, b) = (self.glyphs.get(hit)?, self.glyphs.get(edge)?);
-        let horizontal = |g: &TextGlyph| g.direction == [1.0, 0.0] && g.quad[0][0] == g.quad[3][0];
+        // Synthetic italics shear the sides of the glyph without turning its baseline.
+        let horizontal = |g: &TextGlyph| g.direction == [1.0, 0.0];
         let across = (y < a.rect[1] && y > b.rect[3]) || (y > a.rect[3] && y < b.rect[1]);
         let vertical = |g: &TextGlyph| (g.rect[1] - y).max(y - g.rect[3]);
         if !across || !horizontal(a) || !horizontal(b) || vertical(b) >= vertical(a) {
@@ -355,7 +356,7 @@ impl PageText {
             .get(first..=last)?
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.above(bottom) && horizontal(g))
+            .filter(|(_, g)| g.above(bottom) && !g.text.trim().is_empty())
             .min_by(|(_, a), (_, b)| sideways(a).total_cmp(&sideways(b)))
             .map(|(offset, _)| first + offset)
     }

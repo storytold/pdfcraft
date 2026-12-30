@@ -4579,3 +4579,39 @@ fn a_short_paragraph_end_reaches_only_half_a_line_into_the_gap() {
     assert_eq!(line(27.0), 1);
     assert_eq!(line(27.25), 2, "past half a line the usual distance wins");
 }
+
+/// A shear changes the sides of the letters, but the baseline is still level (#10683).
+fn drag_past_slanted_text(large_initial: bool) -> [String; 2] {
+    [true, false].map(|upper| {
+        let top = if upper { 10.0 } else { 30.0 };
+        let inset = if large_initial { 2.0 } else { 0.0 };
+        let mut v = vec![em_box("A", 10.0, top - inset, 18.0, top + 10.0 + inset)];
+        for (i, c) in "test".chars().enumerate() {
+            v.push(tilted(&c.to_string(), [24.0 + i as f32 * 6.0, top + 10.0], [1.0, 0.0], [0.2, -1.0], 6.0, 10.0));
+        }
+        word(&mut v, "The longer line", 10.0, if upper { 30.0 } else { 10.0 }, 6.0);
+        let t = layout(v);
+        let start = t.nearest(12.0, top + 5.0).unwrap();
+        let end = t.nearest(90.0, if upper { 23.0 } else { 27.0 }).unwrap();
+        t.text_of(start.min(end)..start.max(end) + 1)
+    })
+}
+
+#[test]
+fn a_drag_keeps_slanted_letters_after_a_larger_initial() {
+    assert_eq!(drag_past_slanted_text(true), ["A test"; 2]);
+}
+
+#[test]
+fn a_slanted_letter_can_identify_the_nearer_line() {
+    assert_eq!(drag_past_slanted_text(false), ["A test"; 2]);
+}
+
+#[test]
+fn a_turned_line_does_not_take_a_drag_in_the_gap() {
+    let mut v = vec![tilted("A", [10.0, 20.0], [0.0, -1.0], [1.0, 0.0], 10.0, 6.0)];
+    word(&mut v, "The longer line", 10.0, 30.0, 6.0);
+    let t = layout(v);
+    let end = t.nearest(90.0, 23.0).unwrap();
+    assert_eq!(t.nearest(90.0, 35.0), Some(end));
+}
