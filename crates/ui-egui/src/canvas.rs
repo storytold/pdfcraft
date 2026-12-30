@@ -1223,6 +1223,52 @@ impl PageBodyCx<'_> {
     }
 }
 
+/// Resolve a finger down against the last painted pane, before converting it into a scroll.
+/// Page controls need the original down and up on separate frames for focus and long presses.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TouchPage {
+    view_key: u64,
+    reach: f32,
+    icon_side: f32,
+    fields: bool,
+}
+
+impl TouchPage {
+    pub(crate) fn owns_press(self, app: &PdfCraftApp, pos: Pos2) -> bool {
+        let Some(view) = app.views.iter().find(|v| v.view_key() == self.view_key) else { return false };
+        let Some(doc) = app.session.get(view.id) else { return false };
+        let Some(canvas) = view.canvas else { return false };
+        let session = &view.session;
+        if self.fields
+            && !doc.form.is_empty()
+            && session.placed.iter().filter(|p| p.rect.contains(pos)).any(|p| {
+                crate::forms_ui::field_parts(session, &doc.info, doc, p.page, doc.allows_form_filling(), false, view.geometry())
+                    .iter()
+                    .any(|part| part.shape.hit(pos))
+            })
+        {
+            return true;
+        }
+        if doc.comments_hidden() || doc.info.annotations.is_empty() {
+            return false;
+        }
+        let map = comments::PageMap::new(&doc.info, &session.placed, view.view.rotation, canvas);
+        let pointer = craft::behavior::kurbo::Point::new(pos.x.into(), pos.y.into());
+        !comments::parts(
+            &doc.info,
+            &map,
+            &app.comment_prefs,
+            QuickTool::Select,
+            Some(pointer),
+            &session.comments.tool,
+            map.doc_len(self.reach),
+            map.doc_len(self.icon_side),
+            false,
+        )
+        .is_empty()
+    }
+}
+
 /// What a run of the page body reports for the rest of the pass. The body runs twice in a pass (a measuring run with
 /// no tool pass, then the real one): each run starts from the default, so the real run's report is the one read.
 #[derive(Default)]
@@ -2506,7 +2552,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         } else {
             crate::touch::CanvasTouchMode::Draw
         };
-        crate::touch::add_canvas_target(ui.ctx(), rect, touch_mode, point_factor);
+        let page = (settled_tool == QuickTool::Select).then(|| {
+            let env = Env::of(ui);
+            TouchPage { view_key: app.views[index].view_key(), reach: env.hit_reach(), icon_side: env.tokens.size.icon.md, fields: !preparing }
+        });
+        crate::touch::add_canvas_target(ui.ctx(), rect, touch_mode, point_factor, page);
     }
     Some(out)
 }
