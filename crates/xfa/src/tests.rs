@@ -2369,6 +2369,38 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn an_unselected_bound_radio_group_supplies_its_missing_element() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"<exclGroup name="pick" layout="lr-tb">
+        <field name="yes" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>Y</text></items></field>
+        <field name="no" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>N</text></items></field>
+        </exclGroup>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><note>keep</note></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let save = |xml: &str| {
+        let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+        render_into(&mut doc).unwrap();
+        let mut fields = field_data(&doc);
+        let pick = fields.iter_mut().find(|f| f.name == "pick").unwrap();
+        pick.data = FieldData::Radio(None);
+        write_datasets(&mut doc, &fields).unwrap();
+        assert!(!write_datasets(&mut doc, &fields).unwrap().written);
+        let tree = crate::script::data_of(&doc).unwrap();
+        assert_eq!(tree.text_at(&som_to_path("form.note")), Some("keep"));
+        tree.value_at(&som_to_path("form.pick"))
+    };
+    assert_eq!(save(&xml).as_deref(), Some(""));
+    assert_eq!(save(&xml.replace("<note>", "<pick>Y</pick><note>")).as_deref(), Some(""));
+    assert_eq!(save(&xml.replace("<template ", "<config><common><data><adjustData>0</adjustData></data></common></config><template ")), None);
+    assert_eq!(save(&xml.replace("<field name=\"yes\"", "<bind match=\"none\"/><field name=\"yes\"")), None);
+}
+
+#[test]
 fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     let mut doc = Document::open(Arc::new(shell(&template_with_data(1, DATA)))).unwrap();
     render_into(&mut doc).unwrap();
