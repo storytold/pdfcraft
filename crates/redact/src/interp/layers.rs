@@ -281,7 +281,7 @@ impl LeftState {
                 let saved = self.saves.pop();
                 let from = saved.unwrap_or(self.restored);
                 let undone = self.ops.split_off(from);
-                self.ops.extend(outlive_restore(undone, self.path_end));
+                self.ops.extend(outlive_restore(undone, self.path_end, saved.is_some()));
                 if self.text.is_some_and(|at| at >= from) {
                     self.text = self.ops.iter().rposition(|op| op.is("BT"));
                 }
@@ -333,12 +333,13 @@ fn sets_state(op: &[u8]) -> bool {
 /// What a `Q` doesn't undo of the operators since its `q`: the end of the path begun before the
 /// block (`path_end`), and the `ET` of a text object begun before the `q` or the `BT` of one still
 /// open. Whole text objects between them count for nothing, and neither do that `ET` and that `BT`
-/// together: the text object goes on, at the place the `Q` gives back.
-fn outlive_restore(undone: Vec<Op>, path_end: Option<usize>) -> impl Iterator<Item = Op> {
+/// together when the `q` is in the block (`saved`): the text object goes on, at the place the `Q`
+/// gives back. A surplus `Q` may have no `q` at all, and then gives nothing back.
+fn outlive_restore(undone: Vec<Op>, path_end: Option<usize>, saved: bool) -> impl Iterator<Item = Op> {
     let text = |op: &Op| op.is("BT") || op.is("ET");
     let closes = undone.iter().position(text).filter(|&i| undone[i].is("ET"));
     let opens = undone.iter().rposition(text).filter(|&i| undone[i].is("BT"));
-    let (closes, opens) = if closes.is_some() && opens.is_some() { (None, None) } else { (closes, opens) };
+    let (closes, opens) = if saved && closes.is_some() && opens.is_some() { (None, None) } else { (closes, opens) };
     undone
         .into_iter()
         .enumerate()

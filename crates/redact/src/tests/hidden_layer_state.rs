@@ -61,6 +61,9 @@ fn what_follows_a_removed_layer_looks_the_same() {
         "10 10 30 30 re /OC /L BDC q f Q EMC 1 0 0 rg 100 100 30 30 re f",
         // A `Q` gives back the place in the text, whichever text objects the layer ended and began.
         "BT /F1 20 Tf 20 100 Td /OC /L BDC q ET BT Q EMC (AB) Tj ET 20 20 40 40 re f",
+        // Without a `q` it gives nothing back, and with one before the layer it does.
+        "BT /F1 20 Tf 20 100 Td /OC /L BDC ET BT Q EMC (AB) Tj ET 20 20 40 40 re f",
+        "BT /F1 20 Tf 20 100 Td q /OC /L BDC ET BT Q EMC (AB) Tj ET 20 20 40 40 re f",
         "BT /F1 20 Tf 20 100 Td /OC /L BDC q ET BT 9 9 Td (SECRET) Tj ET BT Q EMC (AB) Tj ET 20 20 40 40 re f",
     ] {
         removed(content);
