@@ -2,7 +2,7 @@ use super::HashSet;
 use super::interp::{Shown, Ts};
 use super::lines::page_dict;
 use super::{
-    CraftFont, Dict, Document, EditError, GlyphError, HashMap, Metrics, Object, Op, PdfString, Stream, TextLine, japanese_glyph_from, parse,
+    Dict, Document, EditError, EmbeddedFace, GlyphError, HashMap, Metrics, Object, Op, PdfString, Stream, TextLine, japanese_glyph_from, parse,
 };
 
 /// Text → the runs that show it: each run's font resource name and the bytes shown in that font.
@@ -56,7 +56,7 @@ pub(super) fn is_type3_fallback(font: &Dict) -> bool {
 
 /// The generated font's `/Name` and its resource prefix: the bundled Latin face, Hebrew, or the
 /// Japanese ones.
-fn fallback_names(face: &CraftFont, hebrew: bool) -> (&'static str, &'static str) {
+fn fallback_names(face: &EmbeddedFace, hebrew: bool) -> (&'static str, &'static str) {
     if hebrew {
         (HEBREW_FONT_NAME, "PCHe")
     } else if face.family == "Inter" {
@@ -162,6 +162,7 @@ pub(super) fn adopt_source_font(line: &mut TextLine, s: &Shown) {
     if line.edited.is_some() && line.font.starts_with("PCEd") && !s.font.starts_with(b"PCEd") {
         line.font = String::from_utf8_lossy(&s.font).into_owned();
         line.base_font = s.base_font.clone();
+        line.font_id = s.font_id.clone();
         line.face = s.face.clone();
     }
 }
@@ -249,7 +250,7 @@ fn pdf_num(v: f64) -> String {
     if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
 }
 
-fn type3_path(face: &CraftFont, ch: char) -> Result<(Vec<u8>, f64), EditError> {
+fn type3_path(face: &EmbeddedFace, ch: char) -> Result<(Vec<u8>, f64), EditError> {
     let glyph = japanese_glyph_from(face, ch).map_err(|e| match e {
         GlyphError::NoFont => no_japanese_font(),
         GlyphError::Missing => EditError::Invalid(format!("the {} fallback font has no glyph for U+{:04X}", face.family, ch as u32)),
@@ -305,7 +306,7 @@ fn unicode_hex(ch: char) -> String {
 
 /// The same outline for a face that may simply lack the glyph: `None` then, so the caller can try
 /// the next face (and report the character once none of them has it).
-pub(crate) fn type3_glyph(face: &CraftFont, ch: char) -> Result<Option<(Vec<u8>, f64)>, EditError> {
+pub(crate) fn type3_glyph(face: &EmbeddedFace, ch: char) -> Result<Option<(Vec<u8>, f64)>, EditError> {
     match japanese_glyph_from(face, ch) {
         Err(GlyphError::Missing) => Ok(None),
         _ => type3_path(face, ch).map(Some),
@@ -336,7 +337,7 @@ fn needs_japanese(ch: char) -> bool {
 /// The chosen face has no outline for `ch`, and neither has any other: say which character it is and
 /// what the writer can do about it. A CJK character without a Japanese face in the build is about
 /// that build input, which is the one answer that changes it.
-pub(crate) fn no_glyph_for(face: &CraftFont, ch: char) -> EditError {
+pub(crate) fn no_glyph_for(face: &EmbeddedFace, ch: char) -> EditError {
     if needs_japanese(ch) && pdfcraft_fonts::document_japanese_font().is_none() {
         return no_japanese_font();
     }
@@ -359,7 +360,11 @@ pub(super) fn no_japanese_font() -> EditError {
 }
 
 /// The first of `faces` (best match first) that has a glyph for every one of `chars`, else the first.
-pub(crate) fn fallback_face<'a>(faces: &[&'a CraftFont], chars: &[char], has_glyph: impl Fn(&CraftFont, char) -> bool) -> Option<&'a CraftFont> {
+pub(crate) fn fallback_face<'a>(
+    faces: &[&'a EmbeddedFace],
+    chars: &[char],
+    has_glyph: impl Fn(&EmbeddedFace, char) -> bool,
+) -> Option<&'a EmbeddedFace> {
     faces.iter().copied().find(|face| chars.iter().all(|ch| has_glyph(face, *ch))).or_else(|| faces.first().copied())
 }
 
@@ -377,7 +382,7 @@ fn no_hebrew_font() -> EditError {
 /// and the bundled Latin one for anything it lacks; other text takes the Japanese faces, and the
 /// bundled Latin face behind them, which covers the Latin, Greek and Cyrillic letters they lack
 /// (#2593: the Japanese faces have no қ, ғ, ҳ, ә, ө, ү, ұ or һ).
-pub(crate) fn type3_faces(text: &str, family: crate::added::Family, bold: bool) -> Result<(Vec<&'static CraftFont>, bool), EditError> {
+pub(crate) fn type3_faces(text: &str, family: crate::added::Family, bold: bool) -> Result<(Vec<&'static EmbeddedFace>, bool), EditError> {
     let japanese = pdfcraft_fonts::document_japanese_fonts_for_style(family == crate::added::Family::Times, bold);
     let latin = pdfcraft_fonts::document_latin_fonts(bold);
     if !text.chars().any(crate::bidi::is_hebrew) {
@@ -423,7 +428,7 @@ pub(super) fn type3_font(
     }
     let face = if hebrew { faces.first().copied() } else { fallback_face(&faces, &named, |face, ch| japanese_glyph_from(face, ch).is_ok()) }
         .ok_or_else(|| no_fallback_font(text))?;
-    let others: &[&CraftFont] = if hebrew { faces.get(1..).unwrap_or_default() } else { &[] };
+    let others: &[&EmbeddedFace] = if hebrew { faces.get(1..).unwrap_or_default() } else { &[] };
     // Every outline is read before the document is touched, so a character that fails leaves it
     // as it was. Each font takes the next `per_font` characters; codes restart at 1 in each.
     let per_font = max_glyphs.clamp(1, MAX_TYPE3_GLYPHS);
@@ -456,7 +461,7 @@ pub(super) fn type3_font(
 pub(crate) fn write_type3_glyphs(
     doc: &mut Document,
     fonts_res: &mut Dict,
-    face: &CraftFont,
+    face: &EmbeddedFace,
     hebrew: bool,
     glyphs: Vec<Type3Glyph>,
     per_font: usize,
@@ -483,7 +488,7 @@ pub(crate) fn write_type3_glyphs(
 /// Adds one generated font whose codes 1 to `glyphs.len()` show `glyphs`, and returns its resource
 /// name (`PCLat`, `PCJp`, then `PCJp1`, ...; `PCHe`, ... for Hebrew text). Nothing here can fail: the
 /// outlines were read already.
-pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &CraftFont, hebrew: bool, glyphs: Vec<Type3Glyph>) -> String {
+pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &EmbeddedFace, hebrew: bool, glyphs: Vec<Type3Glyph>) -> String {
     let last_char = glyphs.len();
     let mut charprocs = Dict::new();
     let mut widths = Vec::with_capacity(last_char);
@@ -539,7 +544,9 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Cr
         suffix = suffix.saturating_add(1);
         name = format!("{prefix}{suffix}");
     }
-    fonts_res.set(name.as_bytes().to_vec(), Object::Dict(font));
+    // An object of its own, like the descriptor: Apply Redactions cleans a Type 3 font's glyphs
+    // through its reference, and refuses a page whose resources hold one directly.
+    fonts_res.set(name.as_bytes().to_vec(), Object::Ref(doc.add(Object::Dict(font))));
     name
 }
 
@@ -685,10 +692,19 @@ pub(super) fn source_program_completes(doc: &Document, fonts: &Dict, line: &Text
     !missing.is_empty() && source_program(doc, fonts, &line.font).is_some_and(|bytes| pdfcraft_fonts::embedding::covers(&bytes, &missing))
 }
 
+/// The bytes that show typed `text` in this font: in Indic visual order when the font is drawn in it.
+fn encode_typed(metrics: &Metrics, text: &str) -> Option<Vec<u8>> {
+    if !metrics.visual_order {
+        return metrics.encode(text);
+    }
+    let (visual, dead_ra) = crate::indic::to_visual_with_dead_ra(text);
+    metrics.encode_with_dead_ra(&visual, &dead_ra)
+}
+
 /// A subset may contain all the letters but no space glyph: producers use another subset
 /// or a positioning operator for spaces. Do the same instead of substituting the whole font.
 pub(crate) fn source_encodes(metrics: &Metrics, text: &str) -> bool {
-    text.split(' ').all(|word| metrics.encode(word).is_some())
+    text.split(' ').all(|word| encode_typed(metrics, word).is_some())
 }
 
 #[cfg(test)]
@@ -719,7 +735,7 @@ pub(crate) fn source_space(doc: &Document, fonts: &Dict, metrics: &Metrics) -> f
 }
 
 pub(crate) fn source_width(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> f64 {
-    if let Some(bytes) = metrics.encode(text) {
+    if let Some(bytes) = encode_typed(metrics, text) {
         // PDF word spacing applies only to single-byte code 32, even for a Unicode space.
         return metrics
             .codes(&bytes)
@@ -729,7 +745,7 @@ pub(crate) fn source_width(metrics: &Metrics, text: &str, size: f64, space: f64,
     }
     let words: f64 = text
         .split(' ')
-        .filter_map(|w| metrics.encode(w))
+        .filter_map(|w| encode_typed(metrics, w))
         .map(|b| metrics.codes(&b).iter().map(|(c, _)| metrics.width(*c) * size + char_spacing).sum::<f64>())
         .sum();
     words + text.matches(' ').count() as f64 * (space * size + char_spacing + word_spacing)
@@ -755,9 +771,28 @@ pub(super) fn source_character_advance(metrics: &Metrics, ch: char, size: f64, c
     Some(metrics.codes(&bytes).iter().map(|(code, _)| metrics.width(*code) * size + char_spacing).sum())
 }
 
+/// In the property list of a span [`source_show`] writes: the span's font is drawn in Indic visual
+/// order, whatever its text shows.
+pub(super) const VISUAL_ORDER_MARK: &[u8] = b"PCVisualOrder";
+
+/// Shows `text`, in typing order but for right-to-left runs, which are already reversed. A font
+/// drawn in Indic visual order gets it in that order ([`encode_typed`]), with `text` as the
+/// `/ActualText`, so the line reads back as typed.
 pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> Result<Vec<Op>, EditError> {
-    if let Some(bytes) = metrics.encode(text) {
-        return Ok(vec![Op::new("Tj", vec![Object::String(PdfString::literal(bytes))])]);
+    if let Some(bytes) = encode_typed(metrics, text) {
+        let shown = Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]);
+        // Indic text written in visual order carries its typing order, so it reads back as typed
+        // even when nothing else on the page shows the font's order (#2509). Text drawn as typed needs
+        // it too when reading would reorder it: a word ending in a dead RA (पुनर्) is not a reph. Text
+        // that is the same in both orders (कम) says so by a mark of our own, or an edit to it would
+        // lose the order of a font nothing else on the page shows.
+        if !metrics.visual_order || text.trim().is_empty() {
+            return Ok(vec![shown]);
+        }
+        let mut properties = Dict::new();
+        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&crate::bidi::to_logical(text))));
+        properties.set(VISUAL_ORDER_MARK.to_vec(), Object::Bool(true));
+        return Ok(vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]), shown, Op::new("EMC", Vec::new())]);
     }
     let adjustment = -1000.0 * (space + (char_spacing + word_spacing) / size);
     if !adjustment.is_finite() {
@@ -769,14 +804,17 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
             out.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
         }
         if !word.is_empty() {
-            let bytes = metrics.encode(word).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
+            let bytes = encode_typed(metrics, word).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
             out.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
         }
     }
     if out.iter().any(|op| op.is("Tj")) {
-        let logical = crate::bidi::to_logical(&if metrics.visual_order { crate::indic::to_logical(text) } else { text.to_owned() });
+        let logical = crate::bidi::to_logical(text);
         let mut properties = Dict::new();
         properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
+        if metrics.visual_order {
+            properties.set(VISUAL_ORDER_MARK.to_vec(), Object::Bool(true));
+        }
         out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
         out.push(Op::new("EMC", Vec::new()));
     }
@@ -798,7 +836,7 @@ pub(super) fn source_runs(metrics: &Metrics, text: &str) -> Vec<(bool, String)> 
             lead.push_str(&piece);
             continue;
         }
-        let own = word.is_empty() || metrics.encode(word).is_some();
+        let own = word.is_empty() || encode_typed(metrics, word).is_some();
         match runs.last_mut() {
             Some((last, run)) if *last == own || word.is_empty() => run.push_str(&piece),
             _ => runs.push((own, std::mem::take(&mut lead) + &piece)),
