@@ -99,7 +99,10 @@ impl PdfCraftApp {
         match self.session.attachment_clip(doc, &key) {
             Some(Ok(clip)) if cut && clip.associated => {
                 // Removing it would leave the catalog's /AF pointing at a file that is gone.
-                self.notify_fmt("{name} is held as an associated file of this document, which a cut would leave behind: copy it instead.", &[("name", &clip.name)]);
+                self.notify_fmt(
+                    "{name} is held as an associated file of this document, which a cut would leave behind: copy it instead.",
+                    &[("name", &clip.name)],
+                );
             }
             Some(Ok(clip)) => self.attachment_clipboard = Some(AttachmentClipboard { clip, cut_from: cut.then_some((doc, key)) }),
             Some(Err(e)) => self.notify_error(e),
