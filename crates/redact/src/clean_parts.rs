@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, PdfString, Stream};
 
 use crate::globals::followed;
 use crate::image::{plain_value, space_components};
@@ -99,6 +99,11 @@ impl Parts<'_> {
         left.is_some() && depth <= MAX_DEPTH && self.images.spend(n as u64)
     }
 
+    /// Takes the values of `o` out of the room before any of them is read: the items of an array, or one.
+    fn enter_all(&mut self, o: &Object, depth: usize) -> bool {
+        self.enter(followed(self.doc, o).as_array().map_or(1, Vec::len), depth)
+    }
+
     /// `clean`, or `o` itself when it refers to just that.
     fn shared(&self, o: &Object, clean: Object) -> Object {
         if o.as_ref().is_some() && *followed(self.doc, o) == clean { o.clone() } else { clean }
@@ -131,18 +136,17 @@ impl Parts<'_> {
     /// The base, the highest index and the table of the Indexed space `a`.
     fn indexed(&mut self, a: &[Object], depth: usize) -> Option<[Object; 3]> {
         let base = self.space(a.get(1)?, depth + 1)?;
-        let highest = plain_value(self.doc, a.get(2)?).filter(|n| n.as_f64().is_some())?;
+        let highest = Some(followed(self.doc, a.get(2)?)).filter(|n| n.as_f64().is_some())?;
         let colours = highest.as_f64()?.clamp(0.0, 255.0) as usize + 1;
         let size = colours.checked_mul(self.base_components(&base)?)?;
         let table = match &*followed(self.doc, a.get(3)?) {
             Object::String(table) => {
-                let mut table = table.clone();
-                table.bytes.truncate(size);
-                self.shared(a.get(3)?, Object::String(table))
+                let bytes = table.bytes.iter().copied().take(size).collect();
+                self.shared(a.get(3)?, Object::String(PdfString { bytes, hex: table.hex }))
             }
             _ => self.stream(a.get(3)?, Dict::new(), Role::Lookup(size))?,
         };
-        Some([base, highest, table])
+        Some([base, (*highest).clone(), table])
     }
 
     /// How many components a colour of an Indexed space's table has.
@@ -238,11 +242,13 @@ impl Parts<'_> {
         for (key, value) in dict.iter() {
             let value = match &part {
                 Some((name, part)) if *name == key.as_slice() => Some(part.clone()),
-                _ if keys.contains(&key.as_slice()) => plain_value(self.doc, value),
+                _ if keys.contains(&key.as_slice()) => {
+                    self.enter_all(value, 0).then_some(())?;
+                    plain_value(self.doc, value)
+                }
                 _ => None,
             };
             if let Some(value) = value {
-                self.enter(value.as_array().map_or(1, Vec::len), 0).then_some(())?;
                 clean.set(key.clone(), value);
             }
         }
@@ -251,13 +257,17 @@ impl Parts<'_> {
 
     /// A name, or an array of them.
     fn names(&mut self, o: &Object) -> Option<Object> {
+        self.enter_all(o, 0).then_some(())?;
         let at = followed(self.doc, o);
-        (is_names(&at) && self.enter(at.as_array().map_or(1, Vec::len), 0)).then(|| self.shared(o, (*at).clone()))
+        is_names(&at).then(|| self.shared(o, (*at).clone()))
     }
 
     /// An array of groups.
     fn groups(&mut self, o: &Object, a: &[Object]) -> Object {
-        let clean = Object::Array(a.iter().map(|o| self.group(o, 0)).collect());
+        if !self.enter_all(o, 0) {
+            return Object::Null;
+        }
+        let clean = Object::Array(a.iter().map(|o| self.group(o)).collect());
         self.shared(o, clean)
     }
 
@@ -265,14 +275,17 @@ impl Parts<'_> {
     fn layer(&mut self, o: &Object) -> Object {
         let at = followed(self.doc, o);
         let membership = at.as_dict().filter(|d| d.contains(b"OCGs") || d.contains(b"VE"));
-        let Some(dict) = membership.filter(|_| !self.listed(o)) else { return self.group(o, 0) };
+        let Some(dict) = membership.filter(|_| !self.listed(o)) else { return self.group(o) };
+        if !self.enter(dict.iter().count(), 0) {
+            return Object::Null;
+        }
         let mut clean = Dict::new();
         for (key, value) in dict.iter() {
             let value = match key.as_slice() {
                 b"Type" | b"P" => self.names(value).unwrap_or(Object::Null),
                 b"OCGs" => match followed(self.doc, value).as_array() {
                     Some(groups) => self.groups(value, groups),
-                    None => self.group(value, 0),
+                    None => self.group(value),
                 },
                 b"VE" => self.expression(value, 0),
                 _ => continue,
@@ -287,8 +300,8 @@ impl Parts<'_> {
     /// A visibility expression: an operator and its operands, or a group.
     fn expression(&mut self, o: &Object, depth: usize) -> Object {
         let at = followed(self.doc, o);
-        let Object::Array(a) = &*at else { return self.group(o, depth) };
-        let Some(operator @ Object::Name(_)) = a.first().filter(|_| self.enter(1, depth)) else { return Object::Null };
+        let Object::Array(a) = &*at else { return self.group(o) };
+        let Some(operator @ Object::Name(_)) = a.first().filter(|_| self.enter_all(o, depth)) else { return Object::Null };
         let operands = a.iter().skip(1).map(|o| self.expression(o, depth + 1));
         let clean = Object::Array(std::iter::once(operator.clone()).chain(operands).collect());
         self.shared(o, clean)
@@ -296,9 +309,9 @@ impl Parts<'_> {
 
     /// A group, which is known by its reference, so it can't be copied: one the catalog lists, and so
     /// keeps in the file whatever the image does, or one that holds nothing but its name.
-    fn group(&mut self, o: &Object, depth: usize) -> Object {
+    fn group(&mut self, o: &Object) -> Object {
         let at = followed(self.doc, o);
-        let Some(dict) = at.as_dict().filter(|_| self.enter(1, depth)) else { return Object::Null };
+        let Some(dict) = at.as_dict() else { return Object::Null };
         let keeps = self.listed(o)
             || dict.iter().all(|(key, value)| match key.as_slice() {
                 b"Type" | b"Intent" => value.as_ref().is_none() && self.names(value).is_some(),

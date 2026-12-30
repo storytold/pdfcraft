@@ -461,19 +461,31 @@ fn a_colour_space_past_the_limit_does_not_spoil_a_shared_part() {
     }
 }
 
-/// A layer that names a group of many intents over and over is not read to its end.
+/// A layer that names a group of many intents, or an expression of many operands, over and over is neither
+/// read to its end nor copied that large.
 #[test]
 fn a_cleared_images_layer_past_the_limit_is_not_kept() {
-    for (times, kept) in [(3, true), (30_000, false)] {
+    let intents = |times| format!("<< /Type /OCG /Name (Scan) /Intent [{}] >>", "/View ".repeat(times));
+    let operands = |operand: &str, times| format!("[/Or {}]", operand.repeat(times));
+    let layers = [
+        ("/OCGs [", 3, intents(3)),
+        ("/OCGs [", 30_000, intents(30_000)),
+        ("/VE [/And ", 3, operands("10 0 R ", 3)),
+        ("/VE [/And ", 3_000, operands("10 0 R ", 3_000)),
+        ("/VE [/And ", 3_000, operands("0 ", 3_000)),
+    ];
+    for (names, times, part) in layers {
         let image = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray /OC 8 0 R";
-        let layer = format!("<< /Type /OCMD /OCGs [{}] >>", "9 0 R ".repeat(times)).into_bytes();
-        let group = format!("<< /Type /OCG /Name (Scan) /Intent [{}] >>", "/View ".repeat(times)).into_bytes();
-        let objects = vec![stream(image, [200; 16 * 16]), layer, group];
+        let layer = format!("<< /Type /OCMD {names}{}] >>", "9 0 R ".repeat(times)).into_bytes();
+        let group = b"<< /Type /OCG /Name (Scan) >>".to_vec();
+        let objects = vec![stream(image, [200; 16 * 16]), layer, part.into_bytes(), group];
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", objects);
         mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
-        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{times}");
+        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1, "{names} {times}");
         let layer = named_stream(&doc, 0, b"PCRedacted1").unwrap().dict.get(b"OC").cloned();
-        assert_eq!(layer == Some(Object::Ref(ObjRef::new(8, 0))), kept, "{times}");
+        assert_eq!(layer == Some(Object::Ref(ObjRef::new(8, 0))), times == 3, "{names} {times}");
+        let written = format!("{layer:?}").len();
+        assert!(written < 1 << 20, "{names} {times}: {written}");
     }
 }
 
