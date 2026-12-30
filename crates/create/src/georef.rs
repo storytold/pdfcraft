@@ -147,14 +147,20 @@ impl Raster {
         if south < -lat || self.north > lat || self.west < -lon || east > lon {
             return Err(GeoUnsupported::OutOfRange);
         }
-        Ok(GeoExtent { south: south.max(-90.0), west: self.west.max(-180.0), north: self.north.min(90.0), east: east.min(180.0) })
+        let extent = GeoExtent {
+            south: south.clamp(-90.0, 90.0),
+            west: self.west.clamp(-180.0, 180.0),
+            north: self.north.clamp(-90.0, 90.0),
+            east: east.clamp(-180.0, 180.0),
+        };
+        if extent.east <= extent.west || extent.north <= extent.south {
+            return Err(GeoUnsupported::Malformed);
+        }
+        Ok(extent)
     }
 }
 
-/// Whether a directory carries any tag that places its raster on the ground.
-fn is_georeferenced(ifd: &Ifd) -> bool {
-    [GEO_KEY_DIRECTORY, MODEL_TIEPOINT, MODEL_PIXEL_SCALE, MODEL_TRANSFORMATION].iter().any(|tag| ifd.contains(*tag))
-}
+const GEO_TAGS: [u16; 6] = [GEO_KEY_DIRECTORY, MODEL_TIEPOINT, MODEL_PIXEL_SCALE, MODEL_TRANSFORMATION, GEO_DOUBLE_PARAMS, GEO_ASCII_PARAMS];
 
 /// The georeferencing of the TIFF `bytes`: where its one page lies, or why that cannot be
 /// carried. `None` for a TIFF without GeoTIFF tags, which is the ordinary case.
@@ -163,21 +169,55 @@ pub(crate) fn read(bytes: &[u8]) -> Option<Result<Raster, GeoUnsupported>> {
     let info = craft_image_codecs::tiff_info(bytes).ok()?;
     // One directory at a time, without its children: the tags are the directory's own.
     let opts = craft_tiff::ParseOptions { follow_children: false, ..Default::default() };
-    let mut pages = info.pages.iter().filter(|p| super::tiff_is_page(p)).map(|p| {
-        let ifd = craft_tiff::parse_ifd_at(bytes, p.ifd_offset, order, 0, bigtiff, &opts).ok().map(|(ifd, _)| ifd);
-        ifd.filter(is_georeferenced)
-    });
-    let first = pages.next()?;
-    let mut others = pages.peekable();
-    if others.peek().is_some() {
-        return (first.is_some() || others.any(|ifd| ifd.is_some())).then_some(Err(GeoUnsupported::SeveralImages));
+    let pages = info.pages.iter().filter(|p| super::tiff_is_page(p));
+    let multiple = pages.clone().nth(1).is_some();
+    for page in pages {
+        // The tolerant decoder skips unreadable entries. Look for tag IDs in the original
+        // directory first so even a single damaged GeoTIFF tag gets a report.
+        let Ok(dir) = craft_tiff::directory_entries(bytes, page.ifd_offset, order, bigtiff, opts.max_entries) else { continue };
+        let mut geo = dir
+            .positions()
+            .filter_map(|pos| {
+                let tag = order.read_u16(bytes, pos)?;
+                GEO_TAGS.iter().position(|&id| id == tag).map(|index| (index, pos))
+            })
+            .peekable();
+        if geo.peek().is_none() {
+            continue;
+        }
+        let damaged = Some(Err(GeoUnsupported::Malformed));
+        if !info.complete || usize::try_from(dir.declared()) != Ok(dir.read()) {
+            return damaged;
+        }
+        if multiple {
+            return Some(Err(GeoUnsupported::SeveralImages));
+        }
+        let Ok((ifd, _)) = craft_tiff::parse_ifd_at(bytes, page.ifd_offset, order, 0, bigtiff, &opts) else { return damaged };
+        let mut seen = [false; GEO_TAGS.len()];
+        let mut ascii_bytes = 0;
+        for (index, pos) in geo {
+            let Some(span) = craft_tiff::entry_span(bytes, pos, order, bigtiff, 0) else { return damaged };
+            // Even a readable span can be skipped if the decoder runs out of its value budget.
+            if seen[index] || span.count == 0 || !ifd.contains(span.tag) {
+                return damaged;
+            }
+            seen[index] = true;
+            if span.tag == GEO_ASCII_PARAMS {
+                if span.field_type != craft_tiff::FieldType::Ascii {
+                    return damaged;
+                }
+                // Value::Ascii strips trailing NULs and replaces invalid UTF-8.
+                ascii_bytes = span.len;
+            }
+        }
+        return Some(placement(&ifd, ascii_bytes));
     }
-    Some(placement(&first?))
+    None
 }
 
 /// The short-valued GeoKeys of a directory, by key id; `None` for a key whose value is not one
 /// short held in the directory itself.
-fn geo_keys(ifd: &Ifd) -> Result<BTreeMap<u16, Option<u16>>, GeoUnsupported> {
+fn geo_keys(ifd: &Ifd, ascii_bytes: u64) -> Result<BTreeMap<u16, Option<u16>>, GeoUnsupported> {
     let dir = match ifd.value(GEO_KEY_DIRECTORY) {
         None => return Err(GeoUnsupported::MissingKeys),
         Some(Value::Short(dir)) => dir,
@@ -200,7 +240,7 @@ fn geo_keys(ifd: &Ifd) -> Result<BTreeMap<u16, Option<u16>>, GeoUnsupported> {
         let short = match location {
             0 => (values == 1).then_some(offset),
             GEO_DOUBLE_PARAMS if usize::from(offset).saturating_add(usize::from(values)) <= doubles => None,
-            GEO_ASCII_PARAMS => None,
+            GEO_ASCII_PARAMS if values > 0 && u64::from(offset) + u64::from(values) <= ascii_bytes => None,
             _ => return Err(GeoUnsupported::Malformed),
         };
         if keys.insert(id, short).is_some() {
@@ -250,8 +290,8 @@ fn doubles(ifd: &Ifd, tag: u16) -> Result<&[f64], GeoUnsupported> {
 }
 
 /// Where the raster of a georeferenced directory lies.
-fn placement(ifd: &Ifd) -> Result<Raster, GeoUnsupported> {
-    check_keys(&geo_keys(ifd)?)?;
+fn placement(ifd: &Ifd, ascii_bytes: u64) -> Result<Raster, GeoUnsupported> {
+    check_keys(&geo_keys(ifd, ascii_bytes)?)?;
     // Create draws the stored rows as they are; a file that asks for them turned has no north-up
     // reading both it and its GeoTIFF tags agree on.
     if ifd.u64(craft_tiff::tags::ORIENTATION).is_some_and(|o| o != 1) {

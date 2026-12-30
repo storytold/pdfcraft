@@ -455,3 +455,83 @@ fn a_geotiff_cut_short_or_overwritten_anywhere_never_panics() {
     }
     assert!(kept > 0, "the whole file, at least, is read");
 }
+
+/// Replace a classic little-endian TIFF offset with one outside the file.
+fn break_offset(file: &mut [u8], tag: Option<u16>) {
+    let order = ByteOrder::Little;
+    let offset = order.read_u32(file, 4).unwrap();
+    let dir = craft_tiff::directory_entries(file, u64::from(offset), order, false, 8192).unwrap();
+    let at = match tag {
+        Some(id) => dir.positions().find(|&at| order.read_u16(file, at) == Some(id)).unwrap() + 8,
+        None => dir.positions().last().unwrap() + 12,
+    };
+    file[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+}
+
+#[test]
+fn review_damaged_transform_cannot_be_ignored() {
+    let mut tags = ROME.tags(&WGS_84_AREAS);
+    tags.push((MODEL_TRANSFORMATION, Value::Double(vec![0.; 16])));
+    let mut file = tiff(40, 30, (72, 72), &tags);
+    break_offset(&mut file, Some(MODEL_TRANSFORMATION));
+    assert_eq!(outcome_of_file(file), Some(Err(GeoUnsupported::Malformed)));
+}
+
+#[test]
+fn review_a_dropped_key_directory_still_gets_a_report() {
+    let mut file = tiff(40, 30, (72, 72), &[(GEO_KEY_DIRECTORY, geo_keys(&WGS_84_AREAS))]);
+    break_offset(&mut file, Some(GEO_KEY_DIRECTORY));
+    assert_eq!(outcome_of_file(file), Some(Err(GeoUnsupported::Malformed)));
+}
+
+#[test]
+fn review_the_next_directory_must_be_readable() {
+    for tags in [vec![], ROME.tags(&WGS_84_AREAS)] {
+        let mut file = tiff(40, 30, (72, 72), &tags);
+        break_offset(&mut file, None);
+        let info = craft_image_codecs::tiff_info(&file).unwrap();
+        assert!(!info.complete && info.pages.len() == 1);
+        assert_eq!(outcome_of_file(file), (!tags.is_empty()).then_some(Err(GeoUnsupported::Malformed)));
+    }
+}
+
+fn citation(count: u16, offset: u16, value: Option<Value>) -> Vec<(u16, Value)> {
+    let mut tags = ROME.tags(&WGS_84_AREAS);
+    tags[0].1 = Value::Short(vec![1, 1, 1, 4, 1024, 0, 1, 2, 1025, 0, 1, 1, 1026, super::GEO_ASCII_PARAMS, count, offset, 2048, 0, 1, 4326]);
+    if let Some(value) = value {
+        tags.push((super::GEO_ASCII_PARAMS, value));
+    }
+    tags
+}
+
+#[test]
+fn review_citation_storage_must_exist() {
+    for tags in [citation(10, u16::MAX, None), citation(3, 0, Some(Value::Byte(vec![65, 124, 0])))] {
+        assert_eq!(outcome_of(&tags), Some(Err(GeoUnsupported::Malformed)));
+    }
+}
+
+#[test]
+fn review_citation_checks_the_original_field_length() {
+    let text = || Some(Value::Ascii("A|B|".into()));
+    assert_eq!(outcome_of(&citation(2, 2, text())), Some(Ok(())));
+    for tags in [citation(0, 0, text()), citation(6, 0, text()), citation(2, u16::MAX, text())] {
+        assert_eq!(outcome_of(&tags), Some(Err(GeoUnsupported::Malformed)));
+    }
+    // A replacement character in the decoded string must not enlarge the TIFF field.
+    let mut file = tiff(40, 30, (72, 72), &citation(6, 0, text()));
+    let at = file.windows(5).position(|w| w == b"A|B|\0").unwrap();
+    file[at] = 0xff;
+    assert_eq!(outcome_of_file(file), Some(Err(GeoUnsupported::Malformed)));
+}
+
+#[test]
+fn review_clamping_must_leave_an_area() {
+    let placed = |lon, lat, sx, sy| Placed { lon, lat, sx, sy, ..ROME }.tags(&WGS_84_AREAS);
+    for tags in
+        [placed(180., 45., 5e-12, 0.1), placed(180. + 5e-10, 45., 5e-12, 0.1), placed(13., -90., 0.1, 5e-12), placed(13., 90. + 5e-10, 0.1, 5e-12)]
+    {
+        assert_eq!(outcome_of(&tags), Some(Err(GeoUnsupported::Malformed)));
+    }
+    assert_eq!(outcome_of(&placed(179. + 5e-10, 90., 0.025, 0.1)), Some(Ok(())));
+}
