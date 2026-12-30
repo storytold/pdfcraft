@@ -2681,6 +2681,7 @@ fn description_supplies_initial_rows_without_replacing_existing_records() {
     };
     let rows = r#"<row s:minOccur="2" s:maxOccur="3"/>"#;
     assert_eq!(count(rows, ""), 2);
+    assert_eq!(count(rows, "<row/>"), 1);
     assert_eq!(count(rows, "<row/><row/><row/><row/>"), 4);
     assert_eq!(count(r#"<row minOccur="3"/>"#, ""), 1);
     assert_eq!(count(r#"<row s:minOccur="5"/>"#, ""), 4);
