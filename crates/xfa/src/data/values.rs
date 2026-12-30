@@ -199,6 +199,37 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// Read an unsigned percentage in a fixed numeric edit picture (XFA 3.3, pp. 1177–1182).
+/// Shift the digits, so even long decimal rates keep their exact value in the data.
+fn edited_percent(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
+    let number = text.strip_suffix('%')?;
+    let field = super::template_field(tpl?, som)?;
+    if field.ui != crate::model::Ui::NumericEdit || field.data_picture.is_some() {
+        return None;
+    }
+    let picture = field.picture.as_deref()?.trim();
+    let mask = picture.strip_prefix("num{").or_else(|| picture.strip_prefix("num(en_US){"))?.strip_suffix("%}")?;
+    let (slots, decimals) = mask.split_once('.').unwrap_or((mask, ""));
+    let required = slots.trim_start_matches('z');
+    if required.is_empty() || !required.bytes().chain(decimals.bytes()).all(|b| b == b'9') || mask.ends_with('.') {
+        return None;
+    }
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if !(required.len()..=slots.len()).contains(&whole.len())
+        || fraction.len() != decimals.len()
+        || number.ends_with('.')
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let padded = format!("00{whole}{fraction}");
+    let (units, rest) = padded.split_at(whole.len());
+    let units = units.trim_start_matches('0');
+    let rest = rest.trim_end_matches('0');
+    let units = if units.is_empty() { "0" } else { units };
+    Some(if rest.is_empty() { units.to_string() } else { format!("{units}.{rest}") })
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
@@ -225,7 +256,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => t.clone(),
+                None => edited_percent(tpl, &som, t).unwrap_or_else(|| t.clone()),
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
