@@ -5991,6 +5991,24 @@ fn widget_soms(xml: &str) -> Vec<String> {
     widgets(&form.pages[0]).iter().map(|w| w.som.trim_start_matches("form1[0].page[0].").to_string()).collect()
 }
 
+#[test]
+fn absolute_traversal_links_start_at_the_form_root() {
+    let order = |reference: &str| {
+        widget_soms(&positioned_form(&format!(
+            r#"<field name="a" y="0in" w="1in" h="0.3in"><ui><textEdit/></ui>
+<traversal><traverse ref="{reference}"/></traversal></field>
+<field name="b" y="1in" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+<field name="c" y="2in" w="1in" h="0.3in"><ui><textEdit/></ui></field>"#
+        )))
+    };
+    for reference in ["$form.form1[0].page.c", "xfa.form.form1.page[0].#field[2]"] {
+        assert_eq!(order(reference), ["a[0]", "c[0]", "b[0]"], "{reference}");
+    }
+    for reference in ["$form.other.page.c", "$form.form1[1].page.c", "$form.form1.c"] {
+        assert_eq!(order(reference), ["a[0]", "b[0]", "c[0]"], "{reference}");
+    }
+}
+
 /// The widgets are written in the order another viewer tabs the probe form: rows without
 /// links, `next` links, a subform's `first` link through a draw, the stops the chain never
 /// reached at the end, and hidden, invisible and protected fields passed over (the protected
