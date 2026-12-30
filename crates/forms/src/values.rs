@@ -315,24 +315,31 @@ pub(crate) fn write_value(doc: &mut Document, f: &Field, value: &FieldValue, scr
     write_value_impl(doc, f, value, scripts, false)
 }
 
-/// Persist a value according to the field kind. A reset bypasses custom input validation and defers text and choice appearances.
+/// Persist a value according to the field kind. A reset puts the default value back as the file gives
+/// it (ISO 32000-2 §12.7.6.3): the checks are for what is typed, and a default that fails one must not
+/// keep the rest of the form from being cleared. It also defers text and choice appearances.
 fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: &mut dyn Scripts, resetting: bool) -> Result<(), FormError> {
     match (f.kind, value) {
         (FieldKind::Text, FieldValue::Text(t)) => {
-            if let Some(max) = f.max_len
+            if !resetting
+                && let Some(max) = f.max_len
                 && t.chars().count() > max
             {
                 return invalid(format!("{:?} takes at most {max} characters", f.name));
             }
             // Thai this build can't draw is refused (before any script runs), rather than stored
             // and drawn as `?`.
-            if let Some(why) = appearance::thai_refusal(doc, f, t) {
+            if !resetting && let Some(why) = appearance::thai_refusal(doc, f, t) {
                 return invalid(format!("{:?} can't take this text: {why}", f.name));
             }
-            // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
-            let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
-            af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
-            let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
+            let (t, refresh_field) = if resetting {
+                (t.clone(), false)
+            } else {
+                // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
+                let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
+                af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
+                scripting::accept(doc, f, t, scripts)?
+            };
             let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
             doc.update_dict(f.obj, |d| {
                 if t.is_empty() && !shadow {
@@ -400,7 +407,8 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             };
             // An export value from /Opt selects its widget's on state.
             let choice = choice.map(|c| f.state_for(&c).map(str::to_owned).unwrap_or(c));
-            if let Some(c) = &choice
+            if !resetting
+                && let Some(c) = &choice
                 && !f.widgets.iter().any(|w| w.on_state.as_deref() == Some(c.as_str()))
             {
                 let opts: Vec<&str> = (0..f.widgets.len()).filter_map(|i| f.export_of(i)).collect();
@@ -460,7 +468,7 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                                 }
                             }
                             None if f.kind == FieldKind::Combo && f.has(flags::EDIT) => exports.push(v.clone()),
-                            None if f.options.is_empty() => exports.push(v.clone()),
+                            None if resetting || f.options.is_empty() => exports.push(v.clone()),
                             None => {
                                 let opts: Vec<&str> = f.options.iter().map(|(_, d)| d.as_str()).collect();
                                 return invalid(format!("{:?} has no option {v:?} (options: {})", f.name, opts.join(", ")));

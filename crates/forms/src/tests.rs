@@ -1937,6 +1937,56 @@ fn reset_restores_defaults() {
     assert!(matches!(reset(&mut doc, Some(&["nope".to_string()])), Err(FormError::NoSuchField(_))));
 }
 
+/// A default value the field would refuse if it were typed (a date hint, a text past the limit, a
+/// number out of range, an option that is gone) is put back as it is, and doesn't keep the other
+/// fields from being cleared.
+#[test]
+fn reset_puts_back_defaults_that_typing_would_refuse() {
+    let widget = |name: &str, extra: &str| format!("<< /Type /Annot /Subtype /Widget /T ({name}) {extra} /Rect [50 700 250 720] /P 3 0 R >>");
+    let js = |js: &str| format!("<< /S /JavaScript /JS ({js}) >>");
+    let date = format!("/AA << /F {} /K {} >>", js("AFDate_FormatEx(\"dd/mm/yyyy\");"), js("AFDate_KeystrokeEx(\"dd/mm/yyyy\");"));
+    let range = js("AFRange_Validate(true, 0, true, 10);");
+    let sum = js("AFSimple_Calculate(\"SUM\", new Array (\"price\", \"more\"));");
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] /DA (/Helv 11 Tf 0 g) /CO [9 0 R] >>".into(),
+        widget("date", &format!("/FT /Tx /DV (jj/mm/aaaa) {date}")),
+        widget("city", "/FT /Tx /MaxLen 5 /DV (Bordeaux)"),
+        widget("price", &format!("/FT /Tx /DV (12,5) /AA << /V {range} >>")),
+        widget("more", "/FT /Tx"),
+        widget("total", &format!("/FT /Tx /AA << /C {sum} >>")),
+        widget("country", "/FT /Ch /Ff 131072 /Opt [(France)] /DV (Canada)"),
+        widget("ship", "/FT /Btn /Ff 49152 /V /Off /AS /Off /DV /Gone /AP << /N << /Post 13 0 R /Off 13 0 R >> >>"),
+        widget("last", "/FT /Tx"),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ]);
+    let text = |s: &str| FieldValue::Text(s.into());
+    for (name, typed) in
+        [("date", "05/03/2027"), ("city", "Caen"), ("price", "3"), ("more", "4"), ("country", "France"), ("ship", "Post"), ("last", "x")]
+    {
+        set_value(&mut doc, name, &text(typed)).unwrap();
+    }
+    assert_eq!(field(&fields(&doc), "total").value, ["7"]);
+
+    reset(&mut doc, None).unwrap();
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    for (name, value) in [("date", "jj/mm/aaaa"), ("city", "Bordeaux"), ("price", "12,5"), ("country", "Canada"), ("total", "12.5")] {
+        let f = field(&all, name);
+        assert_eq!(f.value, [value], "{name}");
+        let drawn = ap(&doc, &f.widgets[0]);
+        assert!(drawn.contains(&format!("({value}) Tj")), "{name}: {drawn}");
+    }
+    assert!(field(&all, "more").value.is_empty() && field(&all, "last").value.is_empty(), "the other fields are cleared");
+    assert!(!field(&all, "ship").widget_on(0));
+    // What is typed is still checked.
+    for (name, typed) in [("date", "jj/mm/aaaa"), ("city", "Bordeaux"), ("price", "12,5"), ("country", "Canada"), ("ship", "Gone")] {
+        assert!(set_value(&mut doc, name, &text(typed)).is_err(), "{name}");
+    }
+}
+
 /// Check saved values and appearances when the host stops callbacks during calculation or formatting.
 #[test]
 fn reset_redraws_remaining_widgets_after_callbacks_stop() {
