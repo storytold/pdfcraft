@@ -301,6 +301,9 @@ fn annotations_must_print_and_not_hide_clause_6_3_2() {
     let printing = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /P 4 0 R /F 4 /AP << /N 6 0 R >> >>";
     let doc = page_document(page, Some(packet.as_str()), "", &[printing, appearance], "");
     assert_not_reported(&doc, Level::A2b, "6.3.2");
+    let by_reference = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /P 4 0 R /F 7 0 R /AP << /N 6 0 R >> >>";
+    let doc = page_document(page, Some(packet.as_str()), "", &[by_reference, appearance, "4"], "");
+    assert_not_reported(&doc, Level::A2b, "6.3.2");
     let unprinted = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /P 4 0 R /F 0 /AP << /N 6 0 R >> >>";
     let doc = page_document(page, Some(packet.as_str()), "", &[unprinted, appearance], "");
     assert_reported(&doc, Level::A2b, "6.3.2");

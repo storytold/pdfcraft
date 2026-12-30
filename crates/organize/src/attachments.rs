@@ -64,7 +64,14 @@ pub fn add_attachment(
     let mut key = name.clone();
     let mut n = 2;
     while taken.contains(&key) {
-        key = format!("{name} ({n})");
+        // The Attachments panel offers Open only when the displayed name ends in .pdf.
+        key = match name.rsplit_once('.') {
+            Some((stem, ext)) if ext.eq_ignore_ascii_case("pdf") => {
+                let space = if stem.is_empty() { "" } else { " " };
+                format!("{stem}{space}({n}).{ext}")
+            }
+            _ => format!("{name} ({n})"),
+        };
         n += 1;
     }
 
