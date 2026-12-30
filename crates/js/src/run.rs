@@ -278,6 +278,7 @@ pub(crate) fn run_in_context(
         console: Vec::new(),
         requests: Vec::new(),
         doc: doc.clone(),
+        bookmark_root: None,
         calculations: setup.calculations.to_vec(),
         calculate_depth: 0,
         calculation_evaluations: setup.calculation_evaluations,

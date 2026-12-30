@@ -631,6 +631,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
         ("info", document_info_get),
+        ("bookmarkRoot", crate::bookmarks::root),
     ] {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
