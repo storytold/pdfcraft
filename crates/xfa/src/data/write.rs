@@ -1,6 +1,6 @@
 use super::build::{MAX_INDEX, build_children, fresh_datasets};
 use super::merge::{Op, Within, merge_all, readable};
-use super::path::path_som;
+use super::path::{EmptyGroups, empty_groups, path_som};
 use super::values::{FieldDatum, Want, wanted, with_template};
 use super::{DataOp, DataPath, Dict, Document, Encoding, HashMap, ObjRef, Object, PdfString, Stream, Template, XfaError, encode};
 
@@ -212,6 +212,19 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     let mut removed = Vec::new();
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
+            let groups = items
+                .chunks_exact(2)
+                .find(|pair| pair[0].as_string().is_some_and(|s| s.to_text() == "config"))
+                .and_then(|pair| packet_text(doc, &pair[1], &mut Vec::new()))
+                .and_then(|(text, _)| {
+                    if crate::xml_nesting_depth(&text) > crate::MAX_XML_DEPTH {
+                        return None;
+                    }
+                    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: super::MAX_NODES };
+                    let config = crate::xml::Document::parse_with_options(&text, opts).ok()?;
+                    Some(empty_groups(config.root_element()))
+                })
+                .unwrap_or_default();
             let mut items = items.clone();
             let at = (0..items.len())
                 .step_by(2)
@@ -220,7 +233,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, &groups, ops, warnings, &mut removed) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -236,7 +249,8 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
+                    let text =
+                        merge_all(&fresh, Within::Packet, &groups, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -251,7 +265,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, &EmptyGroups::new(), ops, warnings, &mut removed) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }
