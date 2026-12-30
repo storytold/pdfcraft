@@ -39,7 +39,7 @@ let report = import(&mut doc, &bytes)?;                 // XFDF, FDF, XML, CSV o
   `modification`) and holds it in `<data>` (`mode`, `encoding`, `length`, `filter`; written as
   hexadecimal of Flate data, read in the encodings above), FDF as `/FS` with its embedded file.
   One export or import holds 32 MiB of files. A file past that, damaged, or encrypted with a
-  password that was not given is left out, the comment is kept, and the import lists it in
+  password that was not given is left out, the comment keeps its name, and the import lists it in
   `Report::files_missing` (the engine puts it in the repair log).
 - **FDF**: fields (with `/Kids` hierarchies) and indirect comments. Nested annotation values
   are copied under FDF object numbers; shared references and cycles remain shared. A stamp's appearance

@@ -540,6 +540,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     let body = fdf_body(&fdf)?;
     let mut report = Report::default();
     let mut budget = ImportBudget::new();
+    let mut files = pdfcraft_cos::DecodeBudget::new(super::attached::MAX_FILE_BYTES, 0);
     // Fields (with /Kids for hierarchical names).
     let mut values = Vec::new();
     if let Some(list) = body.get(b"Fields").map(|f| fdf.resolve(f)).and_then(|f| f.as_array().cloned()) {
@@ -599,9 +600,14 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         d.remove(b"Page");
         d.set(b"P".to_vec(), Object::Ref(page));
-        if d.name(b"Subtype") == Some(b"FileAttachment".as_slice()) && !super::attached::has_file(doc, &d) {
+        if d.name(b"Subtype") == Some(b"FileAttachment".as_slice())
+            && let Some((why, unreadable)) = super::attached::unusable(doc, &d, &mut files)
+        {
             let name = text_of(doc, &d, b"NM").unwrap_or_else(|| "comment".to_string());
-            report.files_missing.push(format!("{name}: the data file doesn't hold it"));
+            report.files_missing.push(super::attached::missing(&name, super::attached::file_name(doc, &d).as_deref(), why));
+            if unreadable {
+                d.remove(b"FS");
+            }
         }
         let r = place(doc, page, d)?;
         later.remove(&r);

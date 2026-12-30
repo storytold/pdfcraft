@@ -1337,7 +1337,7 @@ pub(crate) fn import_xfdf_with(
             if *subtype == "FileAttachment" {
                 match super::attached::read(doc, node, &mut files) {
                     Ok(spec) => d.set(b"FS".to_vec(), spec),
-                    Err(why) => report.files_missing.push(format!("{}: {why}", node.attr("name").unwrap_or(&tag))),
+                    Err(why) => report.files_missing.push(super::attached::missing(node.attr("name").unwrap_or(&tag), node.attr("file"), &why)),
                 }
             }
             if let Some(prefix) = fresh {

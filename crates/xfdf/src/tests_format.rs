@@ -1219,12 +1219,28 @@ fn an_attached_file_that_can_not_be_read_is_reported() {
         let mut dst = pages(1);
         let report = import(&mut dst, file_xfdf(data).as_bytes()).unwrap();
         assert_eq!(report.comments, 1, "{why}");
-        assert!(matches!(report.files_missing.as_slice(), [m] if m.starts_with("fa: ") && m.contains(why)), "{why}: {:?}", report.files_missing);
+        assert!(
+            matches!(report.files_missing.as_slice(), [m] if m.starts_with("fa: a.txt: ") && m.contains(why)),
+            "{why}: {:?}",
+            report.files_missing
+        );
         assert!(!named(&dst, "fa").contains(b"FS"), "{why}");
     }
     let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /NM (fa) /Page 0 >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
     let report = import(&mut pages(1), fdf).unwrap();
     assert_eq!((report.comments, report.files_missing.len()), (1, 1), "{:?}", report.files_missing);
+}
+
+/// An FDF file specification whose stream gives nothing is not kept as if the file were there.
+#[test]
+fn an_fdf_file_that_can_not_be_read_is_reported() {
+    let mut fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /NM (fa) /Page 0 /FS << /UF (a.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n2 0 obj\n<< /Filter /FlateDecode /Length 4 >>\nstream\n".to_vec();
+    fdf.extend_from_slice(&[0x00, 0x11, 0x22, 0x33]);
+    fdf.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut dst = pages(1);
+    let report = import(&mut dst, &fdf).unwrap();
+    assert_eq!((report.comments, report.files_missing.as_slice()), (1, &["fa: a.txt: its data can't be read".to_string()][..]));
+    assert!(!named(&dst, "fa").contains(b"FS"));
 }
 
 /// A file past what one export holds is left out alone: the other comments and their files still
@@ -1238,7 +1254,7 @@ fn a_file_too_large_to_export_leaves_the_others_in() {
         let mut dst = pages(1);
         let report = import(&mut dst, &bytes).unwrap();
         assert_eq!(report.comments, 2);
-        assert!(matches!(report.files_missing.as_slice(), [m] if m.starts_with("big: ")), "{:?}", report.files_missing);
+        assert!(matches!(report.files_missing.as_slice(), [m] if m.starts_with("big: big.bin: ")), "{:?}", report.files_missing);
         assert_eq!(attached_file(&dst, "small").unwrap().1, b"small");
     }
 }
