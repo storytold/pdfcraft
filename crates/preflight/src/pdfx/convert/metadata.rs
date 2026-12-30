@@ -25,18 +25,20 @@ fn header(el: &El) -> El {
     El { name: el.name.clone(), attrs: el.attrs.clone(), children: Vec::new() }
 }
 
-/// Takes out of `tree` what the export writes anew, and those of the properties named in
-/// `blank` that hold no text.
-fn clear_print_fields<'a>(tree: &'a mut El, blank: &[(&str, &str)]) -> Result<&'a mut El, String> {
+// Keep the position of rdf:RDF so the cleaned tree can be read with its original
+// namespace bindings, including declarations above the RDF node.
+fn clear_print_fields(tree: &mut El) -> Result<Option<usize>, String> {
     let gone = |ns: Option<&str>, local: &str, text: &str| {
-        replaced(ns, local) || text.trim().is_empty() && ns.is_some_and(|ns| blank.contains(&(ns, local)))
+        replaced(ns, local)
+            || text.trim().is_empty()
+                && matches!((ns, local), (Some(xmp::DC), "title") | (Some(xmp::XMP_BASIC), "CreateDate") | (Some(xmp::XMP_MM), "DocumentID"))
     };
     let root = xmp::NsScope::root();
     let before = header(tree);
     let rdf_header;
     let scope = root.child(&before);
-    let (rdf, scope) = if scope.is(&before, RDF, "RDF") {
-        (tree, scope)
+    let (rdf, scope, position) = if scope.is(&before, RDF, "RDF") {
+        (tree, scope, None)
     } else {
         let index = {
             let mut matches = tree.elements().enumerate().filter(|(_, el)| scope.child(el).is(el, RDF, "RDF"));
@@ -47,7 +49,7 @@ fn clear_print_fields<'a>(tree: &'a mut El, blank: &[(&str, &str)]) -> Result<&'
             rdf_header = header(el);
             index
         };
-        (tree.elements_mut().nth(index).ok_or("Missing RDF")?, scope.child(&rdf_header))
+        (tree.elements_mut().nth(index).ok_or("Missing RDF")?, scope.child(&rdf_header), Some(index))
     };
     // A description this leaves without a property goes, or each export of a copy would add one.
     let mut emptied = Vec::new();
@@ -73,7 +75,7 @@ fn clear_print_fields<'a>(tree: &'a mut El, blank: &[(&str, &str)]) -> Result<&'
     }
     let mut emptied = emptied.into_iter();
     rdf.children.retain(|node| !(matches!(node, Node::El(_)) && emptied.next().unwrap_or(false)));
-    Ok(rdf)
+    Ok(position)
 }
 
 fn instance_id(doc: &Document, now: i64) -> Result<String, String> {
@@ -103,18 +105,15 @@ pub(super) fn install(doc: &mut Document, cat: &mut Dict, fallback: &str, now: i
     } else {
         xmp::parse(&existing).ok_or("Cannot safely update the existing XMP metadata")?
     };
-    let prop = |ns, key| xmp::property(&existing, ns, key, &[]).filter(|s| !s.trim().is_empty());
-    // A property left blank is written like a missing one. Kept, it would stand before the new value.
-    let blank: Vec<_> = [(xmp::DC, "title"), (xmp::XMP_BASIC, "CreateDate"), (xmp::XMP_MM, "DocumentID")]
-        .into_iter()
-        .filter(|&(ns, key)| prop(ns, key).is_none())
-        .collect();
-    let rdf = clear_print_fields(&mut tree, &blank)?;
+    let meta_trap = xmp::property(&existing, PDF, "Trapped", &[]).filter(|s| !s.trim().is_empty());
+    let index = clear_print_fields(&mut tree)?;
+    // If a blank property preceded a valid one, keep the latter instead of appending a duplicate.
+    let cleaned = tree.to_xml();
+    let prop = |ns, key| xmp::property(&cleaned, ns, key, &[]).filter(|s| !s.trim().is_empty());
     let mut fields = match doc.trailer().get(b"Info") {
         None => Dict::new(),
         Some(i) => doc.resolve(i).as_dict().cloned().ok_or("Malformed document information")?,
     };
-    let meta_trap = prop(PDF, "Trapped");
     let trapped = match super::super::info_object(doc, b"Trapped").as_deref() {
         Some(Object::Name(n)) if n == b"True" => "True",
         Some(Object::Name(n)) if n == b"False" => "False",
@@ -163,6 +162,10 @@ pub(super) fn install(doc: &mut Document, cat: &mut Dict, fallback: &str, now: i
         }
         print.set_attr("xmp:CreateDate", created.unwrap_or(iso));
     }
+    let rdf = match index {
+        Some(i) => tree.elements_mut().nth(i).ok_or("Missing RDF")?,
+        None => &mut tree,
+    };
     rdf.push(print);
     let packet = format!("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{}\n<?xpacket end=\"w\"?>", tree.to_xml());
     if packet.len() > xmp::MAX_XMP_BYTES || xmp::parse(&packet).is_none() {

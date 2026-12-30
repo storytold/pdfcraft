@@ -174,6 +174,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut a = Automation::new().with_root(dir.path()).unwrap();
         let doc = json(&mut a, "doc_create", json!({"from":"blank","pages":2}))["doc"].clone();
+        // A missing profile would fail differently if the staging directory were chosen too late.
+        let folder = json!({"doc":doc,"path":".","profile":"missing.icc"});
+        assert!(matches!(a.call("pdfx_convert", &folder), Err(ToolError::Failed(s)) if s.contains("is a folder")));
         let out = dir.path().join("proof.pdf");
         let req = json!({"doc":doc,"path":"proof.pdf","profile":"press.icc"});
         assert!(a.call("pdfx_convert", &json!({"doc":doc,"path":"proof.pdf"})).is_err());

@@ -1361,3 +1361,69 @@ fn export_x4_checks_the_embedded_profile_and_can_replace_it() {
     assert!(descriptions(&third) <= descriptions(&again));
     assert!(findings(&third, Level::X4).is_empty());
 }
+
+#[test]
+fn review_attachment_outside_bleed_still_blocks_export() {
+    let mut f = Fixture::new(Level::X4);
+    f.page = "/Annots [11 0 R]".into();
+    f.extra = vec![
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [700 700 720 720] /FS << /F (proof) /EF << /F 12 0 R >> >> >>".to_vec(),
+        stream("", b"embedded"),
+    ];
+    assert!(convert_x4(&f.doc(), None, "Doc", 0).unwrap_err().contains("embedded"));
+    f.extra[0] = b"<< /Type /Annot /Subtype /FileAttachment /Rect [700 700 720 720] /FS 13 0 R >>".to_vec();
+    f.extra.push(b"<< /Type /Filespec /F (proof) /EF << /F 12 0 R >> >>".to_vec());
+    assert!(convert_x4(&f.doc(), None, "Doc", 0).unwrap_err().contains("embedded"));
+    f.extra[2] = b"<< /Type /Filespec /F (proof) >>".to_vec();
+    convert_x4(&f.doc(), None, "Doc", 0).unwrap();
+}
+
+#[test]
+fn review_empty_xmp_fields_have_one_replacement() {
+    let mut f = Fixture::new(Level::X4);
+    f.xmp = f
+        .xmp
+        .replace("Proof", " ")
+        .replace(XMP_FIELDS[1], "<xmp:CreateDate/>")
+        .replace(XMP_FIELDS[3], "")
+        .replace("rdf:about=\"\"", "rdf:about=\"\" xmpMM:DocumentID=\" \"");
+    let out = Document::open(convert_x4(&f.doc(), None, "Doc", 0).unwrap()).unwrap();
+    let x = super::super::metadata(&out).unwrap();
+    for field in ["dc:title", "xmp:CreateDate", "xmpMM:DocumentID"] {
+        assert_eq!(x.matches(&format!("<{field}")).count() + x.matches(&format!(" {field}=")).count(), 1, "{x}");
+    }
+}
+
+#[test]
+fn review_null_boxes_are_absent_during_conversion() {
+    let mut f = Fixture::new(Level::X4);
+    f.boxes.push_str(" /ArtBox null /CropBox 11 0 R");
+    f.extra.push(b"null".to_vec());
+    convert_x4(&f.doc(), None, "Doc", 0).unwrap();
+    f.boxes = "/MediaBox [0 0 620 820] /TrimBox 11 0 R /CropBox null".into();
+    convert_x4(&f.doc(), None, "Doc", 0).unwrap();
+}
+
+#[test]
+fn review_null_catalog_entries_do_not_prevent_a_copy() {
+    let mut f = Fixture::new(Level::X4);
+    f.catalog = "/AcroForm null /Perms null /Extensions 11 0 R /Version null /AF null /Names << /EmbeddedFiles null >>".into();
+    f.metadata = "/Metadata 11 0 R".into();
+    f.extra.push(b"null".to_vec());
+    let saved = convert_x4(&f.doc(), None, "Doc", 0).unwrap();
+    let doc = Document::open(saved).unwrap();
+    assert!(findings(&doc, Level::X4).is_empty());
+    f.metadata = "/Metadata 42".into();
+    assert!(convert_x4(&f.doc(), None, "Doc", 0).unwrap_err().contains("metadata"));
+}
+
+#[test]
+fn review_empty_first_field_does_not_duplicate_a_later_title() {
+    let mut f = Fixture::new(Level::X4);
+    f.xmp = f.xmp.replace(XMP_FIELDS[0], &format!("<dc:title/>{}", XMP_FIELDS[0]));
+    let saved = convert_x4(&f.doc(), None, "Fallback", 0).unwrap();
+    let doc = Document::open(saved).unwrap();
+    let x = super::super::metadata(&doc).unwrap();
+    assert_eq!(x.matches("<dc:title").count(), 1);
+    assert_eq!(xmp::property(&x, xmp::DC, "title", &[]).as_deref(), Some("Proof"));
+}
