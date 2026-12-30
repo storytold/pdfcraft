@@ -131,9 +131,10 @@ fn validation_tail(doc: &Document, f: &Field) -> Vec<String> {
     };
     let Some(aa) = crate::read::field_actions_dict(doc, d, widget) else { return Vec::new() };
     let Some(first) = aa.get(b"V") else { return Vec::new() };
-    let action = doc.resolve(first);
+    let mut seen = HashSet::new();
+    let Some(action) = resolve_action(doc, first, &mut seen) else { return Vec::new() };
     let Some(next) = action.as_dict().and_then(|d| d.get(b"Next")) else { return Vec::new() };
-    walk_scripts(doc, Some(next.clone()), first.as_ref())
+    walk_scripts(doc, Some(next.clone()), seen)
 }
 
 /// Run the Keystroke (commit) and Validate scripts for a new text value. Returns the value to
@@ -700,12 +701,26 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 /// types are skipped; their `/Next` chains are still followed. Bounded: each object is read
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
-    walk_scripts(doc, first, None)
+    walk_scripts(doc, first, HashSet::new())
 }
 
-fn walk_scripts(doc: &Document, first: Option<Object>, preceding: Option<ObjRef>) -> Vec<String> {
+/// Record every alias, including the terminal action that a later Next can
+/// reference directly. Match Document::resolve's limit after the first lookup.
+fn resolve_action(doc: &Document, raw: &Object, seen: &mut HashSet<u32>) -> Option<std::sync::Arc<Object>> {
+    let Some(mut id) = raw.as_ref() else { return Some(doc.resolve(raw)) };
+    for _ in 0..=32 {
+        if !seen.insert(id.num) {
+            return None;
+        }
+        let action = doc.get(id);
+        let Some(next) = action.as_ref().as_ref() else { return Some(action) };
+        id = next;
+    }
+    None
+}
+
+fn walk_scripts(doc: &Document, first: Option<Object>, mut seen: HashSet<u32>) -> Vec<String> {
     let mut budget = crate::script_budget();
-    let mut seen: HashSet<u32> = preceding.into_iter().map(|r| r.num).collect();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
     let mut out = Vec::new();
@@ -714,12 +729,7 @@ fn walk_scripts(doc: &Document, first: Option<Object>, preceding: Option<ObjRef>
         if visited > MAX_CHAINED_ACTIONS {
             break;
         }
-        if let Some(r) = raw.as_ref()
-            && !seen.insert(r.num)
-        {
-            continue;
-        }
-        let action = doc.resolve(&raw);
+        let Some(action) = resolve_action(doc, &raw, &mut seen) else { continue };
         if let Some(list) = action.as_array() {
             // Pushed in reverse so they run in the order listed.
             pending.extend(list.iter().take(MAX_CHAINED_ACTIONS).rev().cloned());

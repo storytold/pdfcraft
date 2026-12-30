@@ -2716,6 +2716,19 @@ fn chained_validation_passes_values_in_order_and_stops_on_rejection() {
     assert_eq!(scripts.0, [("first()".into(), "new".into()), ("second()".into(), "new!".into()), ("reject()".into(), "new!!".into())]);
     assert_eq!(field(&fields(&doc), "code").value, ["original"]);
 
+    // V now reaches the first action through an alias, but the back edge
+    // still names that action directly.
+    let alias = doc.add(Object::Ref(ObjRef::new(6, 0)));
+    doc.update_dict(ObjRef::new(5, 0), |d| {
+        let mut aa = pdfcraft_cos::Dict::new();
+        aa.set(b"V".to_vec(), Object::Ref(alias));
+        d.set(b"AA".to_vec(), Object::Dict(aa));
+    })
+    .unwrap();
+    let direct = std::mem::take(&mut scripts.0);
+    assert_eq!(set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts), result);
+    assert_eq!(scripts.0, direct);
+
     // A non-script entry point still reaches the rest of the chain.
     doc.update_dict(ObjRef::new(6, 0), |d| {
         d.remove(b"JS");
