@@ -1697,6 +1697,20 @@ mod formcalc {
         o.result.unwrap_or_default()
     }
 
+    #[test]
+    fn named_date_styles_work_in_both_pairs_of_formcalc_conversions() {
+        for (style, n) in [("short", 1), ("medium", 2), ("long", 3), ("full", 4), ("default", 2)] {
+            let picture = format!("date.{style}{{}}");
+            let shown = calc(&format!("Num2Date(45350, DateFmt({n}))"));
+            assert_eq!(calc(&format!(r#"Format("{picture}", "2024-02-29")"#)), shown, "{style}");
+            assert_eq!(calc(&format!(r#"Parse("{picture}", "{shown}")"#)), "2024-02-29", "{style}");
+            assert_eq!(calc(&format!(r#"Num2Date(45350, "date.{style}(en_US){{}}")"#)), shown, "{style}");
+            assert_eq!(calc(&format!(r#"Date2Num("{shown}", "{picture}", "en_US")"#)), "45350", "{style}");
+        }
+        assert_eq!(calc(r#"Parse("date.full{}", "Friday, February 29, 2024") == null"#), "1");
+        assert_eq!(calc(r#"Date2Num("Feb 29, 2024 extra", "date.medium{}")"#), "0");
+    }
+
     /// A negative value that rounds to zero under the picture prints without a minus sign.
     #[test]
     fn format_does_not_print_negative_zero() {

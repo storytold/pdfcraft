@@ -37,6 +37,45 @@ fn random_uuid(dashed: bool) -> R<String> {
     if dashed { Ok(format!("{}-{}-{}-{}-{}", &digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..])) } else { Ok(digits) }
 }
 
+/// The built-in US calendar patterns shared by DateFmt and predefined pictures.
+fn date_style(style: i32) -> &'static str {
+    match style {
+        1 => "M/D/YY",
+        3 => "MMMM D, YYYY",
+        4 => "EEEE, MMMM D, YYYY",
+        _ => "MMM D, YYYY",
+    }
+}
+
+/// XFA 3.3 pp. 1155–1156. A locale on the clause takes precedence over the call's locale.
+fn named_date(picture: &str, locale: Option<&str>) -> Option<&'static str> {
+    let name = picture.trim().strip_prefix("date.")?.strip_suffix("{}")?;
+    let style = match name.strip_suffix("(en_US)") {
+        Some(name) => name,
+        None if matches!(locale, None | Some("" | "en_US")) => name,
+        None => return None,
+    };
+    Some(date_style(match style {
+        "short" => 1,
+        "medium" | "default" => 2,
+        "long" => 3,
+        "full" => 4,
+        _ => return None,
+    }))
+}
+
+/// The numeric date parser takes a prefix. Check the entire named form, including
+/// the weekday in the full style, against the resulting calendar date.
+fn parse_named_date(text: &str, pattern: &str) -> Option<(i64, u32, u32)> {
+    let text = text.trim();
+    let (date, body) = match pattern.strip_prefix("EEEE, ") {
+        Some(body) => (text.split_once(", ")?.1, body),
+        None => (text, pattern),
+    };
+    let (y, m, d) = if body.ends_with("YYYY") { parse_date_to_last_digit(date, body)? } else { parse_date(date, body)? };
+    format_date(y, m, d, pattern).eq_ignore_ascii_case(text).then_some((y, m, d))
+}
+
 impl Interp<'_> {
     /// A built-in function: its result is never a string past [`MAX_STRING`], and work on
     /// long strings is charged to the step budget.
@@ -318,15 +357,17 @@ impl Interp<'_> {
                 // Number pictures: `9` digit, `z` optional digit, `,` separator, `.` point, `$`.
                 let pic = self.arg_str(args, 0)?;
                 let v = self.arg(args, 1)?;
-                if pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
+                let named = named_date(&pic, None);
+                if named.is_some() || pic.to_ascii_uppercase().contains("YY") || pic.to_ascii_uppercase().contains("DD") {
+                    let pattern = named.unwrap_or(&pic);
                     let text = self.to_str(&v);
                     let days = parse_num(&text).filter(|d| is_numeric_text(&text) && d.abs() < MAX_DAYS).map(|d| d as i64);
                     return Ok(match days {
                         Some(d) => {
                             let (y, m, dd) = civil_from_days(d);
-                            Val::Str(format_date(y, m, dd, &pic))
+                            Val::Str(format_date(y, m, dd, pattern))
                         }
-                        None => parse_date(&text, "YYYY-MM-DD").map_or(Val::Str(text), |(y, m, d)| Val::Str(format_date(y, m, d, &pic))),
+                        None => parse_date(&text, "YYYY-MM-DD").map_or(Val::Str(text), |(y, m, d)| Val::Str(format_date(y, m, d, pattern))),
                     });
                 }
                 let num = self.to_num(&v);
@@ -359,6 +400,9 @@ impl Interp<'_> {
             "parse" => {
                 let pic = self.arg_str(args, 0)?;
                 let s = self.arg_str(args, 1)?;
+                if let Some(pattern) = named_date(&pic, None) {
+                    return Ok(parse_named_date(&s, pattern).map_or(Val::Null, |(y, m, d)| Val::Str(format_date(y, m, d, "YYYY-MM-DD"))));
+                }
                 if pic.to_ascii_uppercase().contains("YY") {
                     // The canonical form of a date is ISO.
                     return Ok(parse_date(&s, &pic).map_or(Val::Null, |(y, m, d)| Val::Str(format_date(y, m, d, "YYYY-MM-DD"))));
@@ -390,9 +434,6 @@ impl Interp<'_> {
     }
 
     fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
-        // Date2Num must read the same default picture that Num2Date and DateFmt supply.
-        const DEFAULT_DATE_PICTURE: &str = "MMM D, YYYY";
-
         // The conversion functions have a required input, with optional picture and locale
         // arguments. Omission selects defaults; an explicitly supplied null stays null. Read
         // each supported argument exactly once, in order, even if an earlier one was null.
@@ -434,35 +475,29 @@ impl Interp<'_> {
                     // Picture parsing accepts a matching prefix and would skip the ISO time check.
                     parse_iso_date(&s)
                 } else {
-                    let pictured = match string(1) {
-                        Some(pic) => parse_date(&s, &pic),
-                        None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
-                    };
-                    pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    let picture = string(1);
+                    if let Some(pattern) = picture.as_deref().and_then(|p| named_date(p, string(2).as_deref())) {
+                        parse_named_date(&s, pattern)
+                    } else {
+                        let pictured = match picture {
+                            Some(pic) => parse_date(&s, &pic),
+                            None => parse_date_to_last_digit(&s, date_style(2)),
+                        };
+                        pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    }
                 };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
                 let days = number(0);
-                let pic = string(1).unwrap_or_else(|| DEFAULT_DATE_PICTURE.into());
+                let pic = string(1).unwrap_or_else(|| date_style(2).into());
                 if !days.is_finite() || days.abs() >= MAX_DAYS {
                     return Ok(Some(Val::Null));
                 }
                 let (y, m, d) = civil_from_days(days as i64);
-                Val::Str(format_date(y, m, d, &pic))
+                Val::Str(format_date(y, m, d, named_date(&pic, string(2).as_deref()).unwrap_or(&pic)))
             }
-            "datefmt" | "localdatefmt" => {
-                let style = number(0);
-                Val::Str(
-                    match style as i32 {
-                        1 => "M/D/YY",
-                        3 => "MMMM D, YYYY",
-                        4 => "EEEE, MMMM D, YYYY",
-                        _ => DEFAULT_DATE_PICTURE,
-                    }
-                    .into(),
-                )
-            }
+            "datefmt" | "localdatefmt" => Val::Str(date_style(number(0) as i32).into()),
             "timefmt" | "localtimefmt" => Val::Str("HH:MM:SS".into()),
             "num2time" | "num2gmtime" => {
                 let ms = number(0);
