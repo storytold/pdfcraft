@@ -1,6 +1,7 @@
 use super::ast::Expr;
 use super::dates::{
-    MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_date_to_last_digit, parse_iso_date,
+    MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, format_picture, month_names, parse_date, parse_date_to_last_digit,
+    parse_iso_date, parse_picture,
 };
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
@@ -435,7 +436,7 @@ impl Interp<'_> {
                     parse_iso_date(&s)
                 } else {
                     let pictured = match string(1) {
-                        Some(pic) => parse_date(&s, &pic),
+                        Some(pic) => parse_picture(&s, &pic, false, month_names(string(2).as_deref())),
                         None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
                     };
                     pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
@@ -449,7 +450,7 @@ impl Interp<'_> {
                     return Ok(Some(Val::Null));
                 }
                 let (y, m, d) = civil_from_days(days as i64);
-                Val::Str(format_date(y, m, d, &pic))
+                Val::Str(format_picture(y, m, d, &pic, month_names(string(2).as_deref())))
             }
             "datefmt" | "localdatefmt" => {
                 let style = number(0);

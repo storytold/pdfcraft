@@ -2213,6 +2213,16 @@ mod formcalc {
     }
 
     #[test]
+    fn spanish_month_names_follow_the_explicit_formcalc_locale() {
+        let august = calc(r#"IsoDate2Num("1996-08-31")"#);
+        assert_eq!(calc(r#"Date2Num("31-AGO-96", "DD-MMM-YY", "es_ES")"#), august);
+        assert_eq!(calc(&format!(r#"Num2Date({august}, "D MMMM YYYY", "es-ES")"#)), "31 agosto 1996");
+        assert_eq!(calc(r#"Date2Num("1 septiembre 2024", "D MMMM YYYY", "es")"#), calc(r#"IsoDate2Num("2024-09-01")"#));
+        assert_eq!(calc(r#"Num2Date(IsoDate2Num("2024-09-01"), "MMM", "es_ES")"#), "sept");
+        assert_eq!(calc(&format!(r#"Num2Date({august}, "MMM")"#)), "Aug");
+    }
+
+    #[test]
     fn date2num_reads_the_default_picture_and_keeps_iso_input() {
         let march = calc(r#"IsoDate2Num("1996-03-15")"#);
         assert_eq!(calc(r#"Date2Num("Mar 15, 1996")"#), march);
