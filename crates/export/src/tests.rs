@@ -1927,3 +1927,88 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+#[test]
+fn word_export_keeps_isolated_picture_rotation_and_aspect_ratio() {
+    use craft_wordmodel::InlineObject;
+    use image::ImageEncoder as _;
+    // Synthetic asymmetric 2×1 red/blue picture; no source asset.
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(&[255, 0, 0, 0, 0, 255], 2, 1, image::ExtendedColorType::Rgb8).unwrap();
+    for rotation in [0.0_f64, 90.0, -90.0, 360.0] {
+        let rect = if rotation.abs() == 90.0 { [72.0, 100.0, 172.0, 300.0] } else { [72.0, 100.0, 272.0, 200.0] };
+        let p = Page {
+            width: 612.0,
+            height: 792.0,
+            images: vec![Image { ext: "png", bytes: png.clone().into(), rect, size: [200.0, 100.0], rotation }],
+            ..Page::default()
+        };
+        let d = craft_docx::read(&docx(&[p], "Sample picture")).unwrap();
+        let objects = body_objects(&d);
+        let InlineObject::Image { w, h, float, .. } = objects.iter().copied().find(|o| matches!(o, InlineObject::Image { .. })).expect("picture")
+        else {
+            unreachable!()
+        };
+        assert!((*w - 200.0).abs() < 0.1 && (*h - 100.0).abs() < 0.1, "unrotated picture {rotation}: {w} × {h}");
+        assert!((f64::from(float.rot) - (-rotation).rem_euclid(360.0)).abs() < 0.1, "{rotation}: {}", float.rot);
+        if rotation.rem_euclid(360.0) == 0.0 {
+            assert_eq!(float.wrap, craft_wordmodel::para::Wrap::Inline);
+        }
+    }
+}
+
+#[test]
+fn word_export_keeps_table_and_heading_with_nonoverlapping_rotated_logo() {
+    use image::ImageEncoder as _;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(&[255, 0, 0, 0, 0, 255], 2, 1, image::ExtendedColorType::Rgb8).unwrap();
+    let mut p = table_page();
+    p.blocks.push(Block {
+        text: "Meter readings".into(),
+        rect: [72.0, 720.0, 300.0, 744.0],
+        size: 24.0,
+        bold: true,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        space_around: [false, false],
+    });
+    p.images.push(Image { ext: "png", bytes: png.into(), rect: [550.0, 682.0, 570.0, 722.0], size: [40.0, 20.0], rotation: 90.0 });
+    let bytes = docx(&[p], "Meter readings");
+    assert_eq!(docx_tables(&bytes).len(), 1, "an isolated picture must not convert table cells to text boxes");
+    let d = craft_docx::read(&bytes).unwrap();
+    assert!(body_paragraphs(&d).iter().any(|p| p.plain_text() == "Meter readings" && p.props.style.as_deref() == Some("Heading1")));
+    let objects = body_objects(&d);
+    assert!(objects.iter().all(|o| !matches!(o, craft_wordmodel::InlineObject::Shape { .. })));
+    assert!(objects.iter().any(|o| matches!(o, craft_wordmodel::InlineObject::Image { w, h, float, .. } if (*w - 40.0).abs() < 0.1 && (*h - 20.0).abs() < 0.1 && (float.rot - 270.0).abs() < 0.1)));
+}
+
+#[test]
+fn word_export_large_inline_pictures_scale_proportionally() {
+    use image::ImageEncoder as _;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(&[255, 0, 0, 0, 0, 255], 2, 1, image::ExtendedColorType::Rgb8).unwrap();
+    for rotation in [90.0_f64, -90.0, 0.0] {
+        let rect = if rotation.abs() == 90.0 { [0.0, 0.0, 1000.0, 2000.0] } else { [0.0, 0.0, 2000.0, 1000.0] };
+        let page = Page {
+            width: 1200.0,
+            height: 2200.0,
+            images: vec![Image { ext: "png", bytes: png.clone().into(), rect, size: [2000.0, 1000.0], rotation }],
+            ..Page::default()
+        };
+        let d = craft_docx::read(&docx(&[page], "Large inline picture")).unwrap();
+        let objects = body_objects(&d);
+        let craft_wordmodel::InlineObject::Image { w, h, float, .. } =
+            objects.iter().copied().find(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. })).unwrap()
+        else {
+            unreachable!()
+        };
+        let (expected_w, expected_h) = if rotation == 0.0 { (1056.0, 528.0) } else { (1440.0, 720.0) };
+        assert!(
+            (*w - expected_w).abs() < 0.1 && (*h - expected_h).abs() < 0.1,
+            "rotation {rotation}: {w} × {h}, expected {expected_w} × {expected_h}"
+        );
+        assert!((f64::from(float.rot) - (-rotation).rem_euclid(360.0)).abs() < 0.1);
+        assert_eq!(float.wrap, craft_wordmodel::para::Wrap::Inline);
+    }
+}
