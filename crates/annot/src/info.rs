@@ -1,3 +1,5 @@
+use pdfcraft_geom::quad_points::{COMMENT_QUAD_BYTES, budgeted_comment_quads};
+
 use super::create::finite;
 use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
@@ -142,7 +144,8 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
-/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
+/// Comments (see [`is_comment_subtype`]), ordered by page and then top edge. Stops listing
+/// comments if their quadrilaterals exceed the document conversion allowance.
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
     let Ok(pages) = page_refs(doc) else { return out };
@@ -156,7 +159,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             }
         }
     }
-    for (page, list) in lists.iter().enumerate() {
+    let mut quad_bytes = COMMENT_QUAD_BYTES;
+    'comments: for (page, list) in lists.iter().enumerate() {
         for (index, entry) in list.iter().enumerate() {
             let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
             let Some(d) = obj.as_dict() else { continue };
@@ -164,6 +168,21 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             if !is_comment_subtype(&subtype) {
                 continue;
             }
+            // Borrow a direct array: COS resolve would clone it before we could check its length.
+            let quad_obj = d.get(b"QuadPoints");
+            let resolved = quad_obj.filter(|o| o.as_ref().is_some()).map(|o| doc.resolve(o));
+            let quads = match resolved.as_deref().or(quad_obj).and_then(Object::as_array) {
+                Some(entries) => {
+                    let Some(quads) =
+                        budgeted_comment_quads(&mut quad_bytes, entries, |x| if x.as_ref().is_some() { doc.resolve(x).as_f64() } else { x.as_f64() })
+                    else {
+                        // Don't substitute /Rect for geometry we haven't accounted for.
+                        break 'comments;
+                    };
+                    quads
+                }
+                None => Vec::new(),
+            };
             let nums = |k: &[u8]| -> Vec<f32> {
                 d.get(k)
                     .map(|o| doc.resolve(o))
@@ -188,16 +207,6 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                     color = Some([f(i - 3), f(i - 2), f(i - 1)]);
                 }
             }
-            // Only usable quads, by the rule redaction apply reads them with, so a mark's outline
-            // is the area apply removes (and with none, the `/Rect` both fall back to).
-            let quads: Vec<[f32; 8]> = d
-                .get(b"QuadPoints")
-                .map(|o| doc.resolve(o))
-                .map(|a| {
-                    let entries = a.as_array().into_iter().flatten().map(|x| doc.resolve(x).as_f64());
-                    pdfcraft_geom::quad_points::usable_quads(entries).into_iter().map(|q| q.map(|v| v as f32)).collect()
-                })
-                .unwrap_or_default();
             // Keep in step with `pdfcraft_render::inspect`: a callout gives its points only with a
             // readable text box, without which they can't be changed either.
             let callout = (subtype == "FreeText").then(|| callout_line(doc, d).zip(callout_text_box(doc, d))).flatten();
