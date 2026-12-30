@@ -1,6 +1,7 @@
 //! Suggest outline (#6020): a bookmark tree proposed for the whole document, for review before
-//! it is applied. Tagged headings (H, H1–H6) are used when the document has them. Otherwise the
-//! headings are inferred from how the text looks, by the rules Auto-tag uses
+//! it is applied. Tagged headings ([`pdfcraft_a11y::headings`]: H, H1–H6, and the deeper numbered
+//! headings of the PDF 2.0 standard structure namespace) are used when the document has them.
+//! Otherwise the headings are inferred from how the text looks, by the rules Auto-tag uses
 //! ([`pdfcraft_a11y::heading_levels`]): lines in one style that follow each other down the page
 //! are one block (a heading that wraps is one bookmark), the body style is the size carrying the
 //! most characters, a short block larger than the body (or bold where the body is not) is a

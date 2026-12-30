@@ -150,8 +150,9 @@ pub enum Edit {
         bookmarks: Vec<pdfcraft_organize::OutlineNode>,
         replace: bool,
     },
-    /// Bookmarks for the tagged headings (H, H1–H6), nested by level under a new first
-    /// "Untitled" bookmark (New Bookmarks from Structure).
+    /// Bookmarks for the tagged headings (H, H1–H6, and the deeper numbered headings of the PDF
+    /// 2.0 standard structure namespace), nested by level under a new first "Untitled" bookmark
+    /// (New Bookmarks from Structure).
     BookmarksFromStructure,
     /// Bookmarks for the lines set in `levels`' styles (the first is level 1, the next nests
     /// under it, …), under a new first "Untitled" bookmark (#1693; see [`crate::text_style_bookmarks`]).

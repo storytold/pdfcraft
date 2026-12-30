@@ -1,5 +1,6 @@
-//! The document's headings (H, H1–H6 after the role map) with the text they mark: what New
-//! Bookmarks from Structure turns into bookmarks.
+//! The document's headings with the text they mark: what New Bookmarks from Structure turns into
+//! bookmarks. A heading is H or H1–H6 after the role map, or, on an element in the PDF 2.0
+//! standard structure namespace, a numbered heading past H6 ([`numbered`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,7 +23,10 @@ const MAX_TITLE: usize = 256;
 pub struct Heading {
     /// The structure element (`None` for a direct element, which can't be referenced).
     pub obj: Option<ObjRef>,
-    /// 1 for H1 … 6 for H6; a plain H takes the number of sections (Sect, Part, Art) around it.
+    /// 1 for H1 … 6 for H6, and the number of a deeper numbered heading in the PDF 2.0 standard
+    /// structure namespace (7 for H7, 10 for H10), up to 255: one numbered deeper is left out and
+    /// reported ([`headings_with_truncation`]). A plain H takes the number of sections (Sect,
+    /// Part, Art) around it.
     pub level: u8,
     pub title: String,
     /// 0-based page of its content.
@@ -60,8 +64,9 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
 }
 
 /// [`headings`], and whether headings may be missing from it: there were more than
-/// [`MAX_HEADINGS`], the structure tree nests or branches past the walk's limits, or a heading's
-/// only title source was past the title allowance.
+/// [`MAX_HEADINGS`], the structure tree nests or branches past the walk's limits, a heading's
+/// only title source was past the title allowance, or a numbered heading is deeper than
+/// [`Heading::level`] holds (H256 and on).
 pub fn headings_with_truncation(doc: &Document) -> (Vec<Heading>, bool) {
     let Some(root) = tree_root(doc) else { return (Vec::new(), false) };
     let pages = pdfcraft_model::pages(doc);
@@ -116,11 +121,20 @@ impl Walker<'_> {
         }
         let Some((obj, d)) = self.element_of(k) else { return };
         let pg = d.get(b"Pg").and_then(Object::as_ref).or(pg);
-        let ty = d.name(b"S").map(|s| standard(self.doc, &self.role_map, s)).unwrap_or_default();
-        let level = match ty.as_slice() {
-            [b'H', n @ b'1'..=b'6'] => Some(n - b'0'),
-            b"H" => Some(sections.max(1)),
-            _ => None,
+        // A numbered heading of the PDF 2.0 namespace is a standard type there, so it is read as
+        // written: the root's /RoleMap maps types of the default namespace only. Every other type
+        // goes through the role map as before, where H7 and deeper are not headings.
+        let numbered = d.name(b"S").and_then(numbered).filter(|_| in_pdf_2_0_namespace(self.doc, &d));
+        let ty = match numbered {
+            Some(_) => Vec::new(),
+            None => d.name(b"S").map(|s| standard(self.doc, &self.role_map, s)).unwrap_or_default(),
+        };
+        // `Some(None)` is a heading whose level can't be kept ([`numbered`]).
+        let level = match (numbered, ty.as_slice()) {
+            (Some(level), _) => Some(level),
+            (None, [b'H', n @ b'1'..=b'6']) => Some(Some(n - b'0')),
+            (None, b"H") => Some(Some(sections.max(1))),
+            (None, _) => None,
         };
         if let Some(level) = level {
             if self.out.len() >= MAX_HEADINGS {
@@ -160,7 +174,10 @@ impl Walker<'_> {
         }
     }
 
-    fn heading(&mut self, obj: Option<ObjRef>, d: &Dict, pg: Option<ObjRef>, level: u8, depth: usize) {
+    /// Add the heading `d` is, when it has a page and a title. Without a `level` (a numbered
+    /// heading deeper than [`Heading::level`] holds) it is left out and reported in `cut`: at
+    /// another level it would nest under the wrong bookmark.
+    fn heading(&mut self, obj: Option<ObjRef>, d: &Dict, pg: Option<ObjRef>, level: Option<u8>, depth: usize) {
         let mut marks = Vec::new();
         if let Some(kids) = d.get(b"K") {
             self.marks(kids, pg, depth + 1, &mut marks);
@@ -177,6 +194,10 @@ impl Walker<'_> {
         let Some(title) = title else {
             // A title the allowance turned away is a heading left out, not one without text.
             self.cut |= self.declined;
+            return;
+        };
+        let Some(level) = level else {
+            self.cut = true;
             return;
         };
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect();
@@ -222,6 +243,44 @@ impl Walker<'_> {
     fn texts_of(&mut self, page: usize) -> &HashMap<i64, String> {
         let (doc, pages) = (self.doc, self.pages);
         self.texts.entry(page).or_insert_with(|| pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default())
+    }
+}
+
+/// The name of the PDF 2.0 standard structure namespace (ISO 32000-2 §14.8.6).
+const PDF_2_0_NAMESPACE: &str = "http://iso.org/pdf2/ssn";
+
+/// The level of a numbered heading type of the PDF 2.0 standard structure namespace: `H` and a
+/// whole number from 1 written in decimal digits without a leading zero (`Hn`, ISO 32000-2
+/// Table 366). `None` for any other name: `H`, `H0`, `H07`, `H+7`, `H7a`. `Some(None)` for a
+/// level past 255, the most [`Heading::level`] holds, however many digits it has.
+fn numbered(ty: &[u8]) -> Option<Option<u8>> {
+    let digits = ty.strip_prefix(b"H")?;
+    if digits.first().is_none_or(|d| *d == b'0') || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(digits.iter().try_fold(0u8, |level, d| level.checked_mul(10)?.checked_add(d - b'0')))
+}
+
+/// Whether `element` is in the PDF 2.0 standard structure namespace: its `/NS` is a namespace
+/// dictionary whose own `/NS`, a text string in any of its encodings, is that namespace's name (ISO
+/// 32000-2 §14.7.4.2, Table 356). An element without `/NS` is in the default standard structure
+/// namespace, the PDF 1.7 one (§14.8.6), whatever version the file declares and whatever
+/// namespaces the tree root lists. Role maps are not followed here: an element in another
+/// namespace whose `/RoleMapNS` leads to a PDF 2.0 heading is not found.
+fn in_pdf_2_0_namespace(doc: &Document, element: &Dict) -> bool {
+    let Some(ns) = element.get(b"NS") else { return false };
+    read(doc, ns, |ns| match ns {
+        Object::Dict(ns) => ns.get(b"NS").is_some_and(|name| read(doc, name, |name| name.as_string().is_some_and(|s| s.text_eq(PDF_2_0_NAMESPACE)))),
+        _ => false,
+    })
+}
+
+/// What `is` says of `o`, an indirect object followed first. A direct object is read where it
+/// is: [`Document::resolve`] would copy it, once for every element that holds one.
+fn read(doc: &Document, o: &Object, is: impl FnOnce(&Object) -> bool) -> bool {
+    match o {
+        Object::Ref(_) => is(&doc.resolve(o)),
+        direct => is(direct),
     }
 }
 

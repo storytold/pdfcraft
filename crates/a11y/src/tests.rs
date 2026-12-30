@@ -2199,4 +2199,5 @@ fn checker_reports_each_untagged_annotation_without_copying_shared_dictionaries(
     assert_eq!(found.len(), 2, "the popup is skipped, each listed text annotation reported");
 }
 
+mod numbered_headings;
 mod untagged;
