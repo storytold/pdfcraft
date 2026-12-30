@@ -470,9 +470,15 @@ fn widgets_placed_by_their_p_share_one_page_walk() {
     assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
 }
 
-/// How many signature values a listing reads for `count` fields that share the value of the signed field `s`, all of
-/// them in the revision it signs, with a later edit.
-fn values_read_for_shared_fields(count: usize) -> usize {
+/// `doc` saved with one more revision, which changes the page tree only.
+fn with_an_edit(mut doc: Document, value: i64) -> Document {
+    doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"Unknown".to_vec(), Object::Int(value))).unwrap();
+    Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap()
+}
+
+/// How many signature values and forms a listing reads for `count` fields that share the value of the signed field
+/// `s`, all of them in the revision it signs, with `earlier` revisions before that one and a later edit.
+fn reads_for_shared_fields(count: usize, earlier: usize) -> (usize, usize) {
     let (id, opts) = signer();
     let opts = SignOptions { field: Some("s".into()), ..opts };
     let form = |value: u32| {
@@ -485,28 +491,37 @@ fn values_read_for_shared_fields(count: usize) -> usize {
             .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>")
             .obj("<< /Type /Annot /Subtype /Widget /FT /Sig /T (s) /Rect [10 10 110 60] /P 3 0 R >>")
             .objs(&shared.collect::<Vec<_>>());
-        Document::open(Arc::new(sign(&Document::open(Arc::new(pdf.build())).unwrap(), &id, &opts).unwrap())).unwrap()
+        let unsigned = (0..earlier as i64).fold(Document::open(Arc::new(pdf.build())).unwrap(), with_an_edit);
+        Document::open(Arc::new(sign(&unsigned, &id, &opts).unwrap())).unwrap()
     };
     // The number the signature's value gets does not depend on the number the other fields name.
     let value = |doc: &Document| doc.get(ObjRef::new(4, 0)).as_dict().and_then(|d| d.reference(b"V")).unwrap();
     let number = value(&form(9999)).num;
-    let mut doc = form(number);
+    let doc = form(number);
     assert_eq!(value(&doc).num, number);
     let signed = doc.bytes().len();
-    doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"Unknown".to_vec(), Object::Int(1))).unwrap();
-    let doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
-    let before = VALUES_READ.with(std::cell::Cell::get);
+    let doc = with_an_edit(doc, -1);
+    let reads = || (VALUES_READ.with(std::cell::Cell::get), FORM_WALKS.with(std::cell::Cell::get));
+    let before = reads();
     let listed = list(&doc, doc.bytes(), &TrustStore::default());
-    let read = VALUES_READ.with(std::cell::Cell::get) - before;
+    let after = reads();
     assert_eq!(listed.len(), count + 1);
     assert!(listed.iter().all(|s| s.signed_len == signed), "every field is bound to the signed revision");
-    read
+    (after.0 - before.0, after.1 - before.1)
 }
 
 /// Fields that share one signature value each have their own locks checked, but each looks up its own value only: the
 /// values read grow with the fields, not with their square.
 #[test]
 fn fields_sharing_a_signature_value_do_not_reread_each_others() {
-    let (few, many) = (values_read_for_shared_fields(20), values_read_for_shared_fields(40));
+    let (few, many) = (reads_for_shared_fields(20, 0).0, reads_for_shared_fields(40, 0).0);
     assert!(many < 3 * few, "{few} values read for 20 fields, {many} for 40");
+}
+
+/// A signature applied after more revisions than a listing keeps open: the fields that share it do not each walk the
+/// forms of those revisions, or of the one it signs, again.
+#[test]
+fn fields_sharing_a_signature_after_many_revisions_walk_each_form_once() {
+    let ((_, few), (_, many)) = (reads_for_shared_fields(1, 12), reads_for_shared_fields(10, 12));
+    assert_eq!(few, many, "forms walked for 2 fields and for 11");
 }

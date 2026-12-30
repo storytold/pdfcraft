@@ -51,12 +51,14 @@ struct FieldSummary {
 #[derive(Default)]
 pub(super) struct ValidationCache {
     values: HashMap<(ObjRef, usize), ValueCheck>,
-    revisions: HashMap<usize, Option<Rc<RevisionFields>>>,
+    /// The revisions opened last, by end offset, the latest last.
+    revisions: Vec<(usize, Option<Rc<RevisionFields>>)>,
     revision_summaries: HashMap<usize, Option<Rc<Vec<FieldSummary>>>>,
 }
 
-/// Most opened revisions one listing keeps, each a copy of the file up to its end. The first ones are kept, since each
-/// field's search starts there; the others are opened again when needed, reusing their compact field summaries.
+/// Most opened revisions one listing keeps, each a copy of the file up to its end. The last used ones are
+/// kept, since fields that share a signature ask for the same one; the others are opened again when needed, reusing
+/// their compact field summaries.
 const MAX_KEPT_REVISIONS: usize = 8;
 
 fn summarize_fields(doc: &Document, fields: &[Field]) -> Vec<FieldSummary> {
@@ -89,17 +91,18 @@ fn find_sig_in_summary(rev: &Document, summaries: &[FieldSummary], field: &Field
 
 impl ValidationCache {
     fn revision_fields(&mut self, doc: &Document, bytes: &[u8], cache: &DigestCache, end: usize) -> Option<Rc<RevisionFields>> {
-        if let Some(entry) = self.revisions.get(&end) {
-            return entry.clone();
-        }
-        let loaded = cache.revision(doc, bytes, end).map(|rev| {
-            let fields = sig_fields(&rev);
-            Rc::new(RevisionFields { doc: rev, fields })
-        });
+        let loaded = match self.revisions.iter().position(|(at, _)| *at == end) {
+            Some(i) => self.revisions.remove(i).1,
+            None => cache.revision(doc, bytes, end).map(|rev| {
+                let fields = sig_fields(&rev);
+                Rc::new(RevisionFields { doc: rev, fields })
+            }),
+        };
         self.revision_summaries.entry(end).or_insert_with(|| loaded.as_ref().map(|r| Rc::new(summarize_fields(&r.doc, &r.fields))));
-        if self.revisions.len() < MAX_KEPT_REVISIONS {
-            self.revisions.insert(end, loaded.clone());
+        if self.revisions.len() >= MAX_KEPT_REVISIONS {
+            self.revisions.remove(0);
         }
+        self.revisions.push((end, loaded.clone()));
         loaded
     }
 
@@ -115,7 +118,7 @@ impl ValidationCache {
         stamp_ref: Option<ObjRef>,
         end: usize,
     ) -> Option<(Document, MatchedSig)> {
-        if let Some(entry) = self.revisions.get(&end) {
+        if let Some((_, entry)) = self.revisions.iter().find(|(at, _)| *at == end) {
             let rev = entry.as_ref()?;
             let matched = find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref)?;
             return Some((rev.doc.clone(), matched));
