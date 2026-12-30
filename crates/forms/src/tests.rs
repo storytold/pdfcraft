@@ -3114,6 +3114,39 @@ fn a_calculation_reads_the_field_of_a_name_calculated_last() {
     assert_eq!(values, ["qty", "total", "total", "grand"].map(|name| (name.to_string(), vec!["4".to_string()])));
 }
 
+/// Of two fields sharing a name, the one a script just wrote counts, not the one calculated before.
+#[test]
+fn a_calculation_reads_the_field_of_a_name_a_script_wrote_last() {
+    struct Writer(ObjRef);
+    impl Scripts for Writer {
+        fn run(&mut self, _: FieldEvent, _: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let change = FieldChange { name: "total".into(), object: Some(self.0), value: Some(vec!["9".into()]), ..Default::default() };
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes: vec![change], message: None }
+        }
+    }
+    let widget = |name: &str, y: u32, js: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R /V (3) /AA << /C << /S /JavaScript /JS ({js}) >> >> >>",
+            y + 20
+        )
+    };
+    let sum = |name: &str| format!("AFSimple_Calculate\\(\"SUM\", \"{name}\"\\);");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) /CO [7 0 R 8 0 R 9 0 R 6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /Rect [50 700 250 720] /P 3 0 R /V (4) >>".into(),
+        widget("total", 660, &sum("qty")),
+        widget("total", 620, &sum("qty")),
+        widget("writer", 580, "writeTheFirstTotal\\(\\);"),
+        widget("grand", 540, &sum("total")),
+    ];
+    let mut doc = document(&objs);
+    recalculate_with(&mut doc, &mut Writer(ObjRef { num: 6, generation: 0 })).unwrap();
+    assert_eq!(field(&fields(&doc), "grand").value, ["9"]);
+}
+
 /// Two calculated fields with one full name (a malformed form: a full name is one field). The
 /// order names them both, so a repeated name stands for the next of them in the current order:
 /// the current order sets back unchanged, and Fix order and moves work around them.

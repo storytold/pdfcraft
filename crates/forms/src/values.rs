@@ -219,7 +219,8 @@ fn recalculate_values(
     // By object: two fields can share a name in a malformed form, and each calculates.
     let order: Vec<ObjRef> = calc_order::run_order(doc, &all).0.into_iter().filter_map(|(i, _)| all.get(i)).map(|f| f.obj).collect();
     let mut changed = 0;
-    // The field of each name that this pass calculated last.
+    // The field of each name that this pass wrote last: the one it calculated, or the one a script
+    // gave a value. Where fields of one name differ, that one's value counts.
     let mut latest: std::collections::HashMap<String, ObjRef> = std::collections::HashMap::new();
     for obj in order {
         if scripts.stopped() {
@@ -258,6 +259,11 @@ fn recalculate_values(
                 .and_then(|c| c.value.as_ref())
                 .map(|v| v.first().cloned().unwrap_or_default());
             scripting::apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+            for c in r.changes.iter().filter(|c| c.value.is_some()) {
+                if let Some(x) = all.iter().find(|x| x.name == c.name && c.object.is_none_or(|obj| obj == x.obj)).filter(|x| x.obj != f.obj) {
+                    latest.insert(x.name.clone(), x.obj);
+                }
+            }
             if !r.changes.is_empty() {
                 all = fields(doc);
             }
