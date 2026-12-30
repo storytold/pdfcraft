@@ -84,6 +84,8 @@ impl XfaEvent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
     pub file_name: String,
+    /// Default locale from the XDP configuration packet.
+    pub config_locale: Option<String>,
     /// The current page, 0-based.
     pub page: usize,
     pub page_count: usize,

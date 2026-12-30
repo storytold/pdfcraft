@@ -1477,8 +1477,19 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
+    // Only the XDP packet can set the default, never a similarly named node in the data.
+    let config_locale = (root.tag_name().name() == "xdp")
+        .then(|| child(root, "config"))
+        .flatten()
+        .and_then(|c| child(c, "common"))
+        .and_then(|c| child(c, "locale"))
+        .and_then(|n| n.text())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(str::to_owned);
     let mut tpl = Template {
         root: root_sf,
+        config_locale,
         page_roles,
         embedded,
         embedded_paths: Default::default(),

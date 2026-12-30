@@ -389,10 +389,35 @@ impl Interp<'_> {
         })
     }
 
-    fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
-        // Date2Num must read the same default picture that Num2Date and DateFmt supply.
-        const DEFAULT_DATE_PICTURE: &str = "MMM D, YYYY";
+    /// DateFmt and both conversions share the same default picture. An explicit locale
+    /// wins over the nearest declaration on the form, then the XDP configuration.
+    fn date_picture(&self, style: i32, locale: Option<&str>) -> &'static str {
+        let locale = locale.filter(|s| !s.is_empty()).or_else(|| {
+            let mut here = Some(self.h.current);
+            while let Some(node) = here.and_then(|i| self.h.nodes.get(i)) {
+                if let Some((_, name)) = node.props.attrs.iter().find(|(k, v)| k == "locale" && !v.is_empty()) {
+                    if name == "ambient" {
+                        break;
+                    }
+                    return Some(name.as_str());
+                }
+                here = node.parent;
+            }
+            self.h.doc.config_locale.as_deref()
+        });
+        match (locale, style) {
+            (Some("en_GB"), 1) => "DD/MM/YYYY",
+            (Some("en_GB"), 3) => "D MMMM YYYY",
+            (Some("en_GB"), 4) => "EEEE, D MMMM YYYY",
+            (Some("en_GB"), _) => "D MMM YYYY",
+            (_, 1) => "M/D/YY",
+            (_, 3) => "MMMM D, YYYY",
+            (_, 4) => "EEEE, MMMM D, YYYY",
+            _ => "MMM D, YYYY",
+        }
+    }
 
+    fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
         // The conversion functions have a required input, with optional picture and locale
         // arguments. Omission selects defaults; an explicitly supplied null stays null. Read
         // each supported argument exactly once, in order, even if an earlier one was null.
@@ -436,7 +461,7 @@ impl Interp<'_> {
                 } else {
                     let pictured = match string(1) {
                         Some(pic) => parse_date(&s, &pic),
-                        None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
+                        None => parse_date_to_last_digit(&s, self.date_picture(0, None)),
                     };
                     pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
                 };
@@ -444,25 +469,14 @@ impl Interp<'_> {
             }
             "num2date" => {
                 let days = number(0);
-                let pic = string(1).unwrap_or_else(|| DEFAULT_DATE_PICTURE.into());
+                let pic = string(1).unwrap_or_else(|| self.date_picture(0, None).into());
                 if !days.is_finite() || days.abs() >= MAX_DAYS {
                     return Ok(Some(Val::Null));
                 }
                 let (y, m, d) = civil_from_days(days as i64);
                 Val::Str(format_date(y, m, d, &pic))
             }
-            "datefmt" | "localdatefmt" => {
-                let style = number(0);
-                Val::Str(
-                    match style as i32 {
-                        1 => "M/D/YY",
-                        3 => "MMMM D, YYYY",
-                        4 => "EEEE, MMMM D, YYYY",
-                        _ => DEFAULT_DATE_PICTURE,
-                    }
-                    .into(),
-                )
-            }
+            "datefmt" | "localdatefmt" => Val::Str(self.date_picture(number(0) as i32, string(1).as_deref()).into()),
             "timefmt" | "localtimefmt" => Val::Str("HH:MM:SS".into()),
             "num2time" | "num2gmtime" => {
                 let ms = number(0);
