@@ -57,9 +57,19 @@ fn unit_argument(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
 }
 
+/// `PrivateTmp=true` mounts an isolated `/tmp` and `/var/tmp` for the systemd unit,
+/// hiding host task files stored under those directories.
+#[cfg(any(target_os = "linux", test))]
+pub fn systemd_path_hidden_by_private_tmp(path: &std::path::Path) -> bool {
+    path.starts_with("/tmp") || path.starts_with("/var/tmp")
+}
+
 #[cfg(any(target_os = "linux", test))]
 pub fn systemd(executable: &str, config: &str, user: &str) -> Result<String, String> {
     account(user)?;
+    if systemd_path_hidden_by_private_tmp(std::path::Path::new(config)) {
+        return Err("Store the task file outside /tmp and /var/tmp because the systemd service uses PrivateTmp=true".into());
+    }
     Ok(format!(
         "# PdfCraft Hot Folder system service\n[Unit]\nDescription=PdfCraft Hot Folder\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser={user}\nExecStart={} --service --config {}\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=120\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=full\n\n[Install]\nWantedBy=multi-user.target\n",
         unit_argument(executable),
@@ -134,6 +144,10 @@ mod tests {
         assert!(launchd("/bin/worker", "/tasks.json", "00").is_err());
         assert!(systemd("/bin/worker", "/tasks.json", "1000").is_ok());
         assert!(systemd("/bin/worker", "/tasks.json", "user\nExecStart=bad").is_err());
+        assert!(systemd("/bin/worker", "/tmp/tasks.json", "test").is_err());
+        assert!(systemd("/bin/worker", "/var/tmp/sub/tasks.json", "test").is_err());
+        assert!(systemd("/bin/worker", "/tmp-data/tasks.json", "test").is_ok());
+        assert!(systemd("/bin/worker", "/var/lib/pdfcraft/tasks.json", "test").is_ok());
         let plist = launchd("/Applications/PdfCraft Hot Folder.app/Contents/MacOS/worker", "/Users/A & B/<tasks>.json", "test").unwrap();
         assert!(plist.contains("A &amp; B/&lt;tasks&gt;.json"));
         assert!(plist.contains("<key>UserName</key><string>test</string>"));

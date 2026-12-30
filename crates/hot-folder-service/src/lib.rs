@@ -25,6 +25,7 @@ pub struct Status {
     pub account: String,
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl Status {
     fn absent() -> Self {
         Self { installed: false, enabled: false, running: false, account: String::new() }
@@ -73,7 +74,7 @@ pub fn start(executable: &Path, config: &Path) -> Result<(), String> {
 }
 
 pub fn stop(executable: &Path, config: &Path) -> Result<(), String> {
-    if status(executable, config)?.running {
+    if status(executable, config)?.installed {
         platform::stop()?;
     }
     Ok(())

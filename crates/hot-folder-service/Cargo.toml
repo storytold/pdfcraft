@@ -12,7 +12,7 @@ workspace = true
 serde = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-craft-platform = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+craft-platform = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 windows-service = "0.8.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

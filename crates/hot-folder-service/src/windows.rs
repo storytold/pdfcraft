@@ -69,10 +69,12 @@ pub fn start() -> Result<(), String> {
         .map_err(|e| format!("Could not start the service (administrator permission may be required): {e}"))
 }
 pub fn stop() -> Result<(), String> {
-    service(ServiceAccess::STOP)
-        .and_then(|s| s.stop())
-        .map(|_| ())
-        .map_err(|e| format!("Could not stop the service (administrator permission may be required): {e}"))
+    match service(ServiceAccess::STOP).and_then(|s| s.stop()) {
+        Ok(_) => Ok(()),
+        // ERROR_SERVICE_NOT_ACTIVE: already stopped.
+        Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1062) => Ok(()),
+        Err(e) => Err(format!("Could not stop the service (administrator permission may be required): {e}")),
+    }
 }
 pub fn install(_: &Path, _: &Path, _: &str) -> Result<(), String> {
     Err("Install the optional Hot Folder component with the PdfCraft MSI. It registers a LocalService account and a protected task directory.".into())
@@ -154,6 +156,7 @@ fn host() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     if let Err(error) = require_restricted_account(craft_platform::owner_only::current_user_sid()) {
+        let _ = OUTCOME.set(Err(error.clone()));
         handle.set_service_status(status_value(ServiceState::Stopped, true)).map_err(|e| e.to_string())?;
         return Err(error);
     }
@@ -188,6 +191,7 @@ fn host() -> Result<(), String> {
         monitor.join().map_err(|_| "Service status reporting failed safely")?;
         result
     });
+    let _ = OUTCOME.set(result.clone());
     handle.set_service_status(status_value(ServiceState::Stopped, result.is_err())).map_err(|e| e.to_string())?;
     result
 }

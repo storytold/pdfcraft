@@ -1,8 +1,9 @@
 use crate::{Status, Worker};
 use std::{
+    ffi::OsString,
     io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::Path,
+    path::{Component, Path, PathBuf},
     process::{Command, Output},
     sync::{
         Arc,
@@ -74,7 +75,8 @@ pub fn status(executable: &Path, config: &Path) -> Result<Status, String> {
         return Ok(Status::absent());
     };
     let account = registered_account(&text)?;
-    if text != contents(executable, config, account)? {
+    let executable = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+    if text != contents(&executable, config, account)? {
         return Err("The installed service uses a different executable or task file, or has been edited externally".into());
     }
     #[cfg(target_os = "macos")]
@@ -130,6 +132,9 @@ pub fn start() -> Result<(), String> {
 pub fn stop() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        if !command("/bin/launchctl", &["print", &format!("system/{}", crate::UNIX_LABEL)])?.status.success() {
+            return Ok(());
+        }
         checked("/bin/launchctl", &["bootout", &format!("system/{}", crate::UNIX_LABEL)])
     }
     #[cfg(not(target_os = "macos"))]
@@ -138,28 +143,81 @@ pub fn stop() -> Result<(), String> {
     }
 }
 
-fn verify_task_parent_dirs(config: &Path, uid: u32) -> Result<(), String> {
-    let parent = config.parent().ok_or("The task file has no parent directory")?;
-    for ancestor in parent.ancestors() {
-        let sym = std::fs::symlink_metadata(ancestor).map_err(|e| e.to_string())?;
-        if sym.file_type().is_symlink() && sym.uid() != 0 && sym.uid() != uid {
-            return Err(format!(
-                "Store the task file in directories owned by root or the service account without untrusted symlinks: {}",
-                ancestor.display()
-            ));
+enum PathStep {
+    Parent,
+    Normal(OsString),
+}
+
+fn push_path_steps(path: &Path, remaining: &mut Vec<PathStep>) {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            Component::ParentDir => parts.push(PathStep::Parent),
+            Component::Normal(name) => parts.push(PathStep::Normal(name.to_os_string())),
         }
     }
-    let canonical_parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
-    for ancestor in canonical_parent.ancestors() {
-        let meta = std::fs::metadata(ancestor).map_err(|e| e.to_string())?;
-        if !crate::definitions::task_parent_safe(meta.uid(), meta.gid(), meta.mode(), uid, cfg!(target_os = "macos")) {
-            return Err(format!(
-                "Store the task file in directories owned by root or the service account without group/other write access (unless sticky): {}",
-                ancestor.display()
-            ));
-        }
+    remaining.extend(parts.into_iter().rev());
+}
+
+fn verify_task_parent_dir(path: &Path, meta: &std::fs::Metadata, uid: u32) -> Result<(), String> {
+    if !crate::definitions::task_parent_safe(meta.uid(), meta.gid(), meta.mode(), uid, cfg!(target_os = "macos")) {
+        return Err(format!(
+            "Store the task file in directories owned by root or the service account without group/other write access (unless sticky): {}",
+            path.display()
+        ));
     }
     Ok(())
+}
+
+fn verify_task_parent_dirs(config: &Path, uid: u32) -> Result<PathBuf, String> {
+    const MAX_SYMLINK_HOPS: usize = 40;
+    let parent = config.parent().ok_or("The task file has no parent directory")?;
+    if !parent.is_absolute() {
+        return Err("The task file parent directory must be absolute".into());
+    }
+    let mut current = PathBuf::from("/");
+    let root_meta = std::fs::symlink_metadata(&current).map_err(|e| e.to_string())?;
+    verify_task_parent_dir(&current, &root_meta, uid)?;
+
+    let mut remaining = Vec::new();
+    push_path_steps(parent, &mut remaining);
+
+    let mut hops = 0usize;
+    while let Some(step) = remaining.pop() {
+        let name = match step {
+            PathStep::Parent => {
+                current.pop();
+                continue;
+            }
+            PathStep::Normal(name) => name,
+        };
+        let next = current.join(name);
+        let sym = std::fs::symlink_metadata(&next).map_err(|e| e.to_string())?;
+        if sym.file_type().is_symlink() {
+            if sym.uid() != 0 && sym.uid() != uid {
+                return Err(format!(
+                    "Store the task file in directories owned by root or the service account without untrusted symlinks: {}",
+                    next.display()
+                ));
+            }
+            hops += 1;
+            if hops > MAX_SYMLINK_HOPS {
+                return Err(format!("Too many symlinks while validating task directory: {}", parent.display()));
+            }
+            let target = std::fs::read_link(&next).map_err(|e| e.to_string())?;
+            if target.is_absolute() {
+                current = PathBuf::from("/");
+            }
+            push_path_steps(&target, &mut remaining);
+        } else if sym.is_dir() {
+            verify_task_parent_dir(&next, &sym, uid)?;
+            current = next;
+        } else {
+            return Err(format!("Task file parent path component is not a directory: {}", next.display()));
+        }
+    }
+    Ok(current)
 }
 
 pub fn install(executable: &Path, config: &Path, account: &str) -> Result<(), String> {
@@ -180,7 +238,13 @@ pub fn install(executable: &Path, config: &Path, account: &str) -> Result<(), St
     if !config_meta.is_file() || config_meta.uid() != uid || config_meta.mode() & 0o077 != 0 {
         return Err("The task file must be owned by the selected service account with owner-only permissions (chmod 600)".into());
     }
-    verify_task_parent_dirs(config, uid)?;
+    let canonical_parent = verify_task_parent_dirs(config, uid)?;
+    #[cfg(not(target_os = "macos"))]
+    if crate::definitions::systemd_path_hidden_by_private_tmp(&canonical_parent) {
+        return Err("Store the task file outside /tmp and /var/tmp because the systemd service uses PrivateTmp=true".into());
+    }
+    #[cfg(target_os = "macos")]
+    let _ = canonical_parent;
     let text = contents(&executable, config, account)?;
     if let Some(previous) = read_definition()? {
         if previous != text {
@@ -204,14 +268,7 @@ pub fn install(executable: &Path, config: &Path, account: &str) -> Result<(), St
 pub fn uninstall() -> Result<(), String> {
     change_startup(false)?;
     // It is safe to remove only our fixed definition, never the user's tasks or inputs.
-    #[cfg(not(target_os = "macos"))]
     stop()?;
-    #[cfg(target_os = "macos")]
-    {
-        if command("/bin/launchctl", &["print", &format!("system/{}", crate::UNIX_LABEL)])?.status.success() {
-            stop()?;
-        }
-    }
     std::fs::remove_file(DEFINITION).map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "macos"))]
     checked("/usr/bin/systemctl", &["daemon-reload"])?;
@@ -259,6 +316,37 @@ mod tests {
 
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).map_err(|e| e.to_string())?;
         verify_task_parent_dirs(&task, uid)?;
+        Ok(())
+    }
+
+    #[test]
+    fn task_parent_dir_check_rejects_writable_parent_of_trusted_symlink() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let target = dir.path().join("protected");
+        std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        std::fs::write(target.join("tasks.json"), "{}").map_err(|e| e.to_string())?;
+
+        let holder = dir.path().join("holder");
+        std::fs::create_dir(&holder).map_err(|e| e.to_string())?;
+        let link = holder.join("link");
+        std::os::unix::fs::symlink(&target, &link).map_err(|e| e.to_string())?;
+        let task_via_link = link.join("tasks.json");
+        let uid = std::fs::metadata(&target).map_err(|e| e.to_string())?.uid();
+
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let resolved = verify_task_parent_dirs(&task_via_link, uid)?;
+        let expected = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
+        if resolved != expected {
+            return Err(format!("expected canonical target {}, got {}", expected.display(), resolved.display()));
+        }
+
+        // Making the symlink's parent world-writable (non-sticky) lets another account
+        // replace `link`, even though `link` itself and `target` are properly owned.
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o777)).map_err(|e| e.to_string())?;
+        if verify_task_parent_dirs(&task_via_link, uid).is_ok() {
+            return Err("writable parent directory controlling a trusted symlink must be rejected".into());
+        }
         Ok(())
     }
 }
