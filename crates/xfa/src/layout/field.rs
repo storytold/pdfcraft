@@ -5,13 +5,10 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
-/// Ordinary line alignment ignores trailing spaces. These two slots belong
-/// to the picture and must remain clear for a credit or debit.
-fn accounting_area(mut area: Rect, amount: Option<&Value>, font: &super::Font) -> Rect {
-    if matches!(amount, Some(Value::Text(s)) if s.ends_with("  ")) {
-        area.w = (area.w - Face::of(font).width("  ")).max(0.0);
-    }
-    area
+/// Ordinary alignment discards trailing spaces. Reserve the two suffix
+/// slots in the same units as the digits during fitting.
+fn accounting_reserve(amount: Option<&Value>, font: &super::Font) -> f64 {
+    if matches!(amount, Some(Value::Text(s)) if s.ends_with("  ")) { Face::of(font).width("  ") } else { 0.0 }
 }
 
 impl Layouter<'_> {
@@ -181,8 +178,14 @@ impl Layouter<'_> {
                 (Ui::NumericEdit, Some(picture), Value::Text(raw)) => crate::picture::accounting_amount(picture, raw).map(Value::Text),
                 _ => None,
             };
-            let area = accounting_area(ui.inset(&f.ui_margin), amount.as_ref(), &fctx.font);
-            return self.draw_value_text(amount.as_ref().unwrap_or(value), area, &fctx.font, &fctx.para, &fctx.som);
+            return self.draw_value_with_reserve(
+                amount.as_ref().unwrap_or(value),
+                ui.inset(&f.ui_margin),
+                &fctx.font,
+                &fctx.para,
+                &fctx.som,
+                accounting_reserve(amount.as_ref(), &fctx.font),
+            );
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
