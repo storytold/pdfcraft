@@ -6,6 +6,14 @@ use super::{Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError, nam
 /// document, and following them would drag in unrelated objects.
 pub(super) const SKIP_ON_PAGE: &[&[u8]] = &[b"Parent", b"B", b"StructParents", b"Thumb", b"PieceInfo"];
 
+/// The refusal for an attached file the source holds encrypted: opened without the password its
+/// embedded files need, copying it would put its ciphertext in the output as the file.
+pub(super) fn locked_attachment() -> OrganizeError {
+    OrganizeError::Invalid(
+        "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
+    )
+}
+
 const SKIP_ON_ANNOT: &[&[u8]] = &[b"StructParent", b"P"];
 
 /// How deep a copy follows references and nested arrays and dictionaries, counted together.
@@ -84,6 +92,11 @@ impl<'a> Copier<'a> {
         let new = dst.add(Object::Null);
         self.map.insert(r, new);
         let obj = self.src.get(r);
+        // By object number: `/Type /EmbeddedFile` is optional (ISO 32000-2 Table 44), so the
+        // stream alone does not say it is an embedded file.
+        if matches!(&*obj, Object::Stream(s) if self.src.reads_as_stored_at(r.num, s)) {
+            return Err(locked_attachment());
+        }
         if obj.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"OCG")) {
             self.ocgs.push((r, new));
         }
@@ -115,9 +128,7 @@ impl<'a> Copier<'a> {
             Object::Dict(d) => self.copy_dict(dst, d, this).map(Object::Dict),
             // Opened without the password its embedded files need, the source holds their data
             // encrypted: copied into another document, it would read as the file.
-            Object::Stream(s) if self.src.reads_as_stored(s) => Err(OrganizeError::Invalid(
-                "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
-            )),
+            Object::Stream(s) if self.src.reads_as_stored(s) => Err(locked_attachment()),
             Object::Stream(s) => self.copy_dict(dst, &s.dict, None).map(|dict| {
                 let mut s = s.clone();
                 s.dict = dict;

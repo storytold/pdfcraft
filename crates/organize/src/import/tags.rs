@@ -1277,6 +1277,9 @@ impl Walk<'_> {
                 if skip {
                     return Ok(Object::Null);
                 }
+                if matches!(&*held, Object::Stream(s) if self.src.reads_as_stored_at(r.num, s)) {
+                    return Err(super::copy::locked_attachment());
+                }
                 let copy = out.add(Object::Null);
                 self.values.insert(*r, copy);
                 let left_out = self.left_out;
@@ -1313,11 +1316,7 @@ impl Walk<'_> {
             Object::Dict(d) if !self.whole && d.contains(b"EF") => Object::Null,
             Object::Dict(d) => Object::Dict(self.dict(out, d, deeper)?),
             // Copied, its encrypted bytes would read as the file (see `copy`).
-            Object::Stream(s) if self.src.reads_as_stored(s) => {
-                return Err(OrganizeError::Invalid(
-                    "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
-                ));
-            }
+            Object::Stream(s) if self.src.reads_as_stored(s) => return Err(super::copy::locked_attachment()),
             Object::Stream(s) => {
                 let mut s = s.clone();
                 s.dict = self.dict(out, &s.dict, deeper)?;
