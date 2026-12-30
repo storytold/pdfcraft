@@ -2739,6 +2739,18 @@ fn chained_validation_passes_values_in_order_and_stops_on_rejection() {
     scripts.0.clear();
     assert!(matches!(set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts), Err(FormError::Rejected(_))));
     assert_eq!(scripts.0, [("second()".into(), "new".into()), ("reject()".into(), "new!".into())]);
+
+    // The first route is too long. Its last alias must still be usable
+    // when the next entry reaches the same rejection in two lookups.
+    let short = doc.add(Object::Ref(ObjRef::new(9, 0)));
+    let long = (0..32).fold(short, |next, _| doc.add(Object::Ref(next)));
+    doc.update_dict(ObjRef::new(6, 0), |d| {
+        d.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(long), Object::Ref(short)]));
+    })
+    .unwrap();
+    scripts.0.clear();
+    assert_eq!(set_value_with(&mut doc, "code", &FieldValue::Text("new".into()), &mut scripts), result);
+    assert_eq!(scripts.0, [("reject()".into(), "new".into())]);
 }
 
 /// An unsupported first AF call keeps the entire script and reaches the caller's interpreter.

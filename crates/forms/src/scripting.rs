@@ -680,8 +680,8 @@ const MAX_CHAINED_ACTIONS: usize = 256;
 
 /// The JavaScript of the catalog actions for `trigger`, in the order a viewer runs them: the
 /// action, then its `/Next` actions depth first (§12.6.2). Actions of other types (a `/GoTo`
-/// open action, say) are skipped; their `/Next` chains are still followed. Bounded: each object
-/// is read once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
+/// open action, say) are skipped; their `/Next` chains are still followed. Bounded: each resolved action
+/// runs once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<String> {
     let Some(root) = doc.root() else { return Vec::new() };
     let cat = doc.get(root);
@@ -698,7 +698,7 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 
 /// The JavaScript of action `first` and of the actions chained after it, in the order they run:
 /// the action, then its `/Next` actions depth first (ISO 32000-2 §12.6.2). Actions of other
-/// types are skipped; their `/Next` chains are still followed. Bounded: each object is read
+/// types are skipped; their `/Next` chains are still followed. Bounded: each resolved action runs
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
     walk_scripts(doc, first, HashSet::new())
@@ -708,12 +708,17 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
 /// reference directly. Match Document::resolve's limit after the first lookup.
 fn resolve_action(doc: &Document, raw: &Object, seen: &mut HashSet<u32>) -> Option<std::sync::Arc<Object>> {
     let Some(mut id) = raw.as_ref() else { return Some(doc.resolve(raw)) };
+    // A chain past the lookup bound may still have a shorter route later.
+    let mut aliases = HashSet::new();
     for _ in 0..=32 {
-        if !seen.insert(id.num) {
+        if seen.contains(&id.num) || !aliases.insert(id.num) {
             return None;
         }
         let action = doc.get(id);
-        let Some(next) = action.as_ref().as_ref() else { return Some(action) };
+        let Some(next) = action.as_ref().as_ref() else {
+            seen.extend(aliases);
+            return Some(action);
+        };
         id = next;
     }
     None
@@ -737,7 +742,7 @@ fn walk_scripts(doc: &Document, first: Option<Object>, mut seen: HashSet<u32>) -
         }
         let Some(d) = action.as_dict() else { continue };
         if d.name(b"S") == Some(b"JavaScript".as_slice())
-            && let Some(js) = crate::script(doc, &raw, &mut budget)
+            && let Some(js) = crate::script(doc, &action, &mut budget)
         {
             out.push(js);
         }
