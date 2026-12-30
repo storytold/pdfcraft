@@ -893,6 +893,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .filter(|t| !t.is_empty());
     Field {
         common: parse_common(n, warnings),
+        image_link: kind == Ui::ImageEdit && ui_el.and_then(|e| e.attribute("data")).is_none_or(|v| v.trim() == "link"),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
@@ -1543,12 +1544,7 @@ fn props_cost(props: &Props) -> (usize, usize) {
 /// In link mode the saved URI replaces any old picture (XFA 3.3 p. 753).
 /// Leave resolution to the bounded XFAImages lookup inside the PDF.
 fn saved_image_link(saved: XmlNode, f: &mut Field) {
-    if f.ui != Ui::ImageEdit {
-        return;
-    }
-    let ui = f.common.props.elements.iter().find(|p| p.tag == "ui");
-    let edit = ui.and_then(|u| u.children.iter().find(|p| p.tag == "imageEdit"));
-    if !edit.is_some_and(|p| p.attrs.iter().any(|(k, v)| k == "data" && v.trim() == "link")) {
+    if !f.image_link {
         return;
     }
     let Some(image) = child(saved, "value").and_then(|v| child(v, "image")) else { return };

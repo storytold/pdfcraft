@@ -640,6 +640,8 @@ pub enum Access {
 pub struct Field {
     pub common: Common,
     pub ui: Ui,
+    /// Image fields use link mode by default, unless the template selects another mode.
+    pub image_link: bool,
     /// The border drawn by the widget itself (`<ui><textEdit><border>`), inside the field.
     pub ui_border: Option<Border>,
     pub ui_margin: Margin,

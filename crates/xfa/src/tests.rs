@@ -7409,6 +7409,7 @@ fn saved_linked_image_replaces_the_template_picture_on_automatic_restore() {
         })
     };
     assert_eq!(shown(&xml), Some(tiny_png()));
+    assert_eq!(shown(&xml.replace(r#"<imageEdit data="link"/>"#, "<imageEdit/>")), Some(tiny_png()));
     assert_eq!(shown(&xml.replace("auto", "manual")).as_deref(), Some(TINY_GIF));
     assert_eq!(shown(&xml.replace("data=\"link\"", "data=\"embed\"")).as_deref(), Some(TINY_GIF));
     assert_eq!(shown(&xml.replace("logo.png", "missing.png")), None);
