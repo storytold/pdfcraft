@@ -104,6 +104,11 @@ impl PdfCraftApp {
             self.offer_clip_content(pasted);
         }
         let id = fired.command.id.as_str();
+        // With the Attachments list focused, Copy, Cut and Paste are the attachment clipboard's, ahead of the
+        // pasted content and the page and Organize meanings of the same keys.
+        if self.run_attachment_clip(ctx, id) {
+            return;
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
@@ -483,14 +488,21 @@ impl PdfCraftApp {
         }
     }
 
+    /// Runs Copy, Cut or Paste (`id`) as the attachment clipboard's when the Attachments list has the keyboard.
+    /// `false` when it doesn't, and the command is the page's.
+    fn run_attachment_clip(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        if !matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE) {
+            return false;
+        }
+        let (Some(action), Some((_, doc))) = (self.attachment_command(ctx, id), self.active_ids()) else { return false };
+        self.attachment_clip_action(ctx, doc, action);
+        true
+    }
+
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
-        if matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE)
-            && let Some(action) = self.attachment_command(ctx, id)
-            && let Some((_, doc)) = self.active_ids()
-        {
-            self.attachment_clip_action(ctx, doc, action);
+        if self.run_attachment_clip(ctx, id) {
             return true;
         }
         if id == crate::menus::PASTE {

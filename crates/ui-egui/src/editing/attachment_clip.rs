@@ -5,7 +5,7 @@
 use pdfcraft_engine::{AttachmentClip, DocId, Edit};
 use pdfcraft_render::AttachmentSource;
 
-use crate::{PdfCraftApp, RightPanel};
+use crate::PdfCraftApp;
 
 /// What the Attachments panel asks of the attachment clipboard. Copy and Cut name a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +74,7 @@ impl PdfCraftApp {
     /// What Copy, Cut or Paste (`id`: `edit.copy`, `edit.cut` or `edit.paste`) does while the
     /// Attachments list has the keyboard; `None` when it doesn't, or nothing is selected to copy.
     pub(crate) fn attachment_command(&self, ctx: &egui::Context, id: &str) -> Option<AttachmentClipAction> {
-        let keys = self.attachments_keys.filter(|k| self.right() == Some(RightPanel::Attachments) && ctx.memory(|m| m.has_focus(k.list)))?;
+        let keys = self.attachments_keys.filter(|k| crate::side_panels::attachments_visible(&self.dock) && ctx.memory(|m| m.has_focus(k.list)))?;
         match id {
             "edit.copy" => keys.selected.map(AttachmentClipAction::Copy),
             crate::menus::CUT => keys.selected.map(AttachmentClipAction::Cut),

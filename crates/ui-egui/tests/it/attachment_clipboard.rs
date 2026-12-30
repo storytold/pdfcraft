@@ -157,9 +157,67 @@ fn the_keys_copy_cut_and_paste_the_selected_attachment() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
     h.run_steps(3);
     assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt", "notes.txt (2)"], "Ctrl+V in the list pastes, taking a free name");
+}
+
+/// The row `label` of the Attachments list in the front document.
+fn row_center(h: &H, label: &str) -> egui::Pos2 {
+    h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|t| t.starts_with(label))).rect().center()
+}
+
+#[test]
+fn the_keys_cut_an_attachment_and_paste_removes_the_original() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", attachments_pdf());
+    show_tab(&mut h, "doc.pdf");
+    let at = row_center(&h, "notes.txt");
+    click_at(&mut h, at);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
     h.run_steps(3);
-    assert_eq!(names(&h, 1).len(), 3, "a cut removes nothing until it is pasted");
+    assert!(h.state().has_attachment_clip(), "Ctrl+X in the list holds the selected row");
+    assert_eq!(names(&h, 0), ["inner.pdf", "notes.txt"], "a cut removes nothing until it is pasted");
+    show_tab(&mut h, "other.pdf");
+    let at = row_center(&h, "inner.pdf");
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt", "notes.txt (2)"], "Ctrl+V in the list pastes the cut file");
+    assert_eq!(names(&h, 0), ["inner.pdf"], "the original is gone once the paste worked");
+    assert!(!h.state().has_attachment_clip(), "a cut is pasted once");
+}
+
+#[test]
+fn a_paste_event_with_text_pastes_the_copied_attachment_when_the_list_has_focus() {
+    let mut h = harness_with_pdf(attachments_pdf());
+    open_other(&mut h, "other.pdf", attachments_pdf());
+    show_tab(&mut h, "doc.pdf");
+    let at = row_center(&h, "notes.txt");
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(3);
+    show_tab(&mut h, "other.pdf");
+    let at = row_center(&h, "inner.pdf");
+    click_at(&mut h, at);
+    h.event(egui::Event::Paste("text the system clipboard holds".into()));
+    h.run_steps(3);
+    assert_eq!(names(&h, 1), ["inner.pdf", "notes.txt", "notes.txt (2)"], "the copied attachment is pasted, not the system text");
+}
+
+#[test]
+fn the_keys_reach_an_attachments_list_that_is_not_the_first_open_panel() {
+    use serde_json::json;
+    let mut h = harness_with_pdf(attachments_pdf());
+    let side = pdfcraft_ui_egui::side_panels::command;
+    side(h.state_mut(), false, &json!({"panel": "comments", "open": true})).unwrap();
+    let apart = json!({"action": {"Move": {"panel": "attachments", "anchor": "document", "placement": {"Edge": "Bottom"}}}});
+    pdfcraft_ui_egui::side_panels::dock_method(h.state_mut(), "ui.dock.apply", &apart).unwrap().unwrap();
+    let state = side(h.state_mut(), false, &json!({"panel": "side"})).unwrap();
+    assert_eq!(state["side_panels"]["side_panel"], "Comments", "Comments is the first open side panel: {state}");
+    h.run_steps(4);
+    let at = row_center(&h, "notes.txt");
+    click_at(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(3);
+    assert!(h.state().has_attachment_clip(), "Ctrl+C copies from the visible Attachments list");
 }
 
 fn click_at(h: &mut H, at: egui::Pos2) {
