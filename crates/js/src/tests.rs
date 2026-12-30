@@ -2435,6 +2435,28 @@ table._row.count"#,
     }
 
     #[test]
+    fn formcalc_does_not_add_instances_below_a_row_removed_by_an_argument() {
+        let mut root = form();
+        let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
+        for row in &mut table.children {
+            row.children.push(XfaNode {
+                name: "line".into(),
+                som: format!("{}.line[0]", row.som),
+                kind: Some(XfaKind::Subform),
+                repeatable: true,
+                ..Default::default()
+            });
+        }
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let run = |s| run_formcalc(s, &ev, &XfaDoc::default(), &root, Limits::default());
+        let live = run("table.row[0]._line.addInstance(1)");
+        assert!(matches!(live.effects.as_slice(), [XfaEffect::AddInstance { .. }]), "{live:?}");
+        let out = run("table.row[0]._line.addInstance(table._row.removeInstance(0))");
+        assert_eq!(out.error, None);
+        assert!(matches!(out.effects.as_slice(), [XfaEffect::RemoveInstance { .. }]), "{out:?}");
+    }
+
+    #[test]
     fn formcalc_evaluates_instance_arguments_before_adding_a_row() {
         let run = |s| go(s, "form1[0].page1[0].go[0]", "click");
         let o = run(r#"table._row.insertInstance($host.messageBox("index"), $host.messageBox("merge"))"#);

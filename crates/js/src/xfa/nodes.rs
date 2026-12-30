@@ -76,6 +76,15 @@ pub(crate) fn child_named(h: &XHost, parent: usize, name: &str) -> Option<usize>
 
 /// Every live instance named `name` under `parent`, in order.
 pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
+    // An argument can remove the receiver's row after the manager was looked
+    // up. Only the removed subtree's root is marked, so check the whole path.
+    let mut at = Some(parent);
+    while let Some(node) = at.and_then(|i| h.nodes.get(i)) {
+        if node.gone {
+            return Vec::new();
+        }
+        at = node.parent;
+    }
     h.nodes
         .get(parent)
         .map(|p| p.children.iter().copied().filter(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && &*n.name == name)).collect())
