@@ -2382,7 +2382,12 @@ fn french_numbers_without_pictures_are_saved_as_canonical_decimals() {
         assert!(write_datasets(&mut doc, &fields).unwrap().written);
         let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
         let reopened = Document::open(Arc::new(bytes)).unwrap();
-        crate::script::data_of(&reopened).unwrap().value_at(&som_to_path("form.amount")).unwrap()
+        let saved = crate::script::data_of(&reopened).unwrap().value_at(&som_to_path("form.amount")).unwrap();
+        assert_eq!(read_values(&reopened, &fields), [("amount".into(), FieldData::Text(value.into()))]);
+        // A different field amount must still pick up the external change.
+        fields.iter_mut().find(|f| f.name == "amount").unwrap().data = FieldData::Text("987,65".into());
+        assert_eq!(read_values(&reopened, &fields), [("amount".into(), FieldData::Text(saved.clone()))]);
+        saved
     };
     let number = |value| save("numericEdit", "fr_FR", "", value);
     assert_eq!(number("1 234,50"), "1234.50");

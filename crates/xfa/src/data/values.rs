@@ -308,8 +308,10 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
-            FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
+            FieldData::Text(current) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
+                // A localized field and its canonical dataset amount already agree.
+                None if french_decimal(tpl, &som, current).as_deref() == Some(text) => current.clone(),
                 None => text.to_string(),
             }),
             FieldData::Check(_) => {
