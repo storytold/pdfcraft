@@ -529,7 +529,9 @@ fn pdfx4_export_selects_x4_even_for_an_earlier_print_standard() {
     h.get_by_label("Save PDF/X-4 with a printer profile…");
     h.get_by_label("Save PDF/X-4 with the existing output intent…").click();
     h.run_steps(3);
-    // A named condition alone cannot be reused for X-4. The open copy stays unchanged.
+    // A named condition alone cannot be reused for X-4: the notice names the rule that stopped the
+    // export. The open copy stays unchanged.
+    assert!(crate::support::shown_notice(&h).is_some_and(|said| said.contains("pdfx.output-intent")), "the refusal is said");
     let id = h.state().active_ids().unwrap().1;
     let doc = h.state().session.get(id).unwrap();
     assert!(!doc.dirty);
