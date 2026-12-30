@@ -194,6 +194,13 @@ impl Layouter<'_> {
                     f.lost = true;
                 }
             }
+            // A group moved intact from a taller area may no longer fit.
+            // Release it before choosing the cut and distributing its items.
+            for (_, kept) in &mut rest {
+                if kept.is_some_and(|(top, bottom)| bottom - top > rect.h + 0.01) {
+                    *kept = None;
+                }
+            }
             let cut = if rect.h < 1.0 {
                 // No room to split into: leave the rest here.
                 f64::INFINITY

@@ -143,6 +143,20 @@ fn preserve_all_moves_a_wrapped_paragraph_whole_when_it_fits_a_fresh_area() {
     let long = pages("all", "aaa bbb ccc ddd eee fff ggg hhh iii");
     assert!(long.len() > 1 && long.iter().all(|p| !p.is_empty()));
     assert_eq!(long.concat(), "aaabbbcccdddeeefffggghhhiii");
+
+    let mixed = one_area_form(
+        r#"layout="tb""#,
+        &format!(
+            r#"
+        <draw w="30pt"><font typeface="Courier" size="10pt"/>
+        <para lineHeight="12pt" preserve="all"/><value><text>{body}</text></value></draw>"#
+        ),
+    )
+    .replace(r#"h="10in"/>"#, r#"h="52pt"/><contentArea y="100pt" w="7.5in" h="24pt"/>"#);
+    let form = layout_xml(&mixed).unwrap();
+    let first = texts(&form.pages[0]).concat().replace(' ', "");
+    assert!(first.contains("ddd") && !first.contains("fff"), "{first}");
+    assert_eq!(form.pages.iter().flat_map(texts).collect::<String>().replace(' ', ""), "aaabbbcccdddeeefff");
 }
 
 /// Two draws of the same text, one at `fontHorizontalScale="80%"`, each 90% as wide as the
