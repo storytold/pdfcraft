@@ -405,11 +405,12 @@ impl Interp<'_> {
             }
             self.h.doc.config_locale.as_deref()
         });
-        match (locale, style) {
-            (Some("en_GB"), 1) => "DD/MM/YYYY",
-            (Some("en_GB"), 3) => "D MMMM YYYY",
-            (Some("en_GB"), 4) => "EEEE, D MMMM YYYY",
-            (Some("en_GB"), _) => "D MMM YYYY",
+        let british = locale.is_some_and(|s| s.eq_ignore_ascii_case("en_GB") || s.eq_ignore_ascii_case("en-GB"));
+        match (british, style) {
+            (true, 1) => "DD/MM/YYYY",
+            (true, 3) => "D MMMM YYYY",
+            (true, 4) => "EEEE, D MMMM YYYY",
+            (true, _) => "D MMM YYYY",
             (_, 1) => "M/D/YY",
             (_, 3) => "MMMM D, YYYY",
             (_, 4) => "EEEE, MMMM D, YYYY",
