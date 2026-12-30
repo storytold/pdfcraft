@@ -513,13 +513,19 @@ fn theme_commands_and_options_report_preference_and_effective_colours() {
         let state = ok(&mut h, &c, "ui.state", json!({}));
         assert_eq!(state["theme_preference"], preference);
         assert_eq!(state["theme"], effective);
+        assert_eq!(state["dark_pages"], effective == "Dark");
     }
+    ok(&mut h, &c, "ui.set", json!({ "key": "reading_colors", "value": "off" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["dark_pages"], false);
+    ok(&mut h, &c, "ui.set", json!({ "key": "reading_colors", "value": "theme" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["dark_pages"], true);
     ok(&mut h, &c, "ui.set", json!({ "key": "theme", "value": "system" }));
     desktop(&mut h, egui::Theme::Light);
     h.run_steps(2);
     let state = ok(&mut h, &c, "ui.state", json!({}));
     assert_eq!(state["theme_preference"], "System");
     assert_eq!(state["theme"], "Light");
+    assert_eq!(state["dark_pages"], false);
     assert!(call(&mut h, &c, "ui.set", json!({ "key": "theme", "value": "purple" })).is_err());
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["theme_preference"], "System");
 }

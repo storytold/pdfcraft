@@ -65,6 +65,7 @@ impl crate::PdfCraftApp {
         let progress =
             cards.iter().rev().find_map(|card| card.toast.progress.map(|f| json!({ "label": card.toast.message.as_str(), "fraction": f })));
         let dock = crate::side_panels::state(self);
+        let theme = self.root_env(ctx).resolved(ctx).mode;
         let thumb_request = craft::ui::primitives::textures::ThumbRequest::for_cell(STATE_THUMB_SIDE, ctx.pixels_per_point());
         json!({
             "side_panels": dock.clone(),
@@ -160,8 +161,10 @@ impl crate::PdfCraftApp {
                 .or_else(|| self.preferences.is_some().then(|| "preferences".to_string()))
                 .or_else(|| self.shortcuts.is_some().then(|| "shortcuts".to_string())),
             "palette_open": self.palette_open,
-            "theme": format!("{:?}", self.root_env(ctx).resolved(ctx).mode),
+            "theme": format!("{theme:?}"),
             "theme_preference": format!("{:?}", self.theme_preference),
+            "reading_colors": if self.reading_follow_theme { "theme" } else { self.reading_colors.mode_name() },
+            "dark_pages": self.dark_pages(theme),
             "show_page_edge_shadows": self.show_page_edge_shadows,
             "rulers": self.show_rulers,
             "language": self.language,

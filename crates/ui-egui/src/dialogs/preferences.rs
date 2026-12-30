@@ -280,6 +280,7 @@ struct PrefsDraft {
     system_title_bar: bool,
     show_page_edge_shadows: bool,
     reading_colors: pdfcraft_render::ReadingColors,
+    reading_follow_theme: bool,
     // The picker stays editable even when the custom palette currently equals a preset.
     custom_reading_colors: bool,
     /// The custom colours, kept while a preset or Off is chosen so Custom brings them back.
@@ -325,6 +326,7 @@ impl PrefsDraft {
             system_title_bar: app.title_bar_choice == TitleBarPref::System,
             show_page_edge_shadows: app.show_page_edge_shadows,
             reading_colors: app.reading_colors,
+            reading_follow_theme: app.reading_follow_theme && app.reading_colors.params.is_none(),
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
             custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
             default_mode: app.default_mode,
@@ -373,6 +375,7 @@ impl PrefsDraft {
             system_title_bar: false,
             show_page_edge_shadows: true,
             reading_colors: Default::default(),
+            reading_follow_theme: true,
             custom_reading_colors: false,
             custom_reading_params: None,
             default_mode: Mode::AllTools,
@@ -663,9 +666,10 @@ fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
     ]
 }
 
-/// The reading-colour presets by the id `ReadingColors::mode_name` gives them.
-fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 5] {
+/// Follow and Off both leave the engine palette empty. Only Follow uses the interface theme.
+fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 6] {
     [
+        ("theme", tl!("Follow interface theme"), pdfcraft_render::ReadingColors::default()),
         ("off", tl!("Off"), pdfcraft_render::ReadingColors::default()),
         ("black-on-white", tl!("Black on white"), pdfcraft_render::ReadingColors::BLACK_ON_WHITE),
         ("white-on-black", tl!("White on black"), pdfcraft_render::ReadingColors::WHITE_ON_BLACK),
@@ -748,12 +752,13 @@ impl PreferencesModel for Prefs<'_> {
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
                 if id == "custom" {
                     // The custom colours chosen before come back; without any, Custom starts
-                    // from the preset shown, or black on white from Off.
+                    // from the preset shown, or black on white when no palette is active.
                     if !d.custom_reading_colors
                         && let Some(params) = d.custom_reading_params
                     {
                         d.reading_colors = pdfcraft_render::ReadingColors { params: Some(params) };
                     }
+                    d.reading_follow_theme = false;
                     d.custom_reading_colors = true;
                     if d.reading_colors.params.is_none() {
                         d.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
@@ -762,6 +767,7 @@ impl PreferencesModel for Prefs<'_> {
                     if d.custom_reading_colors {
                         d.custom_reading_params = d.reading_colors.params;
                     }
+                    d.reading_follow_theme = id == "theme";
                     d.custom_reading_colors = false;
                     d.reading_colors = colors;
                 }
@@ -903,6 +909,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.animation = self.app.animation_effects;
                 d.show_page_edge_shadows = fresh.show_page_edge_shadows;
                 d.reading_colors = fresh.reading_colors;
+                d.reading_follow_theme = fresh.reading_follow_theme;
                 d.custom_reading_colors = fresh.custom_reading_colors;
                 d.custom_reading_params = fresh.custom_reading_params;
                 d.highlight_fields = fresh.highlight_fields;
@@ -1009,7 +1016,7 @@ impl PreferencesDraft for Prefs<'_> {
             self.app.applied_title_bar = Some(title_bar);
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
-        self.app.set_reading_colors(d.reading_colors);
+        self.app.set_reading_preference((!d.reading_follow_theme).then_some(d.reading_colors));
         self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
@@ -1161,7 +1168,13 @@ impl Prefs<'_> {
 
     fn appearance_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
-        let mode = if d.custom_reading_colors { "custom" } else { d.reading_colors.mode_name() };
+        let mode = if d.reading_follow_theme {
+            "theme"
+        } else if d.custom_reading_colors {
+            "custom"
+        } else {
+            d.reading_colors.mode_name()
+        };
         let presets = reading_presets();
         let mut modes: Vec<_> = presets.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
         modes.push(Entry::new("custom", tl!("Custom")));
@@ -1169,7 +1182,8 @@ impl Prefs<'_> {
         let (text, background, only_black, line_art) =
             d.reading_colors.params.map_or(([0, 0, 0], [255, 255, 255], false, true), |p| (p.text, p.background, p.only_black, p.line_art));
         let reading = vec![
-            RowSpec::new("appearance.reading.mode", tl!("Reading colours"), RowKind::choice(mode, modes)),
+            RowSpec::new("appearance.reading.mode", tl!("Reading colours"), RowKind::choice(mode, modes))
+                .help(tl!("Use white text on black in dark mode. This also changes the brightness of images.")),
             RowSpec::new("appearance.reading.text", tl!("Text"), RowKind::Color(rgb(text))).enabled(custom),
             RowSpec::new("appearance.reading.background", tl!("Page background"), RowKind::Color(rgb(background))).enabled(custom),
             RowSpec::new("appearance.reading.only_black", tl!("Only change the colour of black text or line art"), RowKind::Bool(only_black))

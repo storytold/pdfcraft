@@ -133,6 +133,7 @@ pub struct DocPages<'a> {
     info: Option<&'a DocInfo>,
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
+    dark: bool,
     rotation: u16,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
@@ -148,10 +149,30 @@ impl<'a> DocPages<'a> {
             info: document.map(|d| &d.info),
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
+            dark: false,
             rotation: 0,
             revisions: None,
             reports: None,
         }
+    }
+
+    /// Theme-based reading is a screen effect. A fixed palette is already
+    /// applied by the renderer and must never be inverted a second time.
+    #[must_use]
+    pub(crate) fn dark_mode(mut self, dark: bool) -> Self {
+        self.dark = dark && self.config.reading_colors.params.is_none();
+        self
+    }
+
+    /// Match the pending page to its eventual picture, including thumbnails.
+    pub(crate) fn paper(&self) -> Color32 {
+        if self.dark {
+            return Color32::BLACK;
+        }
+        self.config.reading_colors.params.map_or(Color32::WHITE, |p| {
+            let [r, g, b] = p.background;
+            Color32::from_rgb(r, g, b)
+        })
     }
 
     /// Shows the pages turned by the view's rotation (degrees clockwise).
@@ -178,7 +199,9 @@ impl<'a> DocPages<'a> {
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
         let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
+        let palette =
+            print.is_none().then_some((self.dark, self.config.reading_colors.params.map(|p| (p.text, p.background, p.only_black, p.line_art))));
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print, palette))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -206,6 +229,7 @@ impl<'a> DocPages<'a> {
         let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
+        let dark = self.dark && print.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
             if cancel.is_cancelled() {
                 return Err(LoadFailure::Missing);
@@ -239,9 +263,26 @@ impl<'a> DocPages<'a> {
             if size[0] == 0 || size[1] == 0 {
                 return Err(LoadFailure::Unreadable);
             }
-            let image = turned(texture_image(size, out.rgba), rotation);
+            let mut image = texture_image(size, out.rgba);
+            if dark {
+                darken_paper(&mut image);
+            }
+            let image = turned(image, rotation);
             Ok(LoadedPicture::Image(if print == Some(true) { grayscale(image) } else { image }))
         }))
+    }
+}
+
+/// Invert HSL lightness on the final composited pixels, including scanned
+/// text. Shifting all three channels equally preserves hue and chroma. The
+/// transform is independent of tile boundaries and keeps alpha unchanged.
+fn darken_paper(image: &mut ColorImage) {
+    for pixel in &mut image.pixels {
+        let [r, g, b, a] = pixel.to_array();
+        let min = r.min(g).min(b);
+        let base = a.saturating_sub(r.max(g).max(b));
+        let shift = |c| base + (c - min);
+        *pixel = Color32::from_rgba_premultiplied(shift(r), shift(g), shift(b), a);
     }
 }
 
@@ -372,6 +413,42 @@ mod tests {
         assert_eq!((after.width, after.height), (before.height, before.width));
         let request = ThumbRequest::for_cell(96.0, 1.0);
         assert_ne!(plain.revision(&0usize, &request), turned.revision(&0usize, &request));
+    }
+
+    #[test]
+    fn dark_pages_recolour_scanned_ink_and_paper_but_leave_print_unchanged() {
+        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
+
+        // A scan with a black band above white paper: unlike PDF text it has no
+        // solid paint for the renderer's manual reading palette to replace.
+        let mut pixels = vec![255; 32 * 32 * 3];
+        pixels[..32 * 8 * 3].fill(0);
+        let scan = Image::from_u8(32, 32, ChannelLayout::Rgb, pixels).unwrap();
+        let png = encode(&scan, Format::Png, &EncodeOptions::default()).unwrap();
+        let mut session = Session::new();
+        let pdf = session.create_from_images(&[("scan.png".into(), png)]).unwrap();
+        let id = session.open_new("scan.pdf", pdf).unwrap();
+        let request = ThumbRequest::for_cell(64.0, 1.0);
+        let print = PrintPage { doc: id, page: 0, grayscale: false };
+        let light = DocPages::new(&session, id);
+        let dark = DocPages::new(&session, id).dark_mode(true);
+        assert_ne!(light.revision(&0, &request), dark.revision(&0, &request));
+        assert_eq!(light.revision(&print, &request), dark.revision(&print, &request));
+        let render = |job| {
+            let ThumbRender::Later(run) = job else { panic!("expected a page job") };
+            let Ok(LoadedPicture::Image(image)) = run(&craft::host::queue::Cancel::new()) else { panic!("expected an image") };
+            image
+        };
+        let original = render(light.render(&0, &request));
+        let reading = render(dark.render(&0, &request));
+        let preview = render(dark.render(&print, &request));
+        assert_eq!(original.pixels, preview.pixels);
+        let ink = original.pixels.iter().position(|&c| c == Color32::BLACK).expect("black ink in the scan");
+        let paper = original.pixels.iter().position(|&c| c == Color32::WHITE).expect("white paper in the scan");
+        assert_eq!(reading.pixels[ink], Color32::WHITE);
+        assert_eq!(reading.pixels[paper], Color32::BLACK);
+        assert_eq!(reading.pixels[paper], dark.paper());
+        assert_eq!(session.reading_colors(id), Some(pdfcraft_render::ReadingColors::default()));
     }
 
     #[test]

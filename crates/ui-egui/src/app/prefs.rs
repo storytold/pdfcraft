@@ -121,6 +121,13 @@ impl PdfCraftApp {
     /// not just the active one (Preferences ▸ Reading colours, Acrobat's Replace Document
     /// Colors). A document the change actually touches re-renders.
     pub fn set_reading_colors(&mut self, colors: pdfcraft_render::ReadingColors) {
+        self.set_reading_preference(Some(colors));
+    }
+
+    /// None follows the interface, Some(empty) leaves page colours unchanged.
+    pub(crate) fn set_reading_preference(&mut self, fixed: Option<pdfcraft_render::ReadingColors>) {
+        self.reading_follow_theme = fixed.is_none();
+        let colors = fixed.unwrap_or_default();
         self.reading_colors = colors;
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
@@ -128,6 +135,12 @@ impl PdfCraftApp {
                 self.views[i].invalidate_content();
             }
         }
+    }
+
+    /// Use the current frame's resolved theme. Keep this out of the engine's
+    /// RenderConfig, which also feeds export and print jobs.
+    pub(crate) fn dark_pages(&self, mode: craft::theme::Mode) -> bool {
+        self.reading_follow_theme && mode == craft::theme::Mode::Dark
     }
 
     /// Today in `fmt` (or Preferences ▸ Date format), with month and weekday names in the date
@@ -216,6 +229,7 @@ impl PdfCraftApp {
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
             custom_reading_colors: self.custom_reading_colors,
+            reading_follow_theme: Some(self.reading_follow_theme),
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
@@ -586,6 +600,8 @@ impl PdfCraftApp {
         if let Some(palette) = v.custom_reading_colors {
             self.custom_reading_colors = Some(palette);
         }
+        // Older installs saved an empty palette even when the setting was never touched.
+        self.reading_follow_theme = v.reading_follow_theme.unwrap_or(true) && self.reading_colors.params.is_none();
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
         // Settings are untrusted: an unusable pattern keeps the default.

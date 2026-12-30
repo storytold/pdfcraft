@@ -381,6 +381,8 @@ pub struct PdfCraftApp {
     /// The last custom reading colours (Preferences ▸ Reading colours ▸ Custom), kept while a
     /// preset or Off is chosen, so choosing Custom again brings them back.
     pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
+    /// Follow the interface on screen only. Fixed reading palettes take precedence.
+    pub reading_follow_theme: bool,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
     /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.

@@ -134,12 +134,14 @@ fn reading_colours_preference_round_trips() {
     let mut restored = crate::control::new_app();
     restored.apply_settings(&h.state().settings_snapshot());
     assert_eq!(restored.reading_colors, ReadingColors::WHITE_ON_BLACK);
-    // A settings file without the field keeps Off.
+    assert!(!restored.reading_follow_theme);
+    // Settings without reading colours follow the interface, with no fixed palette.
     let restore = |app: &mut PdfCraftApp, json: &str| app.apply_settings(&pdfcraft_ui_egui::settings::import_json(json).0);
     let mut fresh = crate::control::new_app();
     restore(&mut fresh, r#"{"theme": "dark"}"#);
     assert_eq!(fresh.reading_colors, ReadingColors::default());
-    // A corrupt value falls back to Off instead of panicking.
+    assert!(fresh.reading_follow_theme);
+    // A corrupt palette leaves the default in place.
     restore(&mut fresh, r#"{"reading_colors": {"params": {"text": "zzz", "background": [0, 0, 0], "only_black": false, "line_art": true}}}"#);
     assert_eq!(fresh.reading_colors, ReadingColors::default());
     restore(&mut fresh, r#"{"reading_colors": 7}"#);
@@ -181,14 +183,16 @@ fn custom_reading_colours_come_back_after_a_preset() {
     let custom = h.state().reading_colors;
     assert!(custom.params.is_some_and(|p| p.only_black), "the custom colours differ from every preset");
 
-    for preset in ["White on black", "Off"] {
+    for preset in ["White on black", "Off", "Follow interface theme"] {
         pick_reading_colours(&mut h, preset);
         apply(&mut h);
         assert_ne!(h.state().reading_colors, custom, "{preset} applies");
+        assert_eq!(h.state().reading_follow_theme, preset == "Follow interface theme");
         pick_reading_colours(&mut h, "Custom");
         assert!(ticked(&h, label), "Custom after {preset} shows the custom colours before they are applied");
         apply(&mut h);
         assert_eq!(h.state().reading_colors, custom, "Custom after {preset} brings the custom colours back");
+        assert!(!h.state().reading_follow_theme);
     }
 
     // Leave a preset chosen, then restart through the path the settings file uses.
@@ -270,9 +274,24 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
     });
     h.run_steps(6);
     crate::support::preferences_page(&mut h, "Appearance");
-    // The document's own colours: the row starts on Off.
+    // Following the theme and explicitly disabling it both use an empty engine palette.
+    let row = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours");
+    assert_eq!(row.value().as_deref(), Some("Follow interface theme"));
+    pick_reading_colours(&mut h, "Off");
     let row = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours");
     assert_eq!(row.value().as_deref(), Some("Off"));
+    assert!(h.state().reading_follow_theme, "the choice waits for Apply");
+    apply(&mut h);
+    assert!(!h.state().reading_follow_theme);
+    pick_reading_colours(&mut h, "Follow interface theme");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().reading_follow_theme, "Cancel keeps the last applied choice");
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert!(!restored.reading_follow_theme);
+    h.state_mut().open_preferences();
+    h.run_steps(4);
     let theme = h.state().theme_preference;
     for (label, expected) in [
         ("White on black", ReadingColors::WHITE_ON_BLACK),
@@ -280,11 +299,13 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         ("Green on black", ReadingColors::GREEN_ON_BLACK),
         ("Black on white", ReadingColors::BLACK_ON_WHITE),
         ("Off", ReadingColors::default()),
+        ("Follow interface theme", ReadingColors::default()),
     ] {
         pick_reading_colours(&mut h, label);
         h.get_by_label("OK").click();
         h.run_steps(3);
         assert_eq!(h.state().reading_colors, expected);
+        assert_eq!(h.state().reading_follow_theme, label == "Follow interface theme");
         assert_eq!(h.state().theme_preference, theme);
         h.state_mut().open_preferences();
         h.run_steps(4);

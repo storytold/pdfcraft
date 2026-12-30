@@ -7,6 +7,7 @@ use craft::pages::ui::{PageThumbnails, ThumbnailEvent, moved_page};
 use craft::ui::contract::{Props, Show, ShowContainer};
 use craft::ui::display::Text;
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
+use craft::ui::runtime::env::Env;
 use craft::ui::style::DataColor;
 
 /// The Pages panel's tools menu rows: insert a blank page or pages from a file, rotate, extract and delete. Each
@@ -31,6 +32,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let count = doc.info.pages.len();
     let pass = ui.ctx().cumulative_pass_nr();
     let opening = pass.saturating_sub(app.pages_panel_pass) > 1;
+    let dark = app.dark_pages(Env::of(ui).view().mode());
     let Some(view) = app.views.get_mut(index) else { return result };
 
     if view.selected.items.len() > 1 {
@@ -38,7 +40,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         Text::new(crate::i18n::fmt(tl!("{n} pages selected"), &[("n", &count)])).show(ui);
     }
 
-    let source = crate::canvas::pictures::DocPages::new(&app.session, id).rotated(view.view.rotation);
+    let source = crate::canvas::pictures::DocPages::new(&app.session, id).dark_mode(dark).rotated(view.view.rotation);
     let before = view.thumbnail_zoom();
     let mut zoom = f64::from(before);
     let current = view.current();
@@ -55,7 +57,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         view.pages_panel_pass = pass;
         app.pages_panel_pass = pass;
     }
-    let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
+    let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(source.paper()))
         .id(grid_id)
         .picks_beside_current(true)
         .editable(editable)
