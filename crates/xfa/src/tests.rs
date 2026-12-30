@@ -149,6 +149,20 @@ fn aligned_tabs_position_values_by_their_widths_and_decimal_points() {
         let b = anchor("Subtotal\t120.75", "120.75");
         assert!((a - b).abs() < 0.01 && (a - 180.0).abs() < 0.01, "{align}: {a}, {b}");
     }
+    let right = |height| {
+        let spans = draw_spans(&one_area_form(
+            "",
+            &format!(
+                r#"<draw w="3in" h="{height}pt"><font size="10pt"/>
+            <para tabStops="right 144pt"/><value><text>A	1</text></value></draw>"#
+            ),
+        ));
+        let amount = spans.iter().find(|s| s.text == "1").unwrap();
+        (amount.x + amount.face.width(&amount.text), amount.face.size)
+    };
+    let (full, normal_size) = right(24);
+    let (shrunk, small_size) = right(8);
+    assert!(small_size < normal_size && (shrunk - full).abs() < 0.01);
     let touching = draw_spans(&one_area_form(
         "",
         r#"<draw w="18pt" h="1in"><font typeface="Courier" size="10pt"/>
