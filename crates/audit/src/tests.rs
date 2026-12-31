@@ -113,6 +113,88 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #9975: a finite edge too large to survive narrowing to f32 and rounding to 1/100 pt is reported
+/// as the page edge on that side, like an infinite one; ordinary edges stay unchanged.
+#[test]
+fn reported_replaces_finite_edges_that_do_not_survive_f32_rounding() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let big = f32::MAX as f64 / 100.0 * 2.0;
+    assert!((big as f32).is_finite() && !((big as f32) * 100.0).is_finite(), "fixture must be f32-finite but overflow rounding");
+    assert_eq!(crate::reported([-big, 690.0, big, 720.0], crop), [0.0, 690.0, 612.0, 720.0]);
+    assert_eq!(crate::reported([-big, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([100.0, 690.0, big, 720.0], crop), [100.0, 690.0, 612.0, 720.0]);
+    assert_eq!(crate::reported([10.0, 20.0, 30.0, 40.0], crop), [10.0, 20.0, 30.0, 40.0]);
+}
+
+/// #9975: the same under a huge but finite scale: the finding still reports finite page edges.
+#[test]
+fn a_cover_with_huge_finite_edges_reports_the_page_edges() {
+    let content = b"BT /F1 24 Tf 72 700 Td (SAMPLE) Tj ET\n0 g\nq 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.covered_text, "SAMPLE");
+    assert_eq!((f.rect[0], f.rect[2]), (0.0, 612.0), "the oversized x edges are the page's");
+    assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
+}
+
+/// #10034: nested same-winding rectangles in one fill cover the run once, whether or not an
+/// unrelated non-rectangular subpath is in the same path; separate fills remain separate covers.
+#[test]
+fn nested_same_winding_rectangles_report_one_cover_with_or_without_a_triangle() {
+    let text = "BT /F1 24 Tf 100 700 Td (SAMPLE NOTE 123) Tj ET\n0 g\n";
+    for (name, path) in [
+        ("nested only", "90 680 240 50 re 95 685 230 40 re f\n"),
+        ("with triangle", "400 400 m 450 400 l 425 450 l h\n90 680 240 50 re 95 685 230 40 re f\n"),
+    ] {
+        let content = format!("{text}{path}");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SAMPLE NOTE 123", "{name}");
+        assert_eq!(findings[0].rect, [90.0, 680.0, 330.0, 730.0], "{name}: keep the outer cover");
+    }
+    let separate = format!("{text}90 680 240 50 re f\n95 685 230 40 re f\n");
+    let findings = audit_redactions(&open(one_page(separate.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 2, "two separate fills are two covers, not deduplicated by text: {findings:?}");
+}
+
+/// The second rectangle is inside the first, but joins the third across the X. The fourth
+/// splits the union into thin bands, none of which covers enough of the X on its own.
+#[test]
+fn a_contained_rectangle_can_join_its_neighbour_to_cover_text() {
+    let content = b"BT /F1 13 Tf 100 300 Td (X) Tj ET\n0 g\n400 400 m 450 400 l 425 450 l h\n\
+                    84 300 20 12 re 94 302 10 7 re 104 302 20 7 re 122 304 22 2 re f\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "X");
+    assert_eq!(findings[0].rect, [94.0, 302.0, 124.0, 309.0]);
+}
+
+/// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
+/// the page's edges there instead of infinities (which JSON writes as `null`).
+#[test]
+fn a_cover_with_infinite_edges_reports_the_page_edges() {
+    let content = b"BT /F1 24 Tf 72 700 Td (SECRET) Tj ET\n0 g\nq 1e300 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.covered_text, "SECRET");
+    assert!(f.rect.iter().all(|v| v.is_finite()), "every edge is a number: {:?}", f.rect);
+    assert_eq!((f.rect[0], f.rect[2]), (0.0, 612.0), "the infinite x edges are the page's");
+    assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
+}
+
+/// A cover with one infinite edge and its finite edge off the page keeps an ordered box.
+#[test]
+fn a_reported_rect_stays_ordered_when_the_finite_edge_is_off_the_page() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let inf = f64::INFINITY;
+    assert_eq!(crate::reported([-inf, 690.0, -100.0, 720.0], crop), [-100.0, 690.0, -100.0, 720.0]);
+    assert_eq!(crate::reported([700.0, 690.0, inf, 720.0], crop), [700.0, 690.0, 700.0, 720.0]);
+    assert_eq!(crate::reported([-inf, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([-inf, -inf, inf, inf], crop), crop);
+}
+
 #[test]
 fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     // A no-op `cm` inside the path must not drop the pending rectangle (#1333).
@@ -125,6 +207,64 @@ fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
         assert_eq!(findings[0].rect, [100.0, 688.0, 320.0, 720.0]);
         assert_eq!(findings[0].covered_text, "SECRET DATA 123");
     }
+}
+
+/// #9421: a subpath the audit cannot read as a rectangle still paints. Here a polygon with an
+/// extra corner on its bottom edge, or a curved shape, lies over the text, and two rectangles
+/// would cut a hole over it on their own. The text is painted over an odd number of times
+/// (even-odd), or with a winding of one (nonzero), so it is hidden and must be found.
+#[test]
+fn a_hole_painted_over_by_a_subpath_that_is_no_rectangle_still_hides_the_text() {
+    let text = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n";
+    let polygon = "100 688 m 210 688 l 320 688 l 320 720 l 100 720 l h\n";
+    let curve = "100 688 m 320 688 l 320 720 l 100 720 l 100 700 100 690 100 688 c h\n";
+    for (shape, rects, fill) in [
+        (polygon, "90 680 240 50 re 100 688 220 32 re", "f*"),
+        (polygon, "90 680 240 50 re 320 688 -220 32 re", "f"),
+        (curve, "90 680 240 50 re 100 688 220 32 re", "f*"),
+    ] {
+        // The shape first or last in the path: a fill paints it either way.
+        for content in [format!("{text}{shape}{rects} {fill}\n"), format!("{text}{rects}\n{shape}{fill}\n")] {
+            let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+            // Both rectangles now count as painted, and each lies over the text.
+            assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+        }
+    }
+    // Three rectangles of different heights side by side cover a word together, though each
+    // covers a third of it: a triangle elsewhere in the fill must not keep them apart.
+    let side_by_side = "100 688 34 32 re 134 686 34 36 re 168 690 34 30 re";
+    for shape in ["", "400 400 m 450 400 l 425 450 l h\n"] {
+        let content = format!("{text}{side_by_side}\n{shape}f*\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    }
+    // A big cover with a small box jutting out of its side: their union is cut into bands, each
+    // too thin for the words the big one covers whole. Each rectangle still counts by itself.
+    let content = format!("{text}100 688 220 32 re 90 700 20 10 re\n400 400 m 450 400 l 425 450 l h\nf\n");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    // Corners on one line enclose nothing, so they leave the hole as it is (mtlcl410's PDFBOX-770
+    // page): a line drawn out and back, or three corners in a row.
+    for flat in ["400 400 m 450 400 l 425 400 l h\n", "400 400 m 450 450 l 500 500 l h\n"] {
+        let content = format!("{text}90 680 240 50 re 100 688 220 32 re\n{flat}f*\n");
+        assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty(), "{content}");
+    }
+    // The same rectangles alone still leave the text in their hole.
+    let content = format!("{text}90 680 240 50 re 100 688 220 32 re f*\n");
+    assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty());
+}
+
+/// A polygon encloses an area unless every corner is on one line, whatever its signed area: the
+/// two lobes of a figure eight cancel in a shoelace sum, yet both are painted (#9421).
+#[test]
+fn a_polygon_encloses_an_area_unless_its_corners_are_on_one_line() {
+    use crate::cover::encloses_area;
+    assert!(encloses_area(&[[400.0, 400.0], [450.0, 450.0], [450.0, 400.0], [400.0, 450.0]]), "figure eight");
+    assert!(encloses_area(&[[0.0, 0.0], [10.0, 0.0], [5.0, 3.0]]), "triangle");
+    assert!(!encloses_area(&[[400.0, 400.0], [450.0, 400.0], [425.0, 400.0]]), "out and back");
+    assert!(!encloses_area(&[[400.0, 400.0], [450.0, 450.0], [500.0, 500.0]]), "three in a row");
+    assert!(!encloses_area(&[[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]), "one point");
+    assert!(!encloses_area(&[[0.0, 0.0], [5.0, 5.0]]), "one segment");
 }
 
 /// #9418: a cover drawn as many thin strips side by side in one fill hides the words as one
@@ -756,6 +896,44 @@ fn thick_stroke_over_text_is_a_cover() {
     }
 }
 
+/// #10235: a marker stroke coloured with `CS` and `SC`/`SCN` is judged by that colour, read in
+/// the stroking colour space as `sc`/`scn` are read in the `cs` one; a colour that cannot be
+/// worked out is taken as black. `Q` restores the stroking space, and `CS` and `cs` set only
+/// their own side.
+#[test]
+fn stroke_colour_set_in_a_colour_space_is_read() {
+    let text = "BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n";
+    let marker = "32 w 70 705 m 400 705 l S\n";
+    let kinds = |content: &str| -> Vec<FindingKind> {
+        let findings = audit_redactions(&open(one_page(format!("{text}{content}").as_bytes(), ""))).expect("audit must run");
+        findings.into_iter().map(|f| f.kind).collect()
+    };
+    // Dark: reported, whatever operators set the colour. A light earlier `G` doesn't linger.
+    for dark in [
+        "0 0 0 RG",
+        "0 G",
+        "0 0 0 1 K",
+        "/DeviceRGB CS 0 0 0 SC",
+        "/DeviceRGB CS 0 0 0 SCN",
+        "/DeviceGray CS 0 SCN",
+        "/DeviceCMYK CS 0 0 0 1 SC",
+        "/DeviceRGB CS",
+        "/Pattern CS /P1 SCN",
+        "/NoSuchSpace CS 0.8 SC",
+    ] {
+        assert_eq!(kinds(&format!("0.8 G {dark} {marker}")), [FindingKind::CoveredText], "{dark}");
+    }
+    // Light: a pale grey stroke leaves the text readable; a white one whites it out.
+    for light in ["0.8 G", "0 G /DeviceRGB CS .8 .8 .8 SC", "0 G /DeviceGray CS .8 SCN", "0 G /Pattern cs /DeviceRGB CS .8 .8 .8 SC"] {
+        assert!(kinds(&format!("{light} {marker}")).is_empty(), "{light}");
+    }
+    assert_eq!(kinds(&format!("0 G /DeviceRGB CS 1 1 1 SC {marker}")), [FindingKind::HiddenUnderWhite]);
+    // `Q` puts back the stroking space `q` saved: here RGB, so the three values read as pale.
+    assert!(kinds(&format!("0 G /DeviceRGB CS q /Pattern CS Q .8 .8 .8 SC {marker}")).is_empty());
+    // `CS` leaves the fill space alone: a pale grey `sc` box is still read as grey.
+    assert!(kinds("0.8 g /DeviceRGB CS 0.8 sc 70 695 330 20 re f\n").is_empty());
+}
+
 /// #2385: a black, opaque Highlight annotation over the text hides it like a cover; a yellow one
 /// or a translucent one doesn't, and a hidden one isn't drawn at all.
 #[test]
@@ -1021,6 +1199,65 @@ fn covered_text_leaves_out_the_words_beside_the_cover() {
     }
 }
 
+/// Hindi drawn in visual order (ि before its consonant) is put into typing order for reading. A
+/// cover over some of the line's words still reports those words only, also when a neighbour is
+/// drawn by several runs (review on #10518).
+#[test]
+fn covered_text_in_a_visual_order_indic_line_leaves_out_the_words_beside_the_cover() {
+    // Every glyph is 10 wide: A ब, B ि, E ा, F क, G त, M द, N न.
+    let covered = |shows: &str, from: u32, to: u32| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(format!("0 g BT /F1 20 Tf 100 700 Td {shows} ET {} 690 {} 30 re f", 100 + from, to - from).as_bytes());
+        b.add(&format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+NotoSansDevanagari-Regular /FirstChar 32 /LastChar 90 /Widths [{}] /ToUnicode 6 0 R >>",
+            "500 ".repeat(59)
+        ));
+        b.add_stream(
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange \
+              9 beginbfchar <5A> <092800200915> <20> <0020> <41> <092C> <42> <093F> <45> <093E> <46> <0915> <47> <0924> <4D> <0926> <4E> <0928> endbfchar endcmap end end",
+        );
+        let findings = audit_redactions(&open(b.build())).expect("audit must run");
+        findings.into_iter().map(|f| f.covered_text).collect::<Vec<_>>()
+    };
+    let (kitab, din, kan) = ("किताब", "दिन", "कन");
+    // One run per word: किताब, दिन, कन.
+    let words = "(BFGEA) Tj ( BMN) Tj ( FN) Tj";
+    assert_eq!(covered(words, 0, 50), [kitab]);
+    assert_eq!(covered(words, 60, 90), [din]);
+    assert_eq!(covered(words, 100, 120), [kan]);
+    assert_eq!(covered(words, 60, 120), [format!("{din} {kan}")]);
+    // दिन drawn by two runs, which also draw its neighbours.
+    let split = "(BFGEA B) Tj (MN FN) Tj";
+    assert_eq!(covered(split, 0, 50), [kitab]);
+    assert_eq!(covered(split, 60, 90), [din]);
+    assert_eq!(covered(split, 100, 120), [kan]);
+    // A run per glyph.
+    let glyphs = "(B) Tj (F) Tj (G) Tj (E) Tj (A) Tj ( ) Tj (B) Tj (M) Tj (N) Tj ( ) Tj (F) Tj (N) Tj";
+    assert_eq!(covered(glyphs, 0, 50), [kitab]);
+    assert_eq!(covered(glyphs, 60, 90), [din]);
+    assert_eq!(covered(glyphs, 100, 120), [kan]);
+    // A positioning jump back inside a word gives it two boxes. दिन in two runs, with the jump in the
+    // second: ि 60-70, द 70-80, न 74-84, कन 94-114.
+    let jump = "(BFGEA B) Tj [(M) 300 (N FN)] TJ";
+    assert_eq!(covered(jump, 0, 50), [kitab]);
+    assert_eq!(covered(jump, 60, 84), [din]);
+    assert_eq!(covered(jump, 60, 70), [din]);
+    assert_eq!(covered(jump, 94, 114), [kan]);
+    // The jump in the first run, in किताब: कि 0-20, ताब 14-44, ि 54-64, दन 64-84, कन 94-114.
+    let jump = "[(BF) 300 (GEA B)] TJ (MN FN) Tj";
+    assert_eq!(covered(jump, 0, 44), [kitab]);
+    assert_eq!(covered(jump, 54, 84), [din]);
+    assert_eq!(covered(jump, 94, 114), [kan]);
+    // Z draws the end of दिन and all of कन as one glyph, "न क": no box is कन's own. The runs stay as
+    // drawn, and a cover over किताब still reports no neighbour of them.
+    let glyph = "(BFGEA ) Tj (B) Tj (MZ) Tj";
+    assert_eq!(covered(glyph, 0, 50), [kitab]);
+    assert_eq!(covered(glyph, 60, 70), ["\u{093F}"]);
+}
+
 /// Many covers over the same long line repeat its text in every finding: a small file must not
 /// expand into an unbounded report. Past the budget the audit fails rather than truncate.
 #[test]
@@ -1034,9 +1271,41 @@ fn covered_text_across_findings_is_bounded() {
     assert!(matches!(result, Err(crate::AuditError::TooMuchOutput)), "{:?}", result.map(|f| f.len()));
 }
 
+/// #10677: distant page decoration must leave room to report a genuine cover.
+#[test]
+fn distant_covers_do_not_spend_the_whole_page_cost() {
+    let mut content = b"BT /F1 12 Tf 72 700 Td (SECRET VALUE) Tj ET\n".to_vec();
+    content.extend_from_slice(&b"0 g 0 0 10 10 re f\n".repeat(20));
+    content.extend_from_slice(b"0 g 70 690 120 30 re f\n");
+    let doc = open(one_page(&content, ""));
+    let limits = crate::Limits { comparisons: 23, covered_text: usize::MAX };
+    let findings = crate::audit(&doc, limits).expect("20 bounds checks, one check of the line's box and two words");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].covered_text, "SECRET VALUE");
+}
+
+/// #10677: one word in a far corner (a drawing's title block) stretches the text's bounds over the
+/// whole page. The shapes between it and the rest of the text are still near no line, so they
+/// must not use up the budget and lose the genuine cover.
+#[test]
+fn covers_between_distant_lines_do_not_spend_the_whole_page_cost() {
+    let mut content = b"BT /F1 2 Tf 10 780 Td 2.4 TL\n".to_vec();
+    for _ in 0..100 {
+        content.extend_from_slice(format!("({}) Tj T*\n", "w ".repeat(100)).as_bytes());
+    }
+    content.extend_from_slice(b"ET\nBT /F1 12 Tf 560 20 Td (SCALE) Tj ET\n0 g\n");
+    for i in 0..6_000 {
+        content.extend_from_slice(format!("{} {} 1 1 re f\n", 10 + 3 * (i % 100), 100 + 3 * (i / 100)).as_bytes());
+    }
+    content.extend_from_slice(b"555 15 50 16 re f\n");
+    let findings = audit_redactions(&open(one_page(&content, ""))).expect("within the budget");
+    assert_eq!(findings.iter().map(|f| (f.rect, f.covered_text.as_str())).collect::<Vec<_>>(), [([555.0, 15.0, 605.0, 31.0], "SCALE")]);
+}
+
 /// Covers compared against lines are bounded per page, so content that is quadratic in its
-/// covers and lines fails the audit instead of running for hours. A line costs one comparison per
-/// word: 20 covers against 20 two-word lines are 800.
+/// covers and lines fails the audit instead of running for hours. A line near a cover costs one
+/// comparison per word: 20 thin covers across 20 two-word lines are 800, and finding the lines
+/// near each cover is 2 more.
 #[test]
 fn cover_and_line_comparisons_are_bounded() {
     let mut content = Vec::new();
@@ -1044,18 +1313,19 @@ fn cover_and_line_comparisons_are_bounded() {
         content.extend_from_slice(format!("BT /F1 12 Tf 72 {} Td (Line {i}) Tj ET\n", 700 - 14 * i).as_bytes());
     }
     for _ in 0..20 {
-        content.extend_from_slice(b"1 g 0 0 10 10 re f\n");
+        content.extend_from_slice(b"1 g 73 430 1 290 re f\n");
     }
     let doc = open(one_page(&content, ""));
-    let limits = crate::Limits { comparisons: 799, covered_text: usize::MAX };
+    let limits = crate::Limits { comparisons: 839, covered_text: usize::MAX };
     assert!(matches!(crate::audit(&doc, limits), Err(crate::AuditError::TooManyComparisons)));
-    let limits = crate::Limits { comparisons: 800, covered_text: usize::MAX };
+    let limits = crate::Limits { comparisons: 840, covered_text: usize::MAX };
     assert!(crate::audit(&doc, limits).expect("within the budget").is_empty());
 }
 
 /// A highlight is compared with the page once per quad, so it is charged once per quad: one
 /// annotation with a few hundred thousand `/QuadPoints` must not be checked for the price of one
-/// cover (review on #2408). 20 quads against 20 two-word lines are 800; the `/Rect` alone is 40.
+/// cover (review on #2408). 20 thin quads across 20 two-word lines are 800, plus 25 to find the
+/// lines near them (400 boxes); the `/Rect` alone is 40, plus 2.
 #[test]
 fn a_highlights_quads_count_against_the_comparison_bound() {
     let mut content = Vec::new();
@@ -1069,14 +1339,14 @@ fn a_highlights_quads_count_against_the_comparison_bound() {
         b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
         b.add_stream(&content);
         b.add(FONT);
-        let quads = "0 10 10 10 0 0 10 0 ".repeat(quads);
-        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [0 0 10 10] /C [0 0 0] /QuadPoints [{quads}] >>"));
+        let quads = "73 720 74 720 73 430 74 430 ".repeat(quads);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 430 74 720] /C [0 0 0] /QuadPoints [{quads}] >>"));
         crate::audit(&open(b.build()), crate::Limits { comparisons, covered_text: usize::MAX })
     };
-    assert!(matches!(audit(20, 799), Err(crate::AuditError::TooManyComparisons)));
-    assert!(audit(20, 800).expect("within the budget").is_empty());
-    assert!(matches!(audit(0, 39), Err(crate::AuditError::TooManyComparisons)));
-    assert!(audit(0, 40).expect("within the budget").is_empty());
+    assert!(matches!(audit(20, 824), Err(crate::AuditError::TooManyComparisons)));
+    assert!(audit(20, 825).expect("within the budget").is_empty());
+    assert!(matches!(audit(0, 41), Err(crate::AuditError::TooManyComparisons)));
+    assert!(audit(0, 42).expect("within the budget").is_empty());
 }
 
 /// A run that draws no word still costs a comparison: the covered text walks every run of a
@@ -1095,8 +1365,8 @@ fn runs_without_words_count_against_the_comparison_bound() {
     let doc = open(one_page(&content, ""));
     let lines = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).expect("text");
     assert_eq!(lines.iter().map(|l| (l.ink.len(), l.runs().count())).collect::<Vec<_>>(), [(1, 51)]);
-    // Plus the hidden line's text, read once to copy it.
-    let text = lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
+    // Plus the check of the line's box, and the hidden line's text, read once to copy it.
+    let text = 1 + lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
     let limits = crate::Limits { comparisons: 50 + text, covered_text: usize::MAX };
     assert!(matches!(crate::audit(&doc, limits), Err(crate::AuditError::TooManyComparisons)));
     let limits = crate::Limits { comparisons: 51 + text, covered_text: usize::MAX };
@@ -1147,7 +1417,7 @@ fn withheld_covered_text_is_not_assembled() {
     const PAGE: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
     let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n", ""));
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
-    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, covered_text: 0 };
+    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
     let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
@@ -1272,6 +1542,21 @@ fn grid_work_past_the_page_bound_is_refused() {
     let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], -1)];
     let result = crate::cover::painted(rects, true, &mut work);
     assert!(matches!(result, Err(crate::AuditError::TooMuchPathWork)), "{result:?}");
+}
+
+/// A whole fill's union only refines the covers its rectangles already give, so when the page's
+/// allowance is spent it keeps the rectangles instead of failing the audit. The page counts whole
+/// fills apart from the other fills, which keep their full allowance.
+#[test]
+fn a_whole_fill_past_the_page_bound_keeps_its_rectangles() {
+    let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], 1)];
+    let mut work = usize::MAX / 2;
+    let result = crate::cover::painted_whole(rects.clone(), &mut work).expect("no error");
+    assert_eq!(result, vec![[0.0, 0.0, 2.0, 2.0], [1.0, 1.0, 3.0, 3.0]]);
+    assert_eq!(work, usize::MAX / 2);
+    let mut work = 0;
+    crate::cover::painted_whole(rects, &mut work).expect("no error");
+    assert!(work > 0);
 }
 
 /// The renderer takes an operator's operands from the end and ignores surplus ones before them:
@@ -1402,6 +1687,170 @@ fn a_skewed_hole_does_not_hide_text_under_the_frame() {
     assert!(!findings.is_empty() && findings.iter().all(|f| f.covered_text == "I"), "{findings:?}");
 }
 
+#[test]
+fn sc_scn_fills_inherited_form_resources_and_translucent_squares_are_handled() {
+    for set_dark in ["/DeviceGray cs 0 sc", "/DeviceRGB cs 0 0 0 scn", "/DeviceCMYK cs 0 0 0 1 sc", "/Indexed /DeviceRGB 1 <FFFFFF000000> cs 1 sc"] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n{set_dark}\n98 688 94 32 re f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{set_dark}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SECRET");
+    }
+
+    // Named /ColorSpace resource entry for /Indexed and unsupported colour spaces leaving a dark fill intact.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /CS1 [/Indexed /DeviceRGB 1 <FFFFFF000000>] >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n/CS1 cs 1 sc\n98 688 94 32 re f\n");
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET");
+
+    let unsupported = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n0 g\n/UnknownCS cs 1 sc\n98 688 94 32 re f\n";
+    let findings = audit_redactions(&open(one_page(unsupported, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "unsupported cs leaves dark fill intact: {findings:?}");
+
+    // A form XObject without its own /Resources inherits the enclosing page/form resources
+    // (ISO 32000-2 §8.10.2), so a nested form drawn from it is still audited.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Outer 6 0 R /Inner 7 0 R >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n/Outer Do\n");
+    b.add(FONT);
+    b.add_stream_with(b"/Inner Do\n", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    b.add_stream_with(b"0 g\n98 688 94 32 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET");
+
+    // A /Square annotation without /AP and with non-stroking opacity /ca < 1.0 is translucent,
+    // whereas one with /AP ignores /ca per ISO 32000-2 §12.5.5.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+    b.add(FONT);
+    b.add("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.5 >>");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+    b.add(FONT);
+    b.add("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.5 /AP << /N 7 0 R >> >>");
+    b.add_stream_with(b"0 g\n0 0 105 40 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 105 40]");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+/// A square whose appearance paints with a translucent fill is no cover whichever keys carry
+/// the opacity, and one whose appearance paints opaque is, whatever `/ca` says; without an
+/// appearance the fill's opacity is `/ca`, and `/CA` alone is the border's.
+#[test]
+fn square_cover_follows_what_its_appearance_paints() {
+    let audit_square = |annot: &str, appearance: Option<(&str, &str)>| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+        b.add(FONT);
+        b.add(annot);
+        if let Some((content, resources)) = appearance {
+            b.add_stream_with(content.as_bytes(), &format!("/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << {resources} >>"));
+            // Object 8, for an appearance that draws an image.
+            b.add_stream_with(&[0], "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8");
+        }
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let translucent = ("/GS0 gs 0 g 0 0 105 40 re f\n", "/ExtGState << /GS0 << /ca 0.3 /CA 0.3 >> >>");
+    for keys in ["/ca 0.3", "/CA 0.3", "/CA 0.3 /ca 0.3"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] {keys} /AP << /N 7 0 R >> >>");
+        let findings = audit_square(&annot, Some(translucent));
+        assert!(findings.is_empty(), "{keys}: {findings:?}");
+    }
+    // The appearance paints opaque black whatever `/ca` claims.
+    let opaque = ("0 g 0 0 105 40 re f\n", "");
+    let findings =
+        audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.3 /ca 0.3 /AP << /N 7 0 R >> >>", Some(opaque));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    // Opaque shapes the audit does not model as rectangles still hide the text: a cloudy border's
+    // curved interior, an image, a shading. Translucent ones do not.
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 /AP << /N 7 0 R >> >>";
+    for (content, resources) in [
+        ("0 g 10 0 m 50 -5 90 5 100 20 c 90 35 50 45 10 40 c 0 20 l h f\n", ""),
+        ("100 0 0 40 0 0 cm /Im Do\n", "/XObject << /Im 8 0 R >>"),
+        ("/Sh0 sh\n", "/Shading << >>"),
+    ] {
+        let findings = audit_square(annot, Some((content, resources)));
+        assert_eq!(findings.len(), 1, "{content}: {findings:?}");
+        let translucent = format!("/GS0 gs {content}");
+        let resources = format!("{resources} /ExtGState << /GS0 << /ca 0.3 >> >>");
+        let findings = audit_square(annot, Some((&translucent, &resources)));
+        assert!(findings.is_empty(), "translucent {content}: {findings:?}");
+    }
+    // No appearance: an opaque fill with a translucent border covers; a translucent fill does not.
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 /ca 1 >>", None);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 1 /ca 0.5 >>", None);
+    assert!(findings.is_empty(), "{findings:?}");
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 >>", None);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// `sc`/`scn` in an ICC-based, CIE-based or Separation space paints a dark cover after a light
+/// fill; so does a space that is not read, which must not keep the light colour.
+#[test]
+fn array_colour_spaces_do_not_keep_a_stale_light_fill() {
+    let spaces = [
+        ("[/ICCBased 6 0 R]", "0 0 0 sc"),
+        ("[/CalRGB << /WhitePoint [0.95 1 1.09] >>]", "0 0 0 sc"),
+        ("[/CalGray << /WhitePoint [0.95 1 1.09] >>]", "0 sc"),
+        ("[/Separation /Black /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 >>]", "1 scn"),
+        ("[/Indexed [/ICCBased 6 0 R] 1 <FFFFFF000000>]", "1 sc"),
+    ];
+    for (space, set_dark) in spaces {
+        for light in ["0.8 g", "/DeviceRGB cs .8 .8 .8 sc"] {
+            let mut b = Builder::new();
+            b.add("<< /Type /Catalog /Pages 2 0 R >>");
+            b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+            b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /Cs1 {space} >> >> >>"));
+            b.add_stream(format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n{light}\n/Cs1 cs {set_dark}\n98 688 94 32 re f\n").as_bytes());
+            b.add(FONT);
+            b.add_stream_with(b"", "/N 3");
+            let findings = audit_redactions(&open(b.build())).expect("audit must run");
+            assert_eq!(findings.len(), 1, "{space} after {light}: {findings:?}");
+        }
+    }
+}
+
+/// A big Indexed lookup string in the page resources is not copied by every `cs` that names it.
+#[test]
+fn repeated_cs_over_a_large_lookup_stays_cheap() {
+    let lookup = "00".repeat(2_000_000);
+    let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n".to_vec();
+    for _ in 0..20_000 {
+        content.extend_from_slice(b"/C cs\n");
+    }
+    content.extend_from_slice(b"98 688 94 32 re f\n");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /C [/Indexed /DeviceRGB 255 <{lookup}>] >> >> >>"));
+    b.add_stream(&content);
+    b.add(FONT);
+    let start = std::time::Instant::now();
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
 /// Copying a covered line's text walks all of it, padding included, so a long padded line under
 /// many covers costs its bytes once per cover, not one run per cover (CodeRabbit).
 #[test]
@@ -1420,8 +1869,8 @@ fn covered_text_bytes_count_against_the_comparison_bound() {
     assert_eq!(lines.len(), 1);
     let bytes = lines[0].text.len();
     assert!(bytes > 20_000, "{bytes} bytes of text");
-    // Each cover: one comparison for the line, plus its bytes when it is hidden.
-    let exact = crate::Limits { comparisons: 10 * (1 + bytes / crate::TEXT_BYTES_PER_COMPARISON), covered_text: usize::MAX };
+    // Each cover: one comparison for the line's box and one for its word, plus its bytes when it is hidden.
+    let exact = crate::Limits { comparisons: 10 * (2 + bytes / crate::TEXT_BYTES_PER_COMPARISON), covered_text: usize::MAX };
     let findings = crate::audit(&doc, exact).expect("within the budget");
     assert_eq!(findings.len(), 10, "{findings:?}");
     assert!(findings.iter().all(|f| f.covered_text == "SECRET"), "{findings:?}");
@@ -1647,4 +2096,47 @@ fn nested_marked_content_inside_hidden_oc_is_not_reported() {
     b.add("<< /Type /OCG /Name (Hidden) >>");
     let findings = audit_redactions(&open(b.build())).expect("audit must run");
     assert!(findings.is_empty(), "box inside nested marked content on hidden OC layer must not be reported: {findings:?}");
+}
+
+#[test]
+fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
+    // 1. Selecting a Device space via `cs` resets fill colour to black even without `sc`/`scn`.
+    for cs_op in ["/DeviceGray cs", "/DeviceRGB cs", "/DeviceCMYK cs"] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n{cs_op}\n98 688 94 32 re f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{cs_op}: {findings:?}");
+    }
+
+    // `cs` into Indexed resets fill to index 0 (white hides nothing over black reset, black catches dark cover).
+    let white_idx = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n0 g\n[/Indexed /DeviceRGB 1 <FFFFFF000000>] cs\n98 688 94 32 re f\n";
+    let findings = audit_redactions(&open(one_page(white_idx, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "index-0 white becomes HiddenUnderWhite: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::HiddenUnderWhite);
+
+    let black_idx = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n[/Indexed /DeviceRGB 1 <000000FFFFFF>] cs\n98 688 94 32 re f\n";
+    let findings = audit_redactions(&open(one_page(black_idx, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "index-0 black resets white fill: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+
+    // 2. Unreadable /Indexed lookup stream falls back to Unsupported instead of failing the audit.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /BadIdx [/Indexed /DeviceRGB 1 6 0 R] >> >> >>",
+    );
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n0 g\n/BadIdx cs\n98 688 94 32 re f\n");
+    b.add(FONT);
+    b.add_stream_with(b"not-flate", "/Filter /FlateDecode");
+    let findings = audit_redactions(&open(b.build())).expect("corrupt lookup stream should not fail audit");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+
+    // 3. Oversized /Indexed lookup table + thousands of `q` copies completes without memory blow-up.
+    let oversized_hex: String = "00".repeat(65_536);
+    let q_ops = "q\n".repeat(5_000);
+    let q_tail = "Q\n".repeat(5_000);
+    let content =
+        format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n[/Indexed /DeviceRGB 1 <{oversized_hex}>] cs\n{q_ops}0 sc\n98 688 94 32 re f\n{q_tail}");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
 }

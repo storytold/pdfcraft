@@ -72,7 +72,7 @@ pub fn tile_large_images(doc: &mut Document) -> TileReport {
             continue;
         }
         masks.extend([b"SMask".as_slice(), b"Mask"].into_iter().filter_map(|key| s.dict.reference(key)));
-        if size(s).is_some_and(|(w, h)| u64::from(w) * u64::from(h) > DOWNSAMPLED_ABOVE) {
+        if size(doc, s).is_some_and(|(w, h)| u64::from(w) * u64::from(h) > DOWNSAMPLED_ABOVE) {
             large.push(r);
         }
     }
@@ -93,8 +93,8 @@ pub fn tile_large_images(doc: &mut Document) -> TileReport {
 }
 
 /// An image's `/Width` and `/Height`, when both are positive.
-fn size(s: &Stream) -> Option<(u32, u32)> {
-    let side = |key: &[u8]| s.dict.int(key).and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
+fn size(doc: &Document, s: &Stream) -> Option<(u32, u32)> {
+    let side = |key: &[u8]| images::int_of(doc, &s.dict, key).and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
     Some((side(b"Width")?, side(b"Height")?))
 }
 
@@ -139,7 +139,7 @@ impl StoredSamples {
                 }
                 let bits_per_pixel = components.checked_mul(usize::try_from(bits_per_component).ok()?)?;
                 let len = row_bytes(w, bits_per_pixel)?.checked_mul(usize::try_from(h).ok()?)?;
-                let mut data = budget.decode(doc, s, images::allowance(len, h)?).ok()?;
+                let mut data = budget.decode(doc, &images::with_direct_size(doc, s), images::allowance(len, h)?).ok()?;
                 // Fewer bytes would leave rows unpainted; readers ignore what follows the last row.
                 if data.len() < len {
                     return None;
@@ -222,7 +222,7 @@ struct Tiles {
 
 /// Image `image` cut into tiles, or `None` when it can't be read faithfully.
 fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Tiles> {
-    let dims = size(image)?;
+    let dims = size(doc, image)?;
     let samples = StoredSamples::decode(doc, image, dims, false, budget)?;
     // A soft mask overrides `/Mask` (ISO 32000-2, the image dictionary's `/SMask`). A mask stream
     // goes into the same tiles, so it has to have the image's size.
@@ -230,7 +230,7 @@ fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Til
     let mask_key: &'static [u8] = if soft { b"SMask" } else { b"Mask" };
     let mask_object = image.dict.get(mask_key).map(|m| doc.resolve(m));
     let mask = match mask_object.as_deref() {
-        Some(Object::Stream(m)) if size(m) == Some(dims) => Some((m, StoredSamples::decode(doc, m, dims, soft, budget)?)),
+        Some(Object::Stream(m)) if size(doc, m) == Some(dims) => Some((m, StoredSamples::decode(doc, m, dims, soft, budget)?)),
         // A colour key mask goes on each tile as it is (`tile_dict`).
         Some(Object::Array(_)) if !soft => None,
         None | Some(Object::Null) => None,

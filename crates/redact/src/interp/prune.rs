@@ -292,12 +292,15 @@ fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
 /// replaced by a private copy on its node, so a dictionary object shared with other nodes is
 /// left as it is for them. Retired properties are likewise unlinked only when none of the
 /// holder's pages or inheriting forms names them. Fails closed when use cannot be determined.
+/// A doomed XObject or retired property list is matched under every generation the document reads
+/// it by ([`with_aliases`]).
 pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_properties: &[Object]) -> Result<(), RedactError> {
     crate::type3::unlink_type3(doc)?;
     if doomed.is_empty() && retired_properties.is_empty() {
         return Ok(());
     }
-    let doomed: HashSet<ObjRef> = doomed.iter().copied().collect();
+    let doomed = with_aliases(doc, doomed);
+    let retired_properties = &with_property_aliases(doc, retired_properties);
     let (holders, _) = resource_holders(doc);
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
@@ -357,6 +360,40 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     // holder is cleaned.
     unlink_from_forms(doc, &holder_nodes, &doomed, retired_properties)?;
     Ok(())
+}
+
+/// `refs`, and every other reference that reads the same object: in a repaired file whose
+/// cross-reference row and object header give different generations, cos reads the object under
+/// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
+/// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
+pub(crate) fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+    let mut all = HashSet::with_capacity(refs.len());
+    for r in refs {
+        all.insert(*r);
+        let accepted = doc.accepted_generations(r.num);
+        if accepted.contains(&r.generation) {
+            all.extend(accepted.into_iter().map(|generation| ObjRef::new(r.num, generation)));
+        }
+    }
+    all
+}
+
+/// `retired`, and for each reference among them the same reference under every other generation
+/// the document reads its object by ([`with_aliases`]), so a resource naming a removed property
+/// list under its other generation is matched too.
+fn with_property_aliases(doc: &Document, retired: &[Object]) -> Vec<Object> {
+    let mut all = retired.to_vec();
+    for value in retired {
+        if let Object::Ref(r) = value {
+            for alias in with_aliases(doc, &[*r]) {
+                let alias = Object::Ref(alias);
+                if !all.contains(&alias) {
+                    all.push(alias);
+                }
+            }
+        }
+    }
+    all
 }
 
 /// Retire only properties removed from a rewritten scope, preserving names still used by any
@@ -615,6 +652,22 @@ pub(super) fn extgstate_font(
     Some((metrics, vertical, size, glyph_shift))
 }
 
+/// Every object along the reference chain from `value`: a name can lead to a reference-valued
+/// object whose value is the pattern cell or picture, and that is what must not stay reachable.
+pub(crate) fn reference_chain(doc: &Document, value: &Object) -> Vec<ObjRef> {
+    let mut chain = Vec::new();
+    let mut next = value.as_ref();
+    for _ in 0..MAX_DEPTH {
+        let Some(reference) = next else { break };
+        chain.push(reference);
+        next = match &*doc.get(reference) {
+            Object::Ref(r) => Some(*r),
+            _ => None,
+        };
+    }
+    chain
+}
+
 /// Drop every `/Pattern` entry this scope saw selected but no surviving painting operator drew
 /// with. The `scn` that selected it stays in the content, so the page names a pattern its
 /// resources no longer hold; nothing surviving paints with that colour, and
@@ -635,17 +688,7 @@ pub(crate) fn prune_patterns(doc: &Document, res: &mut Dict, seen: &[Vec<u8>], p
         if !painted.contains(n)
             && let Some(value) = pat.get(n)
         {
-            // Every object along the reference chain: a name can lead to a reference-valued
-            // object whose value is the cell, and the cell is what must not stay reachable.
-            let mut next = value.as_ref();
-            for _ in 0..MAX_DEPTH {
-                let Some(reference) = next else { break };
-                pruned.push(reference);
-                next = match &*doc.get(reference) {
-                    Object::Ref(r) => Some(*r),
-                    _ => None,
-                };
-            }
+            pruned.extend(reference_chain(doc, value));
             pat.remove(n);
             dropped += 1;
         }
