@@ -13995,9 +13995,9 @@ fn a_png_background_keeps_its_date_overlay_after_save() {
         })
         .unwrap();
     assert!(matches!(stamp.get(b"PCLineOverPicture"), Some(pdfcraft_cos::Object::Bool(true))));
-    assert!(
-        matches!(stamp.get(b"PCLinePosition"), Some(pdfcraft_cos::Object::Array(p)) if p == &[pdfcraft_cos::Object::Real(0.0), pdfcraft_cos::Object::Real(0.5)])
-    );
+    let position = stamp.get(b"PCLinePosition").unwrap().as_array().unwrap();
+    assert_eq!(position.len(), 2);
+    assert_eq!([position[0].as_f64().unwrap(), position[1].as_f64().unwrap()], [0.0, 0.5]);
     assert_eq!(stamp.get(b"PCByLine").and_then(pdfcraft_cos::Object::as_string).map(pdfcraft_cos::PdfString::to_text), Some(date.clone()));
     let ap = doc.resolve(stamp.get(b"AP").unwrap());
     let normal = doc.get(ap.as_dict().unwrap().reference(b"N").unwrap());
