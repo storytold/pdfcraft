@@ -1,0 +1,354 @@
+//! Characters that stand alone, which the detector does not see.
+//!
+//! The detection model was made to find words. On a page read whole it gives a digit on its own
+//! next to nothing: the `1` of `1 120,00`, where a space separates the thousands, or a quantity
+//! alone in its cell. The recogniser is never shown it, so the amount reads `120,00` and the cell
+//! is empty.
+//!
+//! So a character's worth of ink that no word's box touches, on the row of a word that was found
+//! and of about its height, gets a box of its own. The box then joins the line like any other.
+//! Rules, dots, dashes, bullets, tick boxes and ditto marks do not have the shape of a character.
+
+use rten_imageproc::{BoundingRect, RectF, RotatedRect};
+
+/// A character's width, as fractions of its height. Narrower ink is a bar; ink about as wide as it
+/// is tall is a bullet or a tick box more often than a wide letter.
+const WIDTH: (f32, f32) = (0.2, 0.8);
+/// A character's height, as fractions of the height of a word's box on its row.
+const HEIGHT: (f32, f32) = (0.5, 1.4);
+/// How much of a character's height must lie within the word's box for them to share a row.
+const ON_ROW: f32 = 0.7;
+/// The least height of a character, in pixels: smaller ink is dust, or too small to read.
+const MIN_HEIGHT: u32 = 12;
+/// How many times the usual width of its strokes a character is on its widest row: the bar of a
+/// `7`, the foot or the flag of a `1`. A stroke that is about as wide all along is a bar, a slash
+/// or half a ditto mark.
+const WIDEST: f32 = 1.5;
+/// Ink this near a word's box, in pixels, is the word's own.
+const NEAR: f32 = 2.0;
+/// The detector grows its boxes by this many pixels on each side; these are grown the same.
+const GROW: f32 = 3.0;
+/// Ink is darker than this percentage of the paper's grey (the image's median).
+const INK_PERCENT: u32 = 60;
+
+/// A connected piece of ink: its bounds in pixels, right and bottom exclusive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Piece {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl Piece {
+    fn join(&mut self, other: Piece) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
+    }
+
+    /// Whether its size alone lets it be a character.
+    fn is_character(&self) -> bool {
+        let (w, h) = (self.right.saturating_sub(self.left), self.bottom.saturating_sub(self.top));
+        h >= MIN_HEIGHT && (WIDTH.0 * h as f32..=WIDTH.1 * h as f32).contains(&(w as f32))
+    }
+}
+
+/// Add to `words`, the boxes found in `pixels` (`width` × `height`, 1 or 3 bytes per pixel), a box
+/// for each character standing alone on a row of them. A box that lies within such a character
+/// covers only a part of it and is replaced. Pixels that are not that size change nothing.
+pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], width: u32, height: u32) {
+    if words.is_empty() {
+        return;
+    }
+    let Some((pieces, threshold)) = characters(pixels, width, height) else { return };
+    // The same budget as the other comparisons of every word with every other.
+    if pieces.len().saturating_mul(words.len()) > crate::merge::ROVER_MAX_COMPARISONS {
+        return;
+    }
+    let boxes: Vec<RectF> = words.iter().map(|w| w.bounding_rect()).collect();
+    let mut replaced = vec![false; words.len()];
+    let mut added = Vec::new();
+    for piece in pieces {
+        let (l, t, r, b) = (piece.left as f32, piece.top as f32, piece.right as f32, piece.bottom as f32);
+        let h = b - t;
+        let within = |w: &RectF| w.left() >= l - 1.0 && w.right() <= r + 1.0 && w.top() >= t - 1.0 && w.bottom() <= b + 1.0;
+        let touches = |w: &RectF| l < w.right() + NEAR && r > w.left() - NEAR && t < w.bottom() + NEAR && b > w.top() - NEAR;
+        let shares_row = |w: &RectF| {
+            let tall = w.bottom() - w.top();
+            // A box taller than wide is a word on its side, or no word.
+            w.right() - w.left() > tall && (HEIGHT.0 * tall..=HEIGHT.1 * tall).contains(&h) && w.bottom().min(b) - w.top().max(t) >= ON_ROW * h
+        };
+        let mut on_row = false;
+        let mut taken = false;
+        for w in &boxes {
+            if !within(w) {
+                taken |= touches(w);
+                on_row |= shares_row(w);
+            }
+        }
+        if taken || !on_row || is_stroke(&piece, pixels, width, height, threshold) {
+            continue;
+        }
+        for (replaced, w) in replaced.iter_mut().zip(&boxes) {
+            *replaced |= within(w);
+        }
+        added.push(RotatedRect::from_rect(RectF::from_tlbr(t - GROW, l - GROW, b + GROW, r + GROW)));
+    }
+    let mut replaced = replaced.into_iter();
+    words.retain(|_| !replaced.next().unwrap_or(false));
+    words.extend(added);
+}
+
+/// Whether `piece` is a single stroke of one width, and so no character ([`WIDEST`]).
+fn is_stroke(piece: &Piece, pixels: &[u8], width: u32, height: u32, threshold: u32) -> bool {
+    let channels = pixels.len() / (width as usize * height as usize).max(1);
+    let row_bytes = width as usize * channels;
+    let across = piece.left as usize * channels..piece.right as usize * channels;
+    // The longest run of ink on each row.
+    let mut widths: Vec<usize> = pixels
+        .chunks_exact(row_bytes.max(1))
+        .skip(piece.top as usize)
+        .take((piece.bottom - piece.top) as usize)
+        .filter_map(|row| row.get(across.clone()))
+        .map(|row| {
+            let (mut run, mut longest) = (0, 0);
+            for px in row.chunks_exact(channels.max(1)) {
+                run = if grey(px) < threshold { run + 1 } else { 0 };
+                longest = longest.max(run);
+            }
+            longest
+        })
+        .collect();
+    widths.sort_unstable();
+    let (Some(&usual), Some(&widest)) = (widths.get(widths.len() / 2), widths.last()) else { return true };
+    widest as f32 <= WIDEST * usual as f32
+}
+
+/// The connected pieces of ink that have the size of a character, and the grey under which a pixel
+/// is ink, or `None` when `pixels` is not a
+/// `width` × `height` image. Reads the page row by row and keeps only the pieces the row above
+/// reached, so a photo or a noisy scan costs little memory.
+fn characters(pixels: &[u8], width: u32, height: u32) -> Option<(Vec<Piece>, u32)> {
+    let area = (width as usize).checked_mul(height as usize).filter(|&a| a > 0)?;
+    let channels = [1, 3].into_iter().find(|c| area.checked_mul(*c) == Some(pixels.len()))?;
+    let threshold = ink_threshold(pixels, channels, area);
+    let mut found = Vec::new();
+    // The runs of ink of the row above, as (first pixel, one past the last, index in `live`).
+    let mut above: Vec<(u32, u32, usize)> = Vec::new();
+    let mut live: Vec<Piece> = Vec::new();
+    for (y, row) in (0u32..).zip(pixels.chunks_exact(width as usize * channels)) {
+        let mut parent: Vec<usize> = (0..live.len()).collect();
+        let mut runs = Vec::new();
+        let mut first_above = 0;
+        let mut start = None;
+        // One blank pixel past the end closes a run that reaches the edge.
+        let inked = row.chunks_exact(channels).map(|px| grey(px) < threshold).chain(std::iter::once(false));
+        for (x, ink) in (0u32..).zip(inked) {
+            match (start, ink) {
+                (None, true) => start = Some(x),
+                (Some(left), false) => {
+                    start = None;
+                    let run = live.len();
+                    live.push(Piece { left, top: y, right: x, bottom: y + 1 });
+                    parent.push(run);
+                    // Pixels that meet at a corner are connected.
+                    while above.get(first_above).is_some_and(|a| a.1 < left) {
+                        first_above += 1;
+                    }
+                    for &(_, _, piece) in above.iter().skip(first_above).take_while(|a| a.0 <= x) {
+                        let (ours, theirs) = (root(&parent, run), root(&parent, piece));
+                        if ours != theirs {
+                            // The run joins the first piece it meets and the others join that one,
+                            // which keeps the way to a root short.
+                            let (from, to) = if ours == run { (ours, theirs) } else { (theirs, ours) };
+                            let joined = live[from];
+                            live[to].join(joined);
+                            parent[from] = to;
+                        }
+                    }
+                    runs.push((left, x, run));
+                }
+                _ => {}
+            }
+        }
+        // A piece with no run on this row is complete.
+        let mut kept: Vec<Piece> = Vec::new();
+        let mut place: Vec<Option<usize>> = vec![None; live.len()];
+        for run in &mut runs {
+            let piece = root(&parent, run.2);
+            run.2 = *place[piece].get_or_insert_with(|| {
+                kept.push(live[piece]);
+                kept.len() - 1
+            });
+        }
+        found.extend((0..live.len()).filter(|&i| parent[i] == i && place[i].is_none()).map(|i| live[i]).filter(Piece::is_character));
+        live = kept;
+        above = runs;
+    }
+    found.extend(live.into_iter().filter(Piece::is_character));
+    Some((found, threshold))
+}
+
+/// The piece that `piece` was joined to, or itself.
+fn root(parent: &[usize], mut piece: usize) -> usize {
+    while parent[piece] != piece {
+        piece = parent[piece];
+    }
+    piece
+}
+
+/// The grey under which a pixel is ink: a share of the paper's, which is the median grey.
+fn ink_threshold(pixels: &[u8], channels: usize, area: usize) -> u32 {
+    let mut histogram = [0usize; 256];
+    for px in pixels.chunks_exact(channels) {
+        histogram[grey(px).min(255) as usize] += 1;
+    }
+    let mut seen = 0;
+    let median = (0u32..)
+        .zip(histogram)
+        .find(|&(_, n)| {
+            seen += n;
+            seen * 2 >= area
+        })
+        .map_or(255, |(grey, _)| grey);
+    median * INK_PERCENT / 100
+}
+
+fn grey(px: &[u8]) -> u32 {
+    match px {
+        [g] => u32::from(*g),
+        [r, g, b] => (299 * u32::from(*r) + 587 * u32::from(*g) + 114 * u32::from(*b)) / 1000,
+        _ => 255,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A white 400 × 200 RGB page with `ink` rectangles, [left, top, right, bottom].
+    fn page(ink: &[[u32; 4]]) -> Vec<u8> {
+        let mut px = vec![255u8; 400 * 200 * 3];
+        for &[l, t, r, b] in ink {
+            for y in t..b {
+                let row = (y * 400) as usize * 3;
+                px[row + l as usize * 3..row + r as usize * 3].fill(0);
+            }
+        }
+        px
+    }
+
+    fn boxed([l, t, r, b]: [f32; 4]) -> RotatedRect {
+        RotatedRect::from_rect(RectF::from_tlbr(t, l, b, r))
+    }
+
+    /// The boxes of `words` once the characters standing alone in `ink` are added, left to right.
+    fn with_lone(words: &[[f32; 4]], ink: &[[u32; 4]]) -> Vec<[f32; 4]> {
+        let mut words: Vec<RotatedRect> = words.iter().copied().map(boxed).collect();
+        add_lone_characters(&mut words, &page(ink), 400, 200);
+        let mut found: Vec<[f32; 4]> =
+            words.iter().map(|w| w.bounding_rect()).map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(f32::round)).collect();
+        found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        found
+    }
+
+    /// The word the detector found on the row, and its ink: 24 pixels tall.
+    const WORD: [f32; 4] = [100.0, 50.0, 180.0, 80.0];
+    const WORD_INK: [u32; 4] = [103, 53, 177, 77];
+
+    /// The ink of a `1` that fills these bounds: a stem and a foot.
+    fn one([l, t, r, b]: [u32; 4]) -> Vec<[u32; 4]> {
+        let stem = (r - l) / 3;
+        vec![[l + stem, t, r - stem, b], [l, b - 3, r, b]]
+    }
+
+    #[test]
+    fn a_digit_alone_on_a_words_row_gets_a_box() {
+        // The `1` of `1 120`, a thousands space before the word; then a digit alone in a cell, its
+        // rules around it.
+        let cell = [[280, 40, 340, 42], [280, 88, 340, 90], [280, 40, 282, 90], [338, 40, 340, 90]];
+        let ink = [vec![WORD_INK], one([75, 53, 85, 77]), one([303, 53, 317, 77]), cell.to_vec()].concat();
+        assert_eq!(with_lone(&[WORD], &ink), vec![[72.0, 50.0, 88.0, 80.0], WORD, [300.0, 50.0, 320.0, 80.0]]);
+    }
+
+    #[test]
+    fn a_box_over_a_part_of_a_digit_gives_way_to_the_whole() {
+        let part = [306.0, 58.0, 313.0, 70.0];
+        let digit = one([303, 53, 317, 77]);
+        assert_eq!(with_lone(&[WORD, part], &[vec![WORD_INK], digit.clone()].concat()), vec![WORD, [300.0, 50.0, 320.0, 80.0]]);
+        // A part alone is no word: nothing says that a row of text runs there.
+        assert_eq!(with_lone(&[part], &digit), vec![part]);
+    }
+
+    #[test]
+    fn ink_that_is_no_character_gets_no_box() {
+        for (what, ink) in [
+            ("a dot", vec![[303, 71, 309, 77]]),
+            ("a dash", vec![[303, 62, 317, 66]]),
+            ("a bar", vec![[303, 53, 306, 77]]),
+            ("a thick bar", vec![[303, 53, 310, 77]]),
+            ("a thin line with a foot", one([303, 53, 307, 77])),
+            ("a rule", one([303, 0, 317, 200])),
+            ("a bullet", vec![[303, 57, 319, 73]]),
+            ("a cross", vec![[310, 57, 312, 73], [303, 64, 319, 66]]),
+            // Two slanted strokes, a pixel wider here and there as handwriting is.
+            ("a ditto mark", [303, 313].iter().flat_map(|&l| (0..8).map(move |i| [l + 7 - i, 53 + i * 2, l + 10 - i + i % 2, 55 + i * 2])).collect()),
+            ("a tick box", vec![[303, 53, 327, 55], [303, 75, 327, 77], [303, 53, 305, 77], [325, 53, 327, 77]]),
+            ("ink on another row", one([303, 103, 317, 127])),
+            ("ink half off the row", one([303, 66, 317, 90])),
+            ("a small mark", one([303, 60, 310, 73])),
+            ("the word's own ink", one([181, 53, 190, 77])),
+        ] {
+            let ink = [&[WORD_INK][..], &ink[..]].concat();
+            assert_eq!(with_lone(&[WORD], &ink), vec![WORD], "{what}");
+        }
+        // Dust can be as tall as very small print.
+        let small = [100.0, 50.0, 140.0, 66.0];
+        assert_eq!(with_lone(&[small], &one([303, 53, 309, 63])), vec![small]);
+        // Beside a word on its side, a row runs down the page.
+        let sideways = [100.0, 40.0, 130.0, 120.0];
+        assert_eq!(with_lone(&[sideways], &one([303, 60, 320, 100])), vec![sideways]);
+    }
+
+    /// The strokes of a character are one piece wherever they meet: at its foot, on its last row,
+    /// or corner to corner.
+    #[test]
+    fn strokes_that_meet_are_one_piece() {
+        let whole = Piece { left: 20, top: 20, right: 34, bottom: 44 };
+        for (what, ink) in [
+            ("U", vec![[20, 20, 23, 44], [31, 20, 34, 44], [20, 41, 34, 44]]),
+            ("two bridges", vec![[20, 20, 23, 44], [26, 20, 28, 44], [31, 20, 34, 44], [20, 30, 28, 32], [26, 38, 34, 40]]),
+            ("O", vec![[20, 20, 34, 23], [20, 20, 23, 44], [31, 20, 34, 44], [20, 41, 34, 44]]),
+            ("corners", vec![[27, 20, 34, 32], [20, 32, 27, 44]]),
+        ] {
+            assert_eq!(characters(&page(&ink), 400, 200).map(|c| c.0), Some(vec![whole]), "{what}");
+        }
+        let at_the_edge = [[386, 176, 400, 200]];
+        let last = Piece { left: 386, top: 176, right: 400, bottom: 200 };
+        assert_eq!(characters(&page(&at_the_edge), 400, 200).map(|c| c.0), Some(vec![last]));
+    }
+
+    #[test]
+    fn odd_input_changes_nothing() {
+        let word = || vec![boxed(WORD)];
+        let ink = page(&[vec![WORD_INK], one([303, 53, 317, 77])].concat());
+        for (pixels, w, h) in [(&ink[..], 0, 200), (&ink[..], 400, 0), (&ink[..], 401, 200), (&ink[..], u32::MAX, u32::MAX), (&[][..], 400, 200)] {
+            let mut words = word();
+            add_lone_characters(&mut words, pixels, w, h);
+            assert_eq!(words.len(), 1, "{w} × {h}");
+        }
+        let mut none = Vec::new();
+        add_lone_characters(&mut none, &ink, 400, 200);
+        assert!(none.is_empty());
+        // A grey page is read as well, and a black one holds no ink.
+        let grey: Vec<u8> = ink.as_chunks::<3>().0.iter().map(|px| px[0]).collect();
+        let mut words = word();
+        add_lone_characters(&mut words, &grey, 400, 200);
+        assert_eq!(words.len(), 2);
+        let mut words = word();
+        add_lone_characters(&mut words, &[0; 400 * 200], 400, 200);
+        assert_eq!(words.len(), 1);
+    }
+}

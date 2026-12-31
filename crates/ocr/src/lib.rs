@@ -25,6 +25,7 @@ pub mod addon_manifest;
 pub mod addons;
 pub mod confidence;
 pub mod languages;
+mod lone;
 pub mod merge;
 mod ocrs;
 mod pitch;
@@ -960,6 +961,31 @@ mod tests {
         assert!(words.iter().any(|w| w.text == "HELLO"), "{lines:?}");
     }
 
+    /// On an A4 page at 300 dpi whose print is large enough to be read whole, the detector does
+    /// not see the `1` of `1 250`: every amount keeps its thousands.
+    #[test]
+    fn a_number_keeps_the_digit_before_its_thousands_space() {
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models).unwrap();
+        let (w, h, dot) = (2480u32, 3508u32, 5);
+        let rows: Vec<(u32, u32)> = (0..16).map(|i| (206, 206 + i * 100)).collect();
+        let px = test_image::text_on(w, h, dot, "HELLO WORLD   1 250", &rows);
+        let lines = ocr.recognize(&px, w, h).unwrap();
+        for (x, y) in rows {
+            // The number starts at the fifteenth letter. Its blocky digits may be misread; what
+            // counts is that it does not start with the hundreds.
+            let digits = (x + 14 * 6 * dot) as f32 - 10.0;
+            let mut row: Vec<&Word> =
+                lines.iter().flat_map(|l| &l.words).filter(|w| w.rect[0] >= digits && (w.rect[1] - y as f32).abs() < 40.0).collect();
+            row.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+            let read: String = row.iter().map(|w| w.text.as_str()).collect();
+            assert!(read.starts_with('1'), "{read:?} at {y}: {lines:?}");
+        }
+    }
+
     /// The letter size of [`finds_small_print_on_a_large_page`], in pixels per dot of a 5×7 letter.
     const DOT: u32 = 2;
 
@@ -1098,6 +1124,11 @@ mod tests {
         /// A white `w` × `h` page with "HELLO WORLD" at each of `at` (top left corner), `dot`
         /// pixels per dot of the letters.
         pub fn hello_on(w: u32, h: u32, dot: u32, at: &[(u32, u32)]) -> Vec<u8> {
+            text_on(w, h, dot, "HELLO WORLD", at)
+        }
+
+        /// The same with any `text` of the letters below.
+        pub fn text_on(w: u32, h: u32, dot: u32, text: &str, at: &[(u32, u32)]) -> Vec<u8> {
             const GLYPHS: &[(char, [&str; 7])] = &[
                 ('H', ["X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X"]),
                 ('E', ["XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX"]),
@@ -1106,8 +1137,11 @@ mod tests {
                 ('W', ["X...X", "X...X", "X...X", "X.X.X", "X.X.X", "XX.XX", "X...X"]),
                 ('R', ["XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X"]),
                 ('D', ["XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX."]),
+                ('0', [".XXX.", "X...X", "X..XX", "X.X.X", "XX..X", "X...X", ".XXX."]),
+                ('1', ["..X..", ".XX..", "..X..", "..X..", "..X..", "..X..", ".XXX."]),
+                ('2', [".XXX.", "X...X", "....X", "...X.", "..X..", ".X...", "XXXXX"]),
+                ('5', ["XXXXX", "X....", "XXXX.", "....X", "....X", "X...X", ".XXX."]),
             ];
-            let text = "HELLO WORLD";
             let mut px = vec![255u8; (w * h * 4) as usize];
             for ((i, c), &(x0, y0)) in at.iter().flat_map(|p| text.chars().enumerate().map(move |c| (c, p))) {
                 let Some((_, rows)) = GLYPHS.iter().find(|g| g.0 == c) else { continue };
