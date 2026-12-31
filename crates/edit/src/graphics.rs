@@ -50,6 +50,8 @@ const MAX_CLIP_EDGES: usize = 100_000;
 /// The most edge tests one page's graphics may need to find what its clips hide. Without it,
 /// graphics times clip edges is quadratic on hostile input.
 const MAX_CLIP_WORK: usize = 20_000_000;
+/// The height, in points, below which a band between two edge heights is float rounding.
+const MIN_BAND_HEIGHT: f64 = 1e-9;
 /// The most dash entries the renderer keeps; a longer array strokes solid (`MAX_DASH_ENTRIES` in
 /// the pinned renderer).
 const RENDER_DASH_ENTRIES: usize = 256;
@@ -1212,7 +1214,9 @@ fn visible_fill_bounds(
     let mut bounds: Option<[f64; 4]> = None;
     for band in ys.windows(2) {
         let (lo, hi) = (band[0], band[1]);
-        if hi <= lo {
+        // Edges that meet at one height can differ by float rounding (518.199 - 210 is not
+        // 308.199). Such a sliver paints nothing, and its two sample lines would disagree.
+        if hi - lo < MIN_BAND_HEIGHT {
             continue;
         }
         let y1 = lo + (hi - lo) * 0.25;
@@ -3177,7 +3181,7 @@ impl PageScan<'_> {
     /// Take in a `gs` operator's ExtGState.
     fn apply_gstate(&mut self, op: &Op) -> Result<(), EditError> {
         let Some(Object::Name(name)) = op.operands.first() else { return Ok(()) };
-        let key = name.as_slice().to_vec();
+        let key = name.to_vec();
         let state = if let Some(entry) = self.gstate_cache.get(&key) {
             entry.clone()
         } else {

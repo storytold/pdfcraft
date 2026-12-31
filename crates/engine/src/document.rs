@@ -415,6 +415,13 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_graphics_with_layers(&e.cos, page, &self.layer_visibility()).ok()).unwrap_or_default()
     }
 
+    /// Why [`Self::object_inventory`] left the vector graphics of `page` out, when reading them
+    /// failed.
+    pub fn page_graphics_error(&self, page: usize) -> Option<String> {
+        let editor = self.editor.as_ref()?;
+        pdfcraft_edit::page_graphics_with_layers(&editor.cos, page, &self.layer_visibility()).err().map(|e| e.to_string())
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {

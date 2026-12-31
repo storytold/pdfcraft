@@ -488,7 +488,8 @@ impl Automation {
         // graphics (too many of them), it issues no graphic indexes and a delete must not guess.
         let inventory = doc.object_inventory(page).map_err(failed)?;
         if inventory.graphics_omitted {
-            return Err(failed(format!("page {} lists too many graphics to delete by index; call object_list again", page + 1)));
+            let reason = doc.page_graphics_error(page).unwrap_or_else(|| "the page has too many objects, or graphics that can't be listed".into());
+            return Err(failed(format!("page {} has no graphic indexes to delete by: {reason}", page + 1)));
         }
         let graphics = doc.page_graphics(page);
         let count = inventory.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();

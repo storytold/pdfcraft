@@ -1110,3 +1110,11 @@ fn more_than_a_thousand_objects_move_together() {
     move_objects(&mut doc, 0, &targets, [3.0, 4.0]).expect("every object moves");
     assert_eq!(page_graphics(&doc, 0).unwrap()[1199].rect[0], before[1199].rect[0] + 3.0);
 }
+
+/// 518.199 - 210 is 308.19899999999996: the sliver between it and 308.199 is rounding, not a
+/// band of the fill, and must not hide the page's graphics.
+#[test]
+fn a_rounding_sliver_between_edge_heights_does_not_hide_the_graphics() {
+    let doc = text_page("33.9102 518.199 m 45 518.199 l 65.3906 308.199 l 54.3008 308.199 l h 0 518.199 32.6992 -210 re f");
+    assert_eq!(page_graphics(&doc, 0).unwrap().len(), 1);
+}
