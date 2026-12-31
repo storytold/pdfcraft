@@ -2,11 +2,46 @@
 //! assets of multimedia annotations, and an XFA form's scripts and datasets.
 
 use super::*;
-use crate::sanitize::sanitize;
+use crate::sanitize::{Hidden, remove_hidden, sanitize, scan_only};
 
 /// The bytes a full save writes for `doc`, with its streams and dictionaries as they are written.
 fn saved_bytes(doc: &Document) -> Vec<u8> {
     write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap()
+}
+
+/// Whether `text` is in `bytes`.
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// An XFA form's scripts and datasets live in its XFA packets. Removing links, actions and
+/// JavaScripts takes the packets out, and the scan counts them there, so that category never
+/// reports nothing while they stay in the file.
+#[test]
+fn removing_scripts_takes_the_xfa_packets_and_the_scan_counts_them() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Fields [6 0 R] /XFA [(datasets) 7 0 R (template) 8 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (FORM-VALUE) /Rect [72 200 272 220] /P 3 0 R >>".to_vec(),
+        stream("", b"<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><ssn>DATASET-SECRET</ssn></xfa:data></xfa:datasets>"),
+        stream(
+            "",
+            b"<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\"><field name=\"ssn\"><event activity=\"initialize\"><script>SCRIPT-SECRET</script></event></field></subform></template>",
+        ),
+    ];
+    let mut doc = pdf(objs);
+    assert_eq!(scan_only(&doc, &[Hidden::LinksActionsScripts]), [(Hidden::LinksActionsScripts, 1)], "the XFA packets are counted");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "DATASET-SECRET"), "the XFA datasets survived");
+    assert!(!holds(&bytes, "SCRIPT-SECRET"), "the XFA script survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let cat = saved.get(saved.root().unwrap()).as_dict().cloned().unwrap();
+    let acro = cat.get(b"AcroForm").map(|a| saved.resolve(a).as_dict().cloned().unwrap_or_default()).unwrap_or_default();
+    assert!(acro.get(b"XFA").is_none(), "/XFA is gone from the saved AcroForm");
 }
 
 /// A hidden template page (`/Names /Templates`) is not one of the document's pages, but it still

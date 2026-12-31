@@ -1040,6 +1040,8 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                         })
                         + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
                         + outline_action_count(doc, &cat)
+                        // an XFA form's scripts (and datasets) are in its XFA packets: one item, the packets
+                        + usize::from(pdfcraft_xfa::xfa_shape(doc).is_some())
                 }
                 Hidden::PrivateData => owned(Hidden::PrivateData) + page_thumbnails(doc).len(),
             };
@@ -1259,6 +1261,12 @@ pub(crate) fn remove_counted(
         let still = listed_annotations(doc);
         let gone: std::collections::HashSet<ObjRef> = listed_before.difference(&still).copied().collect();
         crate::tags::drop_object_refs(doc, &gone)?;
+    }
+    // An XFA form's scripts and datasets are in its XFA packets, which a relayout runs and reads
+    // again. They go with the links, actions and scripts, as Apply Redactions takes them out. This
+    // comes before the catalog is read below, since that copy is written back whole.
+    if which.contains(&Hidden::LinksActionsScripts) && pdfcraft_xfa::xfa_shape(doc).is_some() {
+        pdfcraft_xfa::strip(doc).map_err(|e| RedactError::Refused(format!("the XFA form could not be taken apart: {e}")))?;
     }
     let off = hidden_layers(doc);
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
