@@ -14090,10 +14090,14 @@ fn a_large_custom_stamp_line_keeps_its_descender_inside_the_appearance() {
             values.next()?.parse().ok()
         })
         .unwrap();
-    let band = 100.0 * crate::CUSTOM_LINE_BAND;
-    assert!(font_size > band * 0.9 && font_size < band, "the selected 150% size is kept when its ink fits: {font_size}");
-    assert!(baseline - 0.207 * font_size >= 100.0, "the descender stays in the line band: baseline {baseline}, size {font_size}");
-    assert!(baseline + 0.718 * font_size <= 100.0 + band, "the ascender stays in the line band: baseline {baseline}, size {font_size}");
+    // Point placement centres the stamp at the click. Its saved appearance defines the line band.
+    let bbox = normal.dict.get(b"BBox").unwrap().as_array().unwrap();
+    let bottom = bbox[1].as_f64().unwrap();
+    let band = (bbox[3].as_f64().unwrap() - bottom) * crate::CUSTOM_LINE_BAND;
+    let requested = band * crate::CUSTOM_LINE_TEXT * 1.5;
+    assert!((font_size - requested).abs() < 0.001, "the selected 150% size is kept when its ink fits: {font_size}");
+    assert!(baseline - 0.220 * font_size >= bottom, "the g in Aug stays in the line band: baseline {baseline}, size {font_size}");
+    assert!(baseline + 0.718 * font_size <= bottom + band, "the ascender stays in the line band: baseline {baseline}, size {font_size}");
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
