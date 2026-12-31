@@ -469,3 +469,15 @@ fn widgets_placed_by_their_p_share_one_page_walk() {
     assert!(listed.iter().all(|s| s.page == Some(1)), "each widget is on the page its /P names");
     assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
 }
+
+/// Listing the signatures reads the pages only to place a signature field: every edit lists them
+/// again, and in a long document without one that read each page for nothing.
+#[test]
+fn the_pages_are_read_only_when_there_is_a_signature_field() {
+    for (kind, walks) in [("Tx", 0), ("Sig", 1)] {
+        let doc = form("3 0 R", &[format!("<< /T (a) /FT /{kind} /Type /Annot /Subtype /Widget /Rect [0 0 10 10] >>")]);
+        let before = listing::PAGE_WALKS.get();
+        let listed = list(&doc, doc.bytes(), &TrustStore::default());
+        assert_eq!((listed.len(), listing::PAGE_WALKS.get() - before), (walks, walks), "{kind}");
+    }
+}

@@ -467,8 +467,16 @@ fn take(left: &mut usize) -> bool {
     some
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Walks of the page tree ([`annot_pages`]) on this thread.
+    pub(crate) static PAGE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Which page holds each annotation, and the index of each page, from one walk of the page tree.
 fn annot_pages(doc: &Document) -> (HashMap<ObjRef, usize>, HashMap<ObjRef, usize>) {
+    #[cfg(test)]
+    PAGE_WALKS.set(PAGE_WALKS.get() + 1);
     let (mut annots, mut pages) = (HashMap::new(), HashMap::new());
     for (i, p) in pdfcraft_annot::page_refs(doc).unwrap_or_default().into_iter().enumerate() {
         pages.insert(p, i);
@@ -509,7 +517,6 @@ pub fn list(doc: &Document, bytes: &[u8], trust: &TrustStore) -> Vec<SignatureIn
 pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &DigestCache) -> Vec<SignatureInfo> {
     // A widget no page lists is placed by its `/P`, looked up among the pages of the same walk:
     // walking the page tree again for each such field made the listing quadratic.
-    let (pages, page_numbers) = annot_pages(doc);
     let mut out: Vec<SignatureInfo> = Vec::new();
     let mut field_values: HashSet<ObjRef> = HashSet::new();
     // Fields that name one signature value are judged once: validation does not depend on the
@@ -517,6 +524,8 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
     // The row of `out` that holds each value's verdict: a later field copies it, not a map of copies.
     let mut judged: HashMap<ObjRef, usize> = HashMap::new();
     let (fields, whole) = walk_sig_fields(doc);
+    // Only a signature field needs the pages: without one they are not read.
+    let (pages, page_numbers) = if fields.is_empty() { Default::default() } else { annot_pages(doc) };
     for f in fields {
         if let Some(v_ref) = f.dict.get(b"V").and_then(Object::as_ref) {
             field_values.insert(v_ref);
