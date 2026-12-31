@@ -785,6 +785,37 @@ fn deleting_an_added_item_keeps_a_commented_out_wrapper_pair() {
     assert!(contents.iter().any(|e| e.as_ref() == Some(closing)), "the closing wrapper was removed");
 }
 
+/// A delete that can't read the page up to the item's replay wrappers is refused whole, rather
+/// than leaving the wrappers owned by an item the page no longer lists.
+#[test]
+fn deleting_an_added_item_is_refused_when_its_wrapper_prefix_cannot_be_read() {
+    let mut doc = text_page("");
+    added::add_content(
+        &mut doc,
+        0,
+        &Content::Text(added::AddedText { text: "Added label".into(), rect: [50.0, 300.0, 200.0, 330.0], ..Default::default() }),
+    )
+    .unwrap();
+    let added_obj = added::list_added(&doc)[0].obj;
+    let page = pdfcraft_model::pages(&doc).remove(0);
+    let wrapper = |doc: &mut Document, bytes: &[u8]| {
+        let mut dict = Dict::new();
+        dict.set(b"PCWrap".to_vec(), Object::Bool(true));
+        dict.set(b"PCOwner".to_vec(), Object::Ref(added_obj));
+        dict.set(b"PCOccurrence".to_vec(), Object::Int(0));
+        doc.add(Object::Stream(Stream::flate(dict, bytes)))
+    };
+    let oversized = doc.add(Object::Stream(Stream::flate(Dict::new(), &vec![b' '; pdfcraft_cos::MAX_PAGE_DECODED + 1])));
+    let opening = wrapper(&mut doc, b"q\n");
+    let closing = wrapper(&mut doc, b"Q");
+    let list = [oversized, opening, added_obj, closing].map(Object::Ref).to_vec();
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let before = (*doc.get(page.obj)).clone();
+    assert!(added::delete_content(&mut doc, 0, 0).is_err());
+    assert_eq!((*doc.get(page.obj)).clone(), before);
+    assert_eq!(added::list_added(&doc).len(), 1);
+}
+
 /// A nonnumeric `/LW` in an ExtGState does not count as resetting the inherited line width.
 #[test]
 fn an_invalid_extgstate_line_width_does_not_clear_a_dependency() {

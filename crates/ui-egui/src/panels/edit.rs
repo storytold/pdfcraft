@@ -511,6 +511,8 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let outcomes = app.views.get_mut(i)?.session.objects.restack_outcomes(doc, page, &objects);
         Some((page, objects, outcomes))
     });
+    // Unsaved typing leaves no targets to ask about, so it gives its own reason.
+    let unsaved = active.is_some_and(|(i, _)| app.quick_tool == crate::QuickTool::EditText && app.text_edit_unsaved(i));
     let mut restack = None;
     Section::fixed(tl!("Manage levels").to_string()).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
@@ -525,7 +527,9 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             {
                 let outcome = levels.as_ref().and_then(|(_, _, outcomes)| outcomes.get(index)).copied();
                 // A disabled button says why it is, instead of only greying out.
-                let why = outcome.and_then(|outcome| blocked_reason(outcome, index < 2));
+                let why = outcome
+                    .and_then(|outcome| blocked_reason(outcome, index < 2))
+                    .or_else(|| unsaved.then(|| tl!("Apply or cancel the text edit first").to_owned()));
                 let name = tl!(label).to_owned();
                 let hint = TooltipSpec::new(name.clone()).disabled_text(why.unwrap_or_else(|| name.clone()));
                 let button = IconButton::new(IconId::new(icon)).label(name).tooltip(hint).enabled(outcome == Some(RestackOutcome::Moves));

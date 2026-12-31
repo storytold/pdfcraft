@@ -441,6 +441,14 @@ impl PdfCraftApp {
         done
     }
 
+    pub(crate) fn text_edit_unsaved(&self, i: usize) -> bool {
+        self.views.get(i).is_some_and(|view| {
+            view.session.content.draft.is_some()
+                || view.session.pending_edit.is_some()
+                || view.session.line_editor.as_ref().is_some_and(|editor| editor.has_changes())
+        })
+    }
+
     /// The page and references the restack commands can move: the objects selected together
     /// first, then the one added item, picture or paragraph opened for editing. Added text being
     /// typed, or a paragraph with unsaved typing, has none until it is applied.
@@ -448,10 +456,7 @@ impl PdfCraftApp {
         use pdfcraft_engine::{ObjectKind, ObjectTarget};
         let selected_image = {
             let session = &self.views.get(i)?.session;
-            if session.content.draft.is_some()
-                || session.pending_edit.is_some()
-                || session.line_editor.as_ref().is_some_and(|editor| editor.has_changes())
-            {
+            if self.text_edit_unsaved(i) {
                 return None;
             }
             if let Some(targets) = session.objects.selection() {
