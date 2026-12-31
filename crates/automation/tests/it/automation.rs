@@ -1304,17 +1304,17 @@ fn file_writing_tools_with_output_arguments_declare_replacements() {
 }
 
 #[test]
-fn file_writing_tools_replace_existing_combine_and_text_outputs() {
+fn file_writing_tools_replace_existing_combine_and_optimize_outputs() {
     let dir = workdir("replace-outputs");
     let mut a = auto(&dir);
     std::fs::write(dir.join("ab.pdf"), b"old").unwrap();
-    std::fs::write(dir.join("ab.txt"), b"old").unwrap();
+    std::fs::write(dir.join("optimized.pdf"), b"old").unwrap();
     ok(&mut a, "doc_combine", json!({ "paths": ["a.pdf", "b.pdf"], "out": "ab.pdf" }));
     let combined = ok(&mut a, "doc_open", json!({ "path": "ab.pdf" }));
     assert_eq!(combined["pages"], 5);
-    ok(&mut a, "doc_export_text", json!({ "doc": combined["doc"], "path": "ab.txt" }));
-    let text = std::fs::read_to_string(dir.join("ab.txt")).unwrap();
-    assert_eq!(text, "Page 1\n\u{c}Page 2\n\u{c}Page 3\n\u{c}Page 1\n\u{c}Page 2\n");
+    ok(&mut a, "doc_optimize", json!({ "doc": combined["doc"], "path": "optimized.pdf" }));
+    let optimized = ok(&mut a, "doc_open", json!({ "path": "optimized.pdf" }));
+    assert_eq!(optimized["pages"], 5);
 }
 
 #[test]
