@@ -536,7 +536,7 @@ fn element_span(xmp: &str, name: &str) -> Option<(usize, usize)> {
 
 /// Where the attribute `name` is in `xmp`: its start (including the whitespace before it), the
 /// start and end of its value, and its quote character. Only matches inside a start tag.
-fn attribute_span(xmp: &str, name: &str) -> Option<(usize, usize, usize, char)> {
+pub(super) fn attribute_span(xmp: &str, name: &str) -> Option<(usize, usize, usize, char)> {
     let mut from = 0;
     // Track tag and quote state in one pass rather than searching back from every match.
     let (mut scanned, mut in_tag, mut quote) = (0, false, None);

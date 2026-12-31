@@ -281,16 +281,8 @@ fn ua_value(xmp: &str, local: &str) -> Option<String> {
 /// element (`<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>`).
 /// XML allows white space around an attribute's `=`.
 fn xmp_value(xmp: &str, key: &str) -> Option<String> {
-    for (i, _) in xmp.match_indices(key) {
-        // The whole name, not the end of a longer one.
-        if !xmp.get(..i).and_then(|b| b.chars().next_back()).is_some_and(char::is_whitespace) {
-            continue;
-        }
-        let Some(rest) = xmp.get(i + key.len()..).map(str::trim_start) else { continue };
-        let Some(rest) = rest.strip_prefix('=').map(str::trim_start) else { continue };
-        let Some(quote) = rest.chars().next().filter(|q| matches!(q, '"' | '\'')) else { continue };
-        let rest = rest.get(quote.len_utf8()..)?;
-        return rest.find(quote).and_then(|end| rest.get(..end)).map(unescape).filter(|v| !v.is_empty());
+    if let Some((_, start, end, _)) = crate::xmp::attribute_span(xmp, key) {
+        return xmp.get(start..end).map(unescape).filter(|v| !v.is_empty());
     }
     let value = crate::xmp::element_content(xmp, key)?;
     Some(unescape(value.trim())).filter(|v| !v.is_empty())

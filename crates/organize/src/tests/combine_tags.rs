@@ -1278,6 +1278,30 @@ fn page_edits_remove_pdfua_elements_with_attributes_or_spaces() {
 }
 
 #[test]
+fn page_edits_ignore_a_quoted_part_two_beside_a_real_part_one() {
+    let description = r#"<rdf:Description xmlns:u="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:description>example u:part="2"</dc:description><u:part>1</u:part></rdf:Description>"#;
+    let mut doc = with_xmp_description(description);
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    let expected = with_xmp_description(&description.replace("<u:part>1</u:part>", ""));
+    assert_eq!(xmp_text(&doc), xmp_text(&expected));
+    assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1);
+}
+
+#[test]
+fn page_edits_keep_a_revision_beside_a_quoted_part_one() {
+    let mut doc = with_xmp_description(
+        r#"<rdf:Description xmlns:u="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:description>example u:part="1"</dc:description><u:rev>2014</u:rev></rdf:Description>"#,
+    );
+    let original = xmp_stream(&doc).unwrap();
+    let log = doc.repair_log().to_vec();
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(xmp_stream(&doc).unwrap().raw, original.raw);
+    assert_eq!(doc.repair_log(), log);
+}
+
+#[test]
 fn page_edits_keep_literal_examples_of_pdfua_metadata() {
     let description = r#"<rdf:Description xmlns:ua="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
         <!-- <ua:part>1</ua:part> -->
