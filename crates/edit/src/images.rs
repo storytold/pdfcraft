@@ -1879,7 +1879,7 @@ fn target_destination_unit<'a>(
 }
 
 /// A moved unit must not borrow a graphics or marked-content boundary from its neighbours.
-fn balanced_arrange_span(ops: &[Op], range: std::ops::Range<usize>) -> bool {
+pub(crate) fn balanced_arrange_span(ops: &[Op], range: std::ops::Range<usize>) -> bool {
     let Some(slice) = ops.get(range) else { return false };
     let (mut graphics, mut marked) = (0usize, 0usize);
     for op in slice {
@@ -2346,9 +2346,9 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
 
 /// The saved graphics-state scopes (`q … Q`) around the `Do` at `target` that paint nothing else,
 /// each as `(q, Q, CTM before the q)`.
-struct ImageScopes {
+pub(crate) struct ImageScopes {
     /// The innermost one inside which every clip on the image is set.
-    isolated: Option<(usize, usize, Matrix)>,
+    pub(crate) isolated: Option<(usize, usize, Matrix)>,
     /// The outermost one. It holds all of the image's private clips, but not a clip set outside it.
     outermost: Option<(usize, usize, Matrix)>,
     /// The CTM at the `Do`, and whether a clip applies there.
@@ -2376,7 +2376,7 @@ impl ImageScopes {
 /// [`ImageScopes`] of the `Do` at `target`. An image inside a text object cannot be `done`. A scope
 /// still open at op `hidden` ([`crate::text::first_op_after_damage`]) holds a stream that wasn't
 /// read, which may paint there: it counts as painting something else.
-fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<ImageScopes, EditError> {
+pub(crate) fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<ImageScopes, EditError> {
     struct Scope {
         start: usize,
         matrix: Matrix,

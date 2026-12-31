@@ -178,6 +178,11 @@ resource they use and `object_paste {doc, page}` pastes them as page content tha
 into the same or another open document, stepped as the app steps a paste. See
 [the selection and movement guide](../../docs/editing-multiple-objects.md) for limits and examples.
 
+`object_group {doc, page, objects, generation?}` groups two or more Image or Form artwork references into one
+Form drawn where the front-most member was (one undo step); `image_edit` `ungroup` splits it again. Text, added
+items and vector paths, members under a shared clip, and content between members that changes drawing state
+are refused with no change.
+
 ## Accessibility review record
 
 Open the original and edited PDFs as separate documents, then call

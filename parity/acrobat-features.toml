@@ -2260,6 +2260,24 @@ evidence = [
 notes = "Image stacking order in content streams: Bring to Front, Send to Back, Bring Forward, Send Backward with undo/redo and persistence. Refuses arranging across shared marked content, unbalanced graphics/marked-content boundaries, or when clipping path transforms cannot be cleanly preserved. Stacking for arbitrary vector paths and inline images remains planned."
 
 [[feature]]
+id = "edit.group-objects"
+title = "Group page objects into one"
+area = "C"
+tier = "P1"
+milestone = "M7"
+status = "partial"
+commands = []
+tools = ["object_group", "image_edit"]
+evidence = [
+  "crates/edit/src/group_tests.rs::grouping_two_images_leaves_one_form_around_both_and_the_third_alone",
+  "crates/edit/src/group_tests.rs::ungroup_restores_the_members_where_they_were",
+  "crates/edit/src/group_tests.rs::the_group_is_drawn_where_the_front_most_member_was",
+  "crates/edit/src/group_tests.rs::state_changes_between_members_refuse_the_group",
+  "crates/automation/tests/it/automation.rs::grouping_page_objects_through_tools",
+]
+notes = "Engine and headless tool only; no menu command or on-page gesture yet. Image and Form artwork on one page become one Form XObject drawn where the front-most member was, with one undo step; image_edit ungroup splits it again. Refused: text, added items and vector paths, members under a shared clip or in different graphics states, and content between members that changes drawing state. Grouping inside a Form and dragging a group as one on the canvas remain planned."
+
+[[feature]]
 id = "edit.align-distribute-objects"
 title = "Align and distribute objects"
 area = "C"

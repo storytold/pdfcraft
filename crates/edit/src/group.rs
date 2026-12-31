@@ -1,0 +1,214 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+
+//! Edit a PDF ▸ Group: draw several Image or Form artwork items as one Form XObject.
+//!
+//! Each member's own `q … Q` scope moves into a new form whose `Do` takes the place of the
+//! front-most member, so the group is one selectable item that moves, resizes and deletes as a
+//! whole and can be ungrouped again. A member drawn behind other content is brought forward to the
+//! front-most member's place; nothing between the members changes graphics state, which is checked.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use pdfcraft_content::{Matrix, Op};
+use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+use crate::EditError;
+use crate::images::{PageImage, balanced_arrange_span, image_scopes, page_images, page_of};
+use crate::objects::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, editable_objects};
+use crate::text::{content_streams, first_op_after_damage, joined, rewritten_contents};
+
+/// Room the form's box leaves around its members, in points, so an antialiased edge is not cut.
+const BOX_MARGIN: f64 = 1.0;
+const MAX_NAME_TRIES: usize = 10_000;
+const MAX_COORDINATE: f64 = 1e9;
+
+/// Operators that may sit between members on the page: they paint or build a path or text, and
+/// leave the state a member inherits as it was. A scope opened between members is skipped whole.
+const NEUTRAL: [&[u8]; 32] = [
+    b"m", b"l", b"c", b"v", b"y", b"re", b"h", b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"n", b"sh", b"Do", b"BT", b"ET", b"Tf",
+    b"Td", b"TD", b"Tm", b"T*", b"Tj", b"TJ", b"'", b"\"", b"BI", b"MP",
+];
+
+fn refuse(why: &str) -> EditError {
+    EditError::Invalid(format!("cannot group these objects: {why}"))
+}
+
+/// One member's `q … Q` scope in the page's joined operators.
+struct Member {
+    first: usize,
+    last: usize,
+    rect: [f64; 4],
+}
+
+/// Group the Image or Form artwork `targets` (at least two, from [`editable_objects`]) of `page`
+/// into one Form, and return its reference. Nothing changes when this refuses.
+pub fn group_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result<ObjectTarget, EditError> {
+    if targets.len() < 2 || targets.len() > MAX_MOVE_OBJECTS {
+        return Err(EditError::Invalid("select between 2 and 1000 objects to group".into()));
+    }
+    if targets.iter().any(|t| t.kind != ObjectKind::Image) {
+        return Err(refuse("only Image and Form artwork can be grouped"));
+    }
+    if targets.iter().collect::<BTreeSet<_>>().len() != targets.len() {
+        return Err(EditError::Invalid("an object was selected more than once".into()));
+    }
+    let inventory = editable_objects(doc, page)?;
+    if targets.iter().any(|t| !inventory.iter().any(|o| o.target == *t)) {
+        return Err(EditError::Invalid("a selected object no longer exists; select the objects again".into()));
+    }
+    let mut work = doc.clone();
+    let form = group_in(&mut work, page, targets)?;
+    let grouped = page_images(&work, page)?
+        .iter()
+        .position(|i| i.is_form && i.object == Some(form))
+        .ok_or_else(|| refuse("the group could not be read back"))?;
+    editable_objects(&work, page)?;
+    *doc = work;
+    Ok(ObjectTarget { kind: ObjectKind::Image, index: grouped })
+}
+
+fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result<pdfcraft_cos::ObjRef, EditError> {
+    let p = page_of(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let hidden = first_op_after_damage(&streams, &pieces, &ops);
+    let images = page_images(doc, page)?;
+    let mut chosen = Vec::with_capacity(targets.len());
+    for t in targets {
+        chosen.push(images.get(t.index).ok_or_else(|| EditError::Invalid("a selected image no longer exists; select the objects again".into()))?);
+    }
+    let (members, ctm) = member_scopes(&ops, &chosen, hidden)?;
+    check_between(&ops, &members)?;
+
+    let data = pieces.data();
+    let mut body = Vec::new();
+    for m in &members {
+        let span = scope_bytes(&ops, m)?;
+        body.extend_from_slice(data.get(span).ok_or_else(|| refuse("a member's content could not be read"))?);
+        body.push(b'\n');
+    }
+    let bbox = form_box(&members, ctm)?;
+    let mut resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut xobjects = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let name = free_name(&xobjects)?;
+
+    let mut dict = Dict::new();
+    dict.set(b"Type".to_vec(), Object::name("XObject"));
+    dict.set(b"Subtype".to_vec(), Object::name("Form"));
+    dict.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Real).to_vec()));
+    dict.set(b"Resources".to_vec(), Object::Dict(resources.clone()));
+    let form = doc.add(Object::Stream(Stream::flate(dict, &body)));
+    xobjects.set(name.clone().into_bytes(), Object::Ref(form));
+    resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+
+    let mut edits = Vec::with_capacity(members.len());
+    for (i, m) in members.iter().enumerate() {
+        let replacement = if i.saturating_add(1) == members.len() { format!("\n/{name} Do\n").into_bytes() } else { b"\n".to_vec() };
+        edits.push((scope_bytes(&ops, m)?, replacement));
+    }
+    let changed = pieces.splice(edits);
+    let contents = rewritten_contents(doc, &streams, changed)?;
+    doc.update_dict(p.obj, |d| {
+        d.set(b"Contents".to_vec(), contents);
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+    })?;
+    Ok(form)
+}
+
+fn scope_bytes(ops: &[Op], m: &Member) -> Result<Range<usize>, EditError> {
+    let start = ops.get(m.first).map(|o| o.span.start);
+    let end = ops.get(m.last).map(|o| o.span.end);
+    start.zip(end).map(|(s, e)| s..e).ok_or_else(|| refuse("a member's content could not be located"))
+}
+
+/// Each member's isolated scope in document order, and the CTM they are all drawn in. They must
+/// be disjoint and balanced; that they share one parent scope follows from [`check_between`].
+fn member_scopes(ops: &[Op], chosen: &[&PageImage], hidden: usize) -> Result<(Vec<Member>, Matrix), EditError> {
+    let mut members = Vec::with_capacity(chosen.len());
+    let mut ctm = None;
+    for image in chosen {
+        let Some((first, last, matrix)) = image_scopes(ops, image.op, "grouped", hidden)?.isolated else {
+            return Err(refuse("an object is clipped by shared content or paints together with other content"));
+        };
+        if !balanced_arrange_span(ops, first..last.saturating_add(1)) {
+            return Err(refuse("an object crosses a graphics or marked-content boundary"));
+        }
+        if ctm.is_some_and(|m: Matrix| m.0 != matrix.0) {
+            return Err(refuse("the objects are drawn in different coordinate systems"));
+        }
+        ctm = Some(matrix);
+        members.push(Member { first, last, rect: image.rect });
+    }
+    members.sort_by_key(|m| m.first);
+    if members.windows(2).any(|w| w[0].last >= w[1].first) {
+        return Err(refuse("one object is drawn inside another's graphics state"));
+    }
+    Ok((members, ctm.ok_or_else(|| refuse("nothing to group"))?))
+}
+
+/// Between the first and last member only neutral operators may appear outside a skipped scope:
+/// the members keep the state they inherit, and the group inherits that same state.
+fn check_between(ops: &[Op], members: &[Member]) -> Result<(), EditError> {
+    let (Some(head), Some(tail)) = (members.first(), members.last()) else { return Ok(()) };
+    let mut at = head.first;
+    while at <= tail.last {
+        if let Some(m) = members.iter().find(|m| m.first == at) {
+            at = m.last.saturating_add(1);
+            continue;
+        }
+        let op = ops.get(at).ok_or_else(|| refuse("the content could not be read"))?;
+        if op.is("q") {
+            at = matching_close(ops, at, tail.last)?.saturating_add(1);
+            continue;
+        }
+        if !NEUTRAL.contains(&op.op.as_slice()) {
+            return Err(refuse(&format!("content between them changes the drawing state (`{}`)", String::from_utf8_lossy(&op.op))));
+        }
+        at = at.saturating_add(1);
+    }
+    Ok(())
+}
+
+fn matching_close(ops: &[Op], open: usize, limit: usize) -> Result<usize, EditError> {
+    let mut depth = 0usize;
+    for (i, op) in ops.iter().enumerate().take(limit.saturating_add(1)).skip(open) {
+        if op.is("q") {
+            depth = depth.saturating_add(1);
+        } else if op.is("Q") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Ok(i);
+            }
+        }
+    }
+    Err(refuse("a graphics state between them is not closed before the last object"))
+}
+
+/// The members' union, with a margin, in the space they are drawn in (`ctm` maps it to the page).
+fn form_box(members: &[Member], ctm: Matrix) -> Result<[f64; 4], EditError> {
+    let inverse = ctm.invert().ok_or_else(|| refuse("the coordinate system they are drawn in has no area"))?;
+    let [a, b, c, d, e, f] = inverse.0;
+    let mut out = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for m in members {
+        let [x0, y0, x1, y1] = m.rect;
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            let (u, v) = (a * x + c * y + e, b * x + d * y + f);
+            out = [out[0].min(u), out[1].min(v), out[2].max(u), out[3].max(v)];
+        }
+    }
+    let out = [out[0] - BOX_MARGIN, out[1] - BOX_MARGIN, out[2] + BOX_MARGIN, out[3] + BOX_MARGIN];
+    if !out.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || out[2] <= out[0] || out[3] <= out[1] {
+        return Err(refuse("the objects have no usable area"));
+    }
+    Ok(out)
+}
+
+fn free_name(xobjects: &Dict) -> Result<String, EditError> {
+    (1..=MAX_NAME_TRIES)
+        .map(|n| format!("PCGroup{n}"))
+        .find(|name| !xobjects.contains(name.as_bytes()))
+        .ok_or_else(|| refuse("the page has too many groups"))
+}

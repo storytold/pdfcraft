@@ -570,6 +570,11 @@ pub enum Edit {
         objects: Vec<ObjectTarget>,
         offset: [f64; 2],
     },
+    /// Group two or more Image or Form artwork items of `page` into one Form, as one step.
+    GroupObjects {
+        page: usize,
+        objects: Vec<ObjectTarget>,
+    },
     /// Delete mixed existing and added objects together (references from one inventory of
     /// `page`), as one step: what Delete and Cut do to objects selected together.
     DeleteObjects {
