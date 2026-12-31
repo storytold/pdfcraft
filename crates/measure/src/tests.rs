@@ -851,6 +851,25 @@ fn an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_
     assert_eq!(list(&outside).measurements[0].reading.label, "90.0\u{b0}");
 }
 
+/// A generated two-unit rectilinear viewport: the first element is whole units, so the
+/// final element's decimal mark, not the first element's unused mark, governs lengths and angles.
+#[test]
+fn a_compound_scale_labels_angles_with_the_decimal_mark_of_its_last_unit() {
+    for (first, last, expected) in [(".", ",", "90,0°"), (",", ".", "90.0°"), (",", ",", "90,0°"), (".", ".", "90.0°")] {
+        let x = "[<< /U (m) /C 0.000352778 >>]";
+        let distance = format!("[<< /U (m) /C 1 /RD ({first}) >> << /U (cm) /C 100 /D 10 /RD ({last}) >>]");
+        let measure = format!("<< /Type /Measure /Subtype /RL /R (1:1) /X {x} /D {distance} /A [<< /U (sq m) /C 1 >>] >>");
+        let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
+        let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200] >>";
+        let d = fixture("", &format!("/Annots [5 0 R] {viewport}"), &[angle]);
+        let scale = scale_at(&d, 0, [100.0, 100.0]).unwrap();
+        let line = reading(Kind::Distance, &[[0.0, 0.0], [720.0, 0.0]], &scale).unwrap();
+        assert!(line.label.contains(&format!("25{last}4 cm")), "{line:?}");
+        let listing = list(&d);
+        assert_eq!(listing.measurements[0].reading.label, expected, "first={first}, last={last}");
+    }
+}
+
 #[test]
 fn a_single_unit_scale_with_a_decimal_comma_labels_angles_and_lengths_with_it() {
     let x = "[<< /U (m) /C 0.000352778 /D 100 /RD (,) >>]";

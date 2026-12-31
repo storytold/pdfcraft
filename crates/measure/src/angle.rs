@@ -62,7 +62,14 @@ pub fn arc(dir_a: Point, dir_b: Point) -> (f64, f64) {
 /// fixed: angular precision and degree-minute-second display are not offered yet.
 pub fn label(degrees: f64, scale: &Scale) -> String {
     let text = format!("{degrees:.1}");
-    let mark = scale.formats.as_ref().and_then(|f| f.distance.first()).map(|f| f.decimal.as_str()).filter(|m| !m.is_empty());
+    // Only the last unit displays a decimal remainder. For a nondecimal final unit, keep
+    // the existing mark from the first unit (the angular label still always uses decimals).
+    let mark = scale
+        .formats
+        .as_ref()
+        .and_then(|f| f.distance.last().filter(|last| last.remainder == crate::number_format::Remainder::Decimal).or_else(|| f.distance.first()))
+        .map(|f| f.decimal.as_str())
+        .filter(|m| !m.is_empty());
     let text = match mark {
         Some(m) => text.replacen('.', m, 1),
         None => text,
