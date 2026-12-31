@@ -555,6 +555,8 @@ Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename u
 
 RISC-V (riscv64) builds come as `pdfcraft-<ver>-linux-riscv64.deb`, `.rpm` and `.tar.gz`, each with `pdfcraft-cli` beside the app; there is no separate command-line tarball for riscv64. They are cross-compiled and need glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+).
 
+LoongArch (loong64): build locally on a LoongArch host with `packaging/linux/package.sh --formats "deb rpm tar"` (no AppImage/Flatpak runtime is available for this architecture). The `.deb` ships `Architecture: loong64`. The build uses the medium code model for this architecture; see [docs/loongarch64-large-binary.md](docs/loongarch64-large-binary.md).
+
 Every other Linux build needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10).
 
 ### FreeBSD
