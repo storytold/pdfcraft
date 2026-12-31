@@ -8635,6 +8635,9 @@ fn add_text_moves_no_paragraph_while_it_holds_a_draft_it_cant_draw() {
     let unsupported = "Hello \u{10ffff}";
     assert_eq!(pdfcraft_engine::first_undrawable(&pdfcraft_engine::AddedText { text: unsupported.into(), ..Default::default() }), Some('\u{10ffff}'));
     let mut h = edit_page(pdfcraft_ui_egui::QuickTool::AddText);
+    // Use production's tofu display for this deliberate missing glyph, so the test reaches
+    // the PDF refusal, retained draft and paragraph-drag checks instead of kittest's panic.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     assert!(h.execute("edit.text"));
     h.run_steps(3);
     let id = h.state().views[0].id;

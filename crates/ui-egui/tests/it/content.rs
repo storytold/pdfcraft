@@ -186,6 +186,9 @@ fn mixed_text_add_editor_commits_chinese_and_keeps_an_unsupported_draft() {
     }
     let supported = pdfcraft_engine::first_undrawable(&pdfcraft_engine::AddedText { text: "Agpq 中文 123".into(), ..Default::default() }).is_none();
     let mut h = harness();
+    // Missing glyphs are deliberate here. Use production's tofu policy instead of kittest's
+    // panic policy; the PDF refusal, warning and retained draft are still checked below.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     assert!(h.execute("edit.text"));
     h.run_steps(2);
     let point = at(&h, 40.0, 300.0);
@@ -599,6 +602,8 @@ fn text_the_standard_fonts_cant_draw_stays_in_the_editor() {
     let unsupported = "Hello \u{10ffff}";
     assert_eq!(pdfcraft_engine::first_undrawable(&pdfcraft_engine::AddedText { text: unsupported.into(), ..Default::default() }), Some('\u{10ffff}'));
     let mut h = harness();
+    // The intentionally missing UI glyph must reach the PDF refusal and warning checks.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     assert!(h.execute("edit.text"));
     h.run_steps(2);
     let p = at(&h, 40.0, 300.0);
