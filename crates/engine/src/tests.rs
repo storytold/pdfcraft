@@ -20668,6 +20668,29 @@ fn xfa_reset_takes_the_first_default_of_the_floating_copies() {
     }
 }
 
+/// A script empties a value an earlier version kept elsewhere, and a calculation of the same event
+/// gives the next one: the page shows it, also when the data can't hold it (a group has the name).
+#[test]
+fn xfa_calculations_show_after_a_script_empties_an_earlier_value() {
+    let calculate =
+        r#"<calculate><script contentType="application/x-javascript">form.from.rawValue == "1" ? "9" : this.rawValue;</script></calculate>"#;
+    let button = r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">form["a.b"].rawValue = ""; form.from.rawValue = "1";</script></event></field>"#;
+    let fields = earlier_field("a.b", "", calculate) + &earlier_field("from", "", "") + button;
+    for (own, saved) in [("", Some("9")), ("<a.b/>", Some("9")), ("<a.b><x>1</x></a.b>", None)] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let xdp = earlier_form(&fields, &format!("{own}<a><b>8</b></a>"));
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let shown = |s: &Session| xfa_shown(s, id, &["form[0].a.b[0]"]).concat().concat();
+        assert_eq!(shown(&s), "8", "{own}");
+        let button = xfa_field_name(&s, id, "form[0].go[0]");
+        let error = s.run_javascript(id, "", Some(&button)).unwrap().error;
+        assert_eq!(error.is_none(), saved.is_some(), "{own}: {error:?}");
+        assert_eq!(shown(&s), "9", "{own}");
+        let data = xfa_saved_data(&s.save_bytes(id).unwrap());
+        assert_eq!(data.text_at(&[("form".into(), 0), ("a.b".into(), 0)]).filter(|text| !text.is_empty()), saved, "{own}");
+    }
+}
+
 /// A script may set a choice of global check boxes through any of them: the box of the value goes
 /// on, and the data holds it for the calculations.
 #[test]

@@ -726,9 +726,14 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
     fn value_op(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
-        let op = pdfcraft_xfa::DataOp::Value { path, text };
+        let op = pdfcraft_xfa::DataOp::Value { path: path.clone(), text };
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
+        // Emptying a value an earlier version kept elsewhere binds the object to its own node.
+        if pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som) != path {
+            self.by_som = None;
+            self.by_path = None;
+        }
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
