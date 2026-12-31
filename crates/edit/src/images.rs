@@ -1074,14 +1074,24 @@ impl ImageState {
         if x.is_finite() && y.is_finite() { Some(Point::new(x, y)) } else { None }
     }
 
-    fn apply(&mut self, op: &Op) -> Result<(), ImageStateError> {
+    fn apply(&mut self, op: &Op, export: bool) -> Result<(), ImageStateError> {
         if matches!(op.op.as_slice(), b"cm" | b"m" | b"l" | b"c" | b"v" | b"y" | b"re")
             && op.operands.iter().any(|v| v.as_f64().is_some_and(|v| !v.is_finite() || v.abs() > 1e12))
         {
             return Err(ImageStateError::Coordinates);
         }
-        if self.path.elements().len() > 16384 || self.stack.len() > 4096 || self.placement.clips.len() > 256 {
+        if self.stack.len() > 4096 || self.placement.clips.len() > 256 {
             return Err(ImageStateError::Limit);
+        }
+        if self.path.elements().len() > 16_384 {
+            // Export only needs the path for clipping. Keep the oversized prefix as a
+            // marker and stop adding segments until the painting operator clears it.
+            if !export || self.pending_clip.is_some() || matches!(op.op.as_slice(), b"W" | b"W*") {
+                return Err(ImageStateError::Limit);
+            }
+            if matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re") {
+                return Ok(());
+            }
         }
         match op.op.as_slice() {
             b"q" => self.stack.push(self.placement.clone()),
@@ -1192,7 +1202,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
     let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let pieces = joined(&content_streams(doc, &p.dict)?);
     for (i, op) in pieces.parse().ops.iter().enumerate() {
-        state.apply(op)?;
+        state.apply(op, false)?;
         let ctm = state.placement.matrix;
         if op.is("Do") {
             let Some(name) = op.name(0) else { continue };
@@ -1289,7 +1299,7 @@ pub struct InlinePicture<'a> {
 }
 
 /// Visit pictures in painting order. Include inline images only for export, never in editable indexes.
-/// Returns true at the placement limit or, for Office export, the clip or graphics state limit.
+/// Returns true at the placement limit or when a clip or graphics state limit may omit a picture in Office export.
 /// Already visited pictures remain usable.
 pub fn visit_reading_images(
     doc: &Document,
@@ -1322,8 +1332,12 @@ pub fn visit_reading_images(
         let mut colors = None;
         let spaces = if forms.inline { crate::text::resource_dict(doc, resources, b"ColorSpace", &mut colors) } else { None };
         for (i, op) in ops.iter().enumerate() {
-            match st.apply(op) {
-                Err(ImageStateError::Limit) if forms.inline => return Ok(true),
+            match st.apply(op, forms.inline) {
+                Err(ImageStateError::Limit) if forms.inline => {
+                    // Include this operator. A Do may call a Form with pictures, so count it
+                    // conservatively. Otherwise the caller can resume in its own graphics state.
+                    return Ok(ops.iter().skip(i).any(|op| op.is("Do") || op.inline.is_some()));
+                }
                 result => result?,
             }
             if forms.inline {
@@ -2328,7 +2342,7 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
         if i >= max_scan {
             break;
         }
-        state.apply(op)?;
+        state.apply(op, false)?;
         tracker.step(op, &ext_gstates, doc, state.placement.matrix)?;
         drawing_tracker.step(op)?;
         if op.is("gs")

@@ -18,7 +18,7 @@ fn with_page(body: &str, form: &str, check: impl FnOnce(&crate::Document)) {
         ),
         stream("", body),
         stream(
-            "/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray/Local[/Indexed/DeviceRGB 1 <FF000000FF00>]>>>>",
+            "/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray/Local[/Indexed/DeviceRGB 1 <FF000000FF00>]>>/XObject<</Im 6 0 R>>>>",
             form,
         ),
         stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", "Z"),
@@ -244,4 +244,54 @@ fn refused_palette_leaves_no_work_for_a_painted_stencil() {
             assert_eq!(missing, [0]);
         }
     });
+}
+
+// Check the same operators on the page and inside a Form.
+fn check_path(body: &str, images: usize, truncated: bool) {
+    for (page, form) in [(body, ""), ("/Fm Do", body)] {
+        with_page(page, form, |doc| {
+            let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+            assert_eq!(pages[0].images.len(), images, "inside form: {}", !form.is_empty());
+            assert_eq!(missing, if truncated { &[0][..] } else { &[][..] });
+        });
+    }
+}
+
+fn long_path() -> String {
+    format!("0 0 m {}", "1 1 l ".repeat(16_384))
+}
+
+#[test]
+fn long_painted_paths_do_not_flag_vector_pages() {
+    check_path(&format!("{} S", long_path()), 0, false);
+}
+
+#[test]
+fn office_keeps_named_and_inline_pictures_after_a_long_path() {
+    let body = format!("{} S /Im Do {STENCIL}", long_path());
+    check_path(&body, 2, false);
+    with_page(&body, "", |doc| {
+        assert!(doc.page_images(0).is_empty(), "editing keeps its strict path limit");
+    });
+}
+
+#[test]
+fn office_lists_a_long_clip_only_if_a_picture_can_follow() {
+    let clip = format!("{} W* n", long_path());
+    check_path(&clip, 0, false);
+    check_path(&format!("{clip} {STENCIL}"), 0, true);
+    check_path(&format!("{clip} /Im Do"), 0, true);
+    with_page("/Fm Do /Im Do", &clip, |doc| {
+        let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+        assert_eq!(pages[0].images.len(), 1);
+        assert!(missing.is_empty());
+    });
+}
+
+#[test]
+fn office_ignores_state_limits_after_the_last_picture() {
+    for state in ["0 0 20 20 re W n ".repeat(257), "q ".repeat(4097)] {
+        check_path(&format!("{STENCIL} {state} Q"), 1, false);
+        check_path(&format!("{state} {STENCIL}"), 0, true);
+    }
 }
