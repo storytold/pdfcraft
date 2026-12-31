@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, ObjRef, Object};
+use pdfcraft_cos::{Document, ObjRef, Object, Stream};
 
 use crate::images::{self, ImageChange};
 use crate::tests::page_content_bytes;
-use crate::ungroup::MAX_RESOURCES;
 use crate::{ObjectKind, ObjectTarget, group_objects};
 
 fn image(index: usize) -> ObjectTarget {
@@ -326,6 +325,9 @@ fn the_form_box_margin_is_in_points_whatever_the_scale() {
     assert!(near([bbox[0], bbox[1], bbox[2], bbox[3]], [9900.0, 9900.0, 40100.0, 40100.0], 1.0), "{bbox:?}");
 }
 
+/// The most entries `ungroup` accepts in one kind of resource.
+const MAX_RESOURCES: usize = 4096;
+
 const TWO: &str = "q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q";
 
 /// [`page`] whose /XObject resources hold `entries` names in all, `/Im0` among them.
@@ -357,6 +359,37 @@ fn a_page_that_could_not_take_its_group_apart_again_refuses_the_group() {
     let mut room = page_with_xobjects(TWO, MAX_RESOURCES - 1);
     let group = group_objects(&mut room, 0, &[image(0), image(1)]).unwrap();
     images::change_image(&mut room, 0, group.index, &ImageChange::Ungroup).unwrap();
+}
+
+#[test]
+fn every_kind_of_resource_ungroup_limits_refuses_the_group() {
+    let properties = |n: usize| (0..n).map(|i| format!("/P{i} << >> ")).collect::<String>();
+    let mut full = page_full(TWO, "", &format!("/Properties << {} >>", properties(MAX_RESOURCES + 1)));
+    let before = page_content_bytes(&full, 0);
+    let why = group_objects(&mut full, 0, &[image(0), image(1)]).unwrap_err().to_string();
+    assert!(why.contains("too many"), "{why}");
+    assert_eq!(page_content_bytes(&full, 0), before, "a refusal changes nothing");
+
+    let mut room = page_full(TWO, "", &format!("/Properties << {} >>", properties(MAX_RESOURCES)));
+    group_objects(&mut room, 0, &[image(0), image(1)]).unwrap();
+}
+
+#[test]
+fn members_larger_together_than_ungroup_reads_refuse_the_group() {
+    // Two streams under the limit for one, each a member padded with white space.
+    let member = |at: usize| {
+        let mut data = format!("q 100 0 0 100 {at} 100 cm /Im0 Do").into_bytes();
+        data.resize(33 << 20, b' ');
+        data.extend_from_slice(b" Q");
+        Object::Stream(Stream::flate(pdfcraft_cos::Dict::new(), &data))
+    };
+    let mut doc = page(TWO);
+    let streams = [100, 300].map(|at| Object::Ref(doc.add(member(at))));
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Contents".to_vec(), Object::Array(streams.to_vec()))).unwrap();
+    let before = page_content_bytes(&doc, 0);
+    let why = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
+    assert!(why.contains("taken apart"), "{why}");
+    assert!(page_content_bytes(&doc, 0) == before, "a refusal changes nothing");
 }
 
 #[test]
