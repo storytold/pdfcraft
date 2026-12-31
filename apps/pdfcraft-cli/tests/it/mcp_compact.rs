@@ -6,10 +6,19 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// Run `pdfcraft-cli mcp --headless <flags>` over an initialize request plus `requests` and return the replies to `requests`.
+/// The two automation roots `--headless` requires: one existing folder this test process uses.
+fn roots() -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-compact-roots-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.to_string_lossy().into_owned();
+    vec!["--automation-read-root".into(), dir.clone(), "--automation-write-root".into(), dir]
+}
+
+/// Run `pdfcraft-cli mcp --headless <roots> <flags>` over an initialize request plus `requests` and return the replies to `requests`.
 fn session(flags: &[&str], requests: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli"))
         .args(["mcp", "--headless"])
+        .args(roots())
         .args(flags)
         // Explicit standalone mode, independent of this computer's window consent settings.
         .env("CRAFT_FLAGS", "-AI-MCP")
@@ -82,7 +91,7 @@ fn compact_flag_keeps_the_root() {
         assert_eq!(reply["result"]["isError"], true, "{flags:?}: {reply}");
         assert!(text(&reply).contains("is outside the allowed directory"), "{flags:?}: {}", text(&reply));
     }
-    // Without a root the same call gets past that check (the file does not exist, so it fails for that reason instead).
+    // Without `--root` (the automation roots alone) that check is not what refuses the call.
     let reply = session(&["--compact"], std::slice::from_ref(&open_outside)).remove(0);
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert!(!text(&reply).contains("is outside the allowed directory"), "{}", text(&reply));

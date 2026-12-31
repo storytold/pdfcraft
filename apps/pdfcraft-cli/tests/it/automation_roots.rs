@@ -30,11 +30,8 @@ fn folders(tag: &str) -> PathBuf {
     base
 }
 
-/// Run `mcp --headless <flags>`, send `calls` as `tools/call` requests and return the replies.
-fn session(flags: &[String], calls: &[(&str, Value)]) -> (Vec<Value>, String) {
-    session_in_mode(flags, calls, true)
-}
-
+/// Run `mcp` (standalone `--headless` or the consent-aware entry), send `calls` as `tools/call`
+/// requests and return the replies.
 fn session_in_mode(flags: &[String], calls: &[(&str, Value)], standalone: bool) -> (Vec<Value>, String) {
     let config = std::env::temp_dir().join(format!("pdfcraft-roots-settings-{}", std::process::id()));
     let mode = if standalone { vec!["mcp", "--headless"] } else { vec!["mcp"] };
@@ -110,18 +107,31 @@ fn a_root_left_out_grants_none_of_its_access() {
     let base = folders("one");
     let read_only = vec!["--automation-read-root".to_string(), s(&base.join("in"))];
     let calls = [("doc_open", json!({"path": s(&base.join("in/a.pdf"))})), ("doc_save", json!({"doc": 1, "path": s(&base.join("out/x.pdf"))}))];
-    let (replies, _) = session(&read_only, &calls);
+    // The consent-aware entry takes one root as a scope; headless mode needs both (see below).
+    let (replies, _) = session_in_mode(&read_only, &calls, false);
     assert_eq!(replies[0]["result"]["isError"], false);
     assert!(text(&replies[1]).contains("write authority is absent"), "{replies:?}");
     assert!(!base.join("out/x.pdf").exists());
 }
 
 #[test]
-fn explicit_headless_without_root_flags_preserves_legacy_scope() {
+fn explicit_headless_refuses_to_start_without_both_roots() {
     let base = folders("none");
-    let (replies, stderr) = session(&[], &[("doc_open", json!({"path": s(&base.join("outside/secret.pdf"))}))]);
-    assert_eq!(replies[0]["result"]["isError"], false);
-    assert!(!stderr.contains("confined"), "{stderr}");
+    let (read, write, dir) = (s(&base.join("in")), s(&base.join("out")), s(&base));
+    // Each case names exactly the flags that are missing; `--root` alone does not stand in for them.
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec![], "--automation-read-root and --automation-write-root"),
+        (vec!["--root", dir.as_str()], "--automation-read-root and --automation-write-root"),
+        (vec!["--automation-read-root", read.as_str()], "missing --automation-write-root"),
+        (vec!["--automation-write-root", write.as_str()], "missing --automation-read-root"),
+        (vec!["--root", dir.as_str(), "--automation-write-root", write.as_str()], "missing --automation-read-root"),
+    ];
+    for (args, missing) in cases {
+        let mut full = vec!["--headless"];
+        full.extend(args.iter().copied());
+        let stderr = fails(&full);
+        assert!(stderr.contains("--headless needs both automation roots") && stderr.contains(missing), "{args:?}: {stderr}");
+    }
 }
 
 fn fails(args: &[&str]) -> String {

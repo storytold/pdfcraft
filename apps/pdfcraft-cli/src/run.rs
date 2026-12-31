@@ -183,7 +183,17 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     };
     let mut auto = automation(args)?;
     // Normal entry always uses the consent-aware router, including after consent is withdrawn.
-    // Only explicit `--headless` retains the legacy standalone mode.
+    // Explicit `--headless` is the standalone mode, and it is confined only by both automation roots
+    // (AGENTS.md rule 18): one root alone, or `--root` alone, does not start it.
+    if args.iter().any(|a| a == "--headless") {
+        let missing: Vec<&str> = [(given.read.is_none(), "--automation-read-root"), (given.write.is_none(), "--automation-write-root")]
+            .into_iter()
+            .filter_map(|(absent, flag)| absent.then_some(flag))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("mcp: --headless needs both automation roots; missing {}", missing.join(" and ")).into());
+        }
+    }
     let live_dir = if args.iter().any(|a| a == "--headless") { None } else { super::agents::settings_dir() };
     if let Some(dir) = live_dir {
         return mcp_live(dir, given, when_closed, flag(args, "--root").map(std::path::PathBuf::from), compact);

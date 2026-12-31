@@ -91,7 +91,7 @@ fn normal_entry_rechecks_consent_before_reusing_a_window_session() {
                     command.arg("--root").arg(&scope);
                 }
                 "standalone" => {
-                    command.args(["--headless", "--root"]).arg(&scope);
+                    command.args(["--headless", "--automation-read-root"]).arg(&scope).args(["--automation-write-root"]).arg(&scope);
                 }
                 _ => {}
             }
@@ -203,7 +203,9 @@ fn plain_mcp_offers_the_window_and_works_without_it() {
 #[test]
 fn headless_mcp_has_no_window_tools() {
     let base = temp("headless");
-    let replies = session(&base, &["--headless"], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let folder = base.to_str().unwrap();
+    let flags = ["--headless", "--automation-read-root", folder, "--automation-write-root", folder];
+    let replies = session(&base, &flags, &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
     let names = tool_names(&replies[0]);
     assert!(!names.iter().any(|n| n.starts_with("ui_") || n == "agent_folders"), "{names:?}");
     let _ = std::fs::remove_dir_all(base);
@@ -259,7 +261,7 @@ fn normal_common_root_preserves_saved_folders_and_guidance_options_work() {
         vec!["--root", common.to_str().unwrap()],
         vec!["--automation-read-root", saved.to_str().unwrap()],
         vec!["--automation-write-root", saved.to_str().unwrap()],
-        vec!["--headless", "--root", common.to_str().unwrap()],
+        vec!["--headless", "--automation-read-root", saved.to_str().unwrap(), "--automation-write-root", saved.to_str().unwrap()],
     ] {
         let replies = session_with(&base, "-AI-MCP", &options, &inspect);
         assert_eq!(replies[0]["result"]["isError"], false, "{options:?}: {replies:?}");
