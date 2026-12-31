@@ -18431,25 +18431,6 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(!dir.join("refused.pdf").exists(), "a refused page_size leaves no file behind");
     assert!(!dir.join("refused").exists(), "nor a folder");
 
-/// A refused delete says why the page's graphics were left out.
-#[test]
-fn graphic_delete_reports_why_the_graphics_are_left_out() {
-    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
-    let dir = workdir("vector-graphics-omitted");
-    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
-    let page = pdfcraft_model::pages(&cos)[0].clone();
-    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), b"0 0 10 10 re q Q f")));
-    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
-    std::fs::write(dir.join("omitted.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
-
-    let mut a = auto(&dir);
-    let doc = ok(&mut a, "doc_open", json!({"path":"omitted.pdf"}))["doc"].as_u64().unwrap();
-    let list = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
-    assert_eq!(list["graphicsOmitted"], true, "{list}");
-    let err = a.call("graphic_delete", &json!({"doc":doc,"page":1,"generation":list["generation"],"index":1})).unwrap_err();
-    assert!(format!("{err:?}").contains("spans other operators"), "{err:?}");
-}
-
     // page_size lays out images and nothing else. A PDF source is returned as it is and a .txt
     // goes through create_from_text, so neither takes the sheet: #3273 asked for photos to stop
     // dictating the page, not for every source to be re-sized. Covering it because the engine
@@ -19117,4 +19098,23 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         };
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
+}
+
+/// A refused delete says why the page's graphics were left out.
+#[test]
+fn graphic_delete_reports_why_the_graphics_are_left_out() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-graphics-omitted");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), b"0 0 10 10 re q Q f")));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("omitted.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"omitted.pdf"}))["doc"].as_u64().unwrap();
+    let list = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(list["graphicsOmitted"], true, "{list}");
+    let err = a.call("graphic_delete", &json!({"doc":doc,"page":1,"generation":list["generation"],"index":1})).unwrap_err();
+    assert!(format!("{err:?}").contains("spans other operators"), "{err:?}");
 }

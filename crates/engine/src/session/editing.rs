@@ -367,6 +367,23 @@ impl Session {
         Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
     }
 
+    /// Take back the edit just kept: it produced something that can't be displayed. The redo
+    /// steps and the oldest undo step are still here because history is trimmed only once the
+    /// refresh succeeds.
+    fn roll_back_edit(doc: &mut Document) {
+        if let Some(ed) = doc.editor.as_mut()
+            && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
+        {
+            ed.cos = prev;
+            ed.keys = keys;
+            ed.redaction_lineage = lineage;
+        }
+        Self::adopt_keys(doc);
+        if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
+            Self::show_released(doc);
+        }
+    }
+
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
     /// it ran (`checked`), as one undo step, unless it failed or the document changed meanwhile
     /// (an XFA button click runs on a worker: [`Session::start_javascript_target`]).
@@ -624,19 +641,7 @@ impl Session {
         .unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
-            // Roll back: the edit produced something we cannot display. The redo steps and the
-            // oldest undo step are still here because history is trimmed only once this succeeds.
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
-            {
-                ed.cos = prev;
-                ed.keys = keys;
-                ed.redaction_lineage = lineage;
-            }
-            Self::adopt_keys(doc);
-            if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
-                Self::show_released(doc);
-            }
+            Self::roll_back_edit(doc);
             return Err(e);
         }
         if let Some(ed) = doc.editor.as_mut() {
