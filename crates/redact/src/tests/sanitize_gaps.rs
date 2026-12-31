@@ -214,3 +214,171 @@ fn a_template_page_named_by_a_destination_loses_its_content() {
     assert_eq!(pages.len(), 1, "the visible page tree is unchanged");
     assert!(pages[0].dict.contains(b"Contents"), "the visible page lost its content");
 }
+
+/// A document whose template tree is `nodes` nodes deep: each node is the only kid of the one
+/// before it, and the last names the template page, whose content is `TEMPLATE-SECRET`.
+fn template_chain(nodes: usize) -> Document {
+    let page = 5 + nodes;
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+    ];
+    for n in 0..nodes {
+        objs.push(if n + 1 < nodes { format!("<< /Kids [{} 0 R] >>", n + 6) } else { format!("<< /Names [(t) {page} 0 R] >>") }.into_bytes());
+    }
+    objs.push(format!("<< /Type /Page /MediaBox [0 0 300 300] /Contents {} 0 R >>", page + 1).into_bytes());
+    objs.push(stream("", b"BT /F1 10 Tf 10 100 Td (TEMPLATE-SECRET) Tj ET"));
+    pdf(objs)
+}
+
+/// A template tree within the walk's depth is read in full: its page is blanked, and the saved file,
+/// read back, keeps none of its content.
+#[test]
+fn a_deep_template_tree_within_the_limit_is_removed_with_its_page() {
+    let mut doc = template_chain(33);
+    sanitize(&mut doc).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "TEMPLATE-SECRET"), "the deep template page survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&saved).len(), 1, "the visible page tree is unchanged");
+}
+
+/// A template tree nested past the walk's depth can't be read in full, so removal is refused: the
+/// document is left as it was, and no removal is reported for the pages it didn't reach.
+#[test]
+fn a_template_tree_past_the_depth_limit_refuses_removal_and_changes_nothing() {
+    let mut doc = template_chain(40);
+    assert!(sanitize(&mut doc).is_err(), "a tree past the depth limit was removed");
+    assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
+    assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err());
+}
+
+/// A template tree of more entries than one walk may read is refused, with the document unchanged.
+#[test]
+fn a_template_tree_past_the_walk_budget_refuses_removal() {
+    let refs = vec!["5 0 R"; 1_000_001].join(" ");
+    let mut doc = template_fixture(format!("<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [{refs}] >> >> >>").as_bytes());
+    assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err());
+    assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
+}
+
+/// A template tree that isn't well formed (a kid that is a number) is refused rather than read as
+/// empty.
+#[test]
+fn a_malformed_template_node_refuses_removal() {
+    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [42] >> >> >>");
+    assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err());
+    assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
+}
+
+/// A template node written in place in its parent's `/Kids` is read like an indirect one: the page it
+/// names is blanked, even though a destination still names it.
+#[test]
+fn a_template_node_written_in_place_has_its_page_blanked() {
+    let mut doc = template_fixture(
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [<< /Names [(t) 5 0 R] >>] >> >> /Dests << /Hidden [5 0 R /Fit] >> >>",
+    );
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "TEMPLATE-SECRET"), "the template page written in place survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&saved).len(), 1, "the visible page tree is unchanged");
+}
+
+/// A template entry written in place is a page held by its node, which goes with the tree: the
+/// content it held is gone from the saved file, and the visible page keeps its content.
+#[test]
+fn an_inline_template_entry_goes_with_its_tree() {
+    let mut doc = template_fixture(
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) << /Type /Page /MediaBox [0 0 300 300] /Contents 6 0 R >>] >> >> >>",
+    );
+    sanitize(&mut doc).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "TEMPLATE-SECRET"), "the inline template page survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let pages = pdfcraft_model::pages(&saved);
+    assert_eq!(pages.len(), 1, "the visible page tree is unchanged");
+    assert!(pages[0].dict.contains(b"Contents"), "the visible page lost its content");
+}
+
+/// A template entry that names an object which is not a page (here, the font the visible page draws
+/// with) refuses removal: blanking it would break the visible text, so the document is left as it was.
+#[test]
+fn a_template_entry_naming_a_shared_non_page_refuses_removal() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (VISIBLE-TEXT) Tj ET"),
+        b"<< >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    let mut doc = pdf(objs);
+    assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err(), "a non-page entry was blanked");
+    assert!(holds(&saved_bytes(&doc), "VISIBLE-TEXT"), "the visible text was lost");
+}
+
+/// A template entry that names a visible page is left as the visible page tree has it: removal keeps
+/// the page and its content.
+#[test]
+fn a_template_entry_naming_a_visible_page_keeps_it() {
+    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 3 0 R] >> >> >>");
+    sanitize(&mut doc).unwrap();
+    let saved = Document::open(Arc::new(saved_bytes(&doc))).unwrap();
+    let pages = pdfcraft_model::pages(&saved);
+    assert_eq!(pages.len(), 1, "the visible page is gone");
+    assert!(pages[0].dict.contains(b"Contents"), "the visible page lost its content");
+}
+
+/// A rendition that a screen annotation's action names, and that `/Names /Renditions` names too, keeps
+/// its clip's file once the action is taken out. Full Sanitize strips the embedded data before it
+/// removes the action, so neither the stream nor its payload survives; attachments-only removal does
+/// the same.
+#[test]
+fn a_rendition_shared_with_a_screen_action_loses_its_payload() {
+    let objs = || -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /Renditions << /Names [(r) 7 0 R] >> >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R] >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Type /Annot /Subtype /Screen /Rect [0 0 50 50] /A 6 0 R >>".to_vec(),
+            b"<< /S /Rendition /R 7 0 R >>".to_vec(),
+            b"<< /Type /Rendition /S /MR /C 8 0 R >>".to_vec(),
+            b"<< /Type /MediaClip /S /MCD /D 9 0 R >>".to_vec(),
+            b"<< /Type /Filespec /F (clip.mp4) /EF << /F 10 0 R >> >>".to_vec(),
+            stream("", b"RENDITION-PAYLOAD"),
+        ]
+    };
+    let mut doc = pdf(objs());
+    sanitize(&mut doc).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "RENDITION-PAYLOAD"), "the rendition's payload survived full sanitize");
+    Document::open(Arc::new(bytes)).expect("the sanitized file reads back");
+
+    let mut doc = pdf(objs());
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    assert!(!holds(&saved_bytes(&doc), "RENDITION-PAYLOAD"), "attachments-only removal left the payload");
+}
+
+/// Rich media embedded data (a file named in an asset list) is an attachment: removing attachments
+/// takes its payload out of the saved file, and the annotation stays.
+#[test]
+fn a_rich_media_asset_is_an_attachment() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /RichMedia /Rect [0 0 50 50] /RichMediaContent << /Assets << /Names [(clip.mp4) 6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Filespec /F (clip.mp4) /EF << /F 7 0 R >> >>".to_vec(),
+        stream("", b"RICHMEDIA-PAYLOAD"),
+    ]);
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "RICHMEDIA-PAYLOAD"), "the rich media asset survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(annots_of(&saved, &pdfcraft_model::pages(&saved)[0].dict).len(), 1, "the annotation stays");
+}

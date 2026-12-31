@@ -301,8 +301,9 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
 
 /// Opens the Sanitize prompt; `prompts_pass` routes a Proceed to `finish_sanitize`.
 pub(crate) fn open_sanitize(app: &mut PdfCraftApp) {
-    let prompt = StandardPrompt::custom(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
+    let prompt = StandardPrompt::custom(tl!("Sanitizing removes the hidden information in these categories from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
         .title(tl!("Sanitize document"))
+        .paragraph(tl!("It covers these categories only. It does not guarantee that no embedded data remains, so check the result for anything else you need removed."))
         .paragraph(tl!("Save the document afterwards; saving rewrites the whole file so nothing removed stays in it."))
         .button(PromptChoice::Proceed, tl!("Sanitize"))
         .button(PromptChoice::Cancel, tl!("Cancel"))

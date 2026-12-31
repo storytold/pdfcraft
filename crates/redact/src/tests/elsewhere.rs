@@ -157,7 +157,112 @@ fn utf16_attachments_with_non_ascii_text_are_found_in_either_byte_order() {
             b"<< /Type /Filespec /F (notes.txt) /EF << /F 5 0 R >> >>".to_vec(),
             stream("", &contents),
         ]);
-        let found = crate::elsewhere::find(&doc, &["Projet Ünïcode".to_string()], true);
+        // The non-ASCII word alone: "Projet" is ASCII, and would match on its own.
+        let found = crate::elsewhere::find(&doc, &["Ünïcode".to_string()], true);
         assert_eq!(found.attachments, 1, "{label}: {found:?}");
     }
+}
+
+/// A one-page document whose page lists `annots` (the text of its `/Annots` array), with `rest` as
+/// objects 5 onward.
+fn annotated(annots: &str, rest: Vec<Vec<u8>>) -> Document {
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [{annots}] >>").into_bytes(),
+        stream("", b"BT ET"),
+    ];
+    objs.extend(rest);
+    pdf(objs)
+}
+
+/// The text the embedded-file tests look for.
+fn zephyrus() -> Vec<String> {
+    vec!["Zephyrus".to_string()]
+}
+
+/// A file attachment annotation whose `/Subtype` is an indirect name is a file attachment, and the
+/// contents of its file are searched.
+#[test]
+fn an_indirect_file_attachment_subtype_has_its_file_searched() {
+    let doc = annotated(
+        "5 0 R",
+        vec![
+            b"<< /Type /Annot /Subtype 6 0 R /Rect [0 0 50 50] /FS 7 0 R >>".to_vec(),
+            b"/FileAttachment".to_vec(),
+            b"<< /Type /Filespec /F (a.bin) /EF << /F 8 0 R >> >>".to_vec(),
+            stream("", b"Zephyrus plan"),
+        ],
+    );
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
+/// The embedded data of a movie, a 3D model and a rich media asset is searched however its annotation
+/// names it: a movie's file, a 3D model's stream, and a rich media asset named in its assets.
+#[test]
+fn multimedia_embedded_data_is_searched() {
+    let movie = annotated(
+        "5 0 R",
+        vec![
+            b"<< /Type /Annot /Subtype /Movie /Rect [0 0 50 50] /Movie << /F 6 0 R >> >>".to_vec(),
+            b"<< /Type /Filespec /F (clip.mp4) /EF << /F 7 0 R >> >>".to_vec(),
+            stream("", b"Zephyrus clip"),
+        ],
+    );
+    assert_eq!(crate::elsewhere::find(&movie, &zephyrus(), true).attachments, 1, "a movie's file");
+
+    let model = annotated("5 0 R", vec![b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 6 0 R >>".to_vec(), stream("", b"Zephyrus model")]);
+    assert_eq!(crate::elsewhere::find(&model, &zephyrus(), true).attachments, 1, "a 3D model's stream");
+
+    let rich = annotated(
+        "5 0 R",
+        vec![
+            b"<< /Type /Annot /Subtype /RichMedia /Rect [0 0 50 50] /RichMediaContent << /Assets << /Names [(clip.mp4) 6 0 R] >> >> >>".to_vec(),
+            b"<< /Type /Filespec /F (clip.mp4) /EF << /F 7 0 R >> >>".to_vec(),
+            stream("", b"Zephyrus asset"),
+        ],
+    );
+    assert_eq!(crate::elsewhere::find(&rich, &zephyrus(), true).attachments, 1, "a rich media asset");
+}
+
+/// A malformed or unreadable reference is unknown, so it counts: a name list entry that isn't a file
+/// specification, a specification whose `/EF` isn't a dictionary, and a file attachment whose `/FS`
+/// isn't one each count once. A specification with no `/EF` has no contents and counts nothing.
+#[test]
+fn malformed_references_count_as_unknown_not_as_absent() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Names [(broken.bin) 7 0 R (spec.bin) 8 0 R (plain.bin) 9 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 50 50] /FS 10 0 R >>".to_vec(),
+        b"42".to_vec(),
+        b"<< /Type /Filespec /F (spec.bin) /EF 42 >>".to_vec(),
+        b"<< /Type /Filespec /F (plain.bin) >>".to_vec(),
+        b"42".to_vec(),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 3);
+}
+
+/// One large attachment that doesn't hold the removed text uses up the work of its own search, not
+/// the work the comments are searched with: an unrelated comment is not counted. The attachment, which
+/// the search can't clear within its work, counts as holding the text.
+#[test]
+fn a_large_attachment_does_not_starve_the_comment_search() {
+    let words: Vec<String> = (0..40u8).map(|i| format!("{}{}xyz", char::from(b'a' + i / 26), char::from(b'a' + i % 26))).collect();
+    let removed = vec![words.join(" ")];
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Names [(big.bin) 7 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [0 0 50 50] /Contents (Unrelated note) >>".to_vec(),
+        b"<< /Type /Filespec /F (big.bin) /EF << /F 8 0 R >> >>".to_vec(),
+        stream("", &vec![b'x'; 4 << 20]),
+    ]);
+    let found = crate::elsewhere::find(&doc, &removed, true);
+    assert_eq!(found.comments, 0, "{found:?}");
+    assert_eq!(found.attachments, 1, "{found:?}");
 }

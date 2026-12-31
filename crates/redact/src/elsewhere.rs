@@ -9,7 +9,7 @@
 //! once (a seen-set for indirect ones) up to a cap, and the XMP walk is Remove hidden
 //! information's own.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
@@ -30,9 +30,16 @@ pub struct Elsewhere {
     pub bookmarks: usize,
     /// Embedded files whose name in the document's list of attachments (`/EmbeddedFiles`),
     /// file name (`/F`, `/UF`) or description (`/Desc`) holds it, or whose contents do, and file
-    /// attachment annotations whose file's name, description or contents do. An embedded file
-    /// whose contents can't be read in full (damaged, larger than the search reads, or past the
-    /// bytes the search reads for all of them) counts, as a place that can't be read does.
+    /// attachment annotations whose file's name, description or contents do. The contents searched
+    /// are the `/EF` streams of every file specification the list, the file attachment annotations
+    /// and the multimedia annotations (movie, rich media, screen, 3D: `/EF`, and a 3D model's `/3DD`
+    /// stream or file specification) reach, as the document's objects are read from the catalog.
+    /// Not searched: a stream inside a compressed attachment (only its outer bytes are searched),
+    /// and an object the catalog does not reach. An embedded file whose contents can't be read in
+    /// full (damaged, larger than the search reads, or past the bytes the search reads for all of
+    /// them) counts, as a place that can't be read does; so does a reference that is malformed or
+    /// unreadable (a file specification that isn't a dictionary, an `/EF` that isn't a dictionary or
+    /// names no stream): unknown is counted, never taken for absent.
     pub attachments: usize,
     /// Annotations left on the pages (not form field widgets or pop-ups) whose text
     /// (`/Contents`, rich text `/RC`, subject `/Subj`) or author (`/T`) holds it.
@@ -70,18 +77,23 @@ pub(crate) fn find(doc: &Document, removed: &[String], complete: bool) -> Elsewh
     if search.is_nothing() {
         return Elsewhere::default();
     }
-    // A blank value holds nothing, even when everything counts.
-    let hit = |o: Option<&Object>| {
-        o.and_then(|o| doc.resolve(o).as_string().map(crate::metadata::text_string)).is_some_and(|t| !t.trim().is_empty() && search.text(&t))
-    };
-    let mut budget = DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX);
+    // The attachments have a search of their own. A large attachment that doesn't hold the text
+    // would otherwise use up the work the comments and XMP after it are searched with, and every
+    // later place would count as holding the text.
+    let attached = Search::of(removed, complete);
     Elsewhere {
-        bookmarks: bookmarks(doc, &hit),
-        attachments: attachments(doc, &search, &hit, &mut budget),
-        comments: comments(doc, &search, &hit),
+        bookmarks: bookmarks(doc, &|o: Option<&Object>| hit_text(doc, &search, o)),
+        attachments: attachments(doc, &attached),
+        comments: comments(doc, &search, &|o: Option<&Object>| hit_text(doc, &search, o)),
         xmp: xmp(doc, &search),
         unsearched: search.is_everything(),
     }
+}
+
+/// Whether the text string `o` (a direct or indirect string) holds the removed text. A blank string
+/// holds nothing, even when everything counts.
+fn hit_text(doc: &Document, search: &Search, o: Option<&Object>) -> bool {
+    o.and_then(|o| doc.resolve(o).as_string().map(crate::metadata::text_string)).is_some_and(|t| !t.trim().is_empty() && search.text(&t))
 }
 
 /// Outline items whose `/Title` holds the text.
@@ -113,13 +125,105 @@ fn bookmarks(doc: &Document, hit: &dyn Fn(Option<&Object>) -> bool) -> usize {
     n
 }
 
+/// The embedded-file searches of one walk: each embedded stream is read once, however many places
+/// name it, and what it held is remembered. The bytes read for all of them are one allowance.
+struct Contents<'a> {
+    doc: &'a Document,
+    search: &'a Search,
+    budget: DecodeBudget,
+    /// Each indirect stream read so far, and whether it holds the text.
+    read: HashMap<ObjRef, bool>,
+    /// The indirect file specifications already counted by the name list or an annotation, so the
+    /// walk of the embedded data the catalog reaches doesn't count their `/EF` again.
+    specs: HashSet<ObjRef>,
+}
+
+impl Contents<'_> {
+    /// Whether the embedded stream `o` holds the text, and whether it was read just now (so a place
+    /// it adds is counted once). A stream that can't be read in full counts as holding it, as does
+    /// anything that isn't a stream: it may hold the text, and nothing shows that it doesn't. The
+    /// bytes are read as text, lossily, so a binary file is searched for whatever text it holds.
+    fn stream(&mut self, o: &Object) -> (bool, bool) {
+        if let Some(holds) = o.as_ref().and_then(|r| self.read.get(&r).copied()) {
+            return (holds, false);
+        }
+        let doc = self.doc;
+        let held = doc.resolve(o);
+        let holds = match &*held {
+            Object::Stream(s) => match self.budget.decode_with_damage(doc, s, MAX_EMBEDDED_BYTES) {
+                Ok((bytes, false)) => !bytes.is_empty() && self.search.text(&embedded_text(&bytes)),
+                _ => true,
+            },
+            _ => true,
+        };
+        if let Some(r) = o.as_ref() {
+            self.read.insert(r, holds);
+        }
+        (holds, true)
+    }
+
+    /// Whether one of the `/EF` streams of the file specification `spec` holds the text. A
+    /// specification with no `/EF` has no contents; an `/EF` that isn't a dictionary is unknown.
+    fn ef_holds(&mut self, spec: &Dict) -> bool {
+        let doc = self.doc;
+        let Some(ef) = spec.get(b"EF") else { return false };
+        let ef = doc.resolve(ef);
+        let Some(streams) = ef.as_dict() else { return true };
+        let values: Vec<Object> = streams.iter().map(|(_, v)| v.clone()).collect();
+        values.iter().any(|v| self.stream(v).0)
+    }
+
+    /// The places an `/EF` value counts for: each of its streams that holds the text or can't be
+    /// read, and read just now. An `/EF` that isn't a dictionary is one unknown place.
+    fn ef_places(&mut self, ef: &Object) -> usize {
+        let doc = self.doc;
+        let held = doc.resolve(ef);
+        let Some(streams) = held.as_dict() else { return 1 };
+        let values: Vec<Object> = streams.iter().map(|(_, v)| v.clone()).collect();
+        values.iter().map(|v| usize::from(self.stream(v) == (true, true))).sum()
+    }
+
+    /// The places a 3D model's `/3DD` counts for: a stream of its own, or the `/EF` streams of a file
+    /// specification. Anything else is one unknown place, and a file specification with no `/EF`
+    /// counts for nothing.
+    fn model_places(&mut self, v: &Object) -> usize {
+        let doc = self.doc;
+        let held = doc.resolve(v);
+        if matches!(&*held, Object::Stream(_)) {
+            return usize::from(self.stream(v) == (true, true));
+        }
+        match held.as_dict().and_then(|d| d.get(b"EF")) {
+            Some(ef) => {
+                let ef = ef.clone();
+                self.ef_places(&ef)
+            }
+            None if held.as_dict().is_some() => 0,
+            None => 1,
+        }
+    }
+}
+
+/// Whether a file specification holds the text: its name, file name or description does, or one of
+/// its embedded streams does. An absent specification, or one that isn't a dictionary, is unknown
+/// and counts.
+fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
+    let Some(spec) = spec else { return true };
+    if let Some(r) = spec.as_ref() {
+        c.specs.insert(r);
+    }
+    let doc = c.doc;
+    let held = doc.resolve(spec);
+    let Some(d) = held.as_dict() else { return true };
+    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d)
+}
+
 /// Embedded files in the `/EmbeddedFiles` name tree whose name, file name, description or contents
-/// hold the text, and file attachment annotations whose file's do.
-fn attachments(doc: &Document, search: &Search, hit: &dyn Fn(Option<&Object>) -> bool, budget: &mut DecodeBudget) -> usize {
-    let mut file = |spec: Option<&Object>| {
-        let Some(d) = spec.and_then(|s| doc.resolve(s).as_dict().cloned()) else { return false };
-        [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit(d.get(k))) || embedded_holds(doc, search, budget, &d)
-    };
+/// hold the text, file attachment annotations (the subtype read as the other annotation readers read
+/// it, so an indirect one too) whose file does, and the embedded data of the document's multimedia
+/// annotations and 3D models, which the catalog reaches however the annotation is named. A malformed
+/// or unreadable node or reference counts as a place, since it may hold the text.
+fn attachments(doc: &Document, search: &Search) -> usize {
+    let mut c = Contents { doc, search, budget: DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX), read: HashMap::new(), specs: HashSet::new() };
     let mut n = 0usize;
     let tree = doc
         .root()
@@ -135,47 +239,72 @@ fn attachments(doc: &Document, search: &Search, hit: &dyn Fn(Option<&Object>) ->
             {
                 continue;
             }
-            let Some(node) = doc.resolve(&o).as_dict().cloned() else { continue };
             if read >= MAX_NAME_TREE_NODES || depth > MAX_NAME_TREE_DEPTH {
                 // A node past the cap isn't read: count one for what it holds.
                 n = n.saturating_add(1);
                 break;
             }
             read += 1;
-            if let Some(leaves) = node.get(b"Names").map(|l| doc.resolve(l)).and_then(|l| l.as_array().cloned()) {
-                for pair in leaves.chunks(2) {
-                    n += usize::from(hit(pair.first()) || file(pair.get(1)));
+            let held = doc.resolve(&o);
+            let Some(node) = held.as_dict() else {
+                n += 1;
+                continue;
+            };
+            if let Some(leaves) = node.get(b"Names") {
+                let leaves = doc.resolve(leaves);
+                match leaves.as_array() {
+                    Some(leaves) => {
+                        for pair in leaves.chunks(2) {
+                            n += usize::from(hit_text(doc, search, pair.first()) || spec_holds(&mut c, pair.get(1)));
+                        }
+                    }
+                    None => n += 1,
                 }
             }
-            if let Some(kids) = node.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) {
-                next.extend(kids.into_iter().map(|k| (k, depth.saturating_add(1))));
+            if let Some(kids) = node.get(b"Kids") {
+                let kids = doc.resolve(kids);
+                match kids.as_array() {
+                    Some(kids) => next.extend(kids.iter().map(|k| (k.clone(), depth.saturating_add(1)))),
+                    None => n += 1,
+                }
             }
         }
     }
     for page in pdfcraft_model::pages(doc) {
         for a in crate::annots_of(doc, &page.dict) {
-            let Some(a) = doc.resolve(&a).as_dict().cloned() else { continue };
-            if a.name(b"Subtype") == Some(b"FileAttachment".as_slice()) {
-                n += usize::from(file(a.get(b"FS")));
+            let held = doc.resolve(&a);
+            let Some(annot) = held.as_dict() else {
+                n += 1;
+                continue;
+            };
+            if crate::subtype(doc, annot).as_deref() == Some(b"FileAttachment".as_slice()) {
+                n += usize::from(spec_holds(&mut c, annot.get(b"FS")));
             }
         }
     }
+    // The embedded data the catalog reaches outside those lists: a movie's, a rich media asset's or a
+    // rendition's `/EF`, and a 3D model's `/3DD`. A specification already counted, and a stream
+    // already read, count nothing here. Failing to walk the graph counts as a place, as it does for
+    // XMP.
+    match crate::sanitize::owned_values(doc, b"EF") {
+        Ok(values) => {
+            for (holder, _, v) in &values {
+                if !c.specs.contains(holder) {
+                    n = n.saturating_add(c.ef_places(v));
+                }
+            }
+        }
+        Err(_) => n = n.saturating_add(1),
+    }
+    match crate::sanitize::owned_values(doc, b"3DD") {
+        Ok(values) => {
+            for (_, _, v) in &values {
+                n = n.saturating_add(c.model_places(v));
+            }
+        }
+        Err(_) => n = n.saturating_add(1),
+    }
     n
-}
-
-/// Whether the embedded file `spec` holds the text in one of its `/EF` streams. A stream that can't
-/// be read in full (damaged, larger than [`MAX_EMBEDDED_BYTES`], or more than the bytes left of
-/// `budget`) counts as holding it: it may, and nothing shows that it doesn't. Its bytes are read as
-/// text, lossily, so a binary file is searched for whatever text it holds.
-fn embedded_holds(doc: &Document, search: &Search, budget: &mut DecodeBudget, spec: &Dict) -> bool {
-    let Some(ef) = spec.get(b"EF").and_then(|e| doc.resolve(e).as_dict().cloned()) else { return false };
-    ef.iter().any(|(_, v)| match &*doc.resolve(v) {
-        Object::Stream(s) => match budget.decode_with_damage(doc, s, MAX_EMBEDDED_BYTES) {
-            Ok((bytes, false)) => !bytes.is_empty() && search.text(&embedded_text(&bytes)),
-            _ => true,
-        },
-        _ => false,
-    })
 }
 
 /// The text of an embedded file's bytes, lossily: UTF-16 told by its byte-order mark (`FE FF`

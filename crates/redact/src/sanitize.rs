@@ -155,45 +155,183 @@ fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std:
     n
 }
 
-/// The page objects a template name tree (`/Templates`) names, read as [`name_tree_len`] reads it.
-/// Removing the tree doesn't remove them: a destination or other reference can still name one, and
-/// a full save keeps a page that is named (#2539 review).
-fn name_tree_pages(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, out: &mut Vec<ObjRef>) {
-    if depth > NAME_TREE_MAX_DEPTH {
-        return;
-    }
-    if let Some(leaves) = node.get(b"Names").and_then(|n| doc.resolve(n).as_array().cloned()) {
-        out.extend(leaves.chunks(2).filter_map(|pair| pair.get(1)?.as_ref()));
-    }
-    let kids = node.get(b"Kids").and_then(|k| doc.resolve(k).as_array().cloned()).unwrap_or_default();
-    for k in kids.iter().take(NAME_TREE_NODE_BUDGET) {
-        if let Some(r) = k.as_ref()
-            && seen.insert(r)
-            && let Some(kid) = doc.get(r).as_dict().cloned()
-        {
-            name_tree_pages(doc, &kid, depth + 1, seen, out);
+/// Why a template name tree or the page tree could not be read in full.
+#[derive(Debug, Clone, Copy)]
+enum TreeGap {
+    /// Nested deeper than [`NAME_TREE_MAX_DEPTH`].
+    Deep,
+    /// More nodes and entries than [`TREE_STEPS`].
+    Big,
+    /// A node that isn't a dictionary, or a `/Names` or `/Kids` that isn't the array it must be.
+    Malformed,
+}
+
+impl TreeGap {
+    fn why(self) -> &'static str {
+        match self {
+            TreeGap::Deep => "it is nested too deeply",
+            TreeGap::Big => "it is too large",
+            TreeGap::Malformed => "a node in it is malformed",
         }
     }
 }
 
-/// Takes the page objects a template tree names out of the document's reach: each one that is not
-/// on the visible page tree becomes a bare page, so the content, annotations and resources it held
-/// are no longer reachable from it. The page object itself stays, since a reference to it (a
-/// named destination, say) still resolves to a page.
-fn blank_template_pages(doc: &mut Document, templates: &Dict) {
-    let mut refs = Vec::new();
-    name_tree_pages(doc, templates, 0, &mut std::collections::HashSet::new(), &mut refs);
-    if refs.is_empty() {
-        return;
+/// The steps one tree walk may take in all, counting every node and every entry read, shared or
+/// not. A walk past it is refused rather than cut short.
+const TREE_STEPS: usize = 1_000_000;
+
+fn tree_step(steps: &mut usize) -> Result<(), TreeGap> {
+    *steps += 1;
+    if *steps > TREE_STEPS { Err(TreeGap::Big) } else { Ok(()) }
+}
+
+/// The page objects a template name tree (`/Templates`) names, read in full: every node and entry,
+/// inline ones included, within [`TREE_STEPS`] and [`NAME_TREE_MAX_DEPTH`]. A node that two lists
+/// name is read once. A direct entry is a page written in its node, not an object another part of
+/// the file can name, so it leaves with the node. Anything the walk cannot read is an error, never
+/// a shorter list: removing the tree must not report entries it didn't reach.
+fn template_tree_pages(doc: &Document, node: &Dict) -> Result<Vec<ObjRef>, TreeGap> {
+    let (mut out, mut seen, mut steps) = (Vec::new(), std::collections::HashSet::new(), 0);
+    template_node_pages(doc, node, 0, &mut seen, &mut out, &mut steps)?;
+    Ok(out)
+}
+
+fn template_node_pages(
+    doc: &Document,
+    node: &Dict,
+    depth: usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    out: &mut Vec<ObjRef>,
+    steps: &mut usize,
+) -> Result<(), TreeGap> {
+    if depth > NAME_TREE_MAX_DEPTH {
+        return Err(TreeGap::Deep);
     }
-    let visible: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
-    for r in refs {
-        if !visible.contains(&r) && doc.get(r).as_dict().is_some() {
-            let mut bare = Dict::new();
-            bare.set(b"Type".to_vec(), Object::Name(b"Page".to_vec()));
-            doc.set(r, Object::Dict(bare));
+    if let Some(names) = node.get(b"Names") {
+        let names = doc.resolve(names);
+        let leaves = names.as_array().ok_or(TreeGap::Malformed)?;
+        // A key without its value names nothing, but it is not a well-formed name tree.
+        if leaves.len() % 2 != 0 {
+            return Err(TreeGap::Malformed);
+        }
+        for value in leaves.chunks(2).filter_map(|pair| pair.get(1)) {
+            tree_step(steps)?;
+            out.extend(value.as_ref());
         }
     }
+    if let Some(kids) = node.get(b"Kids") {
+        let kids = doc.resolve(kids);
+        for kid in kids.as_array().ok_or(TreeGap::Malformed)? {
+            tree_step(steps)?;
+            match kid {
+                Object::Ref(r) => {
+                    if !seen.insert(*r) {
+                        continue;
+                    }
+                    let held = doc.get(*r);
+                    let child = held.as_dict().ok_or(TreeGap::Malformed)?;
+                    template_node_pages(doc, child, depth + 1, seen, out, steps)?;
+                }
+                direct => {
+                    let child = direct.as_dict().ok_or(TreeGap::Malformed)?;
+                    template_node_pages(doc, child, depth + 1, seen, out, steps)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The page objects of the visible page tree (the catalog's `/Pages`, through `/Kids`), read in
+/// full under the same limits as [`template_tree_pages`]. A leaf without a reference is a page
+/// written in place; it is never named by a template entry, so it needs no entry here.
+fn visible_pages(doc: &Document, pages_root: &Object) -> Result<std::collections::HashSet<ObjRef>, TreeGap> {
+    let (mut out, mut seen, mut steps) = (std::collections::HashSet::new(), std::collections::HashSet::new(), 0);
+    visible_node(doc, pages_root, 0, &mut seen, &mut out, &mut steps)?;
+    Ok(out)
+}
+
+fn visible_node(
+    doc: &Document,
+    o: &Object,
+    depth: usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    out: &mut std::collections::HashSet<ObjRef>,
+    steps: &mut usize,
+) -> Result<(), TreeGap> {
+    tree_step(steps)?;
+    if depth > NAME_TREE_MAX_DEPTH {
+        return Err(TreeGap::Deep);
+    }
+    let r = o.as_ref();
+    if let Some(r) = r
+        && !seen.insert(r)
+    {
+        return Ok(());
+    }
+    let held = doc.resolve(o);
+    let node = held.as_dict().ok_or(TreeGap::Malformed)?;
+    match node.get(b"Kids") {
+        Some(kids) => {
+            let kids = doc.resolve(kids);
+            for kid in kids.as_array().ok_or(TreeGap::Malformed)? {
+                visible_node(doc, kid, depth + 1, seen, out, steps)?;
+            }
+        }
+        None => out.extend(r),
+    }
+    Ok(())
+}
+
+/// The template pages that removing the template tree blanks, read before anything in the document
+/// changes. Each is a page object (`/Type /Page`) that the visible page tree doesn't list: blanking
+/// it leaves a bare page, so the content, annotations and resources it held are unreachable from it
+/// while a reference to it (a named destination, say) still resolves to a page. A visible page the
+/// tree also names is left alone. A template entry that names anything else, or a tree or page
+/// tree that can't be read in full, refuses the removal: the document is not changed.
+fn template_pages_to_blank(doc: &Document, root_dict: &Dict) -> Result<Vec<ObjRef>, RedactError> {
+    let Some(templates) = sub(doc, root_dict, b"Names").and_then(|n| sub(doc, &n, b"Templates")) else { return Ok(Vec::new()) };
+    let refs = template_tree_pages(doc, &templates).map_err(|gap| {
+        RedactError::Refused(format!(
+            "the form's template pages can't be read in full ({}), so they can't be removed safely; nothing was changed",
+            gap.why()
+        ))
+    })?;
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pages_root =
+        root_dict.get(b"Pages").ok_or_else(|| RedactError::Refused("the page tree has no root, so the template pages can't be checked".into()))?;
+    let visible = visible_pages(doc, pages_root).map_err(|gap| {
+        RedactError::Refused(format!(
+            "the page tree can't be read in full ({}), so the template pages can't be checked; nothing was changed",
+            gap.why()
+        ))
+    })?;
+    let mut blank = Vec::new();
+    for r in refs {
+        if visible.contains(&r) {
+            continue;
+        }
+        let held = doc.get(r);
+        match held.as_dict() {
+            Some(d) if d.name(b"Type") == Some(b"Page") => blank.push(r),
+            _ => {
+                return Err(RedactError::Refused(
+                    "a form's template entry names an object that is not a page, so the template pages can't be removed safely; nothing was changed"
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(blank)
+}
+
+/// The bare page a template page is blanked to.
+fn bare_page() -> Object {
+    let mut bare = Dict::new();
+    bare.set(b"Type".to_vec(), Object::Name(b"Page".to_vec()));
+    Object::Dict(bare)
 }
 
 /// The most distinct outline items one count reads, over all levels together.
@@ -1373,6 +1511,9 @@ pub(crate) fn remove_counted(
 ) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
     let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+    // The template pages are read in full before anything changes, so a tree that can't be read
+    // refuses the removal with the document as it was.
+    let template_plan = if which.contains(&Hidden::FormFields) { template_pages_to_blank(doc, &root_dict)? } else { Vec::new() };
     let mut done = Vec::new();
     // What a full save keeps before anything is removed: an image that leaves, by whatever route
     // below, takes a shared JBIG2 dictionary with it (`unshare_unmarked`, last).
@@ -1404,6 +1545,13 @@ pub(crate) fn remove_counted(
     } else {
         std::collections::HashSet::new()
     };
+    // The embedded data of multimedia annotations (a movie's file, a 3D model, a rendition's clip) is
+    // an attachment too. It is stripped before the annotations' actions go: a rendition that is
+    // also named elsewhere (`/Names /Renditions`) is reached only through the action, so once the
+    // action is removed the walk could no longer find its file.
+    if which.contains(&Hidden::Attachments) {
+        strip_media_data(doc)?;
+    }
     if annotations {
         drop_page_annotations(doc, which, fields)?;
         // A tagged PDF's structure tree still points at the removed links, comments and flattened
@@ -1478,11 +1626,14 @@ pub(crate) fn remove_counted(
             }
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
-                // The template pages go with the form that spawns pages from them.
+                // The template pages go with the form that spawns pages from them: the ones read
+                // before anything changed are blanked, and the tree is removed.
                 if let Some(n) = names.as_mut()
-                    && let Some(templates) = sub(doc, n, b"Templates")
+                    && n.contains(b"Templates")
                 {
-                    blank_template_pages(doc, &templates);
+                    for r in &template_plan {
+                        doc.set(*r, bare_page());
+                    }
                     n.remove(b"Templates");
                     templates_removed = true;
                 }
@@ -1524,10 +1675,6 @@ pub(crate) fn remove_counted(
             strip_owned(&mut o, role, &keys, 0);
             doc.set(r, o);
         }
-    }
-    // The embedded data of multimedia annotations (a movie's file, a 3D model) is an attachment too.
-    if which.contains(&Hidden::Attachments) {
-        strip_media_data(doc)?;
     }
     // Images taken off their page (Delete Image, Replace Image) are still listed in its
     // resources: the full rewrite would keep them. Unlinking them is a removal of its own.
