@@ -25,16 +25,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         with:
           toolchain: stable
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           key: fuzz
       - name: Fetch the pdf.js corpus (seeds)
