@@ -134,11 +134,24 @@ pub(crate) fn same_identity(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    let resolved = (a.canonicalize().ok(), b.canonicalize().ok());
+    let resolved = (resolved_path(a), resolved_path(b));
     if resolved.0.is_some() && resolved.0 == resolved.1 {
         return true;
     }
     same_inode(a, b)
+}
+
+/// The place `path` names, for comparing names. An existing file is resolved in full. A missing
+/// one (removed after it was opened, say) is named by its absolute spelling with the folder it is
+/// in resolved, so a relative and an absolute spelling of the same name still agree. `None` when
+/// neither can be read.
+fn resolved_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(resolved) = path.canonicalize() {
+        return Some(resolved);
+    }
+    let absolute = std::path::absolute(path).ok()?;
+    let name = absolute.file_name()?;
+    absolute.parent()?.canonicalize().ok().map(|dir| dir.join(name))
 }
 
 /// Whether `a` and `b` are one file on disk, whatever their names: the same device and inode on
@@ -266,6 +279,52 @@ pub(crate) fn publish_new_output(path: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
+/// The new files one tool call has published so far. Dropped without [`OutputBatch::commit`] (a
+/// later file failed, or the call returned early), it removes them, so a retry finds their names
+/// free. A file is removed only while it is still the file published there (same device and
+/// inode): one another writer put in its place is kept. Where the file identity is not read (not
+/// Unix), nothing is removed, since nothing can be shown to be the file this call made.
+#[derive(Default)]
+pub(crate) struct OutputBatch {
+    made: Vec<(PathBuf, Option<(u64, u64)>)>,
+}
+
+impl OutputBatch {
+    /// Records `path`, which this call has just published as a new file.
+    pub(crate) fn adopt(&mut self, path: &Path) {
+        self.made.push((path.to_path_buf(), file_key(path)));
+    }
+
+    /// Keeps every file in the batch: nothing is removed when it is dropped.
+    pub(crate) fn commit(mut self) {
+        self.made.clear();
+    }
+}
+
+impl Drop for OutputBatch {
+    fn drop(&mut self) {
+        for (path, key) in &self.made {
+            if key.is_some() && file_key(path) == *key {
+                // Best effort: a file that can't be removed stays, and the error reported is the publish's.
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Publishes each `(path, bytes)` as a new file, in order, through `publish`, all or none of them
+/// (see [`OutputBatch`]): when one fails, the files published before it are removed and the error
+/// is returned.
+pub(crate) fn publish_all(outputs: &[(PathBuf, &[u8])], mut publish: impl FnMut(&Path, &[u8]) -> Result<()>) -> Result<()> {
+    let mut batch = OutputBatch::default();
+    for &(ref path, bytes) in outputs {
+        publish(path.as_path(), bytes)?;
+        batch.adopt(path.as_path());
+    }
+    batch.commit();
+    Ok(())
+}
+
 /// Replaces the file at `path` with `bytes`, as an atomic rename, after `check` has accepted the
 /// file: `check` runs before the staging file is made and again right before the rename, and an
 /// error it returns stops the write with the destination unchanged. A window between that last
@@ -313,6 +372,56 @@ mod publish_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
     }
 
+    /// A later file that cannot be published removes the earlier files of its batch, and only those:
+    /// the name that was taken keeps its bytes, and a retry publishes once the name is free.
+    #[test]
+    fn a_failed_later_file_removes_the_earlier_files_of_its_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("b.pdf"));
+        let outputs = [(first.clone(), &b"one"[..]), (second.clone(), &b"two"[..])];
+        let mut calls = 0;
+        // Another writer takes the second name just before it is published.
+        let rival = |p: &Path, bytes: &[u8]| {
+            calls += 1;
+            if calls == 2 {
+                std::fs::write(&second, b"theirs").unwrap();
+            }
+            publish_new_output(p, bytes)
+        };
+        assert!(publish_all(&outputs, rival).is_err());
+        assert!(!first.exists(), "the earlier file this batch made is removed");
+        assert_eq!(std::fs::read(&second).unwrap(), b"theirs", "the file another writer made is kept");
+        std::fs::remove_file(&second).unwrap();
+        publish_all(&outputs, publish_new_output).unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+    }
+
+    /// A file another writer puts in place of one the batch made is not removed when the batch fails.
+    #[test]
+    fn a_batch_keeps_a_file_another_writer_replaced_after_it_was_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let (made, blocker) = (dir.path().join("made.pdf"), dir.path().join("blocker.pdf"));
+        let mut batch = OutputBatch::default();
+        publish_new_output(&made, b"mine").unwrap();
+        batch.adopt(&made);
+        std::fs::write(&blocker, b"theirs").unwrap();
+        // The rename gives the name a file with another identity.
+        std::fs::rename(&blocker, &made).unwrap();
+        drop(batch);
+        assert_eq!(std::fs::read(&made).unwrap(), b"theirs");
+    }
+
+    /// A batch that is committed keeps its files.
+    #[test]
+    fn a_committed_batch_keeps_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.pdf");
+        let outputs = [(path.clone(), &b"kept"[..])];
+        publish_all(&outputs, publish_new_output).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    }
+
     /// A replacement whose check refuses leaves the file as it was; one the check accepts replaces it.
     #[test]
     fn a_replacement_the_check_refuses_keeps_the_file() {
@@ -344,6 +453,36 @@ mod publish_tests {
         assert!(!hard_link_alias(&own, &link), "a symbolic link is not a hard link");
         assert_eq!(link_count(&own), Some(2));
         assert_eq!(link_count(&link), Some(2), "the link reads the file it names");
+    }
+
+    /// An open document's file removed from disk is still named by its relative spelling: the
+    /// absolute spelling of the same name is the same place, so a save to it is refused.
+    #[test]
+    fn a_removed_file_keeps_its_identity_under_a_relative_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open.pdf");
+        std::fs::write(&path, b"x").unwrap();
+        let relative = relative_from_cwd(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(relative.is_relative());
+        assert!(same_identity(&relative, &path));
+        assert!(same_identity(&path, &relative));
+        assert!(!same_identity(&relative, &dir.path().join("other.pdf")), "another name is another file");
+    }
+
+    /// `target` spelled relative to the current folder, with `..` where the two part ways.
+    fn relative_from_cwd(target: &Path) -> PathBuf {
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let target = target.canonicalize().unwrap();
+        let common = cwd.components().zip(target.components()).take_while(|(a, b)| a == b).count();
+        let mut out = PathBuf::new();
+        for _ in common..cwd.components().count() {
+            out.push("..");
+        }
+        for part in target.components().skip(common) {
+            out.push(part);
+        }
+        out
     }
 
     /// A Windows hard link is the same file (volume serial and file index), though its name

@@ -1,8 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{
-    child, file_key, no_unused_name, output_names, publish_new_output, publish_replacing, read_input, read_input_bytes, write_atomic,
-};
+use super::paths::{OutputBatch, child, no_unused_name, output_names, publish_all, publish_new_output, read_input, read_input_bytes, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -390,15 +388,22 @@ impl Automation {
     /// time, so only one page's PDF is held at once. The first page is extracted before `out_dir` is
     /// resolved and made, so a refusal (the permissions refuse every page alike, #5081) leaves nothing
     /// behind; if a later page fails, the files this call created, and the directory if it made it,
-    /// are removed. With `keep_existing`, a name already taken gets a number instead of replacing that
-    /// file: once pages are deleted, the next ones have their numbers, and the file is their only copy.
+    /// are removed. Without `keep_existing`, a name already taken refuses the extraction before any page
+    /// is written, so no file is replaced. With `keep_existing`, a name already taken gets a number instead:
+    /// once pages are deleted, the next ones have their numbers, and the file is their only copy.
     fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str, keep_existing: bool) -> Result<Vec<String>> {
         let Some(&first) = pages.first() else { return Ok(Vec::new()) };
         let mut first_bytes = Some(self.session.extract(id, &[first]).map_err(failed)?);
         let dir = self.resolve(out_dir, true)?;
+        if !keep_existing {
+            // Every name is checked before the first page is written: a taken name refuses the
+            // extraction with nothing written (no page replaces a file).
+            let planned: Vec<PathBuf> = pages.iter().map(|&p| child(&dir, &format!("{stem}-page{}.pdf", p.saturating_add(1)))).collect();
+            self.refuse_taken(&planned)?;
+        }
         let made_dir = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let (mut files, mut created) = (Vec::new(), Vec::new());
+        let (mut files, mut batch) = (Vec::new(), OutputBatch::default());
         let outcome = pages.iter().try_for_each(|&p| -> Result<()> {
             let bytes = match first_bytes.take() {
                 Some(bytes) => bytes,
@@ -406,40 +411,30 @@ impl Automation {
             };
             let name = format!("{stem}-page{}", p.saturating_add(1));
             let path = if keep_existing {
-                let path = crate::batch::write_new_first(&dir, output_names(&dir, &name), &bytes)?.ok_or_else(|| no_unused_name(&dir, &name))?;
-                created.push(path.clone());
-                path
+                crate::batch::write_new_first(&dir, output_names(&dir, &name), &bytes)?.ok_or_else(|| no_unused_name(&dir, &name))?
             } else {
                 let path = child(&dir, &format!("{name}.pdf"));
-                if path.symlink_metadata().is_ok() {
-                    // Replacing is what was asked for here, but only the file that was checked: a
-                    // file another writer put in its place since is not replaced (its identity is
-                    // re-read at the rename, on Unix).
-                    let key = file_key(&path);
-                    let unchanged = |p: &Path| -> std::io::Result<()> {
-                        if file_key(p) == key { Ok(()) } else { Err(std::io::Error::other("was replaced after it was checked; not overwritten")) }
-                    };
-                    publish_replacing(&path, &bytes, &unchanged)?;
-                } else {
-                    publish_new_output(&path, &bytes)?;
-                    created.push(path.clone());
-                }
+                publish_new_output(&path, &bytes)?;
                 path
             };
+            batch.adopt(&path);
             files.push(path.to_string_lossy().into_owned());
             Ok(())
         });
-        if let Err(e) = outcome {
-            // Best effort: whatever can't be removed stays, and the error reported is the extraction's.
-            for path in &created {
-                let _ = std::fs::remove_file(path);
+        match outcome {
+            Ok(()) => {
+                batch.commit();
+                Ok(files)
             }
-            if made_dir {
-                let _ = std::fs::remove_dir(&dir);
+            Err(e) => {
+                // The files this call made are removed with the batch; the directory goes too if it made it.
+                drop(batch);
+                if made_dir {
+                    let _ = std::fs::remove_dir(&dir);
+                }
+                Err(e)
             }
-            return Err(e);
         }
-        Ok(files)
     }
 
     pub(crate) fn doc_combine(&mut self, a: &Args) -> Result<Value> {
@@ -598,11 +593,12 @@ impl Automation {
         }
         let paths: Vec<PathBuf> = planned.iter().map(|(path, _, _)| path.clone()).collect();
         self.refuse_taken(&paths)?;
-        let mut files = Vec::new();
-        for ((path, first, last), (_, _, bytes)) in planned.iter().zip(parts.iter()) {
-            publish_new_output(path, bytes)?;
-            files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
-        }
+        // All parts are published or none: a part that fails removes the ones before it, so a retry is not refused.
+        let outputs: Vec<(PathBuf, &[u8])> =
+            planned.iter().zip(parts.iter()).map(|((path, _, _), (_, _, bytes))| (path.clone(), bytes.as_slice())).collect();
+        publish_all(&outputs, publish_new_output)?;
+        let files: Vec<Value> =
+            planned.iter().map(|(path, first, last)| json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last })).collect();
         Ok(json!({ "files": files }))
     }
 }

@@ -514,6 +514,40 @@ fn a_derived_name_export_planning_one_name_twice_writes_nothing() {
 }
 
 #[test]
+fn a_separate_extraction_whose_page_name_is_taken_writes_nothing() {
+    let dir = staging_dir("extract-separate-taken");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(dir.join("out").join("synthetic-page2.pdf"), b"edited copy").unwrap();
+    let args = json!({"doc": id.0, "pages": [1, 2], "separate": true, "out_dir": "out"});
+    let error = a.call("page_extract", &args).unwrap_err().to_string();
+    assert!(error.contains("synthetic-page2.pdf"), "the refusal names the file: {error}");
+    assert_eq!(listing(&dir.join("out")), ["synthetic-page2.pdf"], "page 1 is not written either");
+    assert_eq!(std::fs::read(dir.join("out").join("synthetic-page2.pdf")).unwrap(), b"edited copy");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A page export that fails on a later page removes the pages it already wrote, so a retry finds
+/// their names free. The stem makes page 1's name exactly 255 bytes, the longest a file name may
+/// be, so page 10's name, one byte longer, cannot be written.
+#[cfg(unix)]
+#[test]
+fn a_page_export_that_fails_part_way_leaves_no_page_and_a_retry_succeeds() {
+    let dir = staging_dir("export-pages-partial");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let name = format!("{}.pdf", "a".repeat(244));
+    let id = a.session.open(name.as_str(), None, Arc::new(numbered_pages(10)), None).unwrap();
+    let args = json!({"doc": id.0, "folder": "out", "pages": [1, 10], "dpi": 36});
+    assert!(a.call("doc_export_images", &args).is_err(), "page 10's name is too long");
+    assert!(listing(&dir.join("out")).is_empty(), "page 1, written before it, is removed");
+    let retry = json(&mut a, "doc_export_images", json!({"doc": id.0, "folder": "out", "pages": [1], "dpi": 36}));
+    assert_eq!(retry["count"].as_u64(), Some(1));
+    assert_eq!(listing(&dir.join("out")).len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_save_refuses_a_file_changed_on_disk_and_leaves_that_version_intact() {
     let dir = staging_dir("save-changed-on-disk");
     std::fs::write(dir.join("in.pdf"), numbered_pages(2)).unwrap();

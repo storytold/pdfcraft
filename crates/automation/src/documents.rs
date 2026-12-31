@@ -1,7 +1,8 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{
-    child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, read_input, read_input_bytes, same_identity, write_atomic,
+    OutputBatch, child, file_key, hard_link_alias, link_count, publish_all, publish_new_output, publish_output, read_input, read_input_bytes,
+    same_identity, write_atomic,
 };
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
@@ -1086,12 +1087,15 @@ impl Automation {
                 .map(|(k, img)| child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len())))
                 .collect();
             self.refuse_taken(&planned)?;
-            let mut files = Vec::new();
-            for (k, img) in out.images.iter().enumerate() {
-                let path = child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len()));
-                publish_new_output(&path, &img.data)?;
-                files.push(json!({ "path": path.to_string_lossy(), "page": img.page + 1, "width": img.width, "height": img.height }));
-            }
+            // Every image is written or none is: a later write that fails removes the ones before it.
+            let outputs: Vec<(PathBuf, &[u8])> =
+                planned.iter().zip(out.images.iter()).map(|(path, img)| (path.clone(), img.data.as_slice())).collect();
+            publish_all(&outputs, publish_new_output)?;
+            let files: Vec<Value> = planned
+                .iter()
+                .zip(out.images.iter())
+                .map(|(path, img)| json!({ "path": path.to_string_lossy(), "page": img.page + 1, "width": img.width, "height": img.height }))
+                .collect();
             let skipped: Vec<Value> = out.skipped.iter().map(|(p, r, why)| json!({ "page": p + 1, "object": r.num, "reason": why })).collect();
             return Ok(json!({ "count": files.len(), "files": files, "skipped": skipped }));
         }
@@ -1109,6 +1113,8 @@ impl Automation {
         let mut lowered = Vec::new();
         // A write error stops the export as it is, not as a page error.
         let mut write_error = None;
+        // The pages written so far are removed by the batch when the export stops early.
+        let mut batch = OutputBatch::default();
         let exported = ex.images(&pages, dpi, format, |p, img| {
             let path = child(&folder, &format!("{stem}_page_{}.{}", p + 1, format.extension()));
             publish_new_output(&path, &img).map_err(|e| {
@@ -1116,6 +1122,7 @@ impl Automation {
                 write_error = Some(e);
                 message
             })?;
+            batch.adopt(&path);
             files.push(path.to_string_lossy().into_owned());
             Ok(())
         });
@@ -1123,6 +1130,7 @@ impl Automation {
             return Err(e);
         }
         exported.map_err(failed)?;
+        batch.commit();
         for &p in &pages {
             // A page too large for the renderer at `dpi` is drawn at the most it allows.
             let used = ex.dpi_used(p, dpi);
