@@ -11,6 +11,7 @@
 //! meaning as "unknown", never as "absent": `redact` matches on this map, and a wrong character
 //! there is worse than no character.
 
+use craft_pdf::fonts::indic_clusters::{self, IndicClusters};
 use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -157,6 +158,11 @@ pub struct Metrics {
     code_len: usize,
     /// Valid single-character explicit mappings, preindexed once for large full CJK fonts.
     explicit_reverse: HashMap<char, u32>,
+    /// Glyphs a shaping producer drew for an Indic consonant cluster (a conjunct such as क्ष, a
+    /// half form such as क्, a reph र्), by the text the ToUnicode gives them, longest first. See
+    /// [`IndicClusters`].
+    /// Built on the first [`Metrics::encode`], so reading text pays nothing for it.
+    cluster_reverse: Clusters,
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
@@ -1273,6 +1279,7 @@ impl Metrics {
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
+            cluster_reverse: Clusters::default(),
             outlined_cids: Vec::new(),
             glyph_codes: None,
             glyphless: false,
@@ -1651,10 +1658,46 @@ impl Metrics {
         self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && self.has_glyph(code)
     }
 
+    /// The font's own glyphs for Indic consonant clusters, read on first use.
+    fn clusters(&self) -> &IndicClusters {
+        self.cluster_reverse.0.get_or_init(|| {
+            let explicit = self.unicode.explicit.iter().map(|(&code, (_, text))| (code, text.as_str()));
+            IndicClusters::new(explicit, self.cluster_ranges(), |code, text| self.draws_text(code, text))
+        })
+    }
+
+    fn cluster_ranges(&self) -> impl Iterator<Item = indic_clusters::BfRange<'_>> + Clone {
+        self.unicode.ranges.iter().map(|r| indic_clusters::BfRange::new(r.lo, r.hi, &r.units))
+    }
+
+    /// Whether `code` shows exactly `text`, which a later entry may have remapped, has a glyph, and
+    /// is read back as written: codes are written [`Metrics::code_len`] bytes long, which splits a
+    /// shorter one of a mixed-length CMap.
+    fn draws_text(&self, code: u32, text: &str) -> bool {
+        self.unicode.text(code).is_some_and(|t| t == text)
+            && self.has_glyph(code)
+            && !self.text_is_guess(code)
+            && self.codes(self.written(code, &mut [0; 4])) == [(code, self.code_len)]
+    }
+
+    /// The bytes `code` is written as.
+    fn written<'a>(&self, code: u32, bytes: &'a mut [u8; 4]) -> &'a [u8] {
+        *bytes = code.to_be_bytes();
+        &bytes[4 - self.code_len.clamp(1, 4)..]
+    }
+
     /// The bytes that show `text` in this font, or `None` if some character has no code or
     /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
+        self.encode_with_dead_ra(text, &[])
+    }
+
+    /// [`Metrics::encode`] for text in Indic visual order, where RA + virama starting at a byte
+    /// offset in `dead_ra` (ascending) is not a reph (पुनर्, नर्): drawn, it looks like a reph after its
+    /// syllable, so only the caller can tell them apart. It gets the font's RA and virama, not its
+    /// reph glyph (#2509).
+    pub fn encode_with_dead_ra(&self, text: &str, dead_ra: &[usize]) -> Option<Vec<u8>> {
         // A glyphless OCR font has no real letterforms; a refused read cannot establish the mappings
         // or glyphs needed to write new text (empty text still encodes unless glyphless).
         if self.glyphless || (self.past_allowance && !text.is_empty()) {
@@ -1692,10 +1735,21 @@ impl Metrics {
             return None;
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
-        for ch in text.chars() {
-            let code = *reverse.get(&ch)?;
-            let bytes = code.to_be_bytes();
-            out.extend_from_slice(&bytes[4 - self.code_len.clamp(1, 4)..]);
+        let mut rest = text;
+        while let Some(ch) = rest.chars().next() {
+            // The font's own glyph for an Indic conjunct, half form or reph, as its producer drew
+            // it: one character per glyph would draw क्ष as क ् ष (#2509). Text with no Indic character
+            // never builds the index. The reph glyph only in visual order, and not for a dead RA.
+            let reph = self.visual_order && dead_ra.binary_search(&(text.len() - rest.len())).is_err();
+            let cluster = IndicClusters::may_start(ch)
+                .then(|| self.clusters().find(rest, reph, self.cluster_ranges(), |code, text| self.draws_text(code, text)))
+                .flatten();
+            let (code, len) = match cluster {
+                Some(found) => found,
+                None => (*reverse.get(&ch)?, ch.len_utf8()),
+            };
+            out.extend_from_slice(self.written(code, &mut [0; 4]));
+            rest = rest.get(len..).unwrap_or_default();
         }
         Some(out)
     }
@@ -1720,6 +1774,17 @@ fn only_char(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(c)
+}
+
+/// The lazily built index of [`Metrics::clusters`]. It is derived from the font's other fields, so
+/// two metrics are equal whether or not either has built it yet.
+#[derive(Clone, Debug, Default)]
+struct Clusters(std::sync::OnceLock<IndicClusters>);
+
+impl PartialEq for Clusters {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Keeps the lowest code found for `c`.
