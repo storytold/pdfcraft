@@ -65,6 +65,44 @@ fn many_unicode_entries_look_up_their_cids_in_few_steps() {
     assert!(reads <= n * 64, "{reads} span reads");
 }
 
+/// A font whose ToUnicode has more cluster ranges than the index reads still encodes a cluster
+/// from a range past that limit, looked up when it is needed, and the longest one wins, also over
+/// a shorter one the index has. A two-unit range gives its nukta form in its own script (#2509).
+#[test]
+fn a_cluster_past_the_indexed_ranges_still_encodes() {
+    // 33 ranges of 128 codes for क् + a consonant, more than the index reads; then ख्ष/ख्स and
+    // ख्ष्क/ख्ष्ख past it; the half form ख् on its own; and Bengali क + a sign (क़ at 506F).
+    let ranges: String = (0..33u32).map(|i| format!("<{:04X}> <{:04X}> <0915094D0915> ", 0x1000 + i * 0x80, 0x107F + i * 0x80)).collect();
+    let to_unicode = format!(
+        "1 beginbfchar <0041> <0916094D> endbfchar 36 beginbfrange {ranges}<3000> <3001> <0916094D0937> \
+         <4000> <4001> <0916094D0937094D0915> <5000> <507F> <0995094D> endbfrange"
+    );
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, "", vec![Object::Int(0), Object::Int(65535), Object::Int(500)], &to_unicode);
+    let m = Metrics::from_dict(&doc, &f);
+    for text in ["\u{0916}\u{094D}\u{0937}", "\u{0916}\u{094D}\u{0937}\u{094D}\u{0915}", "\u{0995}\u{09BC}"] {
+        let bytes = m.encode(text).unwrap_or_else(|| panic!("{text} encodes"));
+        assert_eq!(m.decode(&bytes), text);
+    }
+}
+
+/// Codes are written as long as the longest of a mixed-length CMap, where a one-byte cluster code
+/// would read back as two codes: the word is written with its characters' two-byte codes, and a
+/// two-byte cluster code is still used (#2509).
+#[test]
+fn a_cluster_code_shorter_than_the_written_length_is_not_used() {
+    let encoding = "2 begincodespacerange <00> <7F> <8100> <81FF> endcodespacerange \
+                    2 begincidrange <00> <7F> 1 <8100> <81FF> 200 endcidrange";
+    let to_unicode = "6 beginbfchar <00> <0058> <01> <0915094D0937> <8141> <0915> <8142> <094D> <8143> <0937> <8144> <0924094D0930> endbfchar";
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, encoding, Vec::new(), to_unicode);
+    let m = Metrics::from_dict(&doc, &f);
+    for (text, bytes) in [("\u{0915}\u{094D}\u{0937}", &[0x81, 0x41, 0x81, 0x42, 0x81, 0x43][..]), ("\u{0924}\u{094D}\u{0930}", &[0x81, 0x44])] {
+        assert_eq!(m.encode(text).as_deref(), Some(bytes), "{text}");
+        assert_eq!(m.decode(bytes), text);
+    }
+}
+
 /// Every glyph of a sequential range builds its text from the destination, so a long one is cut
 /// to the CMap limit once, when it is read.
 #[test]
@@ -1161,7 +1199,10 @@ fn type3_glyph_byte_limits_leave_honest_metrics() {
 #[test]
 fn type3_glyph_boxes_are_paid_for_from_the_allowance() {
     let mut doc = Document::new_empty();
-    let procs = ["1 0 0 -20 1 300 d1", "1 0 0 0 1 400 d1"];
+    // Padded, so that each is stored in fewer bytes than it decodes to: a decode pays at least the bytes it reads.
+    let pad = " ".repeat(64);
+    let procs = [format!("1 0 0 -20 1 300 d1{pad}"), format!("1 0 0 0 1 400 d1{pad}")];
+    let procs = [procs[0].as_str(), procs[1].as_str()];
     let f = type3(&mut doc, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0, 0, 0, 0], &procs);
     let cost: usize = procs.iter().map(|p| p.len()).sum();
     let whole = Metrics::from_dict(&doc, &f);
@@ -2322,6 +2363,18 @@ fn a_dropped_codespace_range_is_reported() {
     assert!(!parse_cmap(b"2 begincodespacerange <0000> <FFFF> <0000> <FFFF> endcodespacerange").2);
 }
 
+/// The predefined CMaps that write vertically are `V` and those named `…-V`; `H`, `…-H` and other
+/// names don't.
+#[test]
+fn a_predefined_cmap_writes_vertically_by_its_name() {
+    for name in ["V", "Identity-V", "UniJIS-UCS2-V", "EUC-V", "90ms-RKSJ-V"] {
+        assert!(vertical_cmap_name(name.as_bytes()), "{name}");
+    }
+    for name in ["H", "Identity-H", "UniJIS-UCS2-H", "EUC-H", "", "-", "VV", "v", "V-H"] {
+        assert!(!vertical_cmap_name(name.as_bytes()), "{name}");
+    }
+}
+
 #[test]
 fn widths_the_font_declares_are_told_from_fallbacks() {
     let mut doc = Document::new_empty();
@@ -2359,4 +2412,305 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(implied.width_declared(1));
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
+}
+
+/// An sfnt holding only a Macintosh Roman (1, 0) format 6 cmap over codes 0..=255.
+fn mac_roman_only_sfnt(entries: &[(u8, u16)]) -> Vec<u8> {
+    sfnt_with_cmaps(&[(1, 0, mac_format6(entries))])
+}
+
+/// A subset simple TrueType font with fixed 500 widths, `flags`, and an optional `/Encoding`.
+fn simple_with_program(program: Vec<u8>, flags: i64, encoding: Option<Object>) -> Metrics {
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Flags".to_vec(), Object::Int(flags));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let widths: Vec<Object> = (0..256).map(|_| Object::Int(500)).collect();
+    let mut entries = vec![
+        ("Subtype", Object::name("TrueType")),
+        ("BaseFont", Object::name("ABCDEF+Sample")),
+        ("FirstChar", Object::Int(0)),
+        ("Widths", Object::Array(widths)),
+        ("FontDescriptor", Object::Dict(descriptor)),
+    ];
+    if let Some(encoding) = encoding {
+        entries.push(("Encoding", encoding));
+    }
+    let f = font(&mut doc, entries);
+    Metrics::from_dict(&doc, &f)
+}
+
+fn ascii_glyphs() -> Vec<(u8, u16)> {
+    (0x20u8..=0x7E).map(|c| (c, u16::from(c - 0x1F))).collect()
+}
+
+#[test]
+fn mac_roman_only_subset_finds_retained_eacute_by_its_mac_code() {
+    let mut entries = ascii_glyphs();
+    entries.push((0x8E, 300));
+    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(m.encode("A").as_deref(), Some(&b"A"[..]));
+    assert_eq!(m.encode("é").as_deref(), Some(&b"\xe9"[..]), "WinAnsi é finds the glyph Mac Roman 0x8E maps");
+}
+
+#[test]
+fn mac_roman_only_subset_does_not_take_mac_egrave_for_winansi_eacute() {
+    let mut entries = ascii_glyphs();
+    entries.push((0xE9, 301));
+    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(m.encode("é"), None, "WinAnsi 0xE9 (é) must not use Mac Roman 0xE9 (È)");
+    assert_eq!(m.encode("È").as_deref(), Some(&b"\xc8"[..]), "WinAnsi È finds the retained glyph through Mac Roman 0xE9");
+}
+
+/// ISO 32000 Annex D encodes the space twice: at 0x20, and at WinAnsi 0xA0 and MacRoman 0xCA as
+/// the nonbreaking space, which Mac OS Roman keeps at 0xCA. Each code is looked up at its own
+/// position; a `/Differences` name says itself which space it means.
+#[test]
+fn mac_roman_only_subset_looks_each_space_code_up_at_its_own_position() {
+    let space_at = |mac: u8, encoding: Object| simple_with_program(mac_roman_only_sfnt(&[(0x41, 1), (mac, 2)]), 32, Some(encoding));
+    let differences = |base: &str, code: u8, name: &str| {
+        let mut d = Dict::new();
+        d.set(b"BaseEncoding".to_vec(), Object::name(base));
+        d.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(i64::from(code)), Object::name(name)]));
+        Object::Dict(d)
+    };
+    for (base, second) in [("WinAnsiEncoding", 0xA0u8), ("MacRomanEncoding", 0xCA)] {
+        let high = space_at(0xCA, Object::name(base));
+        assert!(!high.has_glyph(0x20), "{base} 0x20 is read at Mac Roman 0x20, which this subset lacks");
+        assert_eq!(high.encode(" "), Some(vec![second]), "{base} {second:#04x} is read at Mac Roman 0xCA");
+        assert!(!space_at(0x20, Object::name(base)).has_glyph(u32::from(second)), "{base} {second:#04x} is not read at Mac Roman 0x20");
+        let named = space_at(0xCA, differences(base, second, "space"));
+        assert!(!named.has_glyph(u32::from(second)), "`space` at {second:#04x} is read at Mac Roman 0x20");
+        let nbsp = space_at(0xCA, differences(base, 0x42, "nbspace"));
+        assert_eq!(nbsp.encode("\u{a0}"), Some(vec![0x42]), "`nbspace` is read at Mac Roman 0xCA");
+    }
+}
+
+/// A (1, 0) record whose subtable nothing can be looked up in says nothing about the subset's
+/// glyphs, unlike a readable table in which no character resolves.
+#[test]
+fn an_unreadable_mac_roman_subtable_sets_no_glyph_limit() {
+    // A format that does not exist, and format 2, which `map_codepoint` does not read.
+    let mut format2 = vec![0, 2, 2, 6, 0, 0];
+    format2.resize(518, 0);
+    for subtable in [vec![0, 99], format2] {
+        let m = simple_with_program(sfnt_with_cmaps(&[(1, 0, subtable)]), 32, Some(Object::name("WinAnsiEncoding")));
+        assert_eq!(m.encode("A").as_deref(), Some(&b"A"[..]));
+    }
+}
+
+/// Only the Unicode subtable has a space glyph. Neither Mac Roman 0xCA nor a `post` name can supply it.
+fn mixed_space_subset(base: &str, space: u16) -> Metrics {
+    let program = sfnt_with_cmaps(&[(1, 0, mac_format6(&[(0x41, 1)])), (3, 1, format4_cmap(&[(space, 2)]))]);
+    simple_with_program(program, 32, Some(Object::name(base)))
+}
+
+#[test]
+fn mixed_cmap_subset_does_not_credit_the_second_space_for_u0020() {
+    for (base, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let m = mixed_space_subset(base, 0x20);
+        assert_eq!(m.encode(" "), Some(vec![0x20]));
+        assert_eq!(m.text_of(second).as_deref(), Some(" "));
+        assert!(!m.has_glyph(second), "{base} {second:#04x} needs nbspace, not space");
+    }
+}
+
+#[test]
+fn mixed_cmap_subset_finds_the_second_space_at_u00a0() {
+    for (base, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let m = mixed_space_subset(base, 0xA0);
+        assert!(!m.has_glyph(0x20));
+        assert_eq!(m.encode(" "), Some(vec![second]), "{base} keeps nbspace");
+    }
+}
+
+#[test]
+fn mac_roman_only_lookup_keeps_unicode_and_symbol_controls() {
+    let full = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let unicode = simple_with_program(full, 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(unicode.encode("é").as_deref(), Some(&b"\xe9"[..]), "a Unicode cmap is still used first");
+    let not_mac = simple_with_program(cmap_only_sfnt(None, &[(0x008E, 7)]), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(not_mac.encode("é"), None, "a Windows symbol table is not a Mac Roman table");
+    let symbolic = simple_with_program(cmap_only_sfnt(None, &[(0xF041, 7)]), 4, None);
+    assert_eq!(symbolic.encode("A").as_deref(), Some(&b"A"[..]), "symbolic raw/F000 fallback still works");
+}
+
+fn cmap_table(subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut cmap = Vec::new();
+    be16(&mut cmap, 0);
+    be16(&mut cmap, subtables.len() as u16);
+    let mut offset = 4 + 8 * subtables.len() as u32;
+    for (platform, encoding, bytes) in subtables {
+        be16(&mut cmap, *platform);
+        be16(&mut cmap, *encoding);
+        cmap.extend_from_slice(&offset.to_be_bytes());
+        offset += bytes.len() as u32;
+    }
+    subtables.iter().for_each(|(_, _, bytes)| cmap.extend(bytes));
+    cmap
+}
+
+fn mac_format6(entries: &[(u8, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut ids = [0u16; 256];
+    for &(code, gid) in entries {
+        ids[usize::from(code)] = gid;
+    }
+    let mut sub = Vec::new();
+    be16(&mut sub, 6);
+    be16(&mut sub, 10 + 2 * 256);
+    be16(&mut sub, 0);
+    be16(&mut sub, 0);
+    be16(&mut sub, 256);
+    for id in ids {
+        be16(&mut sub, id);
+    }
+    sub
+}
+
+/// A format 4 subtable with one segment per entry and the closing 0xFFFF segment.
+fn format4_cmap(entries: &[(u16, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let segments: Vec<(u16, u16)> = entries.iter().copied().chain([(0xFFFF, 0)]).collect();
+    let n = segments.len() as u16;
+    let words: Vec<u16> = [4, 16 + 8 * n, 0, 2 * n, 2, 0, 2 * n - 2]
+        .into_iter()
+        .chain(segments.iter().map(|s| s.0))
+        .chain([0])
+        .chain(segments.iter().map(|s| s.0))
+        .chain(segments.iter().map(|&(code, glyph)| if code == 0xFFFF { 1 } else { glyph.wrapping_sub(code) }))
+        .chain(segments.iter().map(|_| 0))
+        .collect();
+    let mut out = Vec::new();
+    words.into_iter().for_each(|w| be16(&mut out, w));
+    out
+}
+
+fn sfnt_with_cmaps(subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let cmap = cmap_table(subtables);
+    let mut out = vec![0, 1, 0, 0];
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&[0; 6]);
+    out.extend_from_slice(b"cmap");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&28u32.to_be_bytes());
+    out.extend_from_slice(&(cmap.len() as u32).to_be_bytes());
+    out.extend(cmap);
+    out
+}
+
+/// The bundled Inter program with its Unicode cmap replaced by a Macintosh Roman (1, 0) one.
+fn inter_with_mac_cmap(entries: &[(u8, u16)]) -> Vec<u8> {
+    let mut bytes = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &bytes[*i..*i + 4] == b"cmap").unwrap();
+    let cmap = cmap_table(&[(1, 0, mac_format6(entries))]);
+    let offset = bytes.len() as u32;
+    bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+    bytes[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    bytes
+}
+
+#[test]
+fn mac_roman_only_lookup_precedence_and_symbolic_fallback_at_glyph_level() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let mac = mac_format6(&[(0x41, 1), (0x8E, 5), (0xE9, 6)]);
+    let unicode = format4_cmap(&[(0x0041, 1), (0x00E9, 9)]);
+    let program = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, unicode)]);
+    let face = skrifa::FontRef::new(&program).unwrap();
+    let encoding = Unicode { encoding: HashMap::from([(0x41u32, "A".to_string()), (0xE9u32, "é".to_string())]), ..Unicode::default() };
+    let gid = |nonsymbolic| simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0xE9, nonsymbolic).map(|g| g.to_u32());
+    assert_eq!(gid(true), Some(9), "the Unicode cmap wins over the Macintosh table when both map the character");
+    let mac_only_program = sfnt_with_cmaps(&[(1, 0, mac)]);
+    let mac_only = skrifa::FontRef::new(&mac_only_program).unwrap();
+    assert_eq!(
+        simple_glyph(&mac_only.charmap(), mac_only.cmap().ok().as_ref(), &encoding, 0xE9, true).map(|g| g.to_u32()),
+        Some(5),
+        "a non-symbolic font reads the character's Mac Roman code"
+    );
+    assert_eq!(
+        simple_glyph(&mac_only.charmap(), mac_only.cmap().ok().as_ref(), &encoding, 0xE9, false).map(|g| g.to_u32()),
+        Some(6),
+        "a symbolic font keeps its raw-byte fallback"
+    );
+}
+
+/// `/Differences` names code 0x41 `eacute`, and neither table maps é. In the Unicode table the
+/// byte is A, so that table gives it no glyph; a Windows symbol table is keyed by bytes and does.
+#[test]
+fn mac_roman_lookup_does_not_read_the_raw_byte_in_a_unicode_table() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let mac = mac_format6(&[(0x41, 1)]);
+    let encoding = Unicode { encoding: HashMap::from([(0x41u32, "é".to_string())]), ..Unicode::default() };
+    let gid = |program: Vec<u8>| {
+        let face = skrifa::FontRef::new(&program).unwrap();
+        simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0x41, true).map(|g| g.to_u32())
+    };
+    let mixed = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, format4_cmap(&[(0x0041, 1)]))]);
+    assert_eq!(gid(mixed), None, "the Unicode table's A is not é");
+    let symbol = sfnt_with_cmaps(&[(1, 0, mac), (3, 0, format4_cmap(&[(0xF041, 7)]))]);
+    assert_eq!(gid(symbol), Some(7), "a Windows symbol table is still read at the byte, here 0xF041");
+}
+
+#[test]
+fn embedded_mac_roman_only_subset_adapts_to_the_characters_own_glyph() {
+    use skrifa::MetadataProvider as _;
+    let bytes = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    let face = skrifa::FontRef::new(bytes).unwrap();
+    let (eacute, egrave) = (face.charmap().map('é').unwrap(), face.charmap().map('È').unwrap());
+    let mut entries: Vec<(u8, u16)> =
+        ascii_glyphs().into_iter().map(|(code, _)| (code, u16::try_from(face.charmap().map(char::from(code)).unwrap().to_u32()).unwrap())).collect();
+    entries.push((0x8E, u16::try_from(eacute.to_u32()).unwrap()));
+    entries.push((0xE9, u16::try_from(egrave.to_u32()).unwrap()));
+    let program = inter_with_mac_cmap(&entries);
+    let mut doc = Document::new_empty();
+    let font_program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Flags".to_vec(), Object::Int(32));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(font_program));
+    let widths: Vec<Object> = (0..256).map(|_| Object::Int(500)).collect();
+    let f = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("BaseFont", Object::name("ABCDEF+Sample")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FirstChar", Object::Int(0)),
+            ("Widths", Object::Array(widths)),
+            ("FontDescriptor", Object::Dict(descriptor)),
+        ],
+    );
+    let metrics = Metrics::from_dict(&doc, &f);
+    assert_eq!(metrics.encode("é").as_deref(), Some(&b"\xe9"[..]), "WinAnsi é picks the Mac Roman 0x8E glyph");
+    let adapted = embedded_sfnt(&doc, &f).expect("a Mac-only cmap is adapted for the editor");
+    let adapted_face = skrifa::FontRef::new(&adapted).unwrap();
+    assert_eq!(adapted_face.charmap().map('é'), Some(eacute), "the editor cmap maps é to the glyph the source draws");
+    assert_ne!(adapted_face.charmap().map('é'), Some(egrave), "not to the Mac Roman 0xE9 glyph");
+}
+
+/// The encoding maps 0x41 to the retained glyph. ToUnicode says it reads as Ω,
+/// so that same outline must be available under Ω in the editor's Unicode cmap.
+#[test]
+fn a_mac_roman_only_subset_keeps_the_glyph_when_to_unicode_renames_it() {
+    use skrifa::MetadataProvider as _;
+    let (subset, expected) = mac_subset();
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &subset)));
+    let descriptor = Dict::from_iter([(b"Flags".to_vec(), Object::Int(32)), (b"FontFile2".to_vec(), Object::Ref(program))]);
+    let unicode = doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 beginbfchar <41> <03A9> endbfchar")));
+    let source = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FontDescriptor", Object::Dict(descriptor)),
+            ("ToUnicode", Object::Ref(unicode)),
+        ],
+    );
+    let editor = embedded_sfnt(&doc, &source).unwrap();
+    let face = skrifa::FontRef::new(&editor).unwrap();
+    assert_eq!(face.charmap().map('Ω'), Some(expected));
 }

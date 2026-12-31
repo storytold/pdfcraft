@@ -161,6 +161,15 @@ impl PrintTasks {
             Self { listed: Vec::new(), wake, web_job: None, web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), web_last: None }
         }
     }
+
+    /// Whether a print job is still being sent, `printer`'s papers are still being read, or a two-sided
+    /// read is outstanding for any printer: all hold the spooler's PrintTicket provider lock (a two-sided
+    /// read is process-wide, so it counts whichever printer it is for), so the driver's dialog must wait for them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds_spooler(&self, printer: &str) -> bool {
+        let two_sided = self.two_sided.counts();
+        !self.running.is_empty() || self.papers.contains(&printer.to_owned()) || two_sided.queued + two_sided.running > 0
+    }
 }
 
 /// The printers to offer when no [`PrinterSource`] is set: the spooler's, or in a browser its
@@ -225,6 +234,15 @@ pub enum PrintStart {
 }
 
 impl PdfCraftApp {
+    /// Label printing: find the printed areas again if document `id` was edited since generation
+    /// `before`, as what the edit shows may lie outside them.
+    fn refresh_label_crops(&mut self, id: pdfcraft_engine::DocId, before: Option<u64>) {
+        if self.session.get(id).map(|d| d.edit_generation()) != before && self.print_draft.handling == Handling::Label {
+            self.print_draft.crop_pages = None;
+            self.read_label_crops(id);
+        }
+    }
+
     /// Label printing: find each printed page's printed area (a quick low-resolution render, as
     /// Fit Visible does) and which way its text runs. Only the pages being printed are read, at
     /// most [`LABEL_CROP_PAGES`] of them (the rest print whole); read again when they change.
@@ -541,20 +559,24 @@ impl PdfCraftApp {
         if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
             return Err(tl!("Looking for printers…").to_string());
         }
-        // What's typed in a form field is part of what's printed (#166).
-        if !self.commit_form_typing(ctx) {
-            return Err(tl!("A form field has text that can't be kept yet.").to_string());
-        }
         let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
+        // What's typed in a form field (#166) or an open text box (#10895) is part of what's printed.
+        let pages = self.page_count(id);
+        let before = self.session.get(id).map(|d| d.edit_generation());
+        let committed = self.commit_typing_in(ctx, id);
+        self.refresh_label_crops(id, before);
+        if !committed {
+            return Err(tl!("The text being typed can't be kept yet.").to_string());
+        }
+        // An XFA form can be laid out on other pages by it, so the chosen range would name different ones.
+        if self.page_count(id) != pages {
+            return Err(tl!("The text being typed changed the number of pages. Check the preview, then print again.").to_string());
+        }
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());
             self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint);
-            // What it showed may lie outside the printed areas Label printing found: find them again.
-            if self.session.get(id).map(|d| d.edit_generation()) != before && self.print_draft.handling == Handling::Label {
-                self.print_draft.crop_pages = None;
-                self.read_label_crops(id);
-            }
+            self.refresh_label_crops(id, before);
         }
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
@@ -863,6 +885,15 @@ mod tests {
         assert!(!PrintDraft::default().job("a.pdf").grayscale);
     }
 
+    /// Print colours as black prints the pages as black and white pictures without Print as
+    /// image.
+    #[test]
+    fn colours_as_black_print_black_and_white_pictures() {
+        let draft = PrintDraft { black_only: true, ..PrintDraft::default() };
+        let raster = draft.settings(1, &[]).unwrap().raster;
+        assert!(raster.is_some_and(|r| r.black_only), "the pages go as black and white pictures");
+    }
+
     #[test]
     fn composed_sheets_keep_exact_scaling_and_the_dialogs_duplex_choice() {
         let draft = PrintDraft { duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
@@ -937,6 +968,22 @@ mod tests {
         d.printer = None;
         d.booklet_subset = BookletSubset::BothSides;
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    /// A two-sided read holds the spooler's provider lock for every printer, so Properties waits on
+    /// it even when the printer picked has no paper read or job of its own; the wait ends with the read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_outstanding_two_sided_read_holds_the_spooler_for_every_printer() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        assert!(!tasks.holds_spooler("Office"));
+
+        tasks.two_sided.submit("Duplexer".into(), Priority::VISIBLE, |_| Some(true));
+        assert!(tasks.holds_spooler("Office"), "a read for another printer is outstanding");
+
+        jobs.run_all();
+        assert!(!tasks.holds_spooler("Office"), "the read has ended");
     }
 
     /// A job being spooled holds the print progress card, counting its sheets as the spooler
