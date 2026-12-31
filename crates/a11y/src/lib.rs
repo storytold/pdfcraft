@@ -20,6 +20,7 @@ mod autotag_running;
 mod content;
 mod heading_levels;
 mod headings;
+mod inspection_text;
 mod layout_table;
 mod report;
 mod structure;

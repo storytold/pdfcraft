@@ -3,6 +3,7 @@
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, PdfString};
 
 use crate::alt;
+use crate::inspection_text::{MAX_INSPECTION_TEXT_BYTES, TextBudget, with_resolved};
 
 /// A tag that can be addressed by an edit. Inline dictionaries have no stable object reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +13,7 @@ pub struct TagInfo {
     pub parent: Option<ObjRef>,
     /// Indentation level among reachable indirect tags.
     pub depth: usize,
+    /// Empty if the name exceeds the inspection budget (also see `text_truncated`).
     pub kind: String,
     pub title: Option<String>,
     pub actual_text: Option<String>,
@@ -21,6 +23,8 @@ pub struct TagInfo {
     pub summary: Option<String>,
     /// A header cell's `Scope` attribute (`Row`, `Column` or `Both`).
     pub scope: Option<String>,
+    /// At least one text property was omitted by the inspection budget.
+    pub text_truncated: bool,
     /// Zero-based page when `/Pg` is known.
     pub page: Option<usize>,
 }
@@ -170,32 +174,41 @@ pub fn move_tag(doc: &mut Document, object: ObjRef, anchor: ObjRef, placement: T
     Ok(())
 }
 
-fn text(doc: &Document, d: &pdfcraft_cos::Dict, key: &[u8]) -> Option<String> {
-    d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(PdfString::to_text))
+fn text(doc: &Document, d: &Dict, key: &[u8], budget: &mut TextBudget) -> Option<String> {
+    with_resolved(doc, d.get(key)?, |o| budget.string(o))
 }
 
 fn tag_type_name(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
     d.get(b"S").map(|s| doc.resolve(s)).and_then(|s| s.as_name().map(<[u8]>::to_vec))
 }
 
-/// List reachable, indirect tags in structure-tree order.
+/// List reachable, indirect tags in structure-tree order. Values beyond the listing's text
+/// budget are omitted and the affected tags carry `text_truncated`.
 pub fn tags(doc: &Document) -> Vec<TagInfo> {
+    tags_with_budget(doc, MAX_INSPECTION_TEXT_BYTES)
+}
+
+fn tags_with_budget(doc: &Document, limit: usize) -> Vec<TagInfo> {
+    let mut budget = TextBudget::new(limit);
     let pages = pdfcraft_model::pages(doc);
     let page_index: std::collections::HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     alt::elements(doc)
         .into_iter()
         .filter_map(|e| {
+            budget.omitted = false;
+            let kind = with_resolved(doc, e.dict.get(b"S")?, |o| o.as_name().map(|n| budget.name(n).unwrap_or_default()))?;
             Some(TagInfo {
                 object: e.object,
                 parent: e.parent,
                 depth: e.depth,
-                kind: String::from_utf8_lossy(&tag_type_name(doc, &e.dict)?).into_owned(),
-                title: text(doc, &e.dict, b"T"),
-                actual_text: text(doc, &e.dict, b"ActualText"),
-                alt: text(doc, &e.dict, b"Alt"),
-                language: text(doc, &e.dict, b"Lang"),
-                summary: table_attribute(doc, &e.dict, b"Summary").and_then(|o| o.as_string().map(PdfString::to_text)),
-                scope: table_attribute(doc, &e.dict, b"Scope").and_then(|o| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned())),
+                kind,
+                title: text(doc, &e.dict, b"T", &mut budget),
+                actual_text: text(doc, &e.dict, b"ActualText", &mut budget),
+                alt: text(doc, &e.dict, b"Alt", &mut budget),
+                language: text(doc, &e.dict, b"Lang", &mut budget),
+                summary: read_table_attribute(doc, &e.dict, b"Summary", |o| budget.string(o)),
+                scope: read_table_attribute(doc, &e.dict, b"Scope", |o| o.as_name().and_then(|n| budget.name(n))),
+                text_truncated: budget.omitted,
                 page: e.page.and_then(|p| page_index.get(&p).copied()),
             })
         })
@@ -314,17 +327,24 @@ fn attribute_entries(doc: &Document, d: &Dict) -> (Vec<(Object, Option<Object>)>
 
 /// Whether attribute object `o` (resolved) is a Table attribute object.
 fn is_table_attributes(doc: &Document, o: &Object) -> bool {
-    o.as_dict().and_then(|d| d.get(b"O")).map(|v| doc.resolve(v)).as_deref().and_then(Object::as_name) == Some(b"Table")
+    o.as_dict().and_then(|d| d.get(b"O")).is_some_and(|v| with_resolved(doc, v, |o| o.as_name() == Some(b"Table")))
 }
 
 /// The value of `key` in the first Table attribute object of tag `d` that has it.
-fn table_attribute(doc: &Document, d: &Dict, key: &[u8]) -> Option<Object> {
-    attribute_entries(doc, d)
-        .0
-        .iter()
-        .map(|(o, _)| doc.resolve(o))
-        .filter(|o| is_table_attributes(doc, o))
-        .find_map(|o| o.as_dict()?.get(key).map(|v| (*doc.resolve(v)).clone()).filter(|v| !matches!(v, Object::Null)))
+fn read_table_attribute<T>(doc: &Document, d: &Dict, key: &[u8], mut read: impl FnMut(&Object) -> Option<T>) -> Option<T> {
+    let mut entry = |o: &Object| {
+        if !is_table_attributes(doc, o) {
+            return None;
+        }
+        let value = o.as_dict()?.get(key)?;
+        with_resolved(doc, value, |v| (!matches!(v, Object::Null)).then(|| read(v)))
+    };
+    // Stop at the first non-null value even when its type is wrong or its text does not fit.
+    with_resolved(doc, d.get(b"A")?, |a| match a {
+        Object::Array(items) => items.iter().find_map(|o| with_resolved(doc, o, &mut entry)),
+        o => entry(o),
+    })
+    .flatten()
 }
 
 /// Set `key` in the Table attribute object of `object`'s `/A` entry that holds it (else the first
@@ -452,6 +472,37 @@ mod tests {
         }
         out.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
         Document::open(Arc::new(out)).unwrap()
+    }
+
+    #[test]
+    fn listings_omit_text_that_does_not_fit_and_keep_later_rows() {
+        // Ordinary shared descriptions, with a small allowance to exercise the boundary.
+        let doc = pdf(&[
+            "<< /Type /Catalog /StructTreeRoot 2 0 R >>".into(),
+            "<< /Type /StructTreeRoot /K [3 0 R 4 0 R 5 0 R] >>".into(),
+            "<< /S /Figure /Alt 6 0 R /A 7 0 R >>".into(),
+            "<< /S /Figure /Alt 6 0 R >>".into(),
+            "<< /S /P /T (Ok) >>".into(),
+            "(Hello)".into(),
+            "<< /O /Table /Summary 6 0 R >>".into(),
+        ]);
+        let tags = tags_with_budget(&doc, 25);
+        assert_eq!(tags.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(), ["Figure", "Figure", "P"]);
+        assert_eq!(tags[0].alt.as_deref(), Some("Hello"));
+        assert_eq!(tags[0].summary.as_deref(), Some("Hello"));
+        assert!(!tags[0].text_truncated);
+        assert_eq!(tags[1].alt, None);
+        assert!(tags[1].text_truncated);
+        assert_eq!(tags[2].title.as_deref(), Some("Ok"));
+        assert!(!tags[2].text_truncated);
+
+        let figures = crate::alt::figures_with_budget(&doc, 5);
+        assert_eq!(figures.len(), 2);
+        assert_eq!(figures[0].alt.as_deref(), Some("Hello"));
+        assert!(!figures[0].text_truncated);
+        assert_eq!(figures[1].obj, tags[1].object);
+        assert_eq!(figures[1].alt, None);
+        assert!(figures[1].text_truncated);
     }
 
     #[test]
