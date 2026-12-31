@@ -198,15 +198,24 @@ impl UaId {
     /// whatever prefix, if it declares a part. A part 2
     /// claim without its revision is incomplete, so it counts as none.
     pub(crate) fn of(doc: &Document, catalog: &Dict) -> Option<UaId> {
-        let xmp = metadata(doc, catalog)?;
-        let xmp = without_comments(&xmp);
-        let part = ua_value(&xmp, "part")?;
-        let rev = ua_value(&xmp, "rev");
+        Self::from_packet(&without_comments(&metadata(doc, catalog)?))
+    }
+
+    fn from_packet(xmp: &str) -> Option<UaId> {
+        let part = ua_value(xmp, "part")?;
+        let rev = ua_value(xmp, "rev");
         if part == "2" && !rev.as_deref().is_some_and(|r| r.len() == 4 && r.bytes().all(|b| b.is_ascii_digit())) {
             return None;
         }
         Some(UaId { part, rev })
     }
+}
+
+/// Identification properties to clear together, only for a packet that actually declares PDF/UA.
+/// The part and revision may use different prefixes for the same namespace.
+pub(crate) fn ua_properties(xmp: &str) -> Option<Vec<String>> {
+    UaId::from_packet(xmp)?;
+    Some(prefixes_of(xmp, UA_NAMESPACE).into_iter().flat_map(|prefix| ["part", "rev", "amd", "corr"].map(|key| format!("{prefix}:{key}"))).collect())
 }
 
 /// The catalog's XMP metadata, as text.

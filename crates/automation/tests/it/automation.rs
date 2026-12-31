@@ -1369,6 +1369,49 @@ fn added_text_editor_background_hides_only_the_item_without_editing() {
 }
 
 #[test]
+fn page_edits_drop_pdfua_and_undo_restores_the_claim_and_log() {
+    let dir = workdir("page-edits-ua");
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" pdfuaid:part="1"/>
+        </rdf:RDF></x:xmpmeta>"#;
+    let metadata = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> /Metadata 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /StructTreeRoot /K [] >>",
+        &metadata,
+    ]);
+    std::fs::write(dir.join("ua.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "ua.pdf"}))["doc"].as_u64().unwrap();
+    let claimed = |a: &Automation| a.session().get(pdfcraft_engine::DocId(doc)).unwrap().standards().pdfua.is_some();
+    let info = |a: &mut Automation| ok(a, "doc_info", json!({"doc": doc}))["repairs"].clone();
+    let before = info(&mut a);
+    assert!(claimed(&a));
+    assert!(a.call("page_reverse", &json!({"doc": doc, "pages": [1]})).is_err());
+    assert!(claimed(&a));
+    assert_eq!(info(&mut a), before);
+    for (tool, args) in [
+        ("page_move", json!({"doc": doc, "pages": [2], "to": 1})),
+        ("page_reverse", json!({"doc": doc})),
+        ("page_duplicate", json!({"doc": doc, "pages": [1]})),
+        ("page_replace", json!({"doc": doc, "pages": [1], "path": "b.pdf", "from_pages": [1]})),
+        ("page_insert_file", json!({"doc": doc, "path": "b.pdf", "at": 2})),
+    ] {
+        ok(&mut a, tool, args);
+        assert!(!claimed(&a), "{tool}");
+        let notes = info(&mut a);
+        assert_eq!(notes.as_array().unwrap().iter().filter(|s| s.as_str().unwrap().contains("PDF/UA")).count(), 1, "{tool}");
+        ok(&mut a, "edit_undo", json!({"doc": doc}));
+        assert!(claimed(&a), "{tool}");
+        assert_eq!(info(&mut a), before, "{tool}");
+    }
+}
+
+#[test]
 fn edit_undo_redo_and_save_round_trip() {
     let dir = workdir("edit");
     let mut a = auto(&dir);

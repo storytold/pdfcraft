@@ -198,6 +198,49 @@ fn is_xml_name(name: &str) -> bool {
     chars.next().is_some_and(start) && chars.all(rest)
 }
 
+/// Page imports omit the incoming tags, and reordering pages leaves the reading order
+/// untouched. Once the edit succeeds, retire the claim on the existing structure tree.
+pub(crate) fn drop_page_ua_claim(doc: &mut Document) -> Result<(), OrganizeError> {
+    let Some(root) = doc.root() else { return Ok(()) };
+    if !doc.get(root).as_dict().and_then(|c| c.get(b"StructTreeRoot")).is_some_and(|t| doc.resolve(t).as_dict().is_some()) {
+        return Ok(());
+    }
+    if edit_packet(doc, without_ua_claim)? {
+        doc.note_repair("The PDF/UA accessibility claim was removed because the page change left the tags out of step with the pages.".to_owned());
+    }
+    Ok(())
+}
+
+/// A comment or CDATA section can quote a whole declaration, including its namespace.
+/// Omit those literals when finding the claim and copy them verbatim when removing it.
+/// An unfinished or unfamiliar declaration makes the packet unsuitable for editing.
+fn without_ua_claim(xmp: &str) -> Option<String> {
+    let pass = |names: &[String]| {
+        let mut out = String::with_capacity(xmp.len());
+        let mut rest = xmp;
+        while let Some((markup, literal)) = rest.split_once("<!") {
+            out.push_str(remove_all(markup, names).as_deref().unwrap_or(markup));
+            let end = if literal.starts_with("--") {
+                "-->"
+            } else if literal.starts_with("[CDATA[") {
+                "]]>"
+            } else {
+                return None;
+            };
+            let (_, tail) = literal.split_once(end)?;
+            if !names.is_empty() {
+                out.push_str(rest.get(markup.len()..rest.len() - tail.len())?);
+            }
+            rest = tail;
+        }
+        out.push_str(remove_all(rest, names).as_deref().unwrap_or(rest));
+        Some(out)
+    };
+    let names = crate::pdfx::ua_properties(&pass(&[])?)?;
+    let edited = pass(&names)?;
+    (edited != xmp).then_some(edited)
+}
+
 /// Remove every occurrence of the properties `names` from the catalog's XMP packet; whether any
 /// was there.
 pub(crate) fn remove_properties(doc: &mut Document, names: &[&str]) -> Result<bool, OrganizeError> {
