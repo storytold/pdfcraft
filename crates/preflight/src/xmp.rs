@@ -255,15 +255,16 @@ const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 
 /// The text of a property or array item: of its `rdf:value` when it has qualifiers (ISO 16684-1
-/// 7.9.2.5), which may stand in an `rdf:Description`.
+/// 7.9.2.5), which may stand in an `rdf:Description`; a URI may be given as `rdf:resource`.
 fn text_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> String {
-    let described = el.elements().map(|d| (d, scope.child(d))).find(|(d, s)| s.is(d, RDF, "Description"));
-    let (node, scope) = described.as_ref().map_or((el, scope), |(d, s)| (*d, s));
-    let text = match scope.attr(node, RDF, "value") {
-        Some(v) => v.into(),
-        None => node.elements().find(|v| scope.child(v).is(v, RDF, "value")).unwrap_or(node).text(),
-    };
-    text.trim().to_owned()
+    let child =
+        |el: &'a craft_xml::El, scope: &NsScope<'a>, local| el.elements().map(|c| (c, scope.child(c))).find(|(c, scope)| scope.is(c, RDF, local));
+    let (node, scope) = child(el, scope, "Description").unwrap_or_else(|| (el, scope.clone()));
+    if let Some(v) = scope.attr(node, RDF, "value") {
+        return v.trim().to_owned();
+    }
+    let (node, scope) = child(node, &scope, "value").unwrap_or((node, scope));
+    scope.attr(node, RDF, "resource").map_or_else(|| node.text(), Into::into).trim().to_owned()
 }
 
 /// The values the document's own packet gives a property, by its expanded name: each item of an

@@ -2643,7 +2643,7 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
 <m:Ingredients><r:Bag><r:li r:parseType="Resource"><d:title>Placed drawing</d:title></r:li></r:Bag></m:Ingredients></r:Description>
 <r:Description r:about="" xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:x="http://ns.adobe.com/xap/1.0/" x:CreateDate="2024-01-05T09:30:00Z" x:ModifyDate="last week" x:CreatorTool="Writer">
 <d:title><r:Alt><r:li xml:lang="de">Bericht</r:li><r:li xml:lang="x-default">Profit &amp; loss</r:li></r:Alt></d:title>
-<d:creator><r:Seq><r:li>Ada</r:li><r:li r:parseType="Resource"><r:value>Grace</r:value><q:role xmlns:q="http://example.org/">editor</q:role></r:li></r:Seq></d:creator>
+<d:creator><r:Seq><r:li>Ada</r:li><r:li r:parseType="Resource"><r:value>Grace</r:value><q:role xmlns:q="http://example.org/">editor</q:role></r:li><r:li r:resource="urn:author:3"/></r:Seq></d:creator>
 <p:Keywords xmlns:p="http://ns.adobe.com/pdf/1.3/"><r:Description r:value="money"/></p:Keywords></r:Description></r:RDF></x:xmpmeta>"#;
     let with_packet = |packet: &[u8]| {
         let hex: String = packet.iter().map(|b| format!("{b:02X}")).collect();
@@ -2670,7 +2670,7 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
     let x = metadata(&doc).unwrap();
     assert_eq!(xmp::value(&x, "dc:title").as_deref(), Some("Profit & loss"));
-    assert!(x.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{x}");
+    assert!(x.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li><rdf:li>urn:author:3</rdf:li>"), "{x}");
     assert_eq!(xmp::value(&x, "pdf:Keywords").as_deref(), Some("money"));
     assert_eq!(xmp::value(&x, "xmp:CreateDate").as_deref(), Some("2024-01-05T09:30:00Z"));
     assert_eq!(xmp::value(&x, "xmp:CreatorTool").as_deref(), Some("Editor"));
