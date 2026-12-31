@@ -1,3 +1,5 @@
+use pdfcraft_geom::quad_points::{COMMENT_QUAD_BYTES, budgeted_comment_quads};
+
 use super::core::{limited_pdf_string, pretty_date, spend};
 use super::model::{
     Annotation, AttachmentSource, DestView, Field, FieldKind, LayerOp, Link, LinkTarget, Popup, RemoteDestination, fill_group_text, link_replies,
@@ -186,6 +188,7 @@ impl<'a> Inspector<'a> {
             }
         }
         let mut kept = 0usize;
+        let mut quad_bytes = COMMENT_QUAD_BYTES;
         // Once the comment budget is spent, comments are no longer built, but links and attachments
         // are still listed.
         let mut comments_full = false;
@@ -237,6 +240,17 @@ impl<'a> Inspector<'a> {
                 comments_full = true;
                 continue;
             }
+            // Preflight the full array before resolving its coordinates, as in comment refresh.
+            let quads = match d.get(b"QuadPoints").map(|o| self.resolve(o)) {
+                Ok(Object::Array(entries)) => {
+                    let Some(quads) = budgeted_comment_quads(&mut quad_bytes, entries, |o| self.resolve(o).as_float().ok().map(f64::from)) else {
+                        comments_full = true;
+                        continue;
+                    };
+                    quads
+                }
+                _ => Vec::new(),
+            };
             let rect = rect4(self.resolve(d.get(b"Rect").unwrap_or(&Object::Null)));
             let c = match d.get(b"C").map(|o| self.resolve(o)) {
                 Ok(Object::Array(c)) => Some(c),
@@ -262,15 +276,6 @@ impl<'a> Inspector<'a> {
                     color = Some([f(i - 3), f(i - 2), f(i - 1)]);
                 }
             }
-            // Only usable quads, by the rule redaction apply reads them with (keep in step with
-            // `pdfcraft_annot::summaries`): a malformed one is not drawn as zeros.
-            let quads = match d.get(b"QuadPoints").map(|o| self.resolve(o)) {
-                Ok(Object::Array(q)) => {
-                    let entries = q.iter().map(|o| self.resolve(o).as_float().ok().map(f64::from));
-                    pdfcraft_geom::quad_points::usable_quads(entries).into_iter().map(|quad| quad.map(|v| v as f32)).collect()
-                }
-                _ => Vec::new(),
-            };
             let in_reply_to = d.get(b"IRT").ok().and_then(|o| self.dict(o)).and_then(|p| self.text(p, b"NM"));
             let parent = d.get(b"IRT").ok().and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
             let fill_sign = self.is_fill_sign(d, &subtype);

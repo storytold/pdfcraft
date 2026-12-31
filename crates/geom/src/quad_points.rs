@@ -4,6 +4,18 @@
 //! all read `/QuadPoints`; they go through [`usable_quads`] so the area a user sees marked is the
 //! area apply removes.
 
+/// Document-wide conversion allowance for a comment list, in bytes, on open or refresh.
+pub const COMMENT_QUAD_BYTES: usize = 64 << 20;
+
+/// Charge all entries (even invalid ones) before resolving them or allocating conversion buffers.
+/// `None` means the comment cannot be listed within the allowance.
+pub fn budgeted_comment_quads<T>(remaining: &mut usize, entries: &[T], number: impl FnMut(&T) -> Option<f64>) -> Option<Vec<[f32; 8]>> {
+    // Per coordinate: usable_quads' input and output, plus the retained f32 output.
+    let bytes = entries.len().checked_mul(size_of::<Option<f64>>() + size_of::<f64>() + size_of::<f32>())?;
+    *remaining = remaining.checked_sub(bytes)?;
+    Some(usable_quads(entries.iter().map(number)).into_iter().map(|q| q.map(|v| v as f32)).collect())
+}
+
 /// The usable quadrilaterals of a `/QuadPoints` array, given its entries in order (`None` for an
 /// entry that is not a number).
 ///
@@ -33,7 +45,7 @@ pub fn usable_quads<I: IntoIterator<Item = Option<f64>>>(entries: I) -> Vec<[f64
 
 #[cfg(test)]
 mod tests {
-    use super::usable_quads;
+    use super::{budgeted_comment_quads, usable_quads};
 
     const A: [f64; 8] = [10.0, 20.0, 50.0, 20.0, 10.0, 40.0, 50.0, 40.0];
     const B: [f64; 8] = [60.0, 70.0, 90.0, 70.0, 60.0, 80.0, 90.0, 80.0];
@@ -84,5 +96,17 @@ mod tests {
     #[test]
     fn a_trailing_partial_group_is_dropped() {
         assert_eq!(usable_quads(some(&[&A[..], &B[..4]].concat())), vec![A]);
+    }
+
+    #[test]
+    fn comment_quad_budget_counts_work_even_for_discarded_quads() {
+        let mut remaining = 8 * (size_of::<Option<f64>>() + size_of::<f64>() + size_of::<f32>());
+        let quads = budgeted_comment_quads(&mut remaining, &A, |&v| Some(v)).unwrap();
+        assert_eq!(quads, [A.map(|v| v as f32)]);
+        assert!(budgeted_comment_quads(&mut remaining, &A, |_| panic!("over budget: don't read coordinates")).is_none());
+
+        let mut remaining = 8 * (size_of::<Option<f64>>() + size_of::<f64>() + size_of::<f32>());
+        assert!(budgeted_comment_quads(&mut remaining, &A, |_| None).unwrap().is_empty());
+        assert!(budgeted_comment_quads(&mut remaining, &B, |_| panic!("invalid coordinates still cost work")).is_none());
     }
 }
