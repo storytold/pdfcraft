@@ -152,7 +152,7 @@ impl PdfCraftApp {
                     }
                     self.put_text(&text);
                 }
-                CopyStep::Marked(text) if wanted => self.put_marked(text.as_deref()),
+                CopyStep::Marked(text) if wanted => self.put_marked(text.as_deref().map_err(|e| *e)),
                 CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
                 CopyStep::Done(_) | CopyStep::Marked(_) | CopyStep::More(_) => {}
             }

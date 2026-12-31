@@ -131,8 +131,9 @@ pub struct PageText {
     pub truncated: bool,
 }
 
-/// The most quads of one text markup that are read for its text; later ones are ignored.
-pub const MAX_MARK_QUADS: usize = 1024;
+/// The most quad-by-glyph tests one read of a text markup makes; a mark whose quads times the page's glyphs pass it
+/// is not read.
+pub const MAX_MARK_WORK: usize = 8_000_000;
 
 /// A mark's quads with their bounding boxes, so a glyph far from every quad costs four comparisons per quad.
 struct QuadCover<'a> {
@@ -143,7 +144,6 @@ impl<'a> QuadCover<'a> {
     fn new(quads: &'a [[f32; 8]]) -> Self {
         let quads = quads
             .iter()
-            .take(MAX_MARK_QUADS)
             .filter(|q| q.iter().all(|v| v.is_finite()))
             .map(|q| {
                 let xs = [q[0], q[2], q[4], q[6]];
@@ -740,18 +740,29 @@ impl PageText {
         self.glyphs.iter().enumerate().filter(|(_, g)| inside(g)).map(|(i, _)| i).collect()
     }
 
+    /// Whether reading `quads` on this layer stays within [`MAX_MARK_WORK`] tests, quads times glyphs.
+    pub fn mark_in_budget(&self, quads: &[[f32; 8]]) -> bool {
+        quads.len().saturating_mul(self.glyphs.len()) <= MAX_MARK_WORK
+    }
+
     /// The glyphs whose centre lies in one of `quads` (text-markup `/QuadPoints` in user space, any corner
-    /// order) on `page`, in text-layer order. A glyph only partly inside counts when its centre is. Only the
-    /// first [`MAX_MARK_QUADS`] quads count and quads with a non-finite corner are ignored.
+    /// order) on `page`, in text-layer order. A glyph only partly inside counts when its centre is. Quads with a
+    /// non-finite corner are ignored; a mark past [`Self::mark_in_budget`] holds no glyph.
     pub fn glyphs_in_quads(&self, page: &PageInfo, quads: &[[f32; 8]]) -> Vec<usize> {
+        if !self.mark_in_budget(quads) {
+            return Vec::new();
+        }
         let cover = QuadCover::new(quads);
         self.glyphs.iter().enumerate().filter(|(_, g)| cover.holds(page, g)).map(|(i, _)| i).collect()
     }
 
-    /// Whether any glyph lies in `quads` ([`Self::glyphs_in_quads`]), stopping at the first.
+    /// Whether any glyph that is not blank lies in `quads` ([`Self::glyphs_in_quads`]), stopping at the first.
     pub fn quads_cover_text(&self, page: &PageInfo, quads: &[[f32; 8]]) -> bool {
+        if !self.mark_in_budget(quads) {
+            return false;
+        }
         let cover = QuadCover::new(quads);
-        self.glyphs.iter().any(|g| cover.holds(page, g))
+        self.glyphs.iter().any(|g| !g.text.trim().is_empty() && cover.holds(page, g))
     }
 
     /// The text `quads` mark ([`Self::glyphs_in_quads`]) as the page's own text reads: the glyphs in text-layer

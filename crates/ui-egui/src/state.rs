@@ -188,8 +188,8 @@ pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
     mark: Option<crate::app::Mark>,
-    /// A mark's page could not be read.
-    unread: bool,
+    /// Why a mark's page gave no text.
+    refused: Option<crate::app::CopyText>,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
@@ -203,9 +203,8 @@ pub(crate) struct DocumentCopyJob {
 /// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
 pub(crate) enum CopyStep {
     Done(String),
-    /// A mark's text: empty when nothing lay under it, `None` when its page could not be read; either way the copy
-    /// says so rather than going quiet.
-    Marked(Option<String>),
+    /// A mark's text (empty when nothing lay under it), or why its page gave none; the copy says so either way.
+    Marked(Result<String, crate::app::CopyText>),
     More(Box<DocumentCopyJob>),
 }
 
@@ -223,7 +222,7 @@ impl DocumentCopyJob {
             pages,
             span: None,
             mark: None,
-            unread: false,
+            refused: None,
             bottoms,
             bytes: doc.bytes.clone(),
             password: doc.password.as_deref().map(std::sync::Arc::from),
@@ -244,6 +243,13 @@ impl DocumentCopyJob {
         }
         job.span = Some(span);
         job
+    }
+
+    /// The job with its document's file gone, so its pages cannot be read.
+    #[cfg(test)]
+    pub(crate) fn without_file(mut self) -> Self {
+        self.bytes = std::sync::Arc::new(Vec::new());
+        self
     }
 
     /// A copy of the text under `mark`: the mark's page as [`Self::of`] takes it, every other skipped.
@@ -292,7 +298,9 @@ impl DocumentCopyJob {
                         preview: false,
                     };
                     let read = r.render(req).text;
-                    self.unread |= read.is_none() && self.mark.is_some();
+                    if read.is_none() && self.mark.is_some() {
+                        self.refused = Some(crate::app::CopyText::Unreadable);
+                    }
                     read.map(|t| self.part(page, &t)).unwrap_or_default()
                 }
                 CopyPage::Skip => String::new(),
@@ -304,12 +312,16 @@ impl DocumentCopyJob {
                 self.out.push_str(&text);
             }
         }
-        Some(if self.mark.is_some() { CopyStep::Marked((!self.unread).then_some(self.out)) } else { CopyStep::Done(self.out) })
+        Some(if self.mark.is_some() { CopyStep::Marked(self.refused.map_or(Ok(self.out), Err)) } else { CopyStep::Done(self.out) })
     }
 
     /// The glyphs taken from `page`: all of them, or the part a selection covers.
-    fn part(&self, page: usize, t: &pdfcraft_render::PageText) -> String {
+    fn part(&mut self, page: usize, t: &pdfcraft_render::PageText) -> String {
         if let Some(mark) = &self.mark {
+            if !t.mark_in_budget(&mark.quads) {
+                self.refused.get_or_insert(crate::app::CopyText::TooLarge);
+                return String::new();
+            }
             return t.text_in_quads(&mark.info, &mark.quads);
         }
         let range = match self.span {

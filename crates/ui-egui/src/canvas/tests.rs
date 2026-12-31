@@ -796,7 +796,11 @@ fn fox_pages_pdf() -> Vec<u8> {
 
 /// [`fox_pages_pdf`] with `annots` (annotation dictionary bodies) on its first page.
 fn fox_pdf(annots: &[&str]) -> Vec<u8> {
-    let body = "BT /F1 14 Tf 20 150 Td (fox) Tj ET";
+    fox_pdf_of("BT /F1 14 Tf 20 150 Td (fox) Tj ET", annots)
+}
+
+/// [`fox_pdf`] with `body` as the first two pages' content.
+fn fox_pdf_of(body: &str, annots: &[&str]) -> Vec<u8> {
     let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
     let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {contents}/Resources << /Font << /F1 7 0 R >> >> >>");
     let refs: String = (0..annots.len()).map(|k| format!("{} 0 R ", 8 + k)).collect();
@@ -1041,23 +1045,69 @@ fn a_later_copy_replaces_marked_text_still_being_read() {
     assert_eq!(copied.lock().unwrap().as_slice(), ["Note"]);
 }
 
-/// A mark over no text, copied from a page read already or one read in the background, leaves the clipboard as it was
-/// and says why.
+/// A mark over no text or only blank glyphs, copied from a page read already or one read in the background, leaves
+/// the clipboard as it was and says why.
 #[test]
 fn marked_text_that_is_empty_never_reaches_the_clipboard() {
-    for read_first in [true, false] {
-        let (mut app, copied) = web_copy_app_of(fox_pdf(&[BLANK_MARK]));
-        app.put_text("before");
-        if read_first {
-            app.views[0].want_text(&app.session, &[0], &[], true);
-            assert!(app.views[0].has_page_text(0));
+    let blank_glyphs = "BT /F1 14 Tf 20 150 Td (   ) Tj ET";
+    for (body, mark) in [("BT /F1 14 Tf 20 150 Td (fox) Tj ET", BLANK_MARK), (blank_glyphs, FOX_MARK)] {
+        for read_first in [true, false] {
+            let (mut app, copied) = web_copy_app_of(fox_pdf_of(body, &[mark]));
+            app.put_text("before");
+            if read_first {
+                app.views[0].want_text(&app.session, &[0], &[], true);
+                assert!(app.views[0].has_page_text(0));
+            }
+            app.posted_notices.clear();
+            app.copy_comment_text(0, 0, 0);
+            drain_passes(&mut app);
+            assert_eq!(copied.lock().unwrap().as_slice(), ["before"], "{body}, read first: {read_first}");
+            assert!(app.posted_notices.contains(&notice("There is no text to copy")), "{body}, read first {read_first}: {:?}", app.posted_notices);
         }
-        app.posted_notices.clear();
-        app.copy_comment_text(0, 0, 0);
-        drain_passes(&mut app);
-        assert_eq!(copied.lock().unwrap().as_slice(), ["before"], "read first: {read_first}");
-        assert!(app.posted_notices.contains(&notice("There is no text to copy")), "read first {read_first}: {:?}", app.posted_notices);
     }
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    app.put_marked(Ok("  \n "));
+    assert_eq!(copied.lock().unwrap().as_slice(), [] as [&str; 0], "blanks alone are not put");
+}
+
+/// The background read says so when the page could not be read, and when the mark is too large for the page: the job
+/// ends in the reason, not in empty text.
+#[test]
+fn a_background_read_that_is_refused_ends_in_its_reason() {
+    use crate::app::CopyText;
+    use crate::state::{CopyStep, DocumentCopyJob};
+    let (app, _) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    let (view, doc) = (&app.views[0], app.session.get(app.views[0].id).unwrap());
+    let a = doc.info.annotations.iter().find(|a| a.subtype == "Highlight").unwrap();
+    let info = doc.info.pages[0].clone();
+    let mark = |quads: Vec<[f32; 8]>| crate::app::Mark { page: 0, info: info.clone(), quads };
+    let cancel = craft::host::queue::Cancel::new();
+    let run = |job: DocumentCopyJob| match job.run(&cancel, usize::MAX) {
+        Some(CopyStep::Marked(read)) => read,
+        _ => panic!("a mark's copy ends in its text or reason"),
+    };
+    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone()))), Ok("fox".to_string()));
+    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(a.quads.clone())).without_file()), Err(CopyText::Unreadable));
+    let many = pdfcraft_render::MAX_MARK_WORK / 3 + 1;
+    assert_eq!(run(DocumentCopyJob::of_mark(view, doc, mark(vec![a.quads[0]; many]))), Err(CopyText::TooLarge));
+}
+
+/// The refusals put a notice up and nothing on the clipboard.
+#[test]
+fn a_refused_mark_says_why_and_writes_nothing() {
+    use crate::app::CopyText;
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    app.put_text("before");
+    for (why, notice_text) in [
+        (CopyText::TooLarge, "The marked text is too large to copy"),
+        (CopyText::Unreadable, "The page's text could not be read"),
+        (CopyText::NoText, "There is no text to copy"),
+    ] {
+        app.posted_notices.clear();
+        app.put_marked(Err(why));
+        assert!(app.posted_notices.contains(&notice(notice_text)), "{why:?}: {:?}", app.posted_notices);
+    }
+    assert_eq!(copied.lock().unwrap().as_slice(), ["before"]);
 }
 
 /// A page whose text could not be read is not "no text here": the notice says so, and nothing is written.
@@ -1072,7 +1122,7 @@ fn marked_text_of_an_unreadable_page_says_it_could_not_be_read() {
 }
 
 /// The menus ask for a mark's state every frame: a mark is tested against its page's glyphs once per text layer and
-/// quad list, and a mark with more quads than are read is refused without being tested at all.
+/// quad list, and a mark too large for the page's glyphs is refused without being tested at all.
 #[test]
 fn a_marks_state_is_decided_once_per_text_layer_and_bounded() {
     let (mut app, _) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
@@ -1090,14 +1140,47 @@ fn a_marks_state_is_decided_once_per_text_layer_and_bounded() {
     moved.quads = vec![[200.0, 60.0, 260.0, 60.0, 200.0, 40.0, 260.0, 40.0]];
     assert_eq!(session.copy_text_state(&info, &moved), crate::app::CopyText::NoText, "other quads are tested again");
     assert_eq!(session.mark_cover.scans(), 2);
+    let mut huge = mark.clone();
+    huge.quads = vec![mark.quads[0]; pdfcraft_render::MAX_MARK_WORK / 3 + 1];
+    assert_eq!(session.copy_text_state(&info, &huge), crate::app::CopyText::TooLarge);
+    assert_eq!(session.mark_cover.scans(), 2, "a mark past the budget is not tested");
     session.texts.clear();
     session.texts.insert(0, std::sync::Arc::new(pdfcraft_render::PageText::default()));
     assert_eq!(session.copy_text_state(&info, &mark), crate::app::CopyText::NoText, "a new text layer is tested again");
     assert_eq!(session.mark_cover.scans(), 3);
-    let mut huge = mark.clone();
-    huge.quads = vec![mark.quads[0]; pdfcraft_render::MAX_MARK_QUADS + 1];
-    assert_eq!(session.copy_text_state(&info, &huge), crate::app::CopyText::TooLarge);
-    assert_eq!(session.mark_cover.scans(), 3, "a mark past the cap is not tested");
+}
+
+/// The menu cache holds no text layer alive and no more than a bounded number of answers, whatever is asked.
+#[test]
+fn the_mark_cache_lets_its_layers_go_and_stays_bounded() {
+    use std::sync::Arc;
+    let (mut app, _) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    let id = app.views[0].id;
+    let info = app.session.get(id).unwrap().info.clone();
+    let mark = info.annotations.iter().find(|a| a.subtype == "Highlight").unwrap().clone();
+    let session = &mut app.views[0].session;
+    let layer = Arc::new(pdfcraft_render::PageText::default());
+    let weak = Arc::downgrade(&layer);
+    session.texts.insert(0, layer);
+    session.copy_text_state(&info, &mark);
+    assert_eq!(session.mark_cover.kept(), 1);
+    session.texts.clear();
+    assert_eq!(weak.strong_count(), 0, "the cache does not keep the layer");
+    for k in 0..300 {
+        session.texts.insert(0, Arc::new(pdfcraft_render::PageText::default()));
+        let mut other = mark.clone();
+        other.index = k;
+        session.copy_text_state(&info, &other);
+        assert!(session.mark_cover.kept() <= 2, "answers of dead layers are dropped: {}", session.mark_cover.kept());
+    }
+    let layer = Arc::new(pdfcraft_render::PageText::default());
+    session.texts.insert(0, layer);
+    for k in 0..1000 {
+        let mut other = mark.clone();
+        other.index = k;
+        session.copy_text_state(&info, &other);
+    }
+    assert!(session.mark_cover.kept() <= 256, "{}", session.mark_cover.kept());
 }
 
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was

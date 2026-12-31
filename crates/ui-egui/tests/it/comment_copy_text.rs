@@ -12,7 +12,11 @@ use pdfcraft_ui_egui::PdfCraftApp;
 /// One 300×200 page: "Alpha beta gamma" over "Delta epsilon", each line its own text run, with
 /// `annots` (each a highlight dictionary body) as its annotations.
 fn page(annots: &[String]) -> Vec<u8> {
-    let content = "BT /F1 14 Tf 20 150 Td (Alpha beta gamma) Tj 0 -24 Td (Delta epsilon) Tj ET";
+    page_of("BT /F1 14 Tf 20 150 Td (Alpha beta gamma) Tj 0 -24 Td (Delta epsilon) Tj ET", annots)
+}
+
+/// [`page`] with `content` as its content stream.
+fn page_of(content: &str, annots: &[String]) -> Vec<u8> {
     let refs: String = (0..annots.len()).map(|k| format!("{} 0 R ", 6 + k)).collect();
     let objects: String =
         annots.iter().enumerate().map(|(k, a)| format!("{} 0 obj << /Type /Annot /F 4 /C [1 1 0] {a} >> endobj\n", 6 + k)).collect();
@@ -156,6 +160,41 @@ fn a_mark_over_no_text_writes_nothing() {
     h.run_steps(4);
     assert_eq!(clipboard.writes().len(), before, "nothing was written");
     assert_eq!(clipboard.copied().as_deref(), Some("Alpha beta gamma\nDelta epsilon"));
+}
+
+/// Why a disabled "Copy text" is off shows beside the row once it is hovered.
+fn assert_reason_shown(h: &mut Harness<'static, PdfCraftApp>, reason: &str) {
+    let row = h.get_by_label("Copy text");
+    assert!(row.accesskit_node().is_disabled(), "the row is off");
+    row.hover();
+    h.run_steps(30);
+    assert!(h.query_by_label(reason).is_some(), "the reason {reason:?} is shown");
+}
+
+/// The page menu's row says why when the mark covers only blank glyphs, and nothing is written.
+#[test]
+fn the_page_menu_says_why_a_blank_mark_cannot_be_copied() {
+    let clipboard = RecordingClipboard::default();
+    let content = "BT /F1 14 Tf 20 150 Td (Alpha) Tj 0 -24 Td (     ) Tj ET";
+    let mut h = harness(page_of(content, &[highlight(&[DELTA], None)]), &clipboard);
+    open_page_menu(&mut h, 30.0, 131.0);
+    assert_reason_shown(&mut h, "There is no text to copy");
+    h.get_by_label("Copy text").click();
+    h.run_steps(4);
+    assert!(clipboard.writes().is_empty(), "nothing was written");
+}
+
+/// The Comments panel's card menu says why too, and its row is off.
+#[test]
+fn the_card_menu_says_why_a_mark_over_no_text_cannot_be_copied() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[highlight(&[BLANK], None)]), &clipboard);
+    let p = at(&h, 30.0, 50.0);
+    click(&mut h, p, PointerButton::Primary);
+    h.get_by_label("More").click();
+    h.run_steps(2);
+    assert_reason_shown(&mut h, "There is no text to copy");
+    assert!(clipboard.writes().is_empty());
 }
 
 /// A document that withholds copying keeps its marked text in: a notice, and no write.

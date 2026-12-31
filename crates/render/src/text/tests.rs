@@ -4566,20 +4566,36 @@ fn a_mark_reads_in_plain_text_order_on_turned_pages_with_a_crop_offset() {
     }
 }
 
-/// Only the first MAX_MARK_QUADS quads are read: a hostile mark with a huge /QuadPoints costs a bounded amount.
+/// A mark is read while its quads times the layer's glyphs stay within the work budget, and not at all past it, so a
+/// hostile /QuadPoints costs a bounded amount; a mark of many quads over a small layer still reads.
 #[test]
-fn quads_past_the_cap_are_not_read() {
+fn a_mark_past_the_work_budget_is_not_read() {
     let (t, page) = turned_page(0, [0, 0, 400, 400], "BT /F1 12 Tf 1 0 0 1 100 300 Tm (Alpha) Tj ET\n");
     let away = quad_of([300.0, 10.0, 310.0, 20.0]);
     let alpha = quad_of([99.0, 296.0, 132.0, 312.0]);
-    let mut at_cap = vec![away; MAX_MARK_QUADS - 1];
-    at_cap.push(alpha);
-    assert_eq!(t.text_in_quads(&page, &at_cap), "Alpha", "the last quad within the cap counts");
-    at_cap.pop();
-    at_cap.extend([away, alpha]);
-    assert_eq!(at_cap.len(), MAX_MARK_QUADS + 1);
-    assert_eq!(t.text_in_quads(&page, &at_cap), "", "a quad past the cap is ignored");
-    assert!(!t.quads_cover_text(&page, &at_cap));
+    let fits = MAX_MARK_WORK / t.glyphs.len();
+    let mut marks = vec![away; fits - 1];
+    marks.push(alpha);
+    assert!(t.mark_in_budget(&marks) && fits > 1024, "a table-sized mark is within the budget");
+    assert_eq!(t.text_in_quads(&page, &marks), "Alpha");
+    assert!(t.quads_cover_text(&page, &marks));
+    marks.push(alpha);
+    assert!(!t.mark_in_budget(&marks));
+    assert_eq!(t.text_in_quads(&page, &marks), "", "past the budget nothing is read");
+    assert!(!t.quads_cover_text(&page, &marks));
+    assert!(t.glyphs_in_quads(&page, &marks).is_empty());
     let nan = [f32::NAN; 8];
     assert_eq!(t.text_in_quads(&page, &[nan, alpha]), "Alpha", "a quad with a non-finite corner is dropped");
+}
+
+/// A mark over blank glyphs covers no text, though the glyphs are there.
+#[test]
+fn a_mark_over_blank_glyphs_covers_no_text() {
+    let ops = "BT /F1 12 Tf 1 0 0 1 100 300 Tm (Alpha) Tj 1 0 0 1 100 270 Tm (   ) Tj ET\n";
+    let (t, page) = turned_page(0, [0, 0, 400, 400], ops);
+    let blank = [quad_of([98.0, 266.0, 140.0, 282.0])];
+    assert!(!t.glyphs_in_quads(&page, &blank).is_empty(), "the blank glyphs are in the layer");
+    assert!(!t.quads_cover_text(&page, &blank));
+    assert!(t.quads_cover_text(&page, &[quad_of([99.0, 296.0, 132.0, 312.0])]));
+    assert!(t.quads_cover_text(&page, &[blank[0], quad_of([99.0, 296.0, 132.0, 312.0])]));
 }
