@@ -382,6 +382,55 @@ fn interleaving_splits_a_paragraph_around_a_shorter_untagged_file() {
     assert_eq!(kids(&out, &parts[1]), [last]);
 }
 
+/// File A has a paragraph spanning pages 2 and 3. File B ends after the first round.
+fn interleaved_tail(range: &[usize]) -> Document {
+    let mut a = tagged_objects("A", "en-US", "H1", None);
+    a[1] = "<< /Type /Pages /Kids [3 0 R 4 0 R 18 0 R] /Count 3 /MediaBox [0 0 300 400] >>".into();
+    a[8] = a[8].replace("/ParentTreeNextKey 3", "/ParentTreeNextKey 4");
+    a[11] = "<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 1 << /Type /MCR /Pg 18 0 R /MCID 0 >>] >>".into();
+    a[13] = "<< /Nums [0 [11 0 R] 1 [12 0 R 12 0 R] 2 13 0 R 3 [12 0 R]] >>".into();
+    a.push(a[3].replace("/Contents 6 0 R", "/Contents 19 0 R").replace("/StructParents 1", "/StructParents 3"));
+    a.push(tagged_body("A3", &[0]));
+    let mut combiner = Combiner::new();
+    combiner.add("a", &build_tagged(&a), Some(range)).unwrap();
+    combiner.add("b", &doc_tagged("B", "en-US", "H1", false), Some(&[0])).unwrap();
+    full_roundtrip(&combiner.finish_interleaved(&[0, 3, 1, 2]).unwrap().doc)
+}
+
+#[test]
+fn interleaving_a_descending_tail_orders_tags_by_visible_page() {
+    let out = interleaved_tail(&[2, 1, 0]);
+    assert_eq!(labels(&out), ["A3", "B1", "A2", "A1"]);
+    let parts = kids(&out, &document_element(&out));
+    assert_eq!(parts.len(), 4);
+    for (page, part) in parts.iter().enumerate() {
+        assert_eq!(kids(&out, part)[0], owner_of_content(&out, page, 0));
+    }
+}
+
+#[test]
+fn interleaving_an_ascending_tail_keeps_a_spanning_paragraph_whole() {
+    let out = interleaved_tail(&[0, 1, 2]);
+    assert_eq!(labels(&out), ["A1", "B1", "A2", "A3"]);
+    let paragraph = owner_of_content(&out, 2, 0);
+    assert_eq!(paragraph, owner_of_content(&out, 3, 0));
+    let parts = kids(&out, &document_element(&out));
+    assert_eq!(parts.len(), 3);
+    assert_eq!(kids(&out, &parts[2]), [paragraph]);
+}
+
+#[test]
+fn interleaving_a_repeated_page_keeps_only_its_first_copy_tagged() {
+    let out = interleaved_tail(&[0, 0, 1]);
+    assert_eq!(labels(&out), ["A1", "B1", "A1", "A2"]);
+    assert!(!page_dict(&out, 2).contains(b"StructParents"));
+    let parts = kids(&out, &document_element(&out));
+    assert_eq!(parts.len(), 3);
+    for (page, part) in [0, 1, 3].into_iter().zip(parts) {
+        assert_eq!(kids(&out, &part)[0], owner_of_content(&out, page, 0));
+    }
+}
+
 fn spanning_paragraph() -> Document {
     // One paragraph owns content on two pages. Only its first fragment may keep its ID.
     let mut objs = tagged_objects("A", "fr-FR", "H1", None);
