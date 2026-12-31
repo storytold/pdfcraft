@@ -41,7 +41,11 @@ After repeated internal errors in a detached window, **Try again** resumes the d
 view. **Close** uses the usual save prompt. Other windows can still be used.
 
 The UI control channel describes and drives the original window. Its synthetic input does
-not follow OS focus into a detached window.
+not follow OS focus into a detached window. When `ui.open` needs to switch tabs, the reply
+reports `pending: true` until the requested tab is selected. A dialog such as Export keeps
+its original tab active. After dismissal, check `ui.state.active.doc` before sending a
+command. Reopening the selected tab reports `focused: true`.
+
 The host permits sixteen document windows, reserving the original window's slot while it is
 hidden so reopening it cannot exceed that limit. At capacity the move command is disabled
 and automation receives a refusal explaining the window limit.

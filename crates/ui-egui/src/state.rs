@@ -434,7 +434,7 @@ pub struct PendingRemoteLink {
     pub destination: pdfcraft_render::RemoteDestination,
 }
 
-/// What [`PdfCraftApp::open_path`] did: opened the file in a new tab, focused the tab already
+/// What [`PdfCraftApp::open_path`] did: opened the file in a new tab, requested focus for the tab already
 /// showing it, handed it to the background open worker, or failed. Failures tell the user
 /// through a notice; this is the programmatic contract for callers that must know (the control
 /// channel, tools that wait for a file) (#1620).
@@ -442,7 +442,7 @@ pub struct PendingRemoteLink {
 pub enum OpenOutcome {
     /// The file opened in a new tab (or raised its password prompt).
     Opened,
-    /// A tab already showed the file; it was focused and no tab was added.
+    /// A tab already shows the file. A managed window may still be waiting to select it.
     Focused,
     /// The file was accepted for opening in the background; its tab appears when the open
     /// completes (`ui.state.pending_opens` lists the files on the way).

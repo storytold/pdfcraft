@@ -230,7 +230,7 @@ fn quit_asks_for_draft_in_inactive_twin() {
     assert!(host.root.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
 }
 
-fn host_with_detached_file() -> (tempfile::TempDir, egui::Context, NativeWindows, std::sync::Arc<craft::host::ManualJobs>) {
+fn host_with_open_files() -> (tempfile::TempDir, egui::Context, NativeWindows, std::sync::Arc<craft::host::ManualJobs>) {
     let ctx = egui::Context::default();
     PdfCraftApp::install_runtime(&ctx);
     let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
@@ -245,11 +245,74 @@ fn host_with_detached_file() -> (tempfile::TempDir, egui::Context, NativeWindows
         std::fs::write(&path, bytes.as_slice()).unwrap();
         root.open_bytes(&ctx, name, Some(path.to_string_lossy().into_owned()), bytes.to_vec()).unwrap();
     }
-    let mut host = NativeWindows::new(root);
+    (dir, ctx, NativeWindows::new(root), jobs)
+}
+
+fn host_with_detached_file() -> (tempfile::TempDir, egui::Context, NativeWindows, std::sync::Arc<craft::host::ManualJobs>) {
+    let (dir, ctx, mut host, jobs) = host_with_open_files();
     assert!(host.root.request_detach_tab(host.root.views[1].view_key(), None));
     host.collect(&ctx);
     assert_eq!(host.windows.len(), 1);
     (dir, ctx, host, jobs)
+}
+
+#[test]
+fn control_open_reports_pending_until_the_export_dialog_releases_the_tab() {
+    use craft::automation::{ControlChannel, ControlRequest, ControlResponse};
+    use serde_json::{Value, json};
+
+    fn result(answer: std::sync::mpsc::Receiver<ControlResponse>) -> Value {
+        let reply = answer.try_recv().expect("control channel replied");
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["result"].clone()
+    }
+
+    let (dir, _, mut host, _jobs) = host_with_open_files();
+    let path = dir.path().join("b.pdf");
+    let a = host.root.views[0].id;
+    let b = host.root.views[1].id;
+    host.root.active = Some(0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    host.root.attach_control(ControlChannel::new(receiver), None);
+    let mut harness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        PdfCraftApp::install_runtime(&cc.egui_ctx);
+        host
+    });
+    let send = |method: &str, params| {
+        let (request, answer) = ControlRequest::new(method, params);
+        sender.send(request).unwrap();
+        answer
+    };
+
+    let export = send("ui.command", json!({ "id": "export.text" }));
+    harness.run_steps(1);
+    assert_eq!(result(export)["ran"], "export.text");
+
+    // Read the state in the same control pass as the open, before the host routes queued requests.
+    let open = send("ui.open", json!({ "path": path }));
+    let state = send("ui.state", json!({}));
+    harness.run_steps(1);
+    let blocked = result(state);
+    assert_eq!(blocked["dialog"], "export.text");
+    assert_eq!(blocked["active"]["doc"], a.0);
+    assert_eq!(result(open), json!({ "accepted": path, "pending": true }));
+
+    // Routing had a turn while Export was open. Its source must still be A.
+    let held = send("ui.state", json!({}));
+    let dismiss = send("ui.set", json!({ "key": "dialog", "value": "none" }));
+    harness.run_steps(1);
+    assert_eq!(result(held)["active"]["doc"], a.0);
+    result(dismiss);
+    let state = send("ui.state", json!({}));
+    harness.run_steps(1);
+    let released = result(state);
+    assert!(released["dialog"].is_null());
+    assert_eq!(released["active"]["doc"], b.0);
+    assert_eq!(released["documents"].as_array().unwrap().len(), 2);
+
+    let again = send("ui.open", json!({ "path": path }));
+    harness.run_steps(1);
+    assert_eq!(result(again), json!({ "opened": path, "focused": true }));
 }
 
 #[test]
