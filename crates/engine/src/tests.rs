@@ -5513,6 +5513,40 @@ trailer << /Root 1 0 R >>
     assert!((138..=142).any(|x| px(&layer, x, 65)[..3] == [255, 0, 0]), "the square without an appearance is drawn");
 }
 
+/// An eraser stroke that meets no ink is no edit: no undo step, nothing unsaved, and Redo stays.
+/// One that meets a single drawing of several is an edit.
+#[test]
+fn an_eraser_stroke_that_meets_no_ink_leaves_no_undo_step() {
+    let (mut s, id) = session_with(1);
+    // Two L-shaped drawings, back to back: most of each one's box is empty.
+    for (upright, foot) in [(20.0, 80.0), (160.0, 100.0)] {
+        s.apply(id, fill_item(Shape::Ink { strokes: vec![vec![[upright, 100.0], [upright, 40.0], [foot, 40.0]]] }, "")).unwrap();
+    }
+    s.apply(id, fill_item(Shape::Rectangle { rect: [20.0, 200.0, 60.0, 240.0] }, "")).unwrap();
+    s.undo(id).unwrap();
+    let bytes = s.save_bytes(id).unwrap();
+    s.mark_saved(id, bytes, None).unwrap();
+    let state = |s: &Session| {
+        let d = s.get(id).unwrap();
+        (d.dirty, d.can_undo().map(str::to_owned), d.can_redo().map(str::to_owned))
+    };
+    let before = state(&s);
+    assert!(!before.0 && before.2.is_some(), "saved, with a step to redo: {before:?}");
+    let erase = |index: usize, path: Vec<[f64; 2]>| Edit::EraseInk { page: 0, index, path, radius: 3.0 };
+    let stroke = |path: Vec<[f64; 2]>| Edit::Batch { label: "Erase".into(), edits: vec![erase(1, path.clone()), erase(0, path)] };
+
+    // Through the empty corner of both boxes.
+    let miss = vec![[40.0, 80.0], [140.0, 80.0]];
+    s.apply(id, stroke(miss.clone())).unwrap();
+    assert_eq!(state(&s), before, "a batch that erased nothing");
+    s.apply(id, erase(0, miss)).unwrap();
+    assert_eq!(state(&s), before, "one drawing, nothing erased");
+
+    // Across the upright of the first drawing only.
+    s.apply(id, stroke(vec![[10.0, 70.0], [30.0, 70.0]])).unwrap();
+    assert_eq!(state(&s), (true, Some("Erase".into()), None));
+}
+
 #[test]
 fn flattening_fill_and_sign_keeps_other_comments_fields_and_undoes() {
     let (mut s, id) = session_with(1);

@@ -355,6 +355,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_ran_away: bool,
     /// An XFA enter or exit event whose scripts changed nothing: no edit to keep.
     pub(crate) xfa_unchanged: bool,
+    /// An [`Edit::EraseInk`] of this edit erased something.
+    pub(crate) ink_erased: bool,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
     pub(crate) xfa_time_scale: u32,
     /// The answers the edit's XFA event takes ([`Session::xfa_answers`](crate::Session)).
@@ -438,6 +440,7 @@ impl EditCtx {
             xfa_datasets: None,
             xfa_ran_away: false,
             xfa_unchanged: false,
+            ink_erased: false,
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
@@ -853,7 +856,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_annot::set_review_state(doc, *page, *index, *state, author, &cx.meta())?;
         }
         Edit::EraseInk { page, index, path, radius } => {
-            pdfcraft_annot::erase_ink(doc, *page, *index, path, *radius, &cx.meta())?;
+            cx.ink_erased |= pdfcraft_annot::erase_ink(doc, *page, *index, path, *radius, &cx.meta())?;
         }
         Edit::FixHairlines { pages, settings } => {
             let fixed = pdfcraft_edit::fix_hairlines(doc, pages, settings)?;

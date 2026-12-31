@@ -222,6 +222,16 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
     }
 }
 
+/// Whether `edit` is an eraser stroke and nothing else: the interface batches one
+/// [`Edit::EraseInk`] for each drawing the path may touch.
+fn only_erases(edit: &Edit) -> bool {
+    match edit {
+        Edit::EraseInk { .. } => true,
+        Edit::Batch { edits, .. } => !edits.is_empty() && edits.iter().all(only_erases),
+        _ => false,
+    }
+}
+
 /// Whether `edit`, or an edit it batches, imports a data file.
 fn imports_data(edit: &Edit) -> bool {
     match edit {
@@ -380,6 +390,11 @@ impl Session {
         // a batch keeps the other edits it holds.
         if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
+            return Ok(None);
+        }
+        // An eraser that met no stroke (the Eraser takes the drawings whose box its path crosses)
+        // changed nothing: undo history and the dirty flag stay as they are.
+        if !cx.ink_erased && only_erases(&edit) {
             return Ok(None);
         }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
