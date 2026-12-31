@@ -904,6 +904,82 @@ fn collect_owned(o: &Object, role: Held, key: &[u8], depth: usize, found: &mut d
     }
 }
 
+/// Adds to `counts` each indirect reference that `o` holds in its own structure (a reference is not
+/// followed, and a stream's dictionary is read). `None` when the structure is nested past
+/// [`MAX_DIRECT_DEPTH`], which can't be read in full.
+fn count_refs(o: &Object, depth: usize, counts: &mut std::collections::HashMap<ObjRef, usize>) -> Option<()> {
+    if depth > MAX_DIRECT_DEPTH {
+        return None;
+    }
+    match o {
+        Object::Ref(r) => *counts.entry(*r).or_default() += 1,
+        Object::Array(a) => {
+            for v in a {
+                count_refs(v, depth + 1, counts)?;
+            }
+        }
+        Object::Dict(d) => {
+            for (_, v) in d.iter() {
+                count_refs(v, depth + 1, counts)?;
+            }
+        }
+        Object::Stream(s) => {
+            for (_, v) in s.dict.iter() {
+                count_refs(v, depth + 1, counts)?;
+            }
+        }
+        _ => {}
+    }
+    Some(())
+}
+
+/// Whether removing the related files (`/RF`) in `related` (their [`owned_values`]) takes every stream
+/// they name out of the saved file: nothing else in the file names those streams, and each related-file
+/// dictionary that is an indirect object is named by its removed entries alone. Every reference the file
+/// holds is counted, wherever it is written (the catalog, a retained action, another stream's dictionary,
+/// the trailer), so a payload kept elsewhere is not taken for removed. A file that can't be walked in full
+/// is not sole-owned.
+fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)]) -> bool {
+    if related.is_empty() {
+        return true;
+    }
+    // What the removed values hold: each indirect related-file dictionary once, however many entries name
+    // it, and each direct value as written in its holder.
+    let mut removed: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    let mut entries: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    let mut dicts: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    for (_, _, v) in related {
+        match v {
+            Object::Ref(d) => {
+                *entries.entry(*d).or_default() += 1;
+                if dicts.insert(*d) && count_refs(&doc.get(*d), 0, &mut removed).is_none() {
+                    return false;
+                }
+            }
+            direct => {
+                if count_refs(direct, 0, &mut removed).is_none() {
+                    return false;
+                }
+            }
+        }
+    }
+    // Every reference the file holds: each object once, and the trailer.
+    let mut total: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    for num in doc.object_numbers() {
+        let r = ObjRef::new(num, doc.generation(num));
+        if count_refs(&doc.get(r), 0, &mut total).is_none() {
+            return false;
+        }
+    }
+    for (_, v) in doc.trailer().iter() {
+        if count_refs(v, 0, &mut total).is_none() {
+            return false;
+        }
+    }
+    let held = |r: &ObjRef| total.get(r).copied().unwrap_or(0);
+    dicts.iter().all(|d| held(d) == entries.get(d).copied().unwrap_or(0)) && removed.iter().all(|(r, n)| held(r) == *n)
+}
+
 /// The form-field dictionaries under `/AcroForm /Fields` (through `/Kids`), each once. A field's
 /// own `/A` acts when its widgets are used, so action removal must reach it as well as the
 /// widgets the pages list. A field object, and an indirect `/Kids` array, is entered once
@@ -1632,11 +1708,22 @@ pub(crate) fn remove_counted(
     }
     // A malformed `/RF` (see `crate::elsewhere::rf_items`) names related files that can't be read or
     // taken apart, so, as with a malformed name tree, removing attachments is refused before anything
-    // changes.
-    if which.contains(&Hidden::Attachments) && owned_values(doc, b"RF")?.iter().any(|(_, _, rf)| crate::elsewhere::rf_items(doc, rf).is_none()) {
-        return Err(RedactError::Refused(
-            "a file specification's related files (/RF) are malformed, so they can't be removed safely; nothing was changed".into(),
-        ));
+    // changes. So is one past the `/RF` budget, which is shared by every value. Removing the `/RF` keys
+    // leaves a related file's stream in the saved file when something else still names it, so that is
+    // refused too, before anything changes (see `related_files_sole_owned`).
+    if which.contains(&Hidden::Attachments) {
+        let related = owned_values(doc, b"RF")?;
+        let mut rf_steps = 0;
+        if related.iter().any(|(_, _, rf)| crate::elsewhere::rf_items(doc, rf, &mut rf_steps).is_none()) {
+            return Err(RedactError::Refused(
+                "a file specification's related files (/RF) are malformed or too many to read in full, so they can't be removed safely; nothing was changed".into(),
+            ));
+        }
+        if !related_files_sole_owned(doc, &related) {
+            return Err(RedactError::Refused(
+                "a related file's stream (/RF) is also named elsewhere in the file, so removing the related files would leave it in the saved file; nothing was changed".into(),
+            ));
+        }
     }
     // The template pages are read in full before anything changes, so a tree that can't be read
     // refuses the removal with the document as it was.

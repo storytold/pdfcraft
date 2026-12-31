@@ -591,6 +591,31 @@ fn a_related_file_of_a_specification_is_removed_with_attachments() {
     Document::open(Arc::new(bytes)).expect("the saved file reads back");
 }
 
+/// A related file's stream that something else also names (here a catalog key, or an array in one) is not
+/// the specification's alone: removing the `/RF` key would leave the stream in the saved file. Attachments
+/// removal refuses with the document as it was, and so does Sanitize.
+#[test]
+fn a_related_file_stream_named_elsewhere_refuses_removal() {
+    for keep in ["/Keep 8 0 R", "/Keep [8 0 R]"] {
+        let mut doc = pdf(vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R {keep} >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".to_vec(),
+            b"<< /Title (Launch) /Parent 5 0 R /A << /S /Launch /F 7 0 R >> >>".to_vec(),
+            b"<< /Type /Filespec /F (main.txt) /RF << /F [(related.txt) 8 0 R] >> >>".to_vec(),
+            stream("", b"RELATED-SECRET"),
+        ]);
+        let before = saved_bytes(&doc);
+        assert!(remove_hidden(&mut doc, &[Hidden::Attachments]).is_err(), "{keep}: a related file was removed while something else names it");
+        assert_eq!(saved_bytes(&doc), before, "{keep}: a refused removal changed the document");
+        assert!(sanitize(&mut doc).is_err(), "{keep}: sanitize removed a related file that something else names");
+        assert_eq!(saved_bytes(&doc), before, "{keep}: a refused sanitize changed the document");
+        Document::open(Arc::new(before)).expect("the document still reads back");
+    }
+}
+
 /// A document of one visible page whose catalog is `catalog`, with object 5 a null object: a carrier
 /// that is present and resolves to null.
 fn plain_catalog_with_null(catalog: &[u8]) -> Document {
@@ -631,7 +656,7 @@ fn a_null_name_tree_carrier_is_unknown_and_refuses_removal() {
 /// stream at the end, and a null (a broken indirect value).
 #[test]
 fn a_malformed_related_file_value_refuses_attachment_removal() {
-    for rf in ["<< /DOS [(x.txt)] >>", "<< /DOS [(x.txt) 9 0 R (y.txt)] >>", "8 0 R"] {
+    for rf in ["<< /DOS [(x.txt)] >>", "<< /DOS [(x.txt) 9 0 R (y.txt)] >>", "<< /F [(rel.txt) (broken)] >>", "8 0 R"] {
         let objs = || -> Vec<Vec<u8>> {
             vec![
                 b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),

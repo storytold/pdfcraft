@@ -7980,24 +7980,41 @@ fn owners_nested_too_deeply_are_refused() {
     assert!(matches!(out, Err(RedactError::TooDeep)), "{out:?}");
 }
 
-/// A name tree node that lists the same kid more times than the node budget: each repeat costs a
-/// step, so the walk stops at the budget instead of scanning every repeat, and the distinct kid
-/// listed after them is never reached.
-#[test]
-fn repeated_name_tree_kids_count_towards_the_node_budget() {
-    use crate::sanitize::{Hidden, scan};
-    let repeats = "6 0 R ".repeat(100_010);
-    let doc = pdf(vec![
+/// A name tree whose root lists child 6 `repeats` times, then child 7. Child 6 holds one entry, and
+/// child 7 three, so the entries the walk reads show whether it reached child 7.
+fn repeated_kid_tree(repeats: usize) -> Document {
+    let repeats = "6 0 R ".repeat(repeats);
+    pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
         stream("", b"BT ET"),
         format!("<< /Kids [{repeats}7 0 R] >>").into_bytes(),
         b"<< /Names [(a.txt) << /Type /Filespec /F (a.txt) >>] >>".to_vec(),
-        b"<< /Names [(b.txt) << /Type /Filespec /F (b.txt) >>] >>".to_vec(),
-    ]);
-    let counts: std::collections::HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
-    assert_eq!(counts[&Hidden::Attachments], 1, "the walk went past its node budget to the last kid");
+        b"<< /Names [(b1.txt) << /Type /Filespec /F (b1.txt) >> (b2.txt) << /Type /Filespec /F (b2.txt) >> (b3.txt) << /Type /Filespec /F (b3.txt) >>] >>".to_vec(),
+    ])
+}
+
+/// A name tree node that lists one kid more times than the node budget. Each repeat costs a step, so the
+/// walk stops at the budget before it reads child 7 (three entries): child 6's entry is counted, then the
+/// cut-off adds one unknown, giving 2. Had child 7 been read the count would be 4, so 2 shows it was not
+/// reached, and that the cut-off counts as unknown rather than as absent.
+#[test]
+fn repeated_name_tree_kids_stop_at_the_node_budget_as_one_unknown() {
+    use crate::sanitize::{Hidden, scan_only};
+    let doc = repeated_kid_tree(100_010);
+    let counts: std::collections::HashMap<Hidden, usize> = scan_only(&doc, &[Hidden::Attachments]).into_iter().collect();
+    assert_eq!(counts[&Hidden::Attachments], 2, "child 6's entry plus one unknown for the cut-off walk; child 7 is not read");
+}
+
+/// The same tree with few repeats, well within the budget: the walk reads child 7 as well, so its three
+/// entries count with child 6's one, and nothing is counted as unknown.
+#[test]
+fn repeated_name_tree_kids_within_the_node_budget_are_all_read() {
+    use crate::sanitize::{Hidden, scan_only};
+    let doc = repeated_kid_tree(10);
+    let counts: std::collections::HashMap<Hidden, usize> = scan_only(&doc, &[Hidden::Attachments]).into_iter().collect();
+    assert_eq!(counts[&Hidden::Attachments], 4, "child 6's entry and child 7's three, with no unknown");
 }
 
 /// Content streams and the forms they draw spend one page allowance: 130 MiB of content and a

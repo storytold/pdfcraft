@@ -40,8 +40,9 @@ pub struct Elsewhere {
     /// full (damaged, larger than the search reads, or past the bytes the search reads for all of
     /// them) counts, as a place that can't be read does; so does a reference that is malformed or
     /// unreadable (a file specification that isn't a dictionary, an `/EF` that isn't a dictionary or
-    /// names no stream, a catalog `/Names` that isn't a dictionary, a null included, or a malformed
-    /// related-file value `/RF`): unknown is counted, never taken for absent.
+    /// names no stream, a catalog `/Names` that isn't a dictionary, a null included, or a related-file
+    /// value `/RF` that is malformed or past the search's `/RF` budget): unknown is counted, never taken
+    /// for absent.
     pub attachments: usize,
     /// Annotations left on the pages (not form field widgets or pop-ups) whose text
     /// (`/Contents`, rich text `/RC`, subject `/Subj`) or author (`/T`) holds it.
@@ -71,6 +72,10 @@ const MAX_OUTLINE_ITEMS: usize = 100_000;
 /// The most name-tree nodes read, and how deep the tree is followed.
 const MAX_NAME_TREE_NODES: usize = 100_000;
 const MAX_NAME_TREE_DEPTH: usize = 32;
+/// The most `/RF` steps one walk takes, counting every group and every item of every group read. A
+/// group may be named by many dictionaries and an array by many groups, so the product of the two is
+/// what the limit bounds: past it, the value is malformed (see [`rf_items`]).
+pub(crate) const MAX_RF_STEPS: usize = 100_000;
 
 /// Count the places that hold the `removed` text (see [`Elsewhere`]). `complete` is false when
 /// the collection of removed text was cut short.
@@ -138,6 +143,8 @@ struct Contents<'a> {
     /// The indirect file specifications already counted by the name list or an annotation, so the
     /// walk of the embedded data the catalog reaches doesn't count their `/EF` again.
     specs: HashSet<ObjRef>,
+    /// The `/RF` steps taken so far, for the whole walk ([`MAX_RF_STEPS`]).
+    rf_steps: usize,
 }
 
 impl Contents<'_> {
@@ -165,10 +172,11 @@ impl Contents<'_> {
     }
 
     /// The streams the related files (`/RF`) of a file specification name, each as [`Self::stream`]
-    /// reads it: `(holds, read just now)`. A malformed value (see [`rf_items`]) is one unknown stream,
-    /// never zero: it may name a file whose contents can't be read.
+    /// reads it: `(holds, read just now)`. A malformed value, or one past the walk's `/RF` budget (see
+    /// [`rf_items`]), is one unknown stream, never zero: it may name a file whose contents can't be read.
+    /// The result holds at most one entry per step, so it is bounded by the same budget.
     fn rf_streams(&mut self, rf: &Object) -> Vec<(bool, bool)> {
-        match rf_items(self.doc, rf) {
+        match rf_items(self.doc, rf, &mut self.rf_steps) {
             Some(items) => items.iter().map(|item| self.stream(item)).collect(),
             None => vec![(true, true)],
         }
@@ -233,15 +241,22 @@ impl Contents<'_> {
     }
 }
 
+/// Counts one `/RF` step against `steps`, or `None` once the walk's budget ([`MAX_RF_STEPS`]) is spent.
+fn rf_step(steps: &mut usize) -> Option<()> {
+    *steps = steps.saturating_add(1);
+    (*steps <= MAX_RF_STEPS).then_some(())
+}
+
 /// The stream items of a file specification's related files (`/RF`), in order, or `None` when the value
-/// is malformed. The value is a dictionary of groups, each an array that alternates a file name (a
-/// string) with its stream. It is malformed when it isn't a dictionary, is empty, has a group that isn't
-/// an array, has a name with no stream after it, or has an item that is neither a name nor a stream.
+/// is malformed or the walk's budget `steps` (shared by every value of one walk, see [`MAX_RF_STEPS`])
+/// runs out before it is read. The value is a dictionary of groups, each an array that alternates a file
+/// name (a string) with its stream. It is malformed when it isn't a dictionary, is empty, has a group that
+/// isn't an array, has a name with no stream after it, or has an item that is neither a name nor a stream.
 /// A group with no items names no file, and is not malformed.
 ///
-/// A malformed value is never read as holding no related files: removal refuses it, and the still-holding
-/// search counts it as one unknown place.
-pub(crate) fn rf_items(doc: &Document, rf: &Object) -> Option<Vec<Object>> {
+/// A malformed or over-budget value is never read as holding no related files: removal refuses it, and the
+/// still-holding search counts it as one unknown place.
+pub(crate) fn rf_items(doc: &Document, rf: &Object, steps: &mut usize) -> Option<Vec<Object>> {
     let held = doc.resolve(rf);
     let groups = held.as_dict()?;
     if groups.is_empty() {
@@ -249,10 +264,12 @@ pub(crate) fn rf_items(doc: &Document, rf: &Object) -> Option<Vec<Object>> {
     }
     let mut out = Vec::new();
     for (_, group) in groups.iter() {
+        rf_step(steps)?;
         let group = doc.resolve(group);
         // Whether the last item was a file name still waiting for its stream.
         let mut named = false;
         for item in group.as_array()? {
+            rf_step(steps)?;
             let value = doc.resolve(item);
             match &*value {
                 Object::String(_) if named => return None,
@@ -301,7 +318,8 @@ fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
 /// annotations and 3D models, which the catalog reaches however the annotation is named. A malformed
 /// or unreadable node or reference counts as a place, since it may hold the text.
 fn attachments(doc: &Document, search: &Search) -> usize {
-    let mut c = Contents { doc, search, budget: DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX), read: HashMap::new(), specs: HashSet::new() };
+    let mut c =
+        Contents { doc, search, budget: DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX), read: HashMap::new(), specs: HashSet::new(), rf_steps: 0 };
     let mut n = 0usize;
     // A `/Names` that is present but isn't a dictionary, a null included, may hold the embedded files:
     // one unknown place, never taken for absent.

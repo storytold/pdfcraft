@@ -369,6 +369,43 @@ fn a_malformed_related_file_value_is_unknown_not_empty() {
     assert_eq!(crate::elsewhere::find(&with_spec(""), &zephyrus(), true).attachments, 0, "an absent related file counted as unknown");
 }
 
+/// A related-file group that names a file and then gives a string where its stream belongs (`/F [(rel.txt)
+/// (broken)]`) is malformed, so the search counts it as one unknown place. The specification's own `/EF`
+/// stream does not hold the text, so only the malformed related file can make the count.
+#[test]
+fn a_string_in_a_related_file_stream_position_is_unknown() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Names [(main.txt) 6 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (main.txt) /EF << /F 7 0 R >> /RF << /F [(rel.txt) (broken)] >> >>".to_vec(),
+        stream("", b"Nothing to see"),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
+/// A file specification whose related files name one array of 1,000 streams from each of 200 groups: the
+/// product is past the walk's `/RF` budget, so the value counts as one unknown place. Without the budget the
+/// walk reads all 200,000 items, and the stream they name (which holds no text) counts for nothing.
+#[test]
+fn related_files_past_the_walk_budget_are_one_unknown_place() {
+    let groups: String = (0..200).map(|i| format!("/G{i} 7 0 R ")).collect();
+    let items = "8 0 R ".repeat(1000);
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Names [(main.txt) 6 0 R] >>".to_vec(),
+        format!("<< /Type /Filespec /F (main.txt) /RF << {groups}>> >>").into_bytes(),
+        format!("[{items}]").into_bytes(),
+        stream("", b"Nothing to see"),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
 /// A catalog `/Names` that is present but isn't a dictionary, a null included, may hold the embedded files,
 /// so it counts as one unknown place rather than as an empty name list.
 #[test]
