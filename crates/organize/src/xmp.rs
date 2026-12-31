@@ -215,9 +215,8 @@ pub(crate) fn drop_page_ua_claim(doc: &mut Document) -> Result<(), OrganizeError
 /// Omit those literals when finding the claim and copy them verbatim when removing it.
 /// An unfinished or unfamiliar declaration makes the packet unsuitable for editing.
 fn without_ua_claim(xmp: &str) -> Option<String> {
-    let pass = |names: &[String]| {
-        let mut out = String::with_capacity(xmp.len());
-        let mut rest = xmp;
+    fn pass(mut rest: &str, names: &[String]) -> Option<String> {
+        let mut out = String::with_capacity(rest.len());
         while let Some((markup, literal)) = rest.split_once("<!") {
             out.push_str(remove_all(markup, names).as_deref().unwrap_or(markup));
             let end = if literal.starts_with("--") {
@@ -235,10 +234,21 @@ fn without_ua_claim(xmp: &str) -> Option<String> {
         }
         out.push_str(remove_all(rest, names).as_deref().unwrap_or(rest));
         Some(out)
-    };
-    let names = crate::pdfx::ua_properties(&pass(&[])?)?;
-    let edited = pass(&names)?;
-    (edited != xmp).then_some(edited)
+    }
+
+    let names = crate::pdfx::ua_properties(&pass(xmp, &[])?)?;
+    let edited = pass(xmp, &names)?;
+    if edited == xmp {
+        return None;
+    }
+    // A comment can split the part element across two chunks while the revision
+    // is removed. Check the part itself under every PDF/UA prefix: a part 2
+    // without its revision would no longer count as a complete declaration.
+    let remaining = pass(&edited, &[])?;
+    if names.iter().any(|name| name.ends_with(":part") && has_property(&remaining, name)) {
+        return None;
+    }
+    Some(edited)
 }
 
 /// Remove every occurrence of the properties `names` from the catalog's XMP packet; whether any

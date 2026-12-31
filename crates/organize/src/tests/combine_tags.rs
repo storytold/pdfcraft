@@ -1275,6 +1275,44 @@ fn page_edits_keep_literal_examples_of_pdfua_metadata() {
     }
 }
 
+fn check_split_part(part: &str, rev: &str) {
+    let ns = "http://www.aiim.org/pdfua/ns/id/";
+    let mut doc = with_xmp_description(&format!(
+        r#"<rdf:Description xmlns:ua="{ns}" xmlns:other="{ns}"{rev}><other:part>{part}</other:part></rdf:Description>"#
+    ));
+    let original = xmp_stream(&doc).unwrap();
+    let log = doc.repair_log().to_vec();
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(doc.repair_log(), log);
+    assert_eq!(xmp_stream(&doc).unwrap().raw, original.raw);
+}
+
+#[test]
+fn page_edits_keep_split_part_one_with_its_revision() {
+    check_split_part("1<!--comment-->", r#" ua:rev="2014""#);
+}
+
+#[test]
+fn page_edits_keep_split_part_two_with_its_revision() {
+    check_split_part("<!--comment-->2", r#" ua:rev="2024""#);
+}
+
+#[test]
+fn page_edits_keep_split_part_without_a_revision() {
+    check_split_part("1<!--comment-->", "");
+}
+
+#[test]
+fn page_edits_remove_the_part_even_when_the_revision_is_split() {
+    let description = r#"<rdf:Description xmlns:ua="http://www.aiim.org/pdfua/ns/id/" ua:part="2">
+        <ua:rev>20<!--comment-->24</ua:rev></rdf:Description>"#;
+    let mut doc = with_xmp_description(description);
+    let expected = xmp_text(&doc).unwrap().replace(r#" ua:part="2""#, "");
+    reverse_pages(&mut doc, &[0, 1]).unwrap();
+    assert_eq!(xmp_text(&doc).unwrap(), expected);
+    assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1);
+}
+
 #[test]
 fn page_edits_keep_pdfua_on_noop_and_do_not_require_readable_metadata() {
     let mut doc = doc_tagged("A", "en-US", "H1", true);
