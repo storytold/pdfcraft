@@ -1,4 +1,5 @@
 use craft::behavior::{IconId, Selection};
+use craft::keymap::mnemonic::literal;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
@@ -121,7 +122,7 @@ pub(super) fn actions_menu(app: &PdfCraftApp, ui: &mut egui::Ui, opener: &egui::
             let spec = pdfcraft_engine::commands::command(id)?;
             // Add stays usable with no document open: it asks for a file first.
             let enabled = (n == 0 && app.active.is_none()) || app.command_enabled(spec);
-            Some(Entry::new(n, Label::from(crate::i18n::menu_label(spec.id, spec.label))).enabled(enabled))
+            Some(Entry::new(n, Label::from(literal(&crate::i18n::menu_label(spec.id, spec.label)))).enabled(enabled))
         })
         .collect();
     let picked = Menu::new(tl!(item.label).to_string()).opened_by(opener, Trigger::Click).pick(ui, &entries).picked?;
