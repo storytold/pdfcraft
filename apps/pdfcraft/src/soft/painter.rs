@@ -34,8 +34,8 @@ pub(crate) struct Painter {
     damage: Damage,
     /// A paint callback was skipped and said so in the log.
     warned_callback: bool,
-    /// Pixels Windows says lost their picture since the last frame, to be presented again.
-    exposed: Option<PixelRect>,
+    /// Windows lost some of the window's picture since the last frame: all of it is presented again.
+    exposed: bool,
 }
 
 /// What one frame did.
@@ -58,7 +58,7 @@ impl Painter {
     pub(crate) fn new(window: &Arc<Window>) -> Result<Self, String> {
         let context = softbuffer::Context::new(Arc::clone(window)).map_err(|e| format!("no drawing context for the window: {e}"))?;
         let surface = softbuffer::Surface::new(&context, Arc::clone(window)).map_err(|e| format!("no drawing surface for the window: {e}"))?;
-        Ok(Self { surface, size: (0, 0), textures: HashMap::new(), versions: 0, damage: Damage::default(), warned_callback: false, exposed: None })
+        Ok(Self { surface, size: (0, 0), textures: HashMap::new(), versions: 0, damage: Damage::default(), warned_callback: false, exposed: false })
     }
 
     /// The window was resized, uncovered or restored: what was drawn is not to be relied on.
@@ -66,12 +66,12 @@ impl Painter {
         self.damage.invalidate();
     }
 
-    /// Windows lost what the window showed in `rect` (it was uncovered, or the Remote Desktop
-    /// session reconnected) and asked for it again. The buffer still holds those pixels, so the
-    /// next frame presents them even if nothing in them changed; otherwise that part would stay
-    /// blank until something there moved.
-    pub(crate) fn expose(&mut self, rect: PixelRect) {
-        self.exposed = Some(self.exposed.map_or(rect, |earlier| earlier.union(rect)));
+    /// Windows lost some of what the window showed (it was uncovered, or the Remote Desktop session
+    /// reconnected) and asked for it again. The buffer still holds the pixels, so the next frame
+    /// painted presents them all even if nothing changed; otherwise that part would stay blank
+    /// until something there moved.
+    pub(crate) fn expose(&mut self) {
+        self.exposed = true;
     }
 
     /// Draws a frame and presents the part that changed. `screenshot` asks for the whole window's
@@ -185,7 +185,7 @@ impl Painter {
                 buffer.iter().map(|p| egui::Color32::from_rgb((p >> 16) as u8, (p >> 8) as u8, *p as u8)).collect(),
             )
         });
-        let exposed = self.exposed.take().map(|rect| rect.intersect(window_rect));
+        let exposed = core::mem::take(&mut self.exposed).then_some(window_rect);
         let damaged: Vec<softbuffer::Rect> = presented(&rects, exposed).into_iter().filter_map(present_rect).collect();
         if !damaged.is_empty()
             && let Err(e) = buffer.present_with_damage(&damaged)
@@ -200,7 +200,7 @@ impl Painter {
 
 /// What a frame hands to the system: the rectangles it redrew, and what Windows asked to have shown
 /// again. Nothing when neither; the window then keeps its picture.
-fn presented(redrawn: &[PixelRect], exposed: Option<PixelRect>) -> Vec<PixelRect> {
+pub(super) fn presented(redrawn: &[PixelRect], exposed: Option<PixelRect>) -> Vec<PixelRect> {
     redrawn.iter().copied().chain(exposed.filter(|rect| !rect.is_empty())).collect()
 }
 

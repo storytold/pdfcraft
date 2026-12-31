@@ -38,6 +38,10 @@ const HIDDEN_INTERVAL: Duration = Duration::from_millis(100);
 /// logic runs without it, and the next request asks again.
 const MISSED_REDRAW: Duration = Duration::from_millis(250);
 
+/// The pixel marked in the window's update area when the app asks for a redraw. The redraw then
+/// tells whose it is (`system_asked`).
+const ASKED: PixelRect = PixelRect::new(0, 0, 1, 1);
+
 /// What the window is made from.
 pub(crate) struct Setup<'a> {
     pub viewport: ViewportBuilder,
@@ -160,9 +164,9 @@ impl Handler<'_> {
             self.redraw_deadline = None;
             self.frame(event_loop, true);
         }
-        let window = self.running.as_ref().map(|running| Arc::clone(&running.window));
-        let is_hidden = window.as_deref().is_some_and(hidden);
-        if let (Some(when), Some(window)) = (self.next_repaint, &window)
+        let is_hidden = self.running.as_ref().is_some_and(|running| hidden(&running.window));
+        if let Some(when) = self.next_repaint
+            && self.running.is_some()
             && when.max(self.earliest(is_hidden)) <= now
             && self.redraw_deadline.is_none()
         {
@@ -172,8 +176,8 @@ impl Handler<'_> {
                 // commands such as "show the window" are carried out, nothing is painted.
                 self.frame(event_loop, false);
                 self.hidden_until = Some(Instant::now() + HIDDEN_INTERVAL);
-            } else {
-                window.request_redraw();
+            } else if let Some(running) = self.running.as_mut() {
+                running.ask_for_redraw();
                 self.redraw_deadline = Some(now + MISSED_REDRAW);
             }
         }
@@ -206,9 +210,28 @@ fn update_area(rect: winsafe::RECT) -> PixelRect {
     PixelRect::new(rect.left, rect.top, rect.right, rect.bottom)
 }
 
+/// Whether Windows wants the window shown again, rather than only the app a frame: `asked` is
+/// whether the app's request is outstanding, `update` the update area the redraw came with.
+///
+/// The area alone doesn't say. A paint that Windows sends while winit is in one of our handlers is
+/// put off: winit validates the area and asks for a redraw without one. So the app's own requests
+/// carry a mark (`ASKED`), and only a redraw with exactly that mark is just the app's. Without the
+/// mark a paint was put off, and with more than it Windows added an area; that area may not be all
+/// that was lost, as an earlier one may have been put off, so the whole window is shown.
+fn system_asked(asked: bool, update: Option<PixelRect>) -> bool {
+    !asked || update != Some(ASKED)
+}
+
+/// Whether a paint of the window is already waiting. Looking takes a redraw without an update area
+/// off the queue, so the caller must ask for one afterwards.
+fn paint_waiting(hwnd: &winsafe::HWND) -> bool {
+    let paint = winsafe::co::WM::PAINT.raw();
+    winsafe::PeekMessage(&mut winsafe::MSG::default(), Some(hwnd), paint, paint, winsafe::co::PM::NOREMOVE)
+}
+
 /// The window's own handle, to ask Windows what it wants redrawn. It is found among this thread's
 /// windows by value, as winsafe makes a handle from a raw one only in `unsafe` code. `None` only if
-/// it isn't there, and then every frame presents just what changed, as before.
+/// it isn't there, and then only a redraw the app didn't ask for shows the whole window again.
 fn own_handle(window: &Window) -> Option<winsafe::HWND> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
@@ -304,14 +327,16 @@ impl ApplicationHandler<UserEvent> for Handler<'_> {
             return;
         }
         if matches!(event, WindowEvent::RedrawRequested) {
-            self.redraw_deadline = None;
-            // Windows' own paint requests (uncovered, restored, the session reconnected) leave
-            // an update area; a frame the app asked for has none and presents only what changed.
-            if let Some(rect) = running.hwnd.as_ref().and_then(|hwnd| hwnd.GetUpdateRect(false)) {
-                running.painter.expose(update_area(rect));
+            let asked = self.redraw_deadline.take().is_some();
+            // Windows' own paint requests (uncovered, restored, the session reconnected) show the
+            // whole picture again; a frame only the app asked for presents only what changed.
+            let lost = running.hwnd.as_ref().map_or(!asked, |hwnd| system_asked(asked, hwnd.GetUpdateRect(false).map(update_area)));
+            if lost {
+                running.painter.expose();
             }
             self.frame(event_loop, false);
-            self.pace(event_loop);
+            // The next frame is asked for in `about_to_wait`: Windows takes this paint as done only
+            // after this handler, and the mark of a request made here would go with it.
             return;
         }
         match running.on_window_event(&event) {
@@ -473,7 +498,7 @@ impl<'a> Running<'a> {
         let now = Instant::now();
         let hwnd = own_handle(&window);
         if hwnd.is_none() {
-            log::debug!("the window's handle wasn't found: parts Windows asks to redraw wait for the next change");
+            log::debug!("the window's handle wasn't found: a part Windows asks to redraw may wait for the next change");
         }
         Ok(Self {
             ctx,
@@ -499,6 +524,22 @@ impl<'a> Running<'a> {
         })
     }
 
+    /// Asks for a redraw that tells itself from one Windows wants (`system_asked`).
+    fn ask_for_redraw(&mut self) {
+        if let Some(hwnd) = &self.hwnd {
+            // Windows' own request, perhaps already without its area: the two become one redraw.
+            if paint_waiting(hwnd) {
+                self.painter.expose();
+            }
+            let mark = winsafe::RECT { left: ASKED.x0, top: ASKED.y0, right: ASKED.x1, bottom: ASKED.y1 };
+            if let Err(e) = hwnd.InvalidateRect(Some(&mark), false) {
+                // Unmarked, the redraw shows the whole window.
+                log::debug!("the redraw couldn't be marked as the app's: {e}");
+            }
+        }
+        self.window.request_redraw();
+    }
+
     fn on_window_event(&mut self, event: &WindowEvent) -> Reaction {
         let mut now = false;
         match event {
@@ -513,9 +554,8 @@ impl<'a> Running<'a> {
             }
             WindowEvent::Occluded(occluded) => {
                 self.info.occluded = Some(*occluded);
-                // Shown again (restored, or the session reconnected): the whole picture is drawn
-                // and presented. Usually Windows' update area says the same; while winit is busy
-                // it hands the paint on without one, and this is what still gets it drawn.
+                // Shown again: the whole picture is drawn and presented. winit doesn't report this
+                // on Windows, where the redraw itself says so (`system_asked`).
                 if !*occluded {
                     self.painter.invalidate();
                     self.ctx.request_repaint_of(ViewportId::ROOT);
@@ -708,12 +748,43 @@ impl<'a> Running<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::damage::Damage;
+    use super::super::painter::presented;
     use super::*;
 
     #[test]
     fn the_update_area_windows_reports_is_the_same_pixels() {
         let rect = winsafe::RECT { left: 5, top: 7, right: 640, bottom: 480 };
         assert_eq!(update_area(rect), PixelRect::new(5, 7, 640, 480));
+    }
+
+    /// What the second of two identical frames presents when its redraw came with `update`.
+    fn second_frame_presents(asked: bool, update: Option<PixelRect>) -> Vec<PixelRect> {
+        let window = PixelRect::new(0, 0, 128, 128);
+        let mut damage = Damage::default();
+        let mut frame = || {
+            damage.begin(128, 128, 7);
+            damage.add(PixelRect::new(10, 10, 100, 100), 42);
+            damage.finish()
+        };
+        assert!(!frame().is_empty(), "the first frame draws everything");
+        presented(&frame(), system_asked(asked, update).then_some(window))
+    }
+
+    #[test]
+    fn an_identical_frame_is_presented_when_windows_uncovered_the_window_before_it() {
+        let whole = vec![PixelRect::new(0, 0, 128, 128)];
+        let uncovered = PixelRect::new(50, 50, 90, 90);
+        assert_eq!(second_frame_presents(false, Some(uncovered)), whole, "Windows' paint, delivered at once");
+        assert_eq!(second_frame_presents(false, None), whole, "put off by winit, which drops the area");
+        assert_eq!(second_frame_presents(true, None), whole, "put off while the app's own redraw was owed: the mark is gone too");
+        assert_eq!(second_frame_presents(true, Some(ASKED.union(uncovered))), whole, "joined with the app's own redraw");
+        assert_eq!(second_frame_presents(true, Some(uncovered)), whole, "one put off, then another area uncovered");
+    }
+
+    #[test]
+    fn an_identical_frame_only_the_app_asked_for_presents_nothing() {
+        assert!(second_frame_presents(true, Some(ASKED)).is_empty());
     }
 
     #[test]
