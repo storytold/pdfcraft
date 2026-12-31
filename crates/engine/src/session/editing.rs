@@ -156,6 +156,12 @@ fn drop_stale_measurement_entries(doc: &mut pdfcraft_cos::Document, cx: &mut Edi
         .map_err(|e| EditError::Invalid(format!("the measurement groups of a removed annotation couldn't be cleared: {e}")))
 }
 
+/// A non-empty batch of nothing but layer moves that left the layer arrangement as it was.
+fn is_unchanged_layer_batch(edit: &Edit, before: &pdfcraft_cos::Document, after: &pdfcraft_cos::Document) -> bool {
+    let Edit::Batch { edits, .. } = edit else { return false };
+    !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::MoveLayerEntry { .. })) && pdfcraft_layers::same_arrangement(before, after)
+}
+
 /// Discard callback effects if PDF commit fails after any code entered the retained realm.
 fn discard_edit_callbacks(cx: &EditCtx) {
     if let Some(runner) = cx.js.as_ref()
@@ -382,9 +388,7 @@ impl Session {
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         checked?;
         // A batch of layer moves that left the arrangement as it was: the same as a single no-op move.
-        if matches!(&edit, Edit::Batch { edits, .. } if !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::MoveLayerEntry { .. })))
-            && pdfcraft_layers::same_arrangement(&editor.cos, &next)
-        {
+        if is_unchanged_layer_batch(&edit, &editor.cos, &next) {
             return Ok(None);
         }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
