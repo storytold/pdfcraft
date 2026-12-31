@@ -1,6 +1,8 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
+use super::paths::{
+    child, file_key, no_unused_name, output_names, publish_new_output, publish_replacing, read_input, read_input_bytes, write_atomic,
+};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -409,9 +411,17 @@ impl Automation {
                 path
             } else {
                 let path = child(&dir, &format!("{name}.pdf"));
-                let existed = path.exists();
-                write_atomic(&path, &bytes)?;
-                if !existed {
+                if path.symlink_metadata().is_ok() {
+                    // Replacing is what was asked for here, but only the file that was checked: a
+                    // file another writer put in its place since is not replaced (its identity is
+                    // re-read at the rename, on Unix).
+                    let key = file_key(&path);
+                    let unchanged = |p: &Path| -> std::io::Result<()> {
+                        if file_key(p) == key { Ok(()) } else { Err(std::io::Error::other("was replaced after it was checked; not overwritten")) }
+                    };
+                    publish_replacing(&path, &bytes, &unchanged)?;
+                } else {
+                    publish_new_output(&path, &bytes)?;
                     created.push(path.clone());
                 }
                 path
@@ -561,9 +571,12 @@ impl Automation {
         };
         let dir = self.resolve(a.str("out_dir")?, true)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let mut files = Vec::new();
+        // Every part's name is planned and checked before the first part is written: a name already
+        // in the folder refuses the split with nothing written, and each part is then published only
+        // if its name is still free (no part replaces a file).
+        let mut planned: Vec<(PathBuf, usize, usize)> = Vec::new();
         let mut used = std::collections::HashSet::new();
-        for (i, (first, last, bytes)) in parts.iter().enumerate() {
+        for (i, (first, last, _)) in parts.iter().enumerate() {
             let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
             let mut base = match titles.iter().find(|t| t.0 + 1 == *first) {
                 Some((_, t)) => format!("{stem}-{}", safe(t)),
@@ -581,8 +594,13 @@ impl Automation {
                 n += 1;
                 unique = format!("{base}-{n}.pdf");
             }
-            let path = child(&dir, &unique);
-            write_atomic(&path, bytes)?;
+            planned.push((child(&dir, &unique), *first, *last));
+        }
+        let paths: Vec<PathBuf> = planned.iter().map(|(path, _, _)| path.clone()).collect();
+        self.refuse_taken(&paths)?;
+        let mut files = Vec::new();
+        for ((path, first, last), (_, _, bytes)) in planned.iter().zip(parts.iter()) {
+            publish_new_output(path, bytes)?;
             files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
         }
         Ok(json!({ "files": files }))

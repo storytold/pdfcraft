@@ -127,8 +127,8 @@ pub(crate) fn unused(dir: &Path, stem: &str) -> Result<PathBuf> {
     output_names(dir, stem).find(|p| p.symlink_metadata().is_err()).ok_or_else(|| no_unused_name(dir, stem))
 }
 
-/// Whether `a` and `b` name one file: equal paths, paths that resolve to the same file on disk, or
-/// (Unix) paths with the same device and inode, which is what a hard link is. A missing path names
+/// Whether `a` and `b` name one file: equal paths, paths that resolve to the same place, or paths
+/// that are one file on disk, which is what a hard link is ([`same_inode`]). A missing path names
 /// no file on disk.
 pub(crate) fn same_identity(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -138,12 +138,25 @@ pub(crate) fn same_identity(a: &Path, b: &Path) -> bool {
     if resolved.0.is_some() && resolved.0 == resolved.1 {
         return true;
     }
+    same_inode(a, b)
+}
+
+/// Whether `a` and `b` are one file on disk, whatever their names: the same device and inode on
+/// Unix, the same volume serial number and file index on Windows. Both names of a hard link have
+/// both. A path that names no file is not the same file as anything.
+pub(crate) fn same_inode(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
-    if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+    {
         use std::os::unix::fs::MetadataExt;
-        return x.dev() == y.dev() && x.ino() == y.ino();
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
     }
-    false
+    #[cfg(not(unix))]
+    {
+        same_file::is_same_file(a, b).unwrap_or(false)
+    }
 }
 
 /// The names [`unused`] picks from, in order: `<stem>.pdf`, then `<stem> (2).pdf` to `(9999)`.
@@ -195,6 +208,161 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     // destination is replaced or a document marked clean), closed and renamed; a failure at any
     // step removes it and leaves the destination as it was.
     craft::atomic::atomic_write(path, bytes).map_err(|e| failed(format!("{}: {e}", path.display())))
+}
+
+/// The device and inode of the file at `path` (links followed): the identity a replacement re-reads
+/// at its rename. `None` where the path names no file. Only Unix reads it: keeping a Windows file
+/// identity across the rename would need a handle held open through it, so there the replacement
+/// checks the content and the name instead.
+#[cfg(unix)]
+pub(crate) fn file_key(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// [`file_key`] where no file key is read (Windows, see there).
+#[cfg(not(unix))]
+pub(crate) fn file_key(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// How many names the file at `path` has (Unix hard links). `None` where that is not read.
+#[cfg(unix)]
+pub(crate) fn link_count(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| m.nlink())
+}
+
+/// [`link_count`] where hard links are not read.
+#[cfg(not(unix))]
+pub(crate) fn link_count(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// Whether `other` is another hard link to the file `own` names: the same file on disk under a
+/// name that does not resolve to the same place (a symbolic link resolves there, so is not one).
+pub(crate) fn hard_link_alias(own: &Path, other: &Path) -> bool {
+    if !same_inode(own, other) {
+        return false;
+    }
+    match (own.canonicalize(), other.canonicalize()) {
+        (Ok(x), Ok(y)) => x != y,
+        // A name that cannot be resolved is not shown to be the same place: it counts as another name.
+        _ => true,
+    }
+}
+
+/// Publishes `bytes` as a new file at `path`, which must not exist when it is published: the
+/// bytes are staged beside it and linked into place, which fails when an entry is there by then
+/// (one made after the existence check included). Where that link is impossible the error is
+/// returned; nothing falls back to a replacing rename.
+pub(crate) fn publish_new_output(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+    // A filesystem that cannot make the link (no hard links, say) fails here with the path named.
+    match crate::batch::write_new_first(dir, [path.to_path_buf()], bytes).map_err(|e| failed(format!("{}: {e}", path.display())))? {
+        Some(_) => Ok(()),
+        None => Err(failed(format!("{}: appeared after it was checked; not overwritten (save to a new path)", path.display()))),
+    }
+}
+
+/// Replaces the file at `path` with `bytes`, as an atomic rename, after `check` has accepted the
+/// file: `check` runs before the staging file is made and again right before the rename, and an
+/// error it returns stops the write with the destination unchanged. A window between that last
+/// check and the rename is not excluded: another writer that changes the file inside it is not
+/// seen (no lock is taken on the destination).
+pub(crate) fn publish_replacing(path: &Path, bytes: &[u8], check: &dyn Fn(&Path) -> std::io::Result<()>) -> Result<()> {
+    if path.is_dir() {
+        return Err(failed(format!("{}: is a folder, not a file", path.display())));
+    }
+    craft::atomic::atomic_write_checked(path, |f| std::io::Write::write_all(f, bytes), check).map_err(|e| failed(format!("{}: {e}", path.display())))
+}
+
+/// The publish step of a save: replaces the file under `check` when the target existed at the
+/// check, and writes a new file otherwise.
+pub(crate) fn publish_output(path: &Path, bytes: &[u8], check: Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Result<()> {
+    match check {
+        Some(check) => publish_replacing(path, bytes, check),
+        None => publish_new_output(path, bytes),
+    }
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::*;
+
+    /// A destination that another writer creates after the existence check is refused, its bytes
+    /// survive, and the staging file is removed.
+    #[test]
+    fn a_destination_created_after_the_check_is_refused_and_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.pdf");
+        std::fs::write(&path, b"other writer").unwrap();
+        let error = publish_new_output(&path, b"mine").unwrap_err().to_string();
+        assert!(error.contains("appeared after it was checked"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"other writer");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no staging file is left behind");
+    }
+
+    /// A new file is written when nothing is there.
+    #[test]
+    fn a_new_output_is_written_when_the_name_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.pdf");
+        publish_new_output(&path, b"mine").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    }
+
+    /// A replacement whose check refuses leaves the file as it was; one the check accepts replaces it.
+    #[test]
+    fn a_replacement_the_check_refuses_keeps_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.pdf");
+        std::fs::write(&path, b"old").unwrap();
+        let refuse = |_: &Path| -> std::io::Result<()> { Err(std::io::Error::other("changed on disk")) };
+        assert!(publish_replacing(&path, b"new", &refuse).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        let accept = |_: &Path| -> std::io::Result<()> { Ok(()) };
+        publish_replacing(&path, b"new", &accept).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    /// Two names for one file are one file; a symbolic link to it resolves to the same place and so
+    /// is not a hard link alias.
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_share_an_identity_and_count_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own.pdf");
+        let alias = dir.path().join("alias.pdf");
+        let link = dir.path().join("link.pdf");
+        std::fs::write(&own, b"bytes").unwrap();
+        std::fs::hard_link(&own, &alias).unwrap();
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        assert!(same_identity(&own, &alias));
+        assert!(hard_link_alias(&own, &alias));
+        assert!(!hard_link_alias(&own, &link), "a symbolic link is not a hard link");
+        assert_eq!(link_count(&own), Some(2));
+        assert_eq!(link_count(&link), Some(2), "the link reads the file it names");
+    }
+
+    /// A Windows hard link is the same file (volume serial and file index), though its name
+    /// differs; a separate file with the same bytes is not.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_hard_link_is_the_same_file_and_an_equal_copy_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own.pdf");
+        let alias = dir.path().join("alias.pdf");
+        let copy = dir.path().join("copy.pdf");
+        std::fs::write(&own, b"bytes").unwrap();
+        std::fs::hard_link(&own, &alias).unwrap();
+        std::fs::write(&copy, b"bytes").unwrap();
+        assert!(same_identity(&own, &alias));
+        assert!(hard_link_alias(&own, &alias));
+        assert!(!same_identity(&own, &copy), "two files with equal bytes are two files");
+        assert!(!hard_link_alias(&own, &copy));
+    }
 }
 
 #[cfg(test)]

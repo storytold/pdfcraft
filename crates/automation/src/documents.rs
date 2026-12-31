@@ -1,6 +1,8 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
-use super::paths::{child, read_input, read_input_bytes, same_identity, write_atomic};
+use super::paths::{
+    child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, read_input, read_input_bytes, same_identity, write_atomic,
+};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
@@ -319,10 +321,17 @@ impl Automation {
     }
 
     pub(crate) fn doc_save(&mut self, a: &Args) -> Result<Value> {
-        self.doc_save_with(a, write_atomic)
+        self.doc_save_with(a, publish_output)
     }
 
-    pub(crate) fn doc_save_with(&mut self, a: &Args, write: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<Value> {
+    /// `write` publishes the bytes: `check` is `Some` when the target existed at the preflight and
+    /// the write replaces it (the check re-verifies the file right before the rename), and `None`
+    /// when it did not and the write must not replace anything that appears since.
+    pub(crate) fn doc_save_with(
+        &mut self,
+        a: &Args,
+        write: impl FnOnce(&Path, &[u8], Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Result<()>,
+    ) -> Result<Value> {
         let doc = self.doc(a)?;
         let id = doc.id;
         let explicit = a.opt_str("path")?;
@@ -339,6 +348,12 @@ impl Automation {
         // A name that is another way to the document's own file (a link, or a hard link) is that
         // file: the save writes the recorded path, so the link is not replaced by a file and the
         // recorded path does not move to the name given.
+        // A hard link to the document's file is another name for its bytes: a save through it would
+        // leave the document's own name and that one with different bytes, so it is refused, not
+        // redirected (a symbolic link to the file is redirected, as above).
+        if explicit.is_some() && doc.path.as_deref().is_some_and(|own| hard_link_alias(Path::new(own), &target)) {
+            return Err(failed(format!("{}: another hard link to this document's file; save to a new path", target.display())));
+        }
         let alias = explicit.is_some() && doc.path.as_deref().is_some_and(|own| Path::new(own) != target && same_identity(Path::new(own), &target));
         let target = match (alias, doc.path.as_deref()) {
             (true, Some(own)) => self.resolve(own, true)?,
@@ -349,7 +364,11 @@ impl Automation {
         if self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| same_identity(Path::new(p), &target))) {
             return Err(failed(format!("{}: another open document is that file; save to a different path", target.display())));
         }
-        self.refuse_overwrite(id, &target, same_file)?;
+        // Whether the file exists now decides the publish: a file that is there is replaced only
+        // if it still holds what the document was opened or last saved as, checked again at the
+        // rename; a name that is free is published only if it is still free then.
+        let replacing = self.refuse_overwrite(id, &target, same_file)?;
+        let check = if replacing { Some(self.replacement_check(id, &target)?) } else { None };
         // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
         let full = a.opt_bool("full")?.unwrap_or(!same_file);
         let flatten_fill_sign = a.opt_bool("flatten_fill_sign")?.unwrap_or(false);
@@ -368,7 +387,7 @@ impl Automation {
         // A file that can't be replaced in place (read-only, extended attributes it can't keep, a
         // folder that refuses the new file) stays as it was, and so does the unsaved edit: say how
         // to keep the work, as 0.22.0 did before the writer moved into the framework.
-        let write = |path: &Path, bytes: &[u8]| match write(path, bytes) {
+        let write = |path: &Path, bytes: &[u8]| match write(path, bytes, check.as_deref()) {
             Err(ToolError::Failed(m)) if same_file => Err(failed(format!("{m}; save a copy with Save As (doc_save with a new path)"))),
             other => other,
         };
@@ -385,21 +404,55 @@ impl Automation {
     /// from or last saved as: a file another program changed on disk, or a different file. Nothing
     /// is written then, and the message says to save to a new path. A file that is not there yet is
     /// written. `is_own` says the target is the document's own file (only the wording differs).
-    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool) -> Result<()> {
-        if std::fs::symlink_metadata(target).is_err() {
-            return Ok(());
+    ///
+    /// Returns whether a file is there (so the write replaces it, under [`Self::replacement_check`]).
+    /// Only a name that is not there at all counts as absent: any other error reading the name
+    /// refuses the save with that error, so an unreadable name is never written over.
+    ///
+    /// A file with other hard links is refused too: replacing it would leave those names with the old
+    /// bytes, while the document's file gets new ones.
+    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool) -> Result<bool> {
+        match std::fs::symlink_metadata(target) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(failed(format!("{}: {e}; not overwritten (save to a new path)", target.display()))),
+        }
+        let shown = target.display();
+        if link_count(target).is_some_and(|n| n > 1) {
+            return Err(failed(format!("{shown} has other hard links; saving over it would leave them with the old bytes (save to a new path)")));
         }
         let doc = self.session.get(id).ok_or_else(|| failed("the document is no longer open"))?;
         let baseline = doc.file_bytes();
         if read_input_bytes(target).is_ok_and(|bytes| bytes == *baseline) {
-            return Ok(());
+            return Ok(true);
         }
-        let shown = target.display();
         if is_own {
             Err(failed(format!("{shown} changed on disk since it was opened or last saved; not overwritten (save to a new path)")))
         } else {
             Err(failed(format!("{shown} exists and is not this document's file; not overwritten (save to a new path)")))
         }
+    }
+
+    /// The check a replacement publishes under: the file must still be the one that was checked (its
+    /// identity, where one is read), still have one name, and still hold the bytes the document was
+    /// opened or last saved as. It runs before the staging file is made and again right before the
+    /// rename, so a file changed in between is not replaced.
+    fn replacement_check(&self, id: DocId, target: &Path) -> Result<Box<dyn Fn(&Path) -> std::io::Result<()>>> {
+        let doc = self.session.get(id).ok_or_else(|| failed("the document is no longer open"))?;
+        let baseline = doc.file_bytes();
+        let key = file_key(target);
+        Ok(Box::new(move |path: &Path| -> std::io::Result<()> {
+            if file_key(path) != key {
+                return Err(std::io::Error::other("was replaced after it was checked; not overwritten"));
+            }
+            if link_count(path).is_some_and(|n| n > 1) {
+                return Err(std::io::Error::other("has other hard links now; not overwritten"));
+            }
+            if read_input_bytes(path)? != *baseline {
+                return Err(std::io::Error::other("changed on disk since it was opened or last saved; not overwritten (save to a new path)"));
+            }
+            Ok(())
+        }))
     }
 
     /// Rename the document's file in its own folder (#2102). Both the old and the new name are
@@ -1016,7 +1069,9 @@ impl Automation {
         if tool == "doc_export_text" {
             let path = self.resolve(a.str("path")?, true)?;
             let text = ex.text_of(&pages).map_err(failed)?;
-            write_atomic(&path, text.as_bytes())?;
+            // An existing file is not replaced by an export: it is refused, and nothing is written.
+            self.refuse_taken(std::slice::from_ref(&path))?;
+            publish_new_output(&path, text.as_bytes())?;
             return Ok(json!({ "path": path.to_string_lossy(), "pages": pages.len(), "bytes": text.len() }));
         }
         let folder = self.resolve(a.str("folder")?, true)?;
@@ -1034,7 +1089,7 @@ impl Automation {
             let mut files = Vec::new();
             for (k, img) in out.images.iter().enumerate() {
                 let path = child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len()));
-                write_atomic(&path, &img.data)?;
+                publish_new_output(&path, &img.data)?;
                 files.push(json!({ "path": path.to_string_lossy(), "page": img.page + 1, "width": img.width, "height": img.height }));
             }
             let skipped: Vec<Value> = out.skipped.iter().map(|(p, r, why)| json!({ "page": p + 1, "object": r.num, "reason": why })).collect();
@@ -1056,7 +1111,7 @@ impl Automation {
         let mut write_error = None;
         let exported = ex.images(&pages, dpi, format, |p, img| {
             let path = child(&folder, &format!("{stem}_page_{}.{}", p + 1, format.extension()));
-            write_atomic(&path, &img).map_err(|e| {
+            publish_new_output(&path, &img).map_err(|e| {
                 let message = e.to_string();
                 write_error = Some(e);
                 message
@@ -1087,7 +1142,7 @@ impl Automation {
     /// or a name planned more than once in this export (two pages that give one name). A repeat is
     /// compared without case, as the GUI's batch check does. The refusal names the taken files;
     /// nothing is written.
-    fn refuse_taken(&self, paths: &[PathBuf]) -> Result<()> {
+    pub(crate) fn refuse_taken(&self, paths: &[PathBuf]) -> Result<()> {
         let name_of = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut planned = std::collections::HashSet::new();
         let taken: Vec<String> = paths
@@ -1104,7 +1159,7 @@ impl Automation {
         if taken.is_empty() {
             return Ok(());
         }
-        Err(failed(format!("nothing was exported: these names are already taken or planned twice: {}", taken.join(", "))))
+        Err(failed(format!("nothing was written: these names are already taken or planned twice: {}", taken.join(", "))))
     }
 
     pub(crate) fn doc_protect(&mut self, a: &Args) -> Result<Value> {

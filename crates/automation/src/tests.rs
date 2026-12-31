@@ -469,7 +469,7 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     let args = json!({"doc": id.0});
     let before = summary(a.doc(&Args(&args)).unwrap());
     // The writer refuses as a storage whose flush fails does: nothing reaches the file.
-    let result = a.doc_save_with(&Args(&args), |_, _| Err(failed("injected storage sync failure".to_string())));
+    let result = a.doc_save_with(&Args(&args), |_, _, _| Err(failed("injected storage sync failure".to_string())));
     let error = result.unwrap_err().to_string();
     assert!(error.contains("injected storage sync failure") && error.contains("Save As"), "the refusal says how to keep the work: {error}");
     let doc = a.doc(&Args(&args)).unwrap();
@@ -560,6 +560,118 @@ fn a_save_through_a_link_to_the_document_file_keeps_the_link_and_the_path() {
     assert!(std::fs::symlink_metadata(dir.join("link.pdf")).unwrap().file_type().is_symlink(), "the link is kept");
     assert_ne!(std::fs::read(dir.join("own.pdf")).unwrap(), before, "the document's own file is the one written");
     assert!(out["path"].as_str().unwrap().ends_with("own.pdf"), "the recorded path does not move to the link: {out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A save to a name that was free at the preflight, and that another writer creates before the
+/// publish, is refused: the other writer's file keeps its bytes (a controlled race through the
+/// publish seam, which has the check of the real publish).
+#[test]
+fn a_save_to_a_name_created_after_the_check_is_refused_and_keeps_the_file() {
+    let dir = staging_dir("save-race-new");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    let args = json!({"doc": id.0, "path": "race.pdf"});
+    let result = a.doc_save_with(&Args(&args), |path, bytes, check| {
+        // Another writer creates the name after the preflight found it free.
+        std::fs::write(path, b"other writer").map_err(failed)?;
+        super::paths::publish_output(path, bytes, check)
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("appeared after it was checked"), "{error}");
+    assert_eq!(std::fs::read(dir.join("race.pdf")).unwrap(), b"other writer");
+    assert_eq!(listing(&dir), ["race.pdf"], "no staging file is left behind");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A save over the document's own file is checked again at the rename: a file another writer
+/// changes after the preflight is not replaced.
+#[test]
+fn a_save_over_a_file_changed_after_the_check_is_refused_and_keeps_the_other_bytes() {
+    let dir = staging_dir("save-race-replace");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "out.pdf"}));
+    json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
+    let args = json!({"doc": id.0});
+    let result = a.doc_save_with(&Args(&args), |path, bytes, check| {
+        std::fs::write(path, b"another version").map_err(failed)?;
+        super::paths::publish_output(path, bytes, check)
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("changed on disk"), "{error}");
+    assert_eq!(std::fs::read(dir.join("out.pdf")).unwrap(), b"another version");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file with another hard link is not saved over: the save is refused, and the other name keeps
+/// the bytes it had (replacing the file would have detached it).
+#[cfg(unix)]
+#[test]
+fn a_save_over_a_file_with_other_hard_links_is_refused_and_the_links_keep_their_bytes() {
+    let dir = staging_dir("save-hardlinked");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "own.pdf"}));
+    std::fs::hard_link(dir.join("own.pdf"), dir.join("alias.pdf")).unwrap();
+    let before = std::fs::read(dir.join("alias.pdf")).unwrap();
+    json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
+    let error = a.call("doc_save", &json!({"doc": id.0})).unwrap_err().to_string();
+    assert!(error.contains("hard links"), "{error}");
+    assert_eq!(std::fs::read(dir.join("alias.pdf")).unwrap(), before, "the alias keeps its bytes");
+    assert_eq!(std::fs::read(dir.join("own.pdf")).unwrap(), before, "the document's file is not replaced either");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A hard link to the document's file, named as the save target, is refused rather than redirected
+/// to the own name: nothing is written through either name.
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_the_document_file_is_refused_as_a_save_target() {
+    let dir = staging_dir("save-hardlink-target");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "own.pdf"}));
+    std::fs::hard_link(dir.join("own.pdf"), dir.join("alias.pdf")).unwrap();
+    let before = std::fs::read(dir.join("own.pdf")).unwrap();
+    json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
+    let error = a.call("doc_save", &json!({"doc": id.0, "path": "alias.pdf"})).unwrap_err().to_string();
+    assert!(error.contains("another hard link"), "{error}");
+    assert_eq!(std::fs::read(dir.join("alias.pdf")).unwrap(), before);
+    assert_eq!(std::fs::read(dir.join("own.pdf")).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A name that cannot be inspected is not a free name: a save to a path under a regular file fails
+/// (only a name that is absent counts as free), and the file and the folder keep what they had.
+#[test]
+fn a_save_to_a_name_under_a_file_is_refused_and_writes_nothing() {
+    let dir = staging_dir("save-under-file");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    std::fs::write(dir.join("blocker"), b"keep me").unwrap();
+    let result = a.call("doc_save", &json!({"doc": id.0, "path": "blocker/out.pdf"}));
+    assert!(result.is_err(), "a save under a file is refused");
+    assert_eq!(std::fs::read(dir.join("blocker")).unwrap(), b"keep me");
+    assert_eq!(listing(&dir), ["blocker"], "nothing is written");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A split into a folder that already holds its part names is refused before any part is written:
+/// the files there keep their bytes and no part is added.
+#[test]
+fn a_split_whose_part_names_are_taken_writes_nothing() {
+    let dir = staging_dir("split-taken");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    json(&mut a, "doc_split", json!({"doc": id.0, "every": 1, "out_dir": "parts"}));
+    let before = listing(&dir.join("parts"));
+    let contents: Vec<Vec<u8>> = before.iter().map(|name| std::fs::read(dir.join("parts").join(name)).unwrap()).collect();
+    let error = a.call("doc_split", &json!({"doc": id.0, "every": 1, "out_dir": "parts"})).unwrap_err().to_string();
+    assert!(error.contains("already taken"), "{error}");
+    assert_eq!(listing(&dir.join("parts")), before, "no part is added");
+    let after: Vec<Vec<u8>> = before.iter().map(|name| std::fs::read(dir.join("parts").join(name)).unwrap()).collect();
+    assert_eq!(after, contents, "the existing parts keep their bytes");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
