@@ -351,7 +351,9 @@ fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnIm
     let mut seen = std::collections::HashSet::new();
     for (i, page) in pages.iter().enumerate() {
         let page_no = (i + 1) as u32;
-        if let Ok(placed) = pdfcraft_edit::page_images(doc, i) {
+        let placed = pdfcraft_edit::page_images(doc, i);
+        let direct_missing = placed.is_err();
+        if let Ok(placed) = placed {
             // Placements are in user units, `/UserUnit` points each (as for the forms below).
             // Both resolution and dimensions are measured in physical page units.
             let u = page.user_unit(doc);
@@ -375,7 +377,11 @@ fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnIm
         }
         // Images drawn inside a form XObject are not listed above. Their resolution is the
         // lowest-ppi use on this page, which is what the optimizer already measures.
-        for (object, image) in pdfcraft_optimize::image_measurements(doc, &[page.obj]) {
+        let (measurements, direct_unknown) = pdfcraft_optimize::image_measurements_with_direct_unknowns(doc, &[page.obj]);
+        if direct_missing {
+            unknown = unknown.saturating_add(direct_unknown);
+        }
+        for (object, image) in measurements {
             unknown = unknown.saturating_add(image.unmeasurable);
             // Every measurable direct use is already listed. Deduplicate by its origin,
             // not PPI: the two walkers can round composed transforms differently. A selected
