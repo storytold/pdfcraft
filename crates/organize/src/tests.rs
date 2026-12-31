@@ -6064,6 +6064,63 @@ fn a_form_action_brings_no_field_from_a_page_left_behind() {
     assert!(holds_value(&full_roundtrip(&extract_pages(&src, &[0, 1]).unwrap()), "90000"));
 }
 
+/// Chained form actions must filter fields even when their action subtypes are indirect
+/// names. The copied local link and allowed field actions survive without retaining an
+/// omitted page's field value.
+#[test]
+fn copied_goto_chain_filters_indirect_field_actions() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] \
+             /A << /S /GoTo /D [3 0 R /Fit] /Next [<< /S 7 0 R /Fields [6 0 R] >> \
+             << /S 8 0 R /F (https://example.invalid/) /Fields [5 0 R 6 0 R] >> \
+             << /S 9 0 R /T [5 0 R 6 0 R] >> << /S 7 0 R /Flags 1 /Fields [6 0 R] >>] >> >> 5 0 R] >>"
+                .into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (kept) /V (retained) /P 3 0 R /Rect [20 20 60 40] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (omitted) /V (omitted value) /P 4 0 R /Rect [20 20 60 40] >>".into(),
+            "/ResetForm".into(),
+            "/SubmitForm".into(),
+            "/Hide".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let split_parts = split(&source, &SplitBy::PageCount(1)).unwrap();
+    for copied in [extract_pages(&source, &[0]).unwrap(), split_parts.into_iter().next().unwrap()] {
+        let out = full_roundtrip(&copied);
+        assert!(holds_value(&out, "retained"));
+        assert!(!holds_value(&out, "omitted value"));
+        let links = annots(&out, 0);
+        let action = out.resolve(links[0].get(b"A").unwrap());
+        let action = action.as_dict().unwrap();
+        assert_eq!(action.get(b"D").unwrap().as_array().unwrap()[0].as_ref(), Some(pages(&out).unwrap()[0].obj));
+        let next = out.resolve(action.get(b"Next").unwrap());
+        let chain = next.as_array().unwrap();
+        assert!(out.resolve(&chain[0]).as_dict().is_none(), "a reset of just the omitted field would reset every field");
+        for (index, subtype, key) in [(1, b"SubmitForm".as_slice(), b"Fields".as_slice()), (2, b"Hide".as_slice(), b"T".as_slice())] {
+            let action = out.resolve(&chain[index]);
+            let action = action.as_dict().unwrap();
+            assert_eq!(out.resolve(action.get(b"S").unwrap()).as_name(), Some(subtype));
+            let fields = out.resolve(action.get(key).unwrap());
+            assert_eq!(fields.as_array().unwrap().len(), 1);
+            let field = out.resolve(&fields.as_array().unwrap()[0]);
+            let field = field.as_dict().unwrap();
+            // A combined field/widget may have been separated into a widget and its parent.
+            let parent = field.get(b"Parent").map(|p| out.resolve(p));
+            let value = field.get(b"V").or_else(|| parent.as_ref()?.as_dict()?.get(b"V")).expect("the retained field value");
+            assert_eq!(value.as_string().unwrap().bytes, b"retained");
+        }
+        let excluding = out.resolve(&chain[3]);
+        let excluding = excluding.as_dict().expect("an excluding reset still applies to retained fields");
+        assert_eq!(excluding.get(b"Flags").and_then(Object::as_int), Some(1));
+        assert!(out.resolve(excluding.get(b"Fields").unwrap()).as_array().unwrap().is_empty());
+    }
+    let all = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert!(holds_value(&all, "retained") && holds_value(&all, "omitted value"));
+}
+
 /// The titles of a bookmark's children, each with its own children's titles.
 fn bookmark_titles(doc: &Document, first: Option<pdfcraft_cos::ObjRef>) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
