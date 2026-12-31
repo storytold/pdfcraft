@@ -1602,6 +1602,36 @@ fn redo_reopens_a_discarded_new_box_and_its_typing() {
     }
 }
 
+/// Redo restores the text applied before a discarded box, then reopens the box, then puts its typing back.
+#[test]
+fn redo_reopens_a_discarded_box_after_the_document_step_before_it() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    for (y, typed) in [(100.0, "First"), (200.0, "Second")] {
+        let p = at(&h, 40.0, y);
+        click(&mut h, p);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    let steps: [(&str, Option<&str>, &[&str]); 6] = [
+        ("edit.undo", Some(""), &["First"]),
+        ("edit.undo", None, &["First"]),
+        ("edit.undo", None, &[]),
+        ("edit.redo", None, &["First"]),
+        ("edit.redo", Some(""), &["First"]),
+        ("edit.redo", Some("Second"), &["First"]),
+    ];
+    for (n, (command, open, page)) in steps.into_iter().enumerate() {
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+        assert!(h.execute(command), "{command} is enabled at step {n}");
+        h.run_steps(3);
+        assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), open, "the box after step {n}");
+        assert_eq!(texts(&h), page, "the page after step {n}");
+    }
+}
+
 /// A box Undo discarded does not come back once the document has changed.
 #[test]
 fn redo_does_not_reopen_a_discarded_box_after_a_document_edit() {

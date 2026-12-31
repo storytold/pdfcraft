@@ -239,13 +239,23 @@ impl QueuedText {
     }
 }
 
+/// A new box Undo discarded, and the document state it was open over.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DiscardedBox {
+    pub(crate) draft: TextDraft,
+    /// The document's last step when the box was discarded.
+    pub(crate) step: Option<pdfcraft_engine::HistoryStep>,
+    /// The document's content generation, followed through Undo and Redo only: an edit leaves it behind.
+    pub(crate) generation: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContentView {
     /// The selected added item: (page, index among the page's items).
     pub selected: Option<(usize, usize)>,
     pub draft: Option<TextDraft>,
-    /// The new box Undo last discarded with typing to redo, and the document bytes it was open over.
-    pub(crate) discarded: Option<(TextDraft, Arc<Vec<u8>>)>,
+    /// The new box Undo last discarded with typing to redo.
+    pub(crate) discarded: Option<DiscardedBox>,
     pub(crate) queued: Option<QueuedText>,
     /// Select the item an add creates (the page's item count before it).
     pub select_added: Option<(usize, usize)>,

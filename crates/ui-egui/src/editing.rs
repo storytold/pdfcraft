@@ -483,23 +483,24 @@ impl PdfCraftApp {
     /// Discards an empty, never-applied added text box as this Undo's own step; true when it did.
     fn discard_empty_new_box(&mut self) -> bool {
         let Some((i, id)) = self.active_ids() else { return false };
-        let bytes = self.session.get(id).map(|doc| doc.bytes.clone());
+        let Some((step, generation)) = self.session.get(id).map(|doc| (doc.undo_step(), doc.content_generation())) else { return false };
         let Some(content) = self.views.get_mut(i).map(|v| &mut v.session.content) else { return false };
         if content.draft.as_ref().is_some_and(|d| d.is_empty_new()) {
-            content.discarded = content.draft.clone().filter(|d| d.history.can_redo()).zip(bytes);
+            let draft = content.draft.clone().filter(|d| d.history.can_redo());
+            content.discarded = draft.map(|draft| crate::content_ui::DiscardedBox { draft, step, generation });
             return content.finish_draft(&[]).is_none();
         }
         false
     }
 
-    /// Whether Redo can reopen the box Undo discarded: no other box is open, a text tool is in use and the document is the same.
+    /// Whether Redo can reopen the box Undo discarded: no other box is open, a text tool is in use and the document is back in the box's state.
     fn can_reopen_discarded_box(&self) -> bool {
         let Some((i, id)) = self.active_ids() else { return false };
         let (Some(view), Some(doc)) = (self.views.get(i), self.session.get(id)) else { return false };
         matches!(self.quick_tool, crate::QuickTool::AddText | crate::QuickTool::EditText)
             && view.session.line_editor.is_none()
             && view.session.content.draft.is_none()
-            && view.session.content.discarded.as_ref().is_some_and(|(_, bytes)| std::sync::Arc::ptr_eq(bytes, &doc.bytes))
+            && view.session.content.discarded.as_ref().is_some_and(|b| b.generation == doc.content_generation() && b.step == doc.undo_step())
     }
 
     /// Reopens the box Undo discarded, with its typing to redo; true when it did.
@@ -508,7 +509,7 @@ impl PdfCraftApp {
             return false;
         }
         let Some(content) = self.active.and_then(|i| self.views.get_mut(i)).map(|v| &mut v.session.content) else { return false };
-        content.draft = content.discarded.take().map(|(draft, _)| crate::TextDraft { focus: true, ..draft });
+        content.draft = content.discarded.take().map(|b| crate::TextDraft { focus: true, ..b.draft });
         content.draft.is_some()
     }
 
@@ -562,9 +563,16 @@ impl PdfCraftApp {
         // Undo is about to take back Edit's own text recognition: the page won't be read again
         // by itself, and the user never asked for it, so the notice says how to get it back.
         let undoing_auto_ocr = undo && self.session.get(id).and_then(|d| d.undo_step()).is_some_and(|s| self.auto_ocr_steps.contains(&s));
+        let generation_before = self.session.get(id).map(|d| d.content_generation());
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
+                if let Some(doc) = self.session.get(id)
+                    && let Some(b) = self.views.get_mut(i).and_then(|v| v.session.content.discarded.as_mut())
+                    && Some(b.generation) == generation_before
+                {
+                    b.generation = doc.content_generation();
+                }
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {

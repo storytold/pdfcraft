@@ -745,7 +745,6 @@ impl DocView {
         if self.session.content.draft.as_ref().is_some_and(|d| d.page > last || self.page_count == 0) {
             self.session.content.draft = None;
         }
-        self.session.content.discarded = None;
         // A Snapshot area names a page by its index and a rectangle on it: after pages were
         // deleted or moved it would outline, print and save a different page.
         self.session.area_pick = None;
