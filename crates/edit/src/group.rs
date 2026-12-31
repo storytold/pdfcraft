@@ -196,9 +196,11 @@ fn check_between(ops: &[Op], members: &[Member]) -> Result<(), EditError> {
 
 /// Any `BDC` with properties other than a layer (`OC`) or `Artifact` is treated as tagged content,
 /// whether or not it carries an MCID; an MCID is what the structure tree points at, and moved
-/// into a form it would lose that link.
+/// into a form it would lose that link. The tag is the operand before the properties, counted from
+/// the end as the renderer does, so a surplus operand before it is ignored.
 fn is_structure_open(op: &Op) -> bool {
-    op.is("BDC") && !matches!(op.operands.first().and_then(Object::as_name), Some(b"OC" | b"Artifact"))
+    let tag = op.operands.iter().rev().nth(1).and_then(Object::as_name);
+    op.is("BDC") && !matches!(tag, Some(b"OC" | b"Artifact"))
 }
 
 /// Refuse a member that is, or sits inside, tagged content, or is itself a tagged form.
@@ -247,7 +249,7 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
     let (mut fill, mut stroke) = (false, false);
     let mut saved: Vec<(bool, bool)> = Vec::new();
     for (at, op) in ops.iter().enumerate().take(tail.last.saturating_add(1)) {
-        let named = || is_pattern_space(doc, &spaces, op.operands.first());
+        let named = || is_pattern_space(doc, &spaces, op.operands.last());
         if op.is("q") {
             saved.push((fill, stroke));
         } else if op.is("Q") {
@@ -256,9 +258,9 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
             fill = named();
         } else if op.is("CS") {
             stroke = named();
-        } else if op.is("g") || op.is("rg") || op.is("k") {
+        } else if sets_device_colour(op, ["g", "rg", "k"]) {
             fill = false;
-        } else if op.is("G") || op.is("RG") || op.is("K") {
+        } else if sets_device_colour(op, ["G", "RG", "K"]) {
             stroke = false;
         }
         if (fill || stroke) && at >= head.first && members.iter().any(|m| at >= m.first && at <= m.last) {
@@ -268,6 +270,13 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
         }
     }
     Ok(())
+}
+
+/// Whether `op` is one of the gray, RGB and CMYK operators `names` and ends with the numbers it
+/// needs. One without them may be skipped by a renderer, which leaves an earlier pattern in force.
+fn sets_device_colour(op: &Op, names: [&str; 3]) -> bool {
+    let number = |o: &&Object| matches!(o, Object::Int(_) | Object::Real(_));
+    names.into_iter().zip([1, 3, 4]).any(|(name, needs)| op.is(name) && op.operands.iter().rev().take(needs).filter(number).count() == needs)
 }
 
 /// A colour space name is a pattern space unless it is a device space or a named space that is

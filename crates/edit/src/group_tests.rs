@@ -212,6 +212,8 @@ fn tagged_content_refuses_the_group() {
         format!("/P <</MCID 1>> BDC {} {} EMC", member("100"), member("300")),
         // A tagged sequence inside the second member.
         format!("{} q /Span <</MCID 2>> BDC 100 0 0 100 300 100 cm /Im0 Do EMC Q", member("100")),
+        // The tag is the operand before the properties, whatever comes before it.
+        format!("/OC /P <</MCID 3>> BDC {} {} EMC", member("100"), member("300")),
     ] {
         let err = refused(&content, &[image(0), image(1)]);
         assert!(err.contains("tagged"), "{content}: {err}");
@@ -264,6 +266,12 @@ fn a_pattern_colour_in_force_at_a_member_refuses_the_group() {
         "q 100 0 0 100 100 100 cm /Pattern cs /P0 scn /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q".to_string(),
         // An unknown colour space name is treated as a pattern.
         format!("/Missing cs {member}"),
+        // The last operand names the colour space; a surplus one before it does not hide a pattern.
+        format!("1.5 0 0 1.5 0 0 cm /DeviceGray /Pattern cs /P0 scn {member}"),
+        format!("1.5 0 0 1.5 0 0 cm /DeviceGray /Pattern CS /P0 SCN {member}"),
+        // A colour operator without its numbers does not end the pattern.
+        format!("/Pattern cs /P0 scn rg {member}"),
+        format!("/Pattern CS /P0 SCN 0 0 0 K {member}"),
     ] {
         let mut doc = page_full(&content, "", PATTERNS);
         let before = page_content_bytes(&doc, 0);
