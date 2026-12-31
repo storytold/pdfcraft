@@ -337,6 +337,26 @@ fn compared(v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// The panel's list goes on to the last difference: it stopped at 2,000 while the counts above it
+/// gave them all.
+#[test]
+fn the_list_of_differences_reaches_the_last_one() {
+    let text = |changed: &str| {
+        let words: Vec<String> = (0..2005).map(|n| format!("k{n} {changed}{n}")).collect();
+        words.chunks(8).map(|line| line.join(" ")).collect::<Vec<_>>().join("\n")
+    };
+    let s = Session::new();
+    let old = s.create_from_text("t", &text("a")).unwrap().to_vec();
+    let new = s.create_from_text("t", &text("b")).unwrap().to_vec();
+    let mut h = compared(old, new);
+    h.get_by_label("2005 Replaced");
+    h.get_by_label_contains("\"a0\" → \"b0\"").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(3);
+    assert_eq!(h.state().compare.as_ref().unwrap().selected, Some(2004));
+}
+
 /// The Compare panel keeps each page's similarity in a collapsed "Page similarity" section: the
 /// same page reads 100%, the page that differs reads lower and never 100%.
 #[test]

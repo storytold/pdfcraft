@@ -472,6 +472,8 @@ impl LineEditor {
             style.ranges.push(pdfcraft_engine::RangeStyle {
                 range,
                 family: style.family.take(),
+                bold: None,
+                italic: None,
                 resource: style.resource.take(),
                 size: style.size.take(),
                 color: style.color.take(),
