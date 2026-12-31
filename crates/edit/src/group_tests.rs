@@ -32,7 +32,12 @@ fn page_full(content: &str, image_extra: &str, res_extra: &str) -> Document {
 
 /// A page whose /Im0 (object 6) is `xobject`, whatever kind it is.
 fn page_raw(content: &str, xobject: &str, res_extra: &str) -> Document {
-    let objs: Vec<String> = vec![
+    page_objects(content, xobject, res_extra, &[])
+}
+
+/// [`page_raw`] with `extra` as objects 7, 8, ...
+fn page_objects(content: &str, xobject: &str, res_extra: &str, extra: &[&str]) -> Document {
+    let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         format!(
@@ -42,6 +47,7 @@ fn page_raw(content: &str, xobject: &str, res_extra: &str) -> Document {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         xobject.to_string(),
     ];
+    objs.extend(extra.iter().map(|o| o.to_string()));
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -263,6 +269,22 @@ fn a_pattern_colour_in_force_at_a_member_refuses_the_group() {
         let before = page_content_bytes(&doc, 0);
         let err = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
         assert!(err.contains("pattern"), "{content}: {err}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refusal changes nothing");
+    }
+}
+
+#[test]
+fn a_colour_space_that_reaches_a_pattern_through_a_reference_refuses_the_group() {
+    let member = "q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q";
+    // Object 7 is the name /Pattern; object 99 does not exist.
+    let spaces = "/ColorSpace << /CsI [7 0 R /DeviceRGB] /CsN 7 0 R /CsD 99 0 R /CsE [99 0 R] >>";
+    let xobj = "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream";
+    for name in ["CsI", "CsN", "CsD", "CsE"] {
+        let content = format!("1.5 0 0 1.5 0 0 cm /{name} cs 1 0 0 /P1 scn {member}");
+        let mut doc = page_objects(&content, xobj, spaces, &["/Pattern"]);
+        let before = page_content_bytes(&doc, 0);
+        let err = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
+        assert!(err.contains("pattern"), "{name}: {err}");
         assert_eq!(page_content_bytes(&doc, 0), before, "a refusal changes nothing");
     }
 }

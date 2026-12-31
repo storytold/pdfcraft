@@ -247,7 +247,8 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
 }
 
 /// A colour space name is a pattern space unless it is a device space or a named space that is
-/// found and is not `Pattern`; an unknown name counts as a pattern so the refusal errs safe.
+/// found and whose family is not `Pattern`; a name that is not in the resources, or a space whose family
+/// is missing or not a name, counts as a pattern so the refusal errs safe.
 fn is_pattern_space(doc: &Document, spaces: &Dict, operand: Option<&Object>) -> bool {
     let Some(name) = operand.and_then(Object::as_name) else { return true };
     if matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") {
@@ -257,10 +258,12 @@ fn is_pattern_space(doc: &Document, spaces: &Dict, operand: Option<&Object>) -> 
         return true;
     }
     let Some(space) = spaces.get(name).map(|s| doc.resolve(s)) else { return true };
-    match space.as_ref() {
-        Object::Array(a) => a.first().and_then(Object::as_name) == Some(b"Pattern".as_slice()),
-        other => other.as_name() == Some(b"Pattern".as_slice()),
-    }
+    let family = match space.as_ref() {
+        Object::Array(a) => a.first().map(|h| doc.resolve(h)),
+        _ => Some(space.clone()),
+    };
+    // Anything that is not a name (a missing or unreadable object, a dictionary) counts as a pattern.
+    family.is_none_or(|f| f.as_name().is_none_or(|n| n == b"Pattern".as_slice()))
 }
 
 /// The members' union, with a margin, in the space they are drawn in (`ctm` maps it to the page).
