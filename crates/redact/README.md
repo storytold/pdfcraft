@@ -84,6 +84,12 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   and does not block Apply;
 - the marks themselves, replaced by boxes in their fill colour (and overlay text) drawn into the
   page as a `/PCMark /Redaction` stream;
+- **page thumbnails** (`/Thumb`), which picture the page as it was (#6749): those of the pages with
+  applied marks, whatever the marks cover, and of the other pages that lose an annotation or a
+  field's widget with them; another page naming the same picture loses it too. Other pages keep
+  theirs. A removed picture that is listed anywhere else is emptied, unless a page still shows it (a
+  page outside the page tree, such as a template, counts too);
+  when that can't be told, the operation is refused and nothing changes;
 - **metadata** that repeats the removed text (#2448): `/Info` entries containing it or wholly
   part of it as whole words (three letters or digits at least), and the catalog's and pages'
   XMP streams whose text (element content, attribute values other than `xmlns` declarations,
