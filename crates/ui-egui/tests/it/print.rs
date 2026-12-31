@@ -434,6 +434,40 @@ fn list_printers(h: &mut Rig, names: &[&str]) {
     h.state_mut().default_paper_source = Some(Arc::new(|_| None));
 }
 
+/// Text still being typed in an added text box is printed: Print puts it in the document before the
+/// dialog shows its preview, and OK does the same for a box opened since (#10895).
+#[test]
+fn an_open_text_box_is_in_the_preview_and_the_print() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let type_text = |h: &mut Rig, text: &str| {
+        let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 200.0, 220.0, 220.0], text.into(), Default::default());
+        h.state_mut().views[0].session.content.draft = Some(draft);
+    };
+    let texts = |h: &Rig| -> Vec<String> {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        doc.added()
+            .iter()
+            .filter_map(|a| match &a.content {
+                pdfcraft_engine::AddedContent::Text(t) => Some(t.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    type_text(&mut h, "Before the dialog");
+    h.open();
+    h.settle();
+    assert!(h.is_open());
+    assert_eq!(texts(&h), ["Before the dialog"], "the preview draws the typed text");
+
+    type_text(&mut h, "Behind the dialog");
+    assert!(h.state_mut().print_now(&egui::Context::default()).is_ok());
+    assert_eq!(texts(&h), ["Before the dialog", "Behind the dialog"], "the printed document has both texts");
+    h.settle();
+    assert_eq!(jobs.lock().unwrap().len(), 1, "the job reached the printer");
+}
+
 #[test]
 fn current_print_page_saves_the_viewed_page_when_labels_restart() {
     // Five distinct painted pages, labelled i, ii, iii, 1, 2.
@@ -547,6 +581,47 @@ fn print_dialog_lays_out_sheets_and_saves_a_pdf() {
     assert!(!h.is_open());
     let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
     assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
+}
+
+/// A 600 × 200 pt page, wider than form.pdf's, so the two previews can't pass for each other.
+const WIDE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// The picture the print preview draws for its first placed page, as the dialog left it.
+fn first_preview_picture(h: &Rig) -> Option<egui::TextureId> {
+    h.state().print_preview_pictures.first().copied().flatten()
+}
+
+/// Runs the host's jobs and frames until the preview draws a picture for its first page, and returns it.
+fn drawn_preview(h: &mut Rig) -> egui::TextureId {
+    for _ in 0..50 {
+        h.jobs.run_all();
+        h.run_steps(2);
+        if let Some(picture) = first_preview_picture(h) {
+            return picture;
+        }
+    }
+    panic!("the print preview never drew a picture for its first page");
+}
+
+/// With two documents open, each one's print preview shows its own page, not the one previewed before it (#9169).
+#[test]
+fn print_preview_shows_each_open_documents_own_page() {
+    let mut h = harness();
+    h.open();
+    let form_picture = drawn_preview(&mut h);
+    h.close();
+
+    h.state_mut().open_bytes(&egui::Context::default(), "wide.pdf", None, WIDE.to_vec()).unwrap();
+    h.open();
+    // While wide.pdf's picture is still rendering, its preview must not show form.pdf's picture as the stand-in.
+    assert_ne!(first_preview_picture(&h), Some(form_picture), "wide.pdf's preview shows form.pdf's picture while its own renders");
+    let wide_picture = drawn_preview(&mut h);
+    assert_ne!(wide_picture, form_picture, "wide.pdf's preview shows form.pdf's picture");
 }
 
 /// Pages picked beforehand are what the dialog offers to print (Acrobat's "Selected pages").

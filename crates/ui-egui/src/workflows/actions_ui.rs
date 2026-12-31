@@ -237,8 +237,14 @@ pub(crate) fn pass(app: &mut PdfCraftApp) {
 }
 
 /// Keep each result, including when input basenames repeat or an earlier run already used the name.
-/// The search is bounded and never falls back to an occupied destination.
 fn write_result(files: &dyn Files, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let unique = free_name(files, dir, name)?;
+    files.write(&dir.join(&unique), bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `name`, or the first numbered name after it ("a (2).pdf") that nothing in `dir` has.
+/// The search is bounded and never falls back to an occupied destination.
+pub(crate) fn free_name(files: &dyn Files, dir: &Path, name: &str) -> Result<String, String> {
     // Anything at the path (a file, a folder, a link, even a dangling one, or a file that cannot be
     // read) is taken: existence is not tested by reading, which would miss all but a readable
     // file and let the write go through a link. The file service answers for what it holds (the
@@ -278,7 +284,7 @@ fn write_result(files: &dyn Files, dir: &Path, name: &str, bytes: &[u8]) -> Resu
         }
         return Err(crate::i18n::fmt(tl!("No free file name for {name}"), &[("name", name)]));
     }
-    files.write(&dir.join(&unique), bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
+    Ok(unique)
 }
 
 impl PdfCraftApp {
