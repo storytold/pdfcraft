@@ -15425,6 +15425,21 @@ fn added_text_keeps_the_spaces_that_open_a_line() {
     assert_eq!(rows("  one two three four", 60.0), ["  one two", "three four"]);
     assert_eq!(rows("      wide", 20.0), ["      wide"]);
     assert_eq!(rows("  one two  \n\nnext", 41.0), ["  one two", "", "next"], "a space that no longer fits adds no row");
+    // Text in a font from the page is measured with that font, and breaks the same way.
+    let mut doc = fixture();
+    let t = AddedText {
+        rect: [72.0, 600.0, 92.0, 700.0],
+        text: "  wide  \nb".into(),
+        size: 10.0,
+        font_resource: Some("F1".into()),
+        ..AddedText::default()
+    };
+    add_content(&mut doc, 0, &Content::Text(t)).unwrap();
+    let page = streams(&doc, 0).concat();
+    let shown: Vec<&str> = page.lines().filter(|l| l.contains(" Tm ")).filter_map(|l| l.split('<').nth(1)?.strip_suffix("> Tj")).collect();
+    assert_eq!(shown.first(), Some(&"202077696465"), "the first word stays beside its spaces: {page}");
+    assert_eq!(shown.last(), Some(&"62"));
+    assert!(!shown.contains(&""), "no empty row: {page}");
 }
 
 /// Character spacing on added text (#4245) is the PDF's `Tc`, kept in `/PCAdded` so the item
