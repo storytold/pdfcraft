@@ -7216,6 +7216,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-engine",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-ocr",
  "pdfcraft-platform",

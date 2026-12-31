@@ -87,7 +87,7 @@ impl PdfCraftApp {
                 // The view opened at the default zoom already.
                 M::Default => {}
                 M::ActualSize => (view.view.zoom, view.view.fit) = (1.0, canvas::Fit::None),
-                M::Percent(p) => (view.view.zoom, view.view.fit) = (p / 100.0, canvas::Fit::None),
+                M::Percent(p) => (view.view.zoom, view.view.fit) = (pdfcraft_geom::zoom::asked_zoom(p / 100.0), canvas::Fit::None),
                 M::FitPage | M::FitVisible => view.view.fit = canvas::Fit::Page,
                 M::FitWidth => view.view.fit = canvas::Fit::Width,
                 M::FitHeight => view.view.fit = canvas::Fit::Height,

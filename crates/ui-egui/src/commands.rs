@@ -642,8 +642,8 @@ impl PdfCraftApp {
                         }
                         "view.zoom.page_level" => v.view.fit = Fit::Page,
                         "view.zoom.fit_width" => v.view.fit = Fit::Width,
-                        "view.zoom.in" => v.view.zoom_step(true, &ZoomScheme::PHOTOSHOP),
-                        "view.zoom.out" => v.view.zoom_step(false, &ZoomScheme::PHOTOSHOP),
+                        "view.zoom.in" => v.view.zoom_step_deep(true, &ZoomScheme::PHOTOSHOP),
+                        "view.zoom.out" => v.view.zoom_step_deep(false, &ZoomScheme::PHOTOSHOP),
                         "view.rotate.cw" => v.view.rotation = (v.view.rotation + 90) % 360,
                         _ => v.view.rotation = (v.view.rotation + 270) % 360,
                     }

@@ -207,8 +207,7 @@ impl DocView {
             DestView::Top => return,
             DestView::Xyz { left, top, zoom } => {
                 if let Some(z) = zoom {
-                    // The page view's pass clamps the written zoom (`ZOOM_RANGE`).
-                    self.view.zoom = f64::from(z);
+                    self.view.zoom = pdfcraft_geom::zoom::asked_zoom(f64::from(z));
                     self.view.fit = Fit::None;
                 }
                 fractions(left, top)

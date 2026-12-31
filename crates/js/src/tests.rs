@@ -3225,6 +3225,16 @@ mod runtime_highlight {
     }
 
     #[test]
+    fn a_script_zooms_to_6400_percent_and_no_further() {
+        let document = DocInfo { zoom: 100.0, ..doc() };
+        let at = |z: &str| run(&format!("this.zoom = {z}; this.zoom;"), &Event::doc("Console"), &document, &[], &[], Limits::default());
+        let ok = at("6400");
+        assert_eq!((ok.error, ok.result.as_deref()), (None, Some("6400")));
+        let over = at("6401");
+        assert!(over.error.is_some_and(|e| e.contains("zoom must be between 1 and 6400")));
+    }
+
+    #[test]
     fn dropped_zoom_request_does_not_change_the_script_value() {
         let document = DocInfo { zoom: 100.0, ..doc() };
         let script = format!("for (var i = 0; i < {}; i++) app.execMenuItem('Print'); this.zoom = 200; this.zoom;", crate::xfa::MAX_EFFECTS);

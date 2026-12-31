@@ -48,6 +48,22 @@ fn zoom_text(fit: canvas::Fit, zoom: f64) -> String {
     }
 }
 
+/// A zoom as `zoom_text` writes it. `ViewDefaults::with_zoom` takes 8 to 6400 %, which is all the default-zoom setting
+/// offers; a file's last view may be above that, up to the greatest zoom the viewer shows.
+fn parse_zoom(text: &str) -> Option<ViewDefaults> {
+    let defaults = ViewDefaults::default();
+    if let Some(parsed) = defaults.with_zoom(text) {
+        return Some(parsed);
+    }
+    let percent = text.trim().strip_suffix('%')?.trim().parse::<f64>().ok()?;
+    let zoom = percent / 100.0;
+    (zoom > pdfcraft_geom::zoom::MAX_ASKED_ZOOM && zoom <= pdfcraft_geom::zoom::MAX_ZOOM).then_some(ViewDefaults {
+        fit: canvas::Fit::None,
+        zoom,
+        ..defaults
+    })
+}
+
 impl PdfCraftApp {
     /// How view `index` shows its document now; `None` for a document without a file. In full
     /// screen, the display it will go back to, at the page reached.
@@ -96,7 +112,7 @@ impl PdfCraftApp {
             .take(MAX_REMEMBERED)
             .filter_map(|e| {
                 let path = e["path"].as_str().filter(|p| !p.is_empty())?.to_string();
-                let zoom = e["zoom"].as_str().filter(|z| ViewDefaults::default().with_zoom(z).is_some())?.to_string();
+                let zoom = e["zoom"].as_str().filter(|z| parse_zoom(z).is_some())?.to_string();
                 let display = e["display"].as_str().filter(|d| canvas::parse_display_token(d).is_some())?.to_string();
                 let page = usize::try_from(e["page"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let cover = e["cover"].as_bool().unwrap_or(false);
@@ -124,7 +140,7 @@ impl PdfCraftApp {
                 view.view.continuous = continuous;
             }
             view.view.cover = last.cover;
-            if let Some(defaults) = ViewDefaults::default().with_zoom(&last.zoom) {
+            if let Some(defaults) = parse_zoom(&last.zoom) {
                 match defaults.fit {
                     canvas::Fit::None => {
                         view.view.fit = canvas::Fit::None;
@@ -159,5 +175,19 @@ mod tests {
         }
         assert_eq!(zoom_text(canvas::Fit::None, 1.1), "110%");
         assert_eq!(zoom_text(canvas::Fit::None, 0.625), "62.5%");
+    }
+
+    /// A zoom above 6400 % reads back up to the greatest zoom the viewer shows; the default-zoom setting still stops at 6400 %.
+    #[test]
+    fn a_zoom_above_6400_percent_reads_back_up_to_the_greatest_the_viewer_shows() {
+        for zoom in [64.0, 64.5, 200.0, 640.0] {
+            let back = parse_zoom(&zoom_text(canvas::Fit::None, zoom)).expect("parses back");
+            assert_eq!((back.fit, back.zoom), (canvas::Fit::None, zoom));
+        }
+        for text in ["64001%", "1e9%", "inf%", "NaN%", "-5%", "7%", "200000", "huge"] {
+            assert!(parse_zoom(text).is_none(), "{text}");
+        }
+        assert!(ViewDefaults::default().with_zoom("20000%").is_none());
+        assert_eq!(parse_zoom("FIT-PAGE").map(|d| d.fit), Some(canvas::Fit::Page));
     }
 }
