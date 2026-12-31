@@ -168,6 +168,51 @@ fn apply(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(3);
 }
 
+#[test]
+fn external_reading_change_survives_apply_without_discarding_other_edits() {
+    let mut h = preferences(crate::control::new_app());
+    crate::support::preferences_page(&mut h, "Appearance");
+    let label = "Show Page Edge Shadows";
+    let before = h.state().show_page_edge_shadows;
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    h.run_steps(3);
+    assert_ne!(ticked(&h, label), before);
+    assert_eq!(h.state().show_page_edge_shadows, before);
+
+    h.set_option("reading_colors", "off").unwrap();
+    h.run_steps(3);
+    assert!(!h.state().reading_follow_theme);
+    apply(&mut h);
+    assert!(!h.state().reading_follow_theme, "Apply restored Follow after the control selected Off");
+    assert_ne!(h.state().show_page_edge_shadows, before, "the staged edit must still apply");
+    let row = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours");
+    assert_eq!(row.value().as_deref(), Some("Off"));
+}
+
+#[test]
+fn partial_import_preserves_reading_choice_and_legacy_palettes() {
+    let mut app = crate::control::new_app();
+    let (theme_only, errors) = pdfcraft_ui_egui::settings::import_json(r#"{"theme":"dark"}"#);
+    assert!(errors.is_empty());
+    app.apply_settings(&theme_only);
+    assert!(app.reading_follow_theme);
+    app.set_reading_colors(ReadingColors::default());
+    app.apply_settings(&theme_only);
+    assert!(!app.reading_follow_theme, "a theme-only import must preserve Off");
+
+    let mut legacy = app.settings_snapshot();
+    legacy.view.reading_follow_theme = None;
+    app.apply_settings(&legacy);
+    assert!(app.reading_follow_theme, "older settings always saved an empty palette by default");
+    legacy.view.reading_colors = Some(ReadingColors::WHITE_ON_BLACK);
+    app.apply_settings(&legacy);
+    assert!(!app.reading_follow_theme);
+    legacy.view.reading_follow_theme = Some(true);
+    app.apply_settings(&legacy);
+    assert!(!app.reading_follow_theme);
+    assert_eq!(app.reading_colors, ReadingColors::WHITE_ON_BLACK);
+}
+
 /// #10208: custom reading colours come back when Custom is chosen again after a preset or Off,
 /// and after a restart.
 #[test]

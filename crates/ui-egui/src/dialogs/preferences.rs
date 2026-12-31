@@ -444,6 +444,20 @@ impl PdfCraftApp {
         }
     }
 
+    /// Keep an external reading choice across Apply without replacing unrelated draft edits.
+    pub(crate) fn sync_open_reading_colors(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            let d = &mut prefs.draft;
+            // Remember a staged custom palette just as choosing a preset in the dialog does.
+            if d.custom_reading_colors {
+                d.custom_reading_params = d.reading_colors.params;
+            }
+            d.reading_colors = self.reading_colors;
+            d.reading_follow_theme = self.reading_follow_theme;
+            d.custom_reading_colors = self.reading_colors.mode_name() == "custom";
+        }
+    }
+
     /// Keep a control-channel page-box change in an open Preferences draft.
     pub(crate) fn sync_open_show_page_boxes(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {

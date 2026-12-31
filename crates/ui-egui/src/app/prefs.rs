@@ -129,6 +129,7 @@ impl PdfCraftApp {
         self.reading_follow_theme = fixed.is_none();
         let colors = fixed.unwrap_or_default();
         self.reading_colors = colors;
+        self.sync_open_reading_colors();
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
             if self.session.set_reading_colors(self.views[i].id, colors) {
@@ -600,8 +601,10 @@ impl PdfCraftApp {
         if let Some(palette) = v.custom_reading_colors {
             self.custom_reading_colors = Some(palette);
         }
-        // Older installs saved an empty palette even when the setting was never touched.
-        self.reading_follow_theme = v.reading_follow_theme.unwrap_or(true) && self.reading_colors.params.is_none();
+        if v.reading_follow_theme.is_some() || v.reading_colors.is_some() {
+            // Legacy settings saved an empty palette even when untouched. A partial import can omit both fields.
+            self.reading_follow_theme = v.reading_follow_theme.unwrap_or(true) && self.reading_colors.params.is_none();
+        }
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
         // Settings are untrusted: an unusable pattern keeps the default.
