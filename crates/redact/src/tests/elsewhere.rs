@@ -266,3 +266,37 @@ fn a_large_attachment_does_not_starve_the_comment_search() {
     assert_eq!(found.comments, 0, "{found:?}");
     assert_eq!(found.attachments, 1, "{found:?}");
 }
+
+/// An embedded file whose `/EF` holds no stream is unknown, not absent: it counts as holding the text,
+/// as a malformed `/EF` does. A file specification with no `/EF` has no contents and counts nothing.
+#[test]
+fn an_empty_embedded_file_entry_is_unknown_not_absent() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Names [(empty.bin) 6 0 R (plain.bin) 7 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (empty.bin) /EF << >> >>".to_vec(),
+        b"<< /Type /Filespec /F (plain.bin) >>".to_vec(),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
+/// A 3D model (`/3DD`) that is neither a stream nor a file specification, and has no `/EF`, is an
+/// unknown place: it may carry embedded data this reader doesn't know. A file specification with no
+/// `/EF` has no embedded contents and counts for nothing.
+#[test]
+fn a_model_that_is_no_file_specification_is_unknown() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R 8 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 7 0 R >>".to_vec(),
+        b"<< /Foo 1 >>".to_vec(),
+        b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 9 0 R >>".to_vec(),
+        b"<< /Type /Filespec /F (model.u3d) >>".to_vec(),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}

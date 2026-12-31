@@ -163,44 +163,62 @@ impl Contents<'_> {
     }
 
     /// Whether one of the `/EF` streams of the file specification `spec` holds the text. A
-    /// specification with no `/EF` has no contents; an `/EF` that isn't a dictionary is unknown.
+    /// specification with no `/EF` has no contents. An `/EF` that isn't a dictionary, or one with no
+    /// stream in it, is unknown.
     fn ef_holds(&mut self, spec: &Dict) -> bool {
         let doc = self.doc;
         let Some(ef) = spec.get(b"EF") else { return false };
         let ef = doc.resolve(ef);
         let Some(streams) = ef.as_dict() else { return true };
         let values: Vec<Object> = streams.iter().map(|(_, v)| v.clone()).collect();
+        if values.is_empty() {
+            return true;
+        }
         values.iter().any(|v| self.stream(v).0)
     }
 
     /// The places an `/EF` value counts for: each of its streams that holds the text or can't be
-    /// read, and read just now. An `/EF` that isn't a dictionary is one unknown place.
+    /// read, and read just now. An `/EF` that isn't a dictionary, or holds no stream, is one unknown
+    /// place.
     fn ef_places(&mut self, ef: &Object) -> usize {
         let doc = self.doc;
         let held = doc.resolve(ef);
         let Some(streams) = held.as_dict() else { return 1 };
         let values: Vec<Object> = streams.iter().map(|(_, v)| v.clone()).collect();
+        if values.is_empty() {
+            return 1;
+        }
         values.iter().map(|v| usize::from(self.stream(v) == (true, true))).sum()
     }
 
     /// The places a 3D model's `/3DD` counts for: a stream of its own, or the `/EF` streams of a file
-    /// specification. Anything else is one unknown place, and a file specification with no `/EF`
-    /// counts for nothing.
+    /// specification. A file specification with no `/EF` has no embedded contents and counts for
+    /// nothing. Any other value, including a dictionary that is not a file specification and has no
+    /// `/EF`, may be a carrier this reader doesn't know, so it is one unknown place.
     fn model_places(&mut self, v: &Object) -> usize {
         let doc = self.doc;
         let held = doc.resolve(v);
         if matches!(&*held, Object::Stream(_)) {
             return usize::from(self.stream(v) == (true, true));
         }
-        match held.as_dict().and_then(|d| d.get(b"EF")) {
-            Some(ef) => {
-                let ef = ef.clone();
-                self.ef_places(&ef)
-            }
-            None if held.as_dict().is_some() => 0,
+        match held.as_dict() {
+            Some(d) => match d.get(b"EF") {
+                Some(ef) => {
+                    let ef = ef.clone();
+                    self.ef_places(&ef)
+                }
+                None if is_file_spec(d) => 0,
+                None => 1,
+            },
             None => 1,
         }
     }
+}
+
+/// Whether a dictionary is a file specification (ISO 32000-2 §7.11.3): typed `/Filespec`, or naming
+/// its file with `/F` or `/UF`. Anything else in a model's place is not known to be one.
+fn is_file_spec(d: &Dict) -> bool {
+    d.name(b"Type") == Some(b"Filespec") || d.contains(b"F") || d.contains(b"UF")
 }
 
 /// Whether a file specification holds the text: its name, file name or description does, or one of

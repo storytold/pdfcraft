@@ -382,3 +382,57 @@ fn a_rich_media_asset_is_an_attachment() {
     let saved = Document::open(Arc::new(bytes)).unwrap();
     assert_eq!(annots_of(&saved, &pdfcraft_model::pages(&saved)[0].dict).len(), 1, "the annotation stays");
 }
+
+/// A catalog whose `/Names` or `/Templates` entry is present but isn't a dictionary holds a template
+/// tree that can't be read. The scan counts it as a template page, and removal is refused with the
+/// document as it was: read as empty, the form's pages would go unchecked.
+#[test]
+fn a_malformed_templates_entry_refuses_removal_and_is_counted() {
+    let catalogs: [&[u8]; 3] = [
+        b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>",
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates 42 >> >>",
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates [5 0 R] >> >>",
+    ];
+    for catalog in catalogs {
+        let mut doc = template_fixture(catalog);
+        assert_eq!(scan_only(&doc, &[Hidden::FormFields]), [(Hidden::FormFields, 1)], "{}", String::from_utf8_lossy(catalog));
+        assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err(), "{}", String::from_utf8_lossy(catalog));
+        assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
+    }
+}
+
+/// A template entry written in place is a page, or it is refused: a number, a null, or a dictionary
+/// that is no page names nothing the removal can account for, so it is never passed over.
+#[test]
+fn an_inline_template_entry_that_is_not_a_page_refuses_removal() {
+    for entry in ["42", "null", "<< /Type /Font >>"] {
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) {entry}] >> >> >>");
+        let mut doc = template_fixture(catalog.as_bytes());
+        assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err(), "{entry} was passed over");
+        assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
+    }
+}
+
+/// A visible page listed through a chain of references (an indirect object that is only a reference)
+/// is the page the chain ends at. A template entry naming that page directly, or through a chain of
+/// its own, names the visible page, so removal keeps it and its content.
+#[test]
+fn a_template_entry_naming_a_visible_page_through_a_chain_keeps_it() {
+    let chained_page = |kids: &str, entry: &str| {
+        pdf(vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) {entry}] >> >> >>").into_bytes(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count 1 >>").into_bytes(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT /F1 10 Tf 10 100 Td (VISIBLE-TEXT) Tj ET"),
+            b"3 0 R".to_vec(),
+        ])
+    };
+    for (kids, entry) in [("5 0 R", "3 0 R"), ("3 0 R", "5 0 R")] {
+        let mut doc = chained_page(kids, entry);
+        remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap_or_else(|e| panic!("kids {kids}, entry {entry}: {e:?}"));
+        let bytes = saved_bytes(&doc);
+        assert!(holds(&bytes, "VISIBLE-TEXT"), "kids {kids}, entry {entry}: the visible page lost its content");
+        let saved = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(pdfcraft_model::pages(&saved).len(), 1, "kids {kids}, entry {entry}: the visible page tree changed");
+    }
+}
