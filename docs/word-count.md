@@ -4,10 +4,13 @@ File ▸ Word count counts the current document, including unsaved edits. Select
 only** to count just the displayed page. On desktop, counting runs in the background, one page
 at a time. Closing the dialog or changing its options cancels the old count between pages.
 
-Words use Unicode word boundaries (UAX #29); punctuation alone is not a word. Characters are
-Unicode scalar values, not bytes or displayed glyphs. “Characters without spaces” removes all
-Unicode whitespace. Characters include the line breaks and spaces reconstructed by text
-extraction. The total is the sum of page counts, with no extra separator between pages.
+Words use Unicode word boundaries (UAX #29); punctuation alone is not a word. Thai, Lao, Khmer
+and Burmese are written without spaces between words, so their words come from a dictionary: a
+name or a new word it lacks can count as several. Chinese ideographs count one by one.
+
+Characters are Unicode scalar values, not bytes or displayed glyphs. “Characters without spaces”
+removes all Unicode whitespace. Characters include the line breaks and spaces reconstructed by
+text extraction. The total is the sum of page counts, with no extra separator between pages.
 
 The three independent exclusions are off by default:
 
@@ -25,8 +28,9 @@ Explicit Table/Code/Figure marked content still works there. Cyclic and oversize
 graphs are bounded and reported as incomplete.
 
 PDF `/ActualText` replacements are respected. If one replacement spans both included and
-excluded glyphs, there is no reliable mapping of its words to the selected content: counting
-fails with an explanation instead of silently returning the wrong total. Disable exclusions to
+excluded glyphs (or, with no glyphs, included and excluded outlines or pictures), there is no
+reliable mapping of its words to the selected content: counting fails with an explanation
+instead of silently returning the wrong total. Disable exclusions to
 count that page. Unreadable pages likewise fail the operation, without a misleading partial total.
 
 Images alone contain no extractable words. Run Scan & OCR first when counting scanned pages.

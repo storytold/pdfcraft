@@ -1,7 +1,15 @@
 //! Session-wide search; shares extraction/cache and renderer semantics with text_find.
-use super::*;
+use super::pages::PageTexts;
+use super::{
+    Args, Automation, DocId, Document, PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind, Result, ToolError, Value, failed, json,
+};
 use pdfcraft_engine::search::{self, Options, Snapshot};
+use std::sync::Arc;
 use std::sync::Weak;
+
+fn extract_text_page(renderer: &mut PageRenderer, page: usize) -> std::result::Result<Arc<PageText>, String> {
+    search::extracted_text(renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }))
+}
 
 struct Revision {
     id: DocId,
@@ -127,7 +135,13 @@ impl Automation {
                                 let more = found.len() > remaining;
                                 let count = found.len().min(remaining);
                                 for hit in found.into_iter().take(remaining) {
-                                    matches.push(json!({"doc": doc.id.0, "name": doc.name, "generation": doc.generation, "page": page.saturating_add(1), "text": hit.text, "text_truncated": hit.text_truncated, "glyph_range": [hit.range.start, hit.range.end], "match_index": hit.page_match, "rects": hit.rects, "geometry_truncated": hit.geometry_truncated, "context": {"before": hit.before, "after": hit.after}}));
+                                    let mut result = json!({"doc": doc.id.0, "name": doc.name, "generation": doc.generation, "page": page.saturating_add(1), "text": hit.text, "text_truncated": hit.text_truncated, "glyph_range": [hit.range.start, hit.range.end], "match_index": hit.page_match, "rects": hit.rects, "geometry_truncated": hit.geometry_truncated});
+                                    // A search can navigate to a matching phrase in a restricted
+                                    // document. The surrounding text is a separate copy operation.
+                                    if self.session.get(doc.id).is_some_and(Document::allows_copying) {
+                                        result["context"] = json!({"before": hit.before, "after": hit.after});
+                                    }
+                                    matches.push(result);
                                 }
                                 if more {
                                     next = Some(
@@ -222,6 +236,7 @@ mod tests {
                 }],
                 line_of: vec![0],
                 space_before: vec![false],
+                truncated: false,
             })
         };
         let mut extract =
@@ -255,6 +270,7 @@ mod tests {
             }],
             line_of: vec![0],
             space_before: vec![false],
+            truncated: false,
         });
         let mut extract = |_: &Snapshot, pages: &[usize]| pages.iter().map(|p| (*p, Ok(text.clone()))).collect();
         let first = a.text_find_all_with(&Args(&json!({"query":"x", "limit":2000})), &mut extract).unwrap();

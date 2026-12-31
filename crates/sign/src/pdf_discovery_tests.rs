@@ -45,6 +45,35 @@ fn unchanged_source_and_clones_skip_the_full_discovery_scan() {
     assert_eq!(scans(&cache), 1);
 }
 
+/// A `/Perms` whose byte 8 disagrees with `/EncryptMetadata` is noted in the repair log, but
+/// nothing read changes: the cache still serves a file whose log holds only that note.
+#[test]
+fn a_perms_note_alone_keeps_the_discovery_cache() {
+    let mut doc = fixture(&[STAMP]);
+    doc.set_encryption(&NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: false,
+        seed: [5; 32],
+    })
+    .unwrap();
+    let saved = write_full(&doc, &pdfcraft_cos::SaveOptions { object_streams: false, ..pdfcraft_cos::SaveOptions::default() }).unwrap();
+    // `/Perms` says F; the dictionary now says true, in as many bytes.
+    let at = saved.windows(21).position(|w| w == b"/EncryptMetadata fals").expect("/EncryptMetadata false");
+    let mut edited = saved.clone();
+    edited.splice(at..at + 22, b"/EncryptMetadata true ".iter().copied());
+    let doc = Document::open(Arc::new(edited)).unwrap();
+    assert_eq!(doc.repair_log().len(), 1, "{:?}", doc.repair_log());
+    let cache = DigestCache::default();
+    // A full write numbers the objects again, so the stamp's number is the one the first scan finds.
+    let expected = cache.timestamp_candidates(&doc);
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    assert_eq!(cache.timestamp_candidates(&doc), expected);
+    assert_eq!(scans(&cache), 1);
+}
+
 #[test]
 fn empty_discovery_is_cached_until_an_unknown_dictionary_becomes_a_timestamp() {
     let mut doc = fixture(&["<< /Unknown /Preserved >>"]);
@@ -172,8 +201,9 @@ fn reconstructed_and_unreadable_objects_are_not_cached_as_complete() {
         assert_eq!(cache.timestamp_candidates(&repaired), vec![ObjRef::new(3, 0)]);
     }
     // A single invalid keyword immediately before endobj is deliberately recovered as
-    // Null by parse_indirect. Use a stream without endstream to exercise a real read error.
-    let unreadable = fixture(&[STAMP, "<< /Length 0 >>\nstream\nunterminated"]);
+    // Null by parse_indirect. Use a stream with neither endstream nor /Length to exercise a real
+    // read error (with a /Length that fits, the stream is that many bytes).
+    let unreadable = fixture(&[STAMP, "<< >>\nstream\nunterminated"]);
     assert!(unreadable.repair_log().is_empty());
     assert!(unreadable.try_get(4).is_err());
     assert!(unreadable.scan_objects_checked().any(|(r, object)| r.num == 4 && object.is_err()));
@@ -370,4 +400,44 @@ fn only_grew_compares_huge_arrays_without_quadratic_work() {
     assert!(only_grew(&doc, &doc, &ints(100), &ints(101), 0));
     assert!(!only_grew(&doc, &doc, &ints(20_000), &ints(20_001), 0));
     assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
+/// A reference to a generation the object doesn't have reads as null: it is no repeat of the valid
+/// reference to the same object number that follows it.
+#[test]
+fn dss_evidence_skips_a_dead_reference_without_hiding_the_live_one() {
+    let mut doc = fixture(&[]);
+    let live = doc.add(Object::Stream(Stream::flate(Dict::new(), b"evidence")));
+    let dead = ObjRef::new(live.num, live.generation + 1);
+    let mut dss = Dict::new();
+    dss.set(b"CRLs".to_vec(), Object::Array(vec![Object::Ref(dead), Object::Ref(live)]));
+    let read: Vec<Vec<u8>> = DssEvidence::new(&doc, &dss, b"CRLs").collect();
+    assert_eq!(read, vec![b"evidence".to_vec()]);
+}
+
+#[test]
+fn dss_evidence_decodes_each_stream_once_within_its_caps() {
+    // One small stream listed 1000 times, then streams that inflate past the evidence cap.
+    let mut doc = fixture(&[]);
+    let small = doc.add(Object::Stream(Stream::flate(Dict::new(), b"evidence")));
+    let mut items = vec![Object::Ref(small); 1000];
+    for _ in 0..4 {
+        items.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &vec![0; crate::revocation::MAX_EVIDENCE + 1])))));
+    }
+    let mut dss = Dict::new();
+    dss.set(b"CRLs".to_vec(), Object::Array(items));
+    let mut crls = DssEvidence::new(&doc, &dss, b"CRLs");
+    let read: Vec<Vec<u8>> = crls.by_ref().collect();
+    assert_eq!(read, vec![b"evidence".to_vec()]);
+    assert!(!crls.cut, "repeats and oversized streams are not a cap");
+    assert!(crls.skipped, "but an oversized stream is recorded as left unread");
+    // Distinct streams stop at the entry and byte budgets, and say so.
+    let items: Vec<Object> =
+        (0..MAX_DSS_ENTRIES + 10).map(|_| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &[1; 1 << 16]))))).collect();
+    dss.set(b"OCSPs".to_vec(), Object::Array(items));
+    let mut ocsps = DssEvidence::new(&doc, &dss, b"OCSPs");
+    let total: usize = ocsps.by_ref().map(|b| b.len()).sum();
+    assert!(total <= MAX_DSS_BYTES, "{total}");
+    assert!(ocsps.cut);
+    assert!(DssEvidence::new(&doc, &dss, b"OCSPs").count() <= MAX_DSS_ENTRIES);
 }

@@ -17,7 +17,11 @@ pub fn extracted_text(result: pdfcraft_render::RenderedPage) -> Result<Arc<PageT
     if result.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated) {
         return Err("text extraction exceeded the page content safety limit; results are incomplete".into());
     }
-    result.text.ok_or_else(|| "text extraction returned no result".into())
+    let text = result.text.ok_or_else(|| String::from("text extraction returned no result"))?;
+    if text.truncated {
+        return Err("text extraction exceeded the page content safety limit; results are incomplete".into());
+    }
+    Ok(text)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,7 +55,7 @@ impl Snapshot {
             name,
             pages: doc.info.pages.len(),
             bytes: doc.bytes.clone(),
-            password: doc.password.as_deref().map(Arc::from),
+            password: doc.config.password.clone(),
             layers: doc.config.layers.clone(),
             hide_comments: doc.config.hide_comments,
         }
@@ -613,7 +617,14 @@ mod tests {
                 ocr,
                 Edit::AddOcrText {
                     page: 0,
-                    words: vec![crate::ocr::PlacedWord { text: "invoice".into(), origin: [0., 4.], across: [7., 0.], up: [0., 4.] }],
+                    words: vec![crate::ocr::PlacedWord {
+                        text: "invoice".into(),
+                        origin: [0., 4.],
+                        across: [7., 0.],
+                        up: [0., 4.],
+                        confidence: None,
+                        source: "synthetic".into(),
+                    }],
                 },
             )
             .unwrap();
