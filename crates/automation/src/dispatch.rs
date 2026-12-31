@@ -810,7 +810,8 @@ impl Automation {
             "doc_rename_ink" => self.rename_ink(&a)?,
             "attachment_add" => {
                 let path = self.resolve(a.str("path")?, false)?;
-                let bytes = read_input(&path)?;
+                let (bytes, metadata) = super::paths::read_input_file(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+                let modified = metadata.and_then(|m| m.modified().ok());
                 let name = match a.opt_str("name")? {
                     Some(n) => n.to_string(),
                     None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -819,7 +820,7 @@ impl Automation {
                 let description = a.opt_str("description")?.map(str::to_string);
                 // Only the document-level keys: an annotation attachment of the same name is not the new one.
                 let before = document_attachment_keys(self.doc(&a)?);
-                let out = self.apply(&a, Edit::AddAttachment { name, bytes, description, mime })?;
+                let out = self.apply(&a, Edit::AddAttachment { name, bytes, description, mime, modified })?;
                 let key = document_attachment_keys(self.doc(&a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
                 json!({ "name": key, "document": out })
             }

@@ -676,6 +676,42 @@ impl RenderRequestFor {
     }
 }
 
+#[test]
+fn attachment_dates_handle_pre_epoch_and_unknown_file_times() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_full};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let date = |modified, pdfa3| {
+        let mut doc = Document::open(Arc::new(fixture(1))).unwrap();
+        if pdfa3 {
+            let xmp = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="3" pdfaid:conformance="B"/></rdf:RDF>"#;
+            let mut dict = Dict::new();
+            dict.set(b"Type".to_vec(), Object::name("Metadata"));
+            dict.set(b"Subtype".to_vec(), Object::name("XML"));
+            let metadata = doc.add(Object::Stream(Stream::from_raw(dict, xmp.to_vec())));
+            doc.update_dict(doc.root().unwrap(), |c| c.set(b"Metadata".to_vec(), Object::Ref(metadata))).unwrap();
+        }
+        let edit = Edit::AddAttachment { name: "file.txt".into(), bytes: b"note".to_vec(), description: None, mime: None, modified };
+        run_edit(&mut doc, &edit, &mut EditCtx::new(Some(0), 0)).unwrap();
+        let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let params = saved
+            .scan_objects()
+            .find_map(|(_, o)| {
+                let Object::Stream(stream) = &*o else { return None };
+                stream.dict.get(b"Params")?.as_dict().cloned()
+            })
+            .unwrap();
+        params.get(b"ModDate").map(|d| d.as_string().unwrap().to_text())
+    };
+
+    assert_eq!(date(Some(UNIX_EPOCH - Duration::from_millis(1)), false).as_deref(), Some("D:19691231235959Z"));
+    assert_eq!(date(None, false), None);
+    assert_eq!(date(None, true).as_deref(), Some("D:19700101000000Z"));
+    if let Some(future) = UNIX_EPOCH.checked_add(Duration::from_secs(253_402_300_800)) {
+        assert_eq!(date(Some(future), false), None);
+    }
+}
+
 /// A file with its title and author only in XMP shows them in the document information and in
 /// Document Properties ▸ Description (#2373).
 #[test]

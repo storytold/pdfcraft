@@ -15682,6 +15682,37 @@ fn renaming_an_ink_through_tools() {
 }
 
 #[test]
+fn attachment_add_preserves_each_files_modification_time() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = workdir("attachment-time");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (name, seconds) in [("first.txt", 946684800), ("second.txt", 1577836800)] {
+        let mut file = std::fs::File::create(dir.join(name)).unwrap();
+        std::io::Write::write_all(&mut file, name.as_bytes()).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+        drop(file);
+        ok(&mut a, "attachment_add", json!({"doc":doc,"path":name}));
+    }
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc":doc}))["attachments"].as_array().unwrap().len(), 1);
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"dated.pdf"}));
+    let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("dated.pdf")).unwrap())).unwrap();
+    let mut dates = Vec::new();
+    for (_, obj) in saved.scan_objects() {
+        if let pdfcraft_cos::Object::Stream(s) = &*obj
+            && s.dict.name(b"Type") == Some(b"EmbeddedFile")
+        {
+            let params = s.dict.get(b"Params").unwrap().as_dict().unwrap();
+            dates.push((s.decoded().unwrap().to_vec(), params.get(b"ModDate").unwrap().as_string().unwrap().to_text()));
+        }
+    }
+    dates.sort();
+    assert_eq!(dates, [(b"first.txt".to_vec(), "D:20000101000000Z".to_string()), (b"second.txt".to_vec(), "D:20200101000000Z".to_string())]);
+}
+
+#[test]
 fn attaching_and_deleting_files_through_the_tools() {
     let dir = workdir("attach");
     std::fs::write(dir.join("notes.txt"), b"keep this with the PDF").unwrap();

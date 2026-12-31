@@ -540,15 +540,21 @@ impl PdfCraftApp {
     /// panel, not a paper-clip comment on a page).
     pub fn attach_file(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
+        let mut bytes = Vec::new();
+        let modified = match std::fs::File::open(path).and_then(|mut file| {
+            use std::io::Read as _;
+            let modified = file.metadata().and_then(|m| m.modified()).ok();
+            file.read_to_end(&mut bytes)?;
+            Ok(modified)
+        }) {
+            Ok(modified) => modified,
             Err(e) => {
                 self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
                 return;
             }
         };
         let mime = pdfcraft_engine::mime_for_name(&name).map(str::to_string);
-        if self.apply_edit(ctx, pdfcraft_engine::Edit::AddAttachment { name, bytes, description: None, mime }) {
+        if self.apply_edit(ctx, pdfcraft_engine::Edit::AddAttachment { name, bytes, description: None, mime, modified }) {
             self.set_right(Some(RightPanel::Attachments));
         }
     }

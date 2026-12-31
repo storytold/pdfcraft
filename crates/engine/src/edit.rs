@@ -434,6 +434,8 @@ pub enum Edit {
     /// Edit ▸ Attach a file: a document-level attachment (`/Names /EmbeddedFiles`) under
     /// `name`, made unique; `mime` is the embedded file's `/Subtype` when known.
     AddAttachment {
+        /// Last modification of the source file, if the file system provided it.
+        modified: Option<std::time::SystemTime>,
         name: String,
         bytes: Vec<u8>,
         description: Option<String>,

@@ -698,6 +698,21 @@ fn unembed_fonts(
     Ok(done)
 }
 
+/// PDF dates have second precision. Round down before the epoch too, and omit
+/// years outside the four digits a PDF date can represent.
+fn attachment_date(time: std::time::SystemTime) -> Option<String> {
+    let seconds = match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i128::from(after.as_secs()),
+        Err(e) => {
+            let before = e.duration();
+            -i128::from(before.as_secs()) - i128::from(before.subsec_nanos() != 0)
+        }
+    };
+    let seconds = i64::try_from(seconds).ok()?;
+    let (year, _, _) = pdfcraft_cos::civil_from_days(seconds.div_euclid(86_400));
+    (1..=9999).contains(&year).then(|| pdfcraft_cos::pdf_date(seconds))
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -872,8 +887,15 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("no colour space names the ink {from}"))));
             }
         }
-        Edit::AddAttachment { name, bytes, description, mime } => {
-            pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
+        Edit::AddAttachment { name, bytes, description, mime, modified } => {
+            let date = modified.and_then(attachment_date);
+            // PDF/A-3 requires /Params /ModDate (ISO 19005-3, Annex E). Keep the
+            // previous edit-time fallback only there if the source date is unknown.
+            let date = date.as_deref().or_else(|| match pdfcraft_preflight::declared(doc).pdfa {
+                Some((3, _)) => cx.date.as_deref(),
+                _ => None,
+            });
+            pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), date)?;
         }
         Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
         Edit::ConvertColours { pages, settings } => {
