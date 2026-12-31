@@ -232,7 +232,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "path": { "type": "string", "description": "Save as this file. Omit to save in place." },
                 "full": { "type": "boolean", "description": "Force a full rewrite (or, with false, an incremental update)." },
                 "flatten_fill_sign": { "type": "boolean", "description": "Bake Fill & Sign marks into the page before writing. Default false." },
-                "linearize": { "type": "boolean", "description": "Write a full rewrite laid out for web viewing (linearized). Default false; not with full: false." }
+                "linearize": { "type": "boolean", "description": "Write a full rewrite laid out for web viewing (linearized). Default false; not with full: false. Classic tables and no object streams, so the file can be larger than an ordinary save. qpdf --check-linearization gives hint table warnings on some files with form fields or article threads (11 of 132 checked), though the tables match where the objects are. Range-based loading in Acrobat is not verified." }
             }),
             &["doc"],
         )),
