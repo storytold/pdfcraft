@@ -206,6 +206,10 @@ fn a_title_with_spaces_or_references_is_not_a_mismatch() {
         let doc = page_document(page, Some(packet.as_str()), "", &[], &format!("/Info << /Title ({title}) >>"));
         assert_not_reported(&doc, Level::A2b, "6.6.3");
     }
+    // An attribute's spaces are never indentation.
+    let packet = a2b_packet(None).replace("rdf:about=\"\"", "rdf:about=\"\" dc:title=\"Report \"");
+    let doc = page_document(page, Some(packet.as_str()), "", &[], "/Info << /Title (Report) >>");
+    assert_reported(&doc, Level::A2b, "6.6.3");
     // Conversion writes the title into the metadata, so its own packet must match as well.
     let mut doc = page_document(page, None, "", &[], "/Info << /Title ( Report ) >>");
     let report = convert(&mut doc, Level::A2b).unwrap();

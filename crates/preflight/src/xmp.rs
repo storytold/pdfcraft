@@ -182,26 +182,27 @@ fn xml_limits_ok(text: &str) -> bool {
 /// The value of a simple XMP property, written either as an attribute (`pdfaid:part="2"`) or
 /// as an element (`<pdfaid:part>2</pdfaid:part>`, or inside an `rdf:Alt`/`rdf:Seq`).
 pub fn value(xmp: &str, key: &str) -> Option<String> {
-    written(xmp, key).map(|v| craft_xml::unescape(v.trim()))
+    written(xmp, key).map(|(v, attribute)| craft_xml::unescape(if attribute { v } else { v.trim() }))
 }
 
 /// Whether the packet states a title other than `title`. The spaces around a title are part of it,
-/// but those a writer indents the packet with don't count.
+/// but those a writer indents an element's text with don't count.
 pub(crate) fn title_differs(xmp: &str, title: &str) -> bool {
-    written(xmp, "dc:title").is_some_and(|t| craft_xml::unescape(t) != title && craft_xml::unescape(t.trim()) != title)
+    written(xmp, "dc:title").is_some_and(|(t, attribute)| craft_xml::unescape(t) != title && (attribute || craft_xml::unescape(t.trim()) != title))
 }
 
-/// The text of a simple XMP property as it stands in the packet, with its references and spaces.
-fn written<'a>(xmp: &'a str, key: &str) -> Option<&'a str> {
+/// The text of a simple XMP property as it stands in the packet, with its references and spaces, and
+/// whether it is an attribute.
+fn written<'a>(xmp: &'a str, key: &str) -> Option<(&'a str, bool)> {
     let attr = format!("{key}=\"");
     if let Some(i) = xmp.find(&attr) {
         let rest = &xmp[i + attr.len()..];
-        return rest.find('"').map(|e| &rest[..e]);
+        return rest.find('"').map(|e| (&rest[..e], true));
     }
     let attr1 = format!("{key}='");
     if let Some(i) = xmp.find(&attr1) {
         let rest = &xmp[i + attr1.len()..];
-        return rest.find('\'').map(|e| &rest[..e]);
+        return rest.find('\'').map(|e| (&rest[..e], true));
     }
     let open = format!("<{key}>");
     let close = format!("</{key}>");
@@ -212,9 +213,9 @@ fn written<'a>(xmp: &'a str, key: &str) -> Option<&'a str> {
     if let Some(li) = inner.find("<rdf:li") {
         let s = li + inner[li..].find('>')? + 1;
         let e = s + inner[s..].find("</rdf:li>")?;
-        return Some(&inner[s..e]);
+        return Some((&inner[s..e], false));
     }
-    Some(inner)
+    Some((inner, false))
 }
 
 /// Escapes `s` for XML text, dropping the characters XML 1.0 forbids (C0 controls other than tab,
