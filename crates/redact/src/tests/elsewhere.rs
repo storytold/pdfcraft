@@ -488,3 +488,28 @@ fn a_file_name_that_is_not_a_string_is_unknown() {
         assert_eq!(crate::elsewhere::find(&with_spec(names), &zephyrus(), true).attachments, expected, "{names:?}");
     }
 }
+
+/// A 3D model's file specification with no `/EF` counts for nothing only when its name is a text string. A
+/// `/F` or `/UF` that isn't one (a number, a name, or an indirect number) is malformed, so the model is one
+/// unknown place, never taken for a specification with no name.
+#[test]
+fn a_model_file_specification_with_a_malformed_name_is_unknown() {
+    for (spec, expected) in [
+        ("<< /Type /Filespec /F (model.u3d) >>", 0),
+        ("<< /Type /Filespec /F 42 >>", 1),
+        ("<< /F /model.u3d >>", 1),
+        ("<< /F (model.u3d) /UF 42 >>", 1),
+        ("<< /F 7 0 R >>", 1),
+    ] {
+        let doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R] >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 6 0 R >>".to_vec(),
+            spec.as_bytes().to_vec(),
+            b"42".to_vec(),
+        ]);
+        assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, expected, "{spec}");
+    }
+}

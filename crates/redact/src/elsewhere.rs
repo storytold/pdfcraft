@@ -219,8 +219,9 @@ impl Contents<'_> {
 
     /// The places a 3D model's `/3DD` counts for: a stream of its own, or the `/EF` streams of a file
     /// specification. A file specification with no `/EF` has no embedded contents and counts for
-    /// nothing. Any other value, including a dictionary that is not a file specification and has no
-    /// `/EF`, may be a carrier this reader doesn't know, so it is one unknown place.
+    /// nothing, unless its `/F` or `/UF` is malformed (not a text string), which is one unknown place.
+    /// Any other value, including a dictionary that is not a file specification and has no `/EF`, may
+    /// be a carrier this reader doesn't know, so it is one unknown place.
     fn model_places(&mut self, v: &Object) -> usize {
         let doc = self.doc;
         let held = doc.resolve(v);
@@ -228,14 +229,19 @@ impl Contents<'_> {
             return usize::from(self.stream(v) == (true, true));
         }
         match held.as_dict() {
-            Some(d) => match d.get(b"EF") {
-                Some(ef) => {
-                    let ef = ef.clone();
-                    self.ef_places(&ef)
+            Some(d) => {
+                // A `/F` or `/UF` that isn't a text string is one unknown place, whatever else the dictionary
+                // holds, and is never read as a file name that isn't there.
+                let unknown = usize::from(malformed_name(doc, d));
+                match d.get(b"EF") {
+                    Some(ef) => {
+                        let ef = ef.clone();
+                        unknown + self.ef_places(&ef)
+                    }
+                    None if is_file_spec(d) => unknown,
+                    None => 1,
                 }
-                None if is_file_spec(d) => 0,
-                None => 1,
-            },
+            }
             None => 1,
         }
     }
@@ -298,6 +304,12 @@ fn is_file_spec(d: &Dict) -> bool {
     d.name(b"Type") == Some(b"Filespec") || d.contains(b"F") || d.contains(b"UF")
 }
 
+/// Whether a file specification's `/F` or `/UF` is present but isn't a text string, directly or through an
+/// indirect reference: a name, number, dictionary, array, stream or null is malformed. An absent one is not.
+fn malformed_name(doc: &Document, d: &Dict) -> bool {
+    [b"F".as_slice(), b"UF"].iter().any(|k| d.get(k).is_some_and(|o| doc.resolve(o).as_string().is_none()))
+}
+
 /// Whether a file specification holds the text: its name, file name or description does, or one of
 /// its embedded streams does. An absent specification, or one that isn't a dictionary, is unknown
 /// and counts. So is one whose `/F` or `/UF` is present but isn't a text string (directly or through
@@ -315,8 +327,7 @@ fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
         let rf = rf.clone();
         c.rf_streams(&rf).iter().any(|s| s.0)
     });
-    let malformed_name = [b"F".as_slice(), b"UF"].iter().any(|k| d.get(k).is_some_and(|o| doc.resolve(o).as_string().is_none()));
-    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d) || related || malformed_name
+    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d) || related || malformed_name(doc, d)
 }
 
 /// Embedded files in the `/EmbeddedFiles` name tree whose name, file name, description or contents

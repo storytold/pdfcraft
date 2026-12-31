@@ -709,3 +709,60 @@ fn a_malformed_related_file_value_refuses_attachment_removal() {
         Document::open(Arc::new(before)).expect("the document still reads back");
     }
 }
+
+/// A file specification whose related files are an indirect chain: `/RF` names a dictionary (object 8) that
+/// names a group array (9), which holds the stream (10). `keep` is written in the catalog, and `owner` is
+/// written in the stream's dictionary (a reference back into the chain).
+fn indirect_related_chain(keep: &str, owner: &str) -> Document {
+    pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R {keep} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".to_vec(),
+        b"<< /Title (Launch) /Parent 5 0 R /A << /S /Launch /F 7 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (main.txt) /RF 8 0 R >>".to_vec(),
+        b"<< /F 9 0 R >>".to_vec(),
+        b"[(related.txt) 10 0 R]".to_vec(),
+        stream(owner, b"RELATED-SECRET"),
+    ])
+}
+
+/// A related-file stream that reaches the removed values through an indirect group array is removed with the
+/// attachments when nothing else names it, and when something else does (the stream itself, or the array it
+/// sits in, kept in the catalog) removal refuses with the document as it was and the stream stays in the saved
+/// file. Removing the `/RF` key alone is never reported as success. Cycles through the chain are read once: a
+/// cycle the removed values alone hold is removed, and one something else also names refuses.
+#[test]
+fn an_indirect_related_file_chain_is_removed_only_when_solely_owned() {
+    let cases: [(&str, &str, bool); 7] = [
+        ("", "", true),
+        ("/Keep 10 0 R", "", false),
+        ("/Keep [10 0 R]", "", false),
+        ("/Keep 9 0 R", "", false),
+        ("", "/Owner 9 0 R", true),
+        ("/Keep 9 0 R", "/Owner 9 0 R", false),
+        ("", "/Owner 8 0 R", true),
+    ];
+    for (keep, owner, removed) in cases {
+        let label = format!("keep {keep:?}, owner {owner:?}");
+        let mut doc = indirect_related_chain(keep, owner);
+        let before = saved_bytes(&doc);
+        if removed {
+            remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap_or_else(|e| panic!("{label}: refused: {e:?}"));
+            let bytes = saved_bytes(&doc);
+            assert!(!holds(&bytes, "RELATED-SECRET"), "{label}: the related file survived attachments removal");
+            assert!(holds(&bytes, "main.txt"), "{label}: the specification the action names was removed too");
+            Document::open(Arc::new(bytes)).expect("the saved file reads back");
+            let mut all = indirect_related_chain(keep, owner);
+            sanitize(&mut all).unwrap_or_else(|e| panic!("{label}: sanitize refused: {e:?}"));
+            assert!(!holds(&saved_bytes(&all), "RELATED-SECRET"), "{label}: sanitize left the related file in the saved file");
+        } else {
+            assert!(remove_hidden(&mut doc, &[Hidden::Attachments]).is_err(), "{label}: a related file was removed while something else names it");
+            assert_eq!(saved_bytes(&doc), before, "{label}: a refused removal changed the document");
+            assert!(holds(&before, "RELATED-SECRET"), "{label}: the retained stream is missing from the saved file");
+            assert!(sanitize(&mut doc).is_err(), "{label}: sanitize removed a related file that something else names");
+            assert_eq!(saved_bytes(&doc), before, "{label}: a refused sanitize changed the document");
+        }
+    }
+}

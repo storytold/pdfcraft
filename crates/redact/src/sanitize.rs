@@ -933,34 +933,74 @@ fn count_refs(o: &Object, depth: usize, counts: &mut std::collections::HashMap<O
     Some(())
 }
 
+/// Counts the references `o` holds (see [`count_refs`]) into `removed`, and queues each indirect object
+/// they name that isn't queued yet (`read`), so the closure of what the removed values reach is read once.
+/// Fails when `o` is nested too deeply to read, or once the walk's `steps` budget (shared with the `/RF`
+/// reading, [`crate::elsewhere::MAX_RF_STEPS`]) is spent.
+fn hold_refs(
+    o: &Object,
+    removed: &mut std::collections::HashMap<ObjRef, usize>,
+    read: &mut std::collections::HashSet<ObjRef>,
+    todo: &mut Vec<ObjRef>,
+    steps: &mut usize,
+) -> bool {
+    let mut held = std::collections::HashMap::new();
+    if count_refs(o, 0, &mut held).is_none() {
+        return false;
+    }
+    for (r, n) in held {
+        *steps = steps.saturating_add(1);
+        if *steps > crate::elsewhere::MAX_RF_STEPS {
+            return false;
+        }
+        *removed.entry(r).or_default() += n;
+        if read.insert(r) {
+            todo.push(r);
+        }
+    }
+    true
+}
+
 /// Whether removing the related files (`/RF`) in `related` (their [`owned_values`]) takes every stream
-/// they name out of the saved file: nothing else in the file names those streams, and each related-file
-/// dictionary that is an indirect object is named by its removed entries alone. Every reference the file
-/// holds is counted, wherever it is written (the catalog, a retained action, another stream's dictionary,
-/// the trailer), so a payload kept elsewhere is not taken for removed. A file that can't be walked in full
-/// is not sole-owned.
-fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)]) -> bool {
+/// they name out of the saved file. The proof reaches through indirect carriers: each indirect object the
+/// removed values hold is read, and so is each one those name, down to the streams at the end of an
+/// indirect related-file array, so a stream there is held to the same test as a dictionary written inside
+/// the `/RF` value. Every object reached must be named by the removed values alone: each reference the file
+/// holds to it, wherever it is written (the catalog, a retained action, another stream's dictionary, the
+/// trailer), is counted, so a payload kept elsewhere is not taken for removed. An object that names itself
+/// (a cycle) is read once and counted as it is named, so a cycle the removed values alone hold is removable,
+/// and one something else also names is not. The reading shares the `/RF` step budget (`steps`): past it, or
+/// past a structure nested too deeply, the file is not sole-owned. A file that can't be walked in full is
+/// not sole-owned either.
+fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)], steps: &mut usize) -> bool {
     if related.is_empty() {
         return true;
     }
-    // What the removed values hold: each indirect related-file dictionary once, however many entries name
-    // it, and each direct value as written in its holder.
+    // What the removed values hold, each object's references counted once: an indirect related-file
+    // dictionary is read as the removed structure, however many entries name it, and each direct value as
+    // written in its holder. `entries` counts the holders' own references to the dictionaries.
     let mut removed: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
     let mut entries: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
-    let mut dicts: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut read: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = Vec::new();
     for (_, _, v) in related {
         match v {
             Object::Ref(d) => {
                 *entries.entry(*d).or_default() += 1;
-                if dicts.insert(*d) && count_refs(&doc.get(*d), 0, &mut removed).is_none() {
-                    return false;
+                if read.insert(*d) {
+                    todo.push(*d);
                 }
             }
             direct => {
-                if count_refs(direct, 0, &mut removed).is_none() {
+                if !hold_refs(direct, &mut removed, &mut read, &mut todo, steps) {
                     return false;
                 }
             }
+        }
+    }
+    while let Some(r) = todo.pop() {
+        if !hold_refs(&doc.get(r), &mut removed, &mut read, &mut todo, steps) {
+            return false;
         }
     }
     // Every reference the file holds: each object once, and the trailer.
@@ -976,8 +1016,11 @@ fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)]) 
             return false;
         }
     }
+    // Every object the removed values reach (and each related-file dictionary they are named by) is held
+    // by the removed values alone: the file's references to it are exactly theirs.
     let held = |r: &ObjRef| total.get(r).copied().unwrap_or(0);
-    dicts.iter().all(|d| held(d) == entries.get(d).copied().unwrap_or(0)) && removed.iter().all(|(r, n)| held(r) == *n)
+    let theirs = |r: &ObjRef| removed.get(r).copied().unwrap_or(0) + entries.get(r).copied().unwrap_or(0);
+    removed.keys().chain(entries.keys()).all(|r| held(r) == theirs(r))
 }
 
 /// The form-field dictionaries under `/AcroForm /Fields` (through `/Kids`), each once. A field's
@@ -1719,7 +1762,7 @@ pub(crate) fn remove_counted(
                 "a file specification's related files (/RF) are malformed or too many to read in full, so they can't be removed safely; nothing was changed".into(),
             ));
         }
-        if !related_files_sole_owned(doc, &related) {
+        if !related_files_sole_owned(doc, &related, &mut rf_steps) {
             return Err(RedactError::Refused(
                 "a related file's stream (/RF) is also named elsewhere in the file, so removing the related files would leave it in the saved file; nothing was changed".into(),
             ));
