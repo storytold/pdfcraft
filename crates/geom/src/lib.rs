@@ -8,6 +8,10 @@
 pub mod perspective;
 pub mod quad_points;
 
+/// The smallest span, in points, that a comment annotation's box or segment may have: content
+/// streams write numbers to three decimals, so less reads as zero there.
+pub const MIN_ANNOTATION_SPAN: f64 = 0.001;
+
 /// An axis-aligned rectangle in PDF user space (points).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct PageRect {

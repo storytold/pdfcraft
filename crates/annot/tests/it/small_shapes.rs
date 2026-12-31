@@ -116,3 +116,21 @@ fn resizing_to_a_tiny_box_works_and_to_nothing_is_refused() {
         assert_no_inverted_rectangle(label, &appearance(&back, &d));
     }
 }
+
+#[test]
+fn a_tall_narrow_sign_here_tag_keeps_its_point_inside_and_its_label_a_positive_size() {
+    for (w, h) in [(12.0, 40.0), (20.0, 40.0), (30.0, 100.0)] {
+        let mut doc = blank(1);
+        let rect = [100.0, 100.0, 100.0 + w, 100.0 + h];
+        add_annotation(&mut doc, &new(Shape::Stamp { rect, stamp: StampKind::Accepted, by: None }, 1.0), &meta()).unwrap();
+        let (_, back) = save_and_reopen(&doc, ALL_SAVES[0]);
+        let content = appearance(&back, &first(&back));
+        let t: Vec<&str> = content.split_whitespace().collect();
+        let at = t.iter().position(|x| *x == "m").expect("an outline");
+        let (shoulder, right) = (t[at + 1].parse::<f64>().unwrap(), t[at + 4].parse::<f64>().unwrap());
+        assert!(shoulder < right, "{w}x{h}: the point reaches past the right edge: {content}");
+        if let Some(tf) = t.iter().position(|x| *x == "Tf") {
+            assert!(t[tf - 1].parse::<f64>().unwrap() > 0.0, "{w}x{h}: label size: {content}");
+        }
+    }
+}

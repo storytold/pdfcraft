@@ -606,7 +606,8 @@ impl<'a> Inspector<'a> {
         let cl = nums(b"CL").filter(|l| matches!(l.len(), 4 | 6) && l.iter().all(|x| x.is_finite()))?;
         let rd = nums(b"RD").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite() && *x >= 0.0))?;
         let tb = [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]];
-        if tb[2] - tb[0] < 1.0 || tb[3] - tb[1] < 1.0 {
+        let floor = pdfcraft_geom::MIN_ANNOTATION_SPAN as f32;
+        if !(tb[2] - tb[0] >= floor && tb[3] - tb[1] >= floor) {
             return None;
         }
         let (_, lead) = cl.as_chunks::<2>().0.split_last()?;

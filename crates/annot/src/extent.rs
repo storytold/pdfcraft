@@ -2,11 +2,12 @@
 
 /// Content streams write numbers to three decimals (`modify::n`), so a span below this reads as
 /// zero there.
-pub(crate) const MIN_SPAN: f64 = 0.001;
+pub(crate) const MIN_SPAN: f64 = pdfcraft_geom::MIN_ANNOTATION_SPAN;
 
-/// Whether `a` and `b` differ by a span the file keeps. `/Rect`, `/BBox` and `/L` are `f32`
-/// (`Object::Real`), whose step grows with the coordinate (about 0.001 near 14,400), so the two
-/// values must also stay different once stored as `f32`. NaN and infinity are not apart.
+/// Whether `a` and `b` differ by a span the file keeps. Writing is exact (`Object::Real` is `f64`),
+/// but readers, this crate and the inspector included, hold `/Rect`, `/BBox` and `/L` as `f32`,
+/// whose step grows with the coordinate (about 0.001 near 14,400), so the two values must also
+/// stay different as `f32`. NaN and infinity are not apart.
 pub(crate) fn apart(a: f64, b: f64) -> bool {
     (a - b).abs() >= MIN_SPAN && (a as f32) != (b as f32)
 }

@@ -73,3 +73,78 @@ fn a_shape_under_a_point_is_drawn_resized_and_saved_and_a_box_of_nothing_is_refu
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Adds two callouts to `doc`, one 0.5 and one 0.02 point across.
+fn add_two_tiny_callouts(a: &mut Automation, doc: u64) {
+    for (i, side) in [0.5, 0.02].into_iter().enumerate() {
+        let y = 100.0 + 100.0 * i as f64;
+        let args = json!({ "doc": doc, "page": 1, "type": "callout", "rect": [200.0, y, 200.0 + side, y + side], "to": [100.0, y], "contents": "x", "author": "Ada" });
+        ok(a, "comment_add", args);
+    }
+}
+
+/// Both callouts list a text box; those from `small` on are still under a point (an edit to
+/// the text may grow the box of the one it changed).
+fn assert_text_boxes_kept(list: &Value, small: usize) {
+    let comments = list["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 2, "{list}");
+    for (i, c) in comments.iter().enumerate() {
+        assert!(!c["text_box"].is_null(), "a callout under a point lists its text box: {c}");
+        let (w, h) = span(&c["text_box"]);
+        assert!(w > 0.0 && h > 0.0, "{c}");
+        assert!(i < small || (w < 1.0 && h < 1.0), "{c}");
+    }
+}
+
+/// A copy of `a.pdf` holding the two callouts, opened afresh: its comments are read from the file.
+fn reopened_with_tiny_callouts(a: &mut Automation, name: &str) -> u64 {
+    let doc = ok(a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    add_two_tiny_callouts(a, doc);
+    ok(a, "doc_save", json!({ "doc": doc, "path": name }));
+    ok(a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap()
+}
+
+#[test]
+fn comment_list_gives_a_callout_under_a_point_its_text_box() {
+    let dir = workdir("callout-list");
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = reopened_with_tiny_callouts(&mut a, "out.pdf");
+    assert_text_boxes_kept(&ok(&mut a, "comment_list", json!({ "doc": doc })), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_callout_under_a_point_keeps_its_text_box_through_an_edit_and_another_save() {
+    let dir = workdir("callout-edit");
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = reopened_with_tiny_callouts(&mut a, "out.pdf");
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": 0, "contents": "y" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "again.pdf" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "again.pdf" }))["doc"].as_u64().unwrap();
+    assert_text_boxes_kept(&ok(&mut a, "comment_list", json!({ "doc": doc })), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tiny_shapes_flatten_and_render_without_error() {
+    let dir = workdir("flatten");
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (i, kind) in ["rectangle", "oval", "textbox"].into_iter().enumerate() {
+        let y = 100.0 + 100.0 * i as f64;
+        let mut args =
+            json!({ "doc": doc, "page": 1, "type": kind, "rect": [100.0, y, 100.02, y + 0.02], "contents": "x", "author": "Ada", "width": 2 });
+        if kind == "textbox" {
+            args["font_size"] = json!(12);
+        }
+        ok(&mut a, "comment_add", args);
+    }
+    ok(&mut a, "doc_flatten", json!({ "doc": doc }));
+    let png = a.call("page_render", &json!({ "doc": doc, "page": 1 })).expect("renders after flattening");
+    assert!(matches!(png.first(), Some(Content::Png { .. })), "a picture: {png:?}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "flat.pdf" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "flat.pdf" }))["doc"].as_u64().unwrap();
+    assert!(ok(&mut a, "comment_list", json!({ "doc": doc }))["comments"].as_array().unwrap().is_empty(), "flattened comments are gone");
+    a.call("page_render", &json!({ "doc": doc, "page": 1 })).expect("the saved file renders");
+    let _ = std::fs::remove_dir_all(&dir);
+}

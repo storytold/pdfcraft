@@ -278,12 +278,18 @@ fn frame_width(h: f64) -> f64 {
     (h * 0.07).clamp(1.0, 3.0)
 }
 
+/// How far the point of a sign-here tag `w` wide and `h` high reaches in from its left edge: 45% of
+/// the height, but never past the middle, so a tall narrow tag keeps a body for its label.
+fn tag_tip(w: f64, h: f64) -> f64 {
+    (h * 0.45).min(w / 2.0).max(0.0)
+}
+
 /// Between which x the texts of a rubber stamp drawn in `rect` are centred, and the usual size of
 /// its "By … at …" line.
 pub(super) fn by_line_place([x0, y0, x1, y1]: [f64; 4], sign_here: bool) -> ([f64; 2], f64) {
     let h = y1 - y0;
     let margin = frame_width(h) * 2.0;
-    ([if sign_here { x0 + h * 0.45 } else { x0 + margin }, x1 - margin], h * 0.22)
+    ([if sign_here { x0 + tag_tip(x1 - x0, h) } else { x0 + margin }, x1 - margin], h * 0.22)
 }
 
 /// A rubber stamp: a rounded frame (a pointed tag for sign-here stamps) with the label in bold
@@ -300,7 +306,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     let inset = (lw / 2.0 + 0.5).min((x1 - x0) / 2.0).min(h / 2.0).max(0.0);
     if sign_here {
         // A tag pointing left, filled, with white text.
-        let tip = h * 0.45;
+        let tip = tag_tip(x1 - x0, h);
         c.push_str(&format!(
             "{}{}{} w 1 j\n{} {} m {} {} l {} {} l {} {} l {} {} l h B\n",
             rg(col),
