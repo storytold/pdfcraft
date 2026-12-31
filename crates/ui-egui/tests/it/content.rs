@@ -1566,6 +1566,22 @@ fn undo_discards_an_empty_new_box_before_the_document_step() {
     assert!(texts(&h).is_empty(), "the next Undo takes the first text back");
 }
 
+/// Undo is enabled for an empty new box in a document with nothing to undo, and takes the box away.
+#[test]
+fn undo_discards_an_empty_new_box_with_no_document_step() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    let s = h.state();
+    assert!(s.views[0].session.content.draft.is_some(), "a new box is open");
+    assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), None);
+    assert!(h.execute("edit.undo"), "Undo is enabled for the box");
+    h.run_steps(3);
+    assert!(h.state().views[0].session.content.draft.is_none(), "the empty box is gone");
+}
+
 /// Redo from the menu after Undo in an added text box, with nothing for the document to redo: the
 /// menu item follows the box's own Redo too, and puts the typing back.
 #[test]

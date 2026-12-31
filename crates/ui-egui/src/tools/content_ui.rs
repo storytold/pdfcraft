@@ -128,6 +128,11 @@ impl TextDraft {
         self.text != self.style.text
     }
 
+    /// Whether this is an empty box of new text, which Undo discards.
+    pub(crate) fn is_empty_new(&self) -> bool {
+        self.index.is_none() && self.text.is_empty()
+    }
+
     /// The box as the history records it.
     fn typed(&self) -> Typed {
         Typed::of(self.text.clone(), self.selection, self.style.aligns.clone())

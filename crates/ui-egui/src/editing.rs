@@ -484,7 +484,7 @@ impl PdfCraftApp {
     fn discard_empty_new_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         let content = &mut view.session.content;
-        if content.draft.as_ref().is_some_and(|d| d.index.is_none() && d.text.is_empty()) {
+        if content.draft.as_ref().is_some_and(|d| d.is_empty_new()) {
             return content.finish_draft(&[]).is_none();
         }
         false
@@ -636,7 +636,7 @@ impl PdfCraftApp {
     pub(crate) fn page_typing_unapplied(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
             v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text() || ed.history.can_undo())
-                || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing() || d.history.can_undo())
+                || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing() || d.history.can_undo() || d.is_empty_new())
         })
     }
 
