@@ -1,4 +1,8 @@
-use super::{covered_japanese_chars, page_content_bytes, reopen, skia_subset_page, text_page};
+use std::sync::Arc;
+
+use pdfcraft_cos::{Document, SaveOptions, write_full};
+
+use super::{covered_japanese_chars, ink_in, page_content_bytes, reopen, skia_subset_page, text_page};
 use crate::added::{AddedText, Content, add_content, delete_content, first_undrawable, list_added, text_rect, update_content};
 use crate::text;
 
@@ -104,6 +108,22 @@ fn mixed_text_missing_glyph_refuses_without_changing_the_document() {
     assert!(error.contains("U+10FFFF"), "{error}");
     assert_eq!(page_content_bytes(&doc, 0), before);
     assert!(!doc.is_modified());
+}
+
+#[test]
+fn mixed_text_checkmark_is_drawn_after_save_and_reopen() {
+    let mut doc = text_page("");
+    let item = AddedText { text: "✓".into(), rect: [72.0, 600.0, 172.0, 650.0], size: 32.0, ..Default::default() };
+    let blank = ink_in(&doc, item.rect);
+    assert_eq!(first_undrawable(&item), None);
+    add_content(&mut doc, 0, &Content::Text(item.clone())).unwrap();
+    for saved in [reopen(&doc), Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap()] {
+        let page = pdfcraft_model::pages(&saved).remove(0);
+        // Inspect the written glyphs rather than the item's stored text or ActualText.
+        let glyphs = text::glyph_text_lines(&saved, &page).unwrap();
+        assert_eq!(glyphs.iter().map(|line| line.text.as_str()).collect::<String>(), item.text);
+        assert!(ink_in(&saved, item.rect) > blank, "the checkmark has visible ink after reopening");
+    }
 }
 
 #[test]

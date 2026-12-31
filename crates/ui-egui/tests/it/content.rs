@@ -207,12 +207,16 @@ fn mixed_text_add_editor_commits_chinese_and_keeps_an_unsupported_draft() {
     click(&mut h, point);
     assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().index, Some(0));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text("Agpq 中文 ✓".into()));
+    // U+10FFFF is a Unicode noncharacter; unlike the drawable checkmark, it has no glyph.
+    let unsupported = "Agpq 中文 \u{10ffff}";
+    assert_eq!(pdfcraft_engine::first_undrawable(&pdfcraft_engine::AddedText { text: unsupported.into(), ..Default::default() }), Some('\u{10ffff}'));
+    h.event(egui::Event::Text(unsupported.into()));
     h.run_steps(3);
+    h.get_by_label_contains("U+10FFFF");
     h.get_by_label("Done adding text").click();
     h.run_steps(3);
     assert_eq!(texts(&h), ["Agpq 中文 123"]);
-    assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().text, "Agpq 中文 ✓");
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().text, unsupported);
 }
 
 #[test]
@@ -592,14 +596,16 @@ fn refused_selected_font_draft(word: &str, reason: &str) {
 #[test]
 fn text_the_standard_fonts_cant_draw_stays_in_the_editor() {
     let _gpu = gpu();
+    let unsupported = "Hello \u{10ffff}";
+    assert_eq!(pdfcraft_engine::first_undrawable(&pdfcraft_engine::AddedText { text: unsupported.into(), ..Default::default() }), Some('\u{10ffff}'));
     let mut h = harness();
     assert!(h.execute("edit.text"));
     h.run_steps(2);
     let p = at(&h, 40.0, 300.0);
     click(&mut h, p);
-    h.event(egui::Event::Text("Hello ✓".into()));
+    h.event(egui::Event::Text(unsupported.into()));
     h.run_steps(2);
-    h.get_by_label_contains("U+2713");
+    h.get_by_label_contains("U+10FFFF");
     if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
         h.render().unwrap().save(format!("{dir}/undrawable-text.png")).unwrap();
     }
@@ -607,12 +613,12 @@ fn text_the_standard_fonts_cant_draw_stays_in_the_editor() {
     h.run_steps(3);
     assert!(texts(&h).is_empty(), "nothing was written to the page");
     let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
-    assert_eq!(draft.as_deref(), Some("Hello ✓"), "the typed text is kept");
+    assert_eq!(draft.as_deref(), Some(unsupported), "the typed text is kept");
     // A click elsewhere on the page doesn't finish it, or replace it with a new box.
     let elsewhere = at(&h, 40.0, 150.0);
     click(&mut h, elsewhere);
     let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
-    assert_eq!(draft.as_deref(), Some("Hello ✓"), "clicking elsewhere keeps the typed text");
+    assert_eq!(draft.as_deref(), Some(unsupported), "clicking elsewhere keeps the typed text");
     assert!(texts(&h).is_empty());
     // Once the text can be drawn, Done adds it (Done took the focus, so edit the draft directly).
     if let Some(d) = h.state_mut().views[0].session.content.draft.as_mut() {
