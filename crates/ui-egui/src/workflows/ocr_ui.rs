@@ -1540,7 +1540,8 @@ mod tests {
 
     /// #9828: the question about an earlier recognition says "this page", so it is asked only while
     /// that page is in view and Edit is on. If the reader has moved on when the result arrives,
-    /// nothing is asked, and the page is judged again once Edit is on with it in view.
+    /// nothing is asked, and the page is judged again once Edit is on with it in view. In Read mode,
+    /// which leaves the Edit tool picked, and beneath a dialog it isn't asked before they end.
     #[test]
     fn the_question_about_an_earlier_recognition_is_asked_only_over_its_page() {
         let ctx = egui::Context::default();
@@ -1549,6 +1550,10 @@ mod tests {
         app.session.apply(doc, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();
         let info = app.session.get(doc).unwrap().info.clone();
         app.views[0].document_changed(&ctx, &info);
+        let earlier = || {
+            let skipped = Some(pdfcraft_engine::ocr::ONLY_AN_EARLIER_RECOGNITION.to_string());
+            vec![OcrPage { page: 0, words: Vec::new(), already_on_page: 0, skipped, notes: Vec::new() }]
+        };
         // Edit reads page 1 and finds only an earlier recognition; `meanwhile` happens before the
         // result arrives. Whether the question is asked.
         let asked = |app: &mut PdfCraftApp, meanwhile: &dyn Fn(&mut PdfCraftApp)| {
@@ -1557,8 +1562,7 @@ mod tests {
             app.views[started].auto_ocr_tried.insert(0);
             app.ocr_run = Some(run_of(app, true, false));
             meanwhile(app);
-            let skipped = Some(pdfcraft_engine::ocr::ONLY_AN_EARLIER_RECOGNITION.to_string());
-            deliver(app, &jobs, doc, Ok(vec![OcrPage { page: 0, words: Vec::new(), already_on_page: 0, skipped, notes: Vec::new() }]));
+            deliver(app, &jobs, doc, Ok(earlier()));
             app.poll_ocr(&ctx);
             assert!(app.ocr_run.is_none(), "the run is over");
             let asked = app.prompts.recognize_again.take().is_some();
@@ -1579,6 +1583,27 @@ mod tests {
         app.views[0].auto_ocr_tried.clear();
         assert!(asked(&mut app, &|app| app.toggle_split(&ctx)), "asked in the second view");
         assert_eq!((app.active, found(&mut app)), (Some(1), None), "asked once there");
+
+        // Read mode, or a dialog, comes up before the result: it waits, and the question with it.
+        for read_mode in [true, false] {
+            let (mut app, jobs) = app_on_manual_jobs();
+            let doc = app.active_ids().unwrap().1;
+            app.views[0].auto_ocr_tried.insert(0);
+            app.ocr_run = Some(run_of(&app, true, false));
+            if read_mode {
+                app.mode = Mode::Read;
+            } else {
+                crate::js_dialogs::open_console(&mut app);
+            }
+            deliver(&app, &jobs, doc, Ok(earlier()));
+            app.poll_ocr(&ctx);
+            assert!(app.edit_is_on(), "Edit is still picked");
+            assert!(app.ocr_run.is_some() && app.prompts.recognize_again.is_none(), "not asked yet (Read mode: {read_mode})");
+            app.mode = Mode::Edit;
+            close_dialogs(&mut app);
+            app.poll_ocr(&ctx);
+            assert!(app.ocr_run.is_none() && app.prompts.recognize_again.is_some(), "asked once it is over (Read mode: {read_mode})");
+        }
     }
 
     /// #6655: Edit's recognition is still known once the history is full and its oldest steps are
