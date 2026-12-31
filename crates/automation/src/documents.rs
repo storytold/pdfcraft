@@ -1,6 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
-use super::paths::{child, read_input, write_atomic};
+use super::paths::{child, read_input, read_input_bytes, same_identity, write_atomic};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
@@ -990,6 +990,13 @@ impl Automation {
         if tool == "doc_export_all_images" {
             let min = u32::try_from(a.opt_int("min_size")?.unwrap_or(0).max(0)).unwrap_or(u32::MAX);
             let out = pdfcraft_engine::export::extract_images(&doc.export_source(), &pages, min).map_err(failed)?;
+            let planned: Vec<PathBuf> = out
+                .images
+                .iter()
+                .enumerate()
+                .map(|(k, img)| child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len())))
+                .collect();
+            self.refuse_taken(&planned)?;
             let mut files = Vec::new();
             for (k, img) in out.images.iter().enumerate() {
                 let path = child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len()));
@@ -1007,6 +1014,8 @@ impl Automation {
             "tiff" | "tif" => pdfcraft_engine::export::ImageFormat::Tiff,
             f => return Err(ToolError::InvalidArgs(format!("unknown format {f:?} (png, jpeg, tiff)"))),
         };
+        let planned: Vec<PathBuf> = pages.iter().map(|p| child(&folder, &format!("{stem}_page_{}.{}", p + 1, format.extension()))).collect();
+        self.refuse_taken(&planned)?;
         let mut files = Vec::new();
         let mut lowered = Vec::new();
         // A write error stops the export as it is, not as a page error.
@@ -1037,6 +1046,24 @@ impl Automation {
         } else {
             Ok(json!({ "count": files.len(), "files": files, "lower_dpi": lowered }))
         }
+    }
+
+    /// Refuses a derived-name export before any of its files is written, when one of them is taken:
+    /// an entry already there (a link that leads nowhere included), or another open document's
+    /// file. The refusal names the taken files; nothing is written.
+    fn refuse_taken(&self, paths: &[PathBuf]) -> Result<()> {
+        let taken: Vec<String> = paths
+            .iter()
+            .filter(|p| {
+                p.symlink_metadata().is_ok()
+                    || self.session.docs().iter().any(|d| d.path.as_deref().is_some_and(|open| same_identity(Path::new(open), p.as_path())))
+            })
+            .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .collect();
+        if taken.is_empty() {
+            return Ok(());
+        }
+        Err(failed(format!("nothing was exported: these names are already taken: {}", taken.join(", "))))
     }
 
     pub(crate) fn doc_protect(&mut self, a: &Args) -> Result<Value> {

@@ -127,6 +127,25 @@ pub(crate) fn unused(dir: &Path, stem: &str) -> Result<PathBuf> {
     output_names(dir, stem).find(|p| p.symlink_metadata().is_err()).ok_or_else(|| no_unused_name(dir, stem))
 }
 
+/// Whether `a` and `b` name one file: equal paths, paths that resolve to the same file on disk, or
+/// (Unix) paths with the same device and inode, which is what a hard link is. A missing path names
+/// no file on disk.
+pub(crate) fn same_identity(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let resolved = (a.canonicalize().ok(), b.canonicalize().ok());
+    if resolved.0.is_some() && resolved.0 == resolved.1 {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+        use std::os::unix::fs::MetadataExt;
+        return x.dev() == y.dev() && x.ino() == y.ino();
+    }
+    false
+}
+
 /// The names [`unused`] picks from, in order: `<stem>.pdf`, then `<stem> (2).pdf` to `(9999)`.
 pub(crate) fn output_names<'a>(dir: &'a Path, stem: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     std::iter::once(child(dir, &format!("{stem}.pdf"))).chain((2..10_000u32).map(move |n| child(dir, &format!("{stem} ({n}).pdf"))))

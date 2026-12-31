@@ -483,6 +483,23 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_derived_name_export_refuses_a_taken_name_and_writes_nothing() {
+    let dir = staging_dir("export-taken");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    let args = json!({"doc": id.0, "folder": "out", "pages": [1], "dpi": 36});
+    let first = json(&mut a, "doc_export_images", args.clone());
+    let png = std::path::PathBuf::from(first["files"][0].as_str().unwrap());
+    std::fs::write(&png, b"keep").unwrap();
+    let before = listing(&dir.join("out"));
+    let error = a.call("doc_export_images", &args).unwrap_err().to_string();
+    assert!(error.contains("already taken") && error.contains("_page_1"), "the refusal names the file: {error}");
+    assert_eq!(std::fs::read(&png).unwrap(), b"keep", "the existing file is unchanged");
+    assert_eq!(listing(&dir.join("out")), before, "no other file is written");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The names in a folder: what a test can see was left behind.
 fn listing(dir: &Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
