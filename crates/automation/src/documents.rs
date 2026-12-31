@@ -1,9 +1,9 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{
-    PublishCheck, child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, read_input, read_input_bytes, same_identity,
-    stopped_after, write_atomic,
+    PublishCheck, child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, same_identity, stopped_after, write_atomic,
 };
+use super::paths::{read_input, read_input_bytes};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
@@ -12,6 +12,10 @@ const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 /// `doc_optimize` with `target_bytes`: (max target ppi, max JPEG quality) per extra attempt, mildest first.
 /// The quality applies only to images the caller left on JPEG; zip and retain keep their encoding.
 const TARGET_LADDER: [(f64, u8); 5] = [(110.0, 45), (96.0, 35), (72.0, 28), (54.0, 20), (36.0, 12)];
+
+/// The check a replacement runs before its staging file is made and again before its rename (see
+/// [`Automation::replacement_check`]).
+type ReplacementCheck = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 /// What `doc_optimize`'s `target_bytes` attempts kept: the copy, its report, how many
 /// optimizations ran, and the [`TARGET_LADDER`] step the copy came from (0: the caller's settings).
@@ -357,14 +361,14 @@ impl Automation {
             _ => target,
         };
         let same_file = explicit.is_none() || doc.path.as_deref().is_some_and(|p| Path::new(p) == target);
-        // Another open document's file is never written over: that document would change under it.
-        if self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| same_identity(Path::new(p), &target))) {
-            return Err(failed(format!("{}: another open document is that file; save to a different path", target.display())));
-        }
+        // Whether another open document holds the target's file. It is refused unless the file is
+        // the bytes this document itself last wrote or opened (see `refuse_overwrite`).
+        let held_elsewhere =
+            self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| same_identity(Path::new(p), &target)));
         // Whether the file exists now decides the publish: a file that is there is replaced only
         // if it still holds what the document was opened or last saved as, checked again at the
         // rename; a name that is free is published only if it is still free then.
-        let replacing = self.refuse_overwrite(id, &target, same_file)?;
+        let replacing = self.refuse_overwrite(id, &target, same_file, held_elsewhere)?;
         let check = if replacing { Some(self.replacement_check(id, &target)?) } else { None };
         // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
         let full = a.opt_bool("full")?.unwrap_or(!same_file);
@@ -402,29 +406,44 @@ impl Automation {
     /// is written then, and the message says to save to a new path. A file that is not there yet is
     /// written. `is_own` says the target is the document's own file (only the wording differs).
     ///
+    /// `held_elsewhere` says another open document's file is the target. That document would change
+    /// under the write, so the save is refused, except when the file on disk is the bytes this document
+    /// itself last wrote or opened: the file's own writer saving again. The other document's
+    /// changed-on-disk check guards it from then on. A target that is gone is refused while another
+    /// document holds its name.
+    ///
     /// Returns whether a file is there (so the write replaces it, under [`Self::replacement_check`]).
     /// Only a name that is not there at all counts as absent: any other error reading the name
-    /// refuses the save with that error, so an unreadable name is never written over.
+    /// refuses the save with that error, so an unreadable name is never written over. A folder is
+    /// not a file to replace: `true` is returned, and the write refuses it as a folder.
     ///
-    /// A file with other hard links is refused too: replacing it would leave those names with the old
-    /// bytes, while the document's file gets new ones.
-    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool) -> Result<bool> {
+    /// A regular file with other hard links is refused too: replacing it would leave those names with
+    /// the old bytes, while the document's file gets new ones. A folder always has several names (its
+    /// `..` entries), so the count is read for regular files only.
+    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool, held_elsewhere: bool) -> Result<bool> {
+        let shown = target.display();
+        let held = || failed(format!("{shown}: another open document is that file; save to a different path"));
         match std::fs::symlink_metadata(target) {
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(failed(format!("{}: {e}; not overwritten (save to a new path)", target.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return if held_elsewhere { Err(held()) } else { Ok(false) },
+            Err(e) => return Err(failed(format!("{shown}: {e}; not overwritten (save to a new path)"))),
         }
-        let shown = target.display();
-        if link_count(target).is_some_and(|n| n > 1) {
+        if target.is_dir() {
+            return Ok(true);
+        }
+        // Only a regular file is read or counted: opening a named pipe or a device waits for a writer,
+        // so the check is made on the name first and anything else is refused as a file that is not this one.
+        let regular = std::fs::metadata(target).is_ok_and(|m| m.is_file());
+        if regular && link_count(target).is_some_and(|n| n > 1) {
             return Err(failed(format!("{shown} has other hard links; saving over it would leave them with the old bytes (save to a new path)")));
         }
         let doc = self.session.get(id).ok_or_else(|| failed("the document is no longer open"))?;
         let baseline = doc.file_bytes();
-        // Only a regular file is read: opening a named pipe or a device waits for a writer, so the
-        // check is made on the name first and anything else is refused as a file that is not this one.
-        let regular = std::fs::metadata(target).is_ok_and(|m| m.is_file());
         if regular && read_input_bytes(target).is_ok_and(|bytes| bytes == *baseline) {
             return Ok(true);
+        }
+        if held_elsewhere {
+            return Err(held());
         }
         if is_own {
             Err(failed(format!("{shown} changed on disk since it was opened or last saved; not overwritten (save to a new path)")))
@@ -437,7 +456,7 @@ impl Automation {
     /// identity, where one is read), still have one name, and still hold the bytes the document was
     /// opened or last saved as. It runs before the staging file is made and again right before the
     /// rename, so a file changed in between is not replaced.
-    fn replacement_check(&self, id: DocId, target: &Path) -> Result<Box<dyn Fn(&Path) -> std::io::Result<()>>> {
+    fn replacement_check(&self, id: DocId, target: &Path) -> Result<ReplacementCheck> {
         let doc = self.session.get(id).ok_or_else(|| failed("the document is no longer open"))?;
         let baseline = doc.file_bytes();
         let key = file_key(target);
@@ -445,7 +464,7 @@ impl Automation {
             if file_key(path) != key {
                 return Err(std::io::Error::other("was replaced after it was checked; not overwritten"));
             }
-            if link_count(path).is_some_and(|n| n > 1) {
+            if std::fs::metadata(path).is_ok_and(|m| m.is_file()) && link_count(path).is_some_and(|n| n > 1) {
                 return Err(std::io::Error::other("has other hard links now; not overwritten"));
             }
             if read_input_bytes(path)? != *baseline {

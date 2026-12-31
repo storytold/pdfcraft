@@ -703,6 +703,74 @@ fn a_save_never_writes_over_another_open_document() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A document saved to a new path owns that file: its next save to the same path writes the new
+/// bytes, and the recorded path stays where it was saved.
+#[test]
+fn a_document_saved_to_a_new_path_saves_to_that_path_again() {
+    let dir = staging_dir("save-own-new-path");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({ "doc": id.0, "path": "own.pdf" }));
+    let first = std::fs::read(dir.join("own.pdf")).unwrap();
+    json(&mut a, "page_rotate", json!({ "doc": id.0, "pages": [1], "degrees": 90 }));
+    let out = json(&mut a, "doc_save", json!({ "doc": id.0, "path": "own.pdf" }));
+    assert_ne!(std::fs::read(dir.join("own.pdf")).unwrap(), first, "the second save writes the document's new bytes");
+    assert!(out["path"].as_str().unwrap().ends_with("own.pdf"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A save over the file as this document last wrote it is allowed while another open document holds
+/// that file: it is the file's own writer saving again. The holder's own later save is refused, since
+/// the file has changed under it.
+#[test]
+fn a_save_over_its_own_last_save_is_allowed_while_another_document_holds_the_file() {
+    let dir = staging_dir("save-own-bytes-held");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let writer = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({ "doc": writer.0, "path": "held.pdf" }));
+    let holder = json(&mut a, "doc_open", json!({ "path": "held.pdf" }))["doc"].clone();
+    let before = std::fs::read(dir.join("held.pdf")).unwrap();
+    json(&mut a, "page_rotate", json!({ "doc": writer.0, "pages": [1], "degrees": 90 }));
+    json(&mut a, "doc_save", json!({ "doc": writer.0 }));
+    let after = std::fs::read(dir.join("held.pdf")).unwrap();
+    assert_ne!(after, before, "the writer's new version is saved");
+    let error = a.call("doc_save", &json!({ "doc": holder })).unwrap_err().to_string();
+    assert!(error.contains("another open document"), "{error}");
+    assert_eq!(std::fs::read(dir.join("held.pdf")).unwrap(), after, "the holder does not replace the writer's version");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A save over a file another open document holds is refused once the file has diverged from what
+/// this document last wrote: another program changed it, so the bytes there are not this document's.
+#[test]
+fn a_save_over_a_held_file_that_diverged_from_its_last_save_is_refused() {
+    let dir = staging_dir("save-diverged-held");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let writer = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({ "doc": writer.0, "path": "held.pdf" }));
+    json(&mut a, "doc_open", json!({ "path": "held.pdf" }));
+    std::fs::write(dir.join("held.pdf"), b"another program's version").unwrap();
+    json(&mut a, "page_rotate", json!({ "doc": writer.0, "pages": [1], "degrees": 90 }));
+    let error = a.call("doc_save", &json!({ "doc": writer.0 })).unwrap_err().to_string();
+    assert!(error.contains("another open document"), "{error}");
+    assert_eq!(std::fs::read(dir.join("held.pdf")).unwrap(), b"another program's version");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A folder is refused as a folder, even one with subfolders: its link count is above one, which is
+/// the hard-link refusal for a file. Nothing is written in it.
+#[test]
+fn a_folder_with_subfolders_is_refused_as_a_folder_not_as_a_hard_linked_file() {
+    let dir = staging_dir("save-folder-links");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    let error = a.call("doc_save", &json!({ "doc": id.0, "path": "." })).unwrap_err().to_string();
+    assert!(error.contains("is a folder"), "{error}");
+    assert_eq!(listing(&dir), ["sub"], "nothing is written in the folder");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_save_through_a_link_to_the_document_file_keeps_the_link_and_the_path() {
