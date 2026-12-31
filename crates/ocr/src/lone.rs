@@ -28,6 +28,9 @@ const WIDEST: f32 = 1.5;
 const NEAR: f32 = 2.0;
 /// The detector grows its boxes by this many pixels on each side; these are grown the same.
 const GROW: f32 = 3.0;
+/// How many times the pixels of the page the shapes of its pieces may be read in all. Characters
+/// hardly overlap; shapes drawn one inside the other do, and past this no more get a box.
+const MAX_READS: usize = 2;
 /// Ink is darker than this percentage of the paper's grey (the image's median).
 const INK_PERCENT: u32 = 60;
 
@@ -46,6 +49,11 @@ impl Piece {
         self.top = self.top.min(other.top);
         self.right = self.right.max(other.right);
         self.bottom = self.bottom.max(other.bottom);
+    }
+
+    /// The pixels within its bounds.
+    fn pixels(&self) -> usize {
+        self.right.saturating_sub(self.left) as usize * self.bottom.saturating_sub(self.top) as usize
     }
 
     /// Whether its size alone lets it be a character.
@@ -70,10 +78,12 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
     let boxes: Vec<RectF> = words.iter().map(|w| w.bounding_rect()).collect();
     let mut replaced = vec![false; words.len()];
     let mut added = Vec::new();
+    let mut reads_left = (width as usize * height as usize).saturating_mul(MAX_READS);
     for piece in pieces {
         let (l, t, r, b) = (piece.left as f32, piece.top as f32, piece.right as f32, piece.bottom as f32);
         let h = b - t;
-        let within = |w: &RectF| w.left() >= l - 1.0 && w.right() <= r + 1.0 && w.top() >= t - 1.0 && w.bottom() <= b + 1.0;
+        // The detector's boxes are grown, so one over a part of the character can reach past its ink.
+        let within = |w: &RectF| w.left() >= l - GROW && w.right() <= r + GROW && w.top() >= t - GROW && w.bottom() <= b + GROW;
         let touches = |w: &RectF| l < w.right() + NEAR && r > w.left() - NEAR && t < w.bottom() + NEAR && b > w.top() - NEAR;
         let shares_row = |w: &RectF| {
             let tall = w.bottom() - w.top();
@@ -88,7 +98,12 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
                 on_row |= shares_row(w);
             }
         }
-        if taken || !on_row || is_stroke(&piece, pixels, width, height, threshold) {
+        if taken || !on_row {
+            continue;
+        }
+        let Some(left) = reads_left.checked_sub(piece.pixels()) else { break };
+        reads_left = left;
+        if is_stroke(&piece, pixels, width, height, threshold) {
             continue;
         }
         for (replaced, w) in replaced.iter_mut().zip(&boxes) {
@@ -278,6 +293,9 @@ mod tests {
         let part = [306.0, 58.0, 313.0, 70.0];
         let digit = one([303, 53, 317, 77]);
         assert_eq!(with_lone(&[WORD, part], &[vec![WORD_INK], digit.clone()].concat()), vec![WORD, [300.0, 50.0, 320.0, 80.0]]);
+        // The detector grows its boxes: one over the top of the digit starts above its ink.
+        let top = [304.0, 50.0, 316.0, 73.0];
+        assert_eq!(with_lone(&[WORD, top], &[vec![WORD_INK], digit.clone()].concat()), vec![WORD, [300.0, 50.0, 320.0, 80.0]]);
         // A part alone is no word: nothing says that a row of text runs there.
         assert_eq!(with_lone(&[part], &digit), vec![part]);
     }
@@ -328,6 +346,25 @@ mod tests {
         let at_the_edge = [[386, 176, 400, 200]];
         let last = Piece { left: 386, top: 176, right: 400, bottom: 200 };
         assert_eq!(characters(&page(&at_the_edge), 400, 200).map(|c| c.0), Some(vec![last]));
+    }
+
+    /// Rings drawn one inside the other are read a bounded number of times: the inner ones, which
+    /// come first, get a box and the outer ones none once the page's share is used.
+    #[test]
+    fn nested_shapes_are_read_within_a_budget() {
+        let ring = |i: u32| {
+            let [l, t, r, b] = [200 + i * 2, 10 + i * 2, 340 - i * 2, 190 - i * 2];
+            [[l, t, r, t + 1], [l, b - 1, r, b], [l, t, l + 1, b], [r - 1, t, r, b]]
+        };
+        let ink: Vec<[u32; 4]> = (0..30).flat_map(ring).collect();
+        let word = [5.0, 12.0, 195.0, 188.0];
+        let found = with_lone(&[word], &ink);
+        // One ring alone would get its box.
+        let outer = [197.0, 7.0, 343.0, 193.0];
+        assert_eq!(with_lone(&[word], &ring(0)), vec![word, outer]);
+        let pixels: u32 = (0..30).map(|i| (140 - i * 4) * (180 - i * 4)).sum();
+        assert!(pixels > 2 * 400 * 200, "the rings are more than the page's share");
+        assert!(found.len() > 1 && !found.contains(&outer), "{found:?}");
     }
 
     #[test]
