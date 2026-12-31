@@ -290,7 +290,9 @@ fn write_style(doc: &Document, d: &mut Dict, s: &LinkStyle, old: Option<LinkStyl
         }
         // Underlining requires /BS. It takes precedence over /Border (including the
         // radii), but the original dash pattern can still be used if switched back.
-        if let Some(pattern) = values.get(3) {
+        if let Some(pattern) = values.get(3)
+            && crate::draw::usable_dash(doc, pattern)
+        {
             border.set(b"D".to_vec(), pattern.clone());
         }
         if !resize && let Some(w) = values.get(2) {
@@ -311,7 +313,7 @@ fn write_style(doc: &Document, d: &mut Dict, s: &LinkStyle, old: Option<LinkStyl
                 "S"
             }),
         );
-        if s.dashed && border.get(b"D").is_none() {
+        if s.dashed && !border.get(b"D").is_some_and(|pattern| crate::draw::usable_dash(doc, pattern)) {
             border.set(b"D".to_vec(), dash());
         }
     }

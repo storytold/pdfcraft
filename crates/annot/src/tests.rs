@@ -1736,6 +1736,40 @@ mod link_appearance {
         }
     }
 
+    fn pattern(doc: &Document) -> Option<Object> {
+        list(doc, 0)[0].get(b"BS")?.as_dict()?.get(b"D").cloned()
+    }
+
+    #[test]
+    fn choosing_dashed_replaces_only_unusable_patterns() {
+        for (value, shared, valid) in
+            [("[0 0]", "null", false), ("[]", "null", false), ("[6 0 R 5]", "-1", false), ("6 0 R", "[9 5]", true), ("[6 0 R 5]", "9", true)]
+        {
+            let doc = pair(&format!("/BS << /S /S /W 1 /D {value} >>"), shared);
+            let expected = if valid { pattern(&doc) } else { Some(Object::Array(vec![Object::Int(3)])) };
+            let doc = edited(doc, |s| s.dashed = true);
+            assert_eq!(pattern(&doc), expected, "{value} with {shared}");
+        }
+    }
+
+    #[test]
+    fn invalid_dashes_survive_an_unrelated_edit() {
+        let doc = pair("/BS << /S /D /W 1 /D [] >>", "null");
+        let doc = edited(doc, |s| s.width = 2.);
+        assert_eq!(pattern(&doc), Some(Object::Array(vec![])));
+    }
+
+    #[test]
+    fn underlining_ignores_an_empty_legacy_pattern() {
+        let doc = edited(pair("/Border [0 0 1 []]", "null"), |s| s.underline = true);
+        assert_eq!(pattern(&doc), None);
+        let doc = edited(doc, |s| {
+            s.underline = false;
+            s.dashed = true;
+        });
+        assert_eq!(pattern(&doc), Some(Object::Array(vec![Object::Int(3)])));
+    }
+
     #[test]
     fn underline_carries_the_legacy_dash_pattern() {
         let doc = edited(pair("/Border [2 4 3 [9 5]]", "null"), |s| {

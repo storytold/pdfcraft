@@ -229,6 +229,13 @@ fn weight(o: &Object, limit: usize) -> Result<usize, usize> {
     Ok(count)
 }
 
+/// Whether a stored pattern would actually draw dashes. Resolve the array and its
+/// numbers only for validation so an editor can keep the original references.
+pub(crate) fn usable_dash(doc: &Document, pattern: &Object) -> bool {
+    let direct = direct_value(doc, pattern, 1, &mut INLINE_BUDGET.clone());
+    appearance::dash_array(direct.as_ref().unwrap_or(pattern)).is_some()
+}
+
 /// `o` with references followed `depth` levels into arrays and dictionaries, or `None` when there
 /// is nothing to follow (or it may not be: a stream, an over-budget object, a chain of references).
 fn direct_value(doc: &Document, o: &Object, depth: usize, budget: &mut usize) -> Option<Object> {
