@@ -244,6 +244,8 @@ pub struct ContentView {
     /// The selected added item: (page, index among the page's items).
     pub selected: Option<(usize, usize)>,
     pub draft: Option<TextDraft>,
+    /// The new box Undo last discarded with typing to redo, and the document bytes it was open over.
+    pub(crate) discarded: Option<(TextDraft, Arc<Vec<u8>>)>,
     pub(crate) queued: Option<QueuedText>,
     /// Select the item an add creates (the page's item count before it).
     pub select_added: Option<(usize, usize)>,
@@ -605,7 +607,7 @@ impl<'a> AddTextTool<'a> {
         // session on the same background press, so whichever runs first finds the other done.
         let typed = cv.queue_draft(added);
         // The Format panel styles the new text, not the box just kept.
-        (cv.selected, cv.select_added) = (None, None);
+        (cv.selected, cv.select_added, cv.discarded) = (None, None, None);
         let at = frame.display(at);
         let mut style = self.style.clone();
         if self.font_page != Some((self.doc.id, page)) {

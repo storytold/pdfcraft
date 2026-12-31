@@ -1582,6 +1582,48 @@ fn undo_discards_an_empty_new_box_with_no_document_step() {
     assert!(h.state().views[0].session.content.draft.is_none(), "the empty box is gone");
 }
 
+/// Redo after Undo took a new box's typing and then the box reopens the box, then puts the typing back.
+#[test]
+fn redo_reopens_a_discarded_new_box_and_its_typing() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Typed".into()));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    let text = |h: &Harness<PdfCraftApp>| h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    for (command, left) in [("edit.undo", Some("")), ("edit.undo", None), ("edit.redo", Some("")), ("edit.redo", Some("Typed"))] {
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+        assert!(h.execute(command), "{command} is enabled, leaving {left:?}");
+        h.run_steps(3);
+        assert_eq!(text(&h).as_deref(), left, "after {command}");
+    }
+}
+
+/// A box Undo discarded does not come back once the document has changed.
+#[test]
+fn redo_does_not_reopen_a_discarded_box_after_a_document_edit() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Typed".into()));
+    h.run_steps(2);
+    for _ in 0..2 {
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+    }
+    let text = pdfcraft_engine::AddedText { rect: [40.0, 195.0, 240.0, 210.0], text: "Other".into(), ..Default::default() };
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    h.run_steps(2);
+    assert!(!h.execute("edit.redo"), "there is nothing to redo");
+    assert!(h.state().views[0].session.content.draft.is_none());
+}
+
 /// Redo from the menu after Undo in an added text box, with nothing for the document to redo: the
 /// menu item follows the box's own Redo too, and puts the typing back.
 #[test]

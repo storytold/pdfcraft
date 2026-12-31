@@ -482,18 +482,40 @@ impl PdfCraftApp {
 
     /// Discards an empty, never-applied added text box as this Undo's own step; true when it did.
     fn discard_empty_new_box(&mut self) -> bool {
-        let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        let content = &mut view.session.content;
+        let Some((i, id)) = self.active_ids() else { return false };
+        let bytes = self.session.get(id).map(|doc| doc.bytes.clone());
+        let Some(content) = self.views.get_mut(i).map(|v| &mut v.session.content) else { return false };
         if content.draft.as_ref().is_some_and(|d| d.is_empty_new()) {
+            content.discarded = content.draft.clone().filter(|d| d.history.can_redo()).zip(bytes);
             return content.finish_draft(&[]).is_none();
         }
         false
     }
 
+    /// Whether Redo can reopen the box Undo discarded: no other box is open, a text tool is in use and the document is the same.
+    fn can_reopen_discarded_box(&self) -> bool {
+        let Some((i, id)) = self.active_ids() else { return false };
+        let (Some(view), Some(doc)) = (self.views.get(i), self.session.get(id)) else { return false };
+        matches!(self.quick_tool, crate::QuickTool::AddText | crate::QuickTool::EditText)
+            && view.session.line_editor.is_none()
+            && view.session.content.draft.is_none()
+            && view.session.content.discarded.as_ref().is_some_and(|(_, bytes)| std::sync::Arc::ptr_eq(bytes, &doc.bytes))
+    }
+
+    /// Reopens the box Undo discarded, with its typing to redo; true when it did.
+    fn reopen_discarded_box(&mut self) -> bool {
+        if !self.can_reopen_discarded_box() {
+            return false;
+        }
+        let Some(content) = self.active.and_then(|i| self.views.get_mut(i)).map(|v| &mut v.session.content) else { return false };
+        content.draft = content.discarded.take().map(|(draft, _)| crate::TextDraft { focus: true, ..draft });
+        content.draft.is_some()
+    }
+
     pub fn redo(&mut self, ctx: &egui::Context) {
         if self.combine_showing() {
             self.combine_history_step(ctx, false);
-        } else if !self.redo_in_page_box() {
+        } else if !self.redo_in_page_box() && !self.reopen_discarded_box() {
             if let Some((i, _)) = self.active_ids()
                 && self.views[i].session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)
             {
@@ -628,7 +650,7 @@ impl PdfCraftApp {
         if let Some(ed) = &view.session.line_editor {
             return ed.history.can_redo();
         }
-        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
+        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo()) || self.can_reopen_discarded_box()
     }
 
     /// Typing in a box on the page (a paragraph being edited, added text) that the page doesn't
