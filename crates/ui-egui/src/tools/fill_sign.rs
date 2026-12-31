@@ -594,8 +594,8 @@ const SAVED_LISTS: [SavedList; 2] = [
 
 /// Saved previews and add/change/remove controls, shared by the left panel and quick-tool picker: a card for every
 /// saved signature, then every saved initials, each list followed by its Add button. Returns the command the user
-/// chose, with the card it acts on made the active one. A card's Change opens the pad itself: its entry becomes the
-/// active one only on Apply.
+/// chose, with a card that is used made the active one. A card's Change and Remove act on its own entry here: a
+/// changed entry becomes the active one only on Apply, and removing another entry leaves the active one alone.
 pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp) -> Option<&'static str> {
     let mut command = None;
     for list in &SAVED_LISTS {
@@ -678,6 +678,10 @@ fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList
             return None;
         }
         let library = if list.initials { &mut app.initials } else { &mut app.signatures };
+        if id == list.remove_id {
+            library.remove(key);
+            return None;
+        }
         library.select(key).then_some(id)
     });
     let full = if list.initials { app.initials.is_full() } else { app.signatures.is_full() };

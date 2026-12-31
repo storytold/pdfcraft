@@ -1504,6 +1504,35 @@ fn cancelling_a_change_keeps_the_signature_that_was_ready_to_place() {
 }
 
 #[test]
+fn removing_another_card_keeps_the_signature_that_was_ready_to_place() {
+    // The card in use, the card removed, and the one in use afterwards.
+    for (ready, gone, after) in [(1, 3, "Ada"), (1, 2, "Ada"), (3, 1, "Cy"), (2, 2, "Ada"), (1, 1, "Bea"), (3, 3, "Bea")] {
+        for initials in [false, true] {
+            let mut h = harness();
+            for name in ["Ada", "Bea", "Cy"] {
+                let library = if initials { &mut h.state_mut().initials } else { &mut h.state_mut().signatures };
+                assert!(library.add("", SavedSig::Typed(name.into())));
+            }
+            h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+            h.state_mut().set_left_open(true);
+            h.run_steps(3);
+            let what = if initials { "Initials" } else { "Signature" };
+            press(&mut h, &format!("{what} {ready}"));
+            h.run_steps(2);
+            hover_card(&mut h, &format!("{what} {gone}"));
+            // A card's actions sit on its lower edge: scroll to the button under the list, so none is past the fold.
+            reveal(&mut h, if initials { "Add other initials" } else { "Add another signature" });
+            hover_card(&mut h, &format!("{what} {gone}"));
+            h.get_by_label(&format!("Remove {what} {gone}")).click();
+            h.run_steps(3);
+            let library = if initials { &h.state().initials } else { &h.state().signatures };
+            assert_eq!(library.len(), 2, "{what} {ready} in use, {gone} removed");
+            assert_eq!(library.active().cloned(), Some(SavedSig::Typed(after.into())), "{what} {ready} in use, {gone} removed");
+        }
+    }
+}
+
+#[test]
 fn a_changed_signature_replaces_only_the_entry_its_pad_opened_on() {
     let typed = |text: &str| SavedSig::Typed(text.into());
     let saved = |h: &Harness<'static, PdfCraftApp>| h.state().signatures.entries().iter().map(|e| e.signature.clone()).collect::<Vec<_>>();

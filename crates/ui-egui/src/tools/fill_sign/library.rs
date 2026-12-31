@@ -154,9 +154,17 @@ impl SignatureLibrary {
 
     /// Remove the active entry; the one before it (or the new first one) becomes active.
     pub fn remove_active(&mut self) {
-        if self.active < self.entries.len() {
-            self.entries.remove(self.active);
-            self.active = self.active.saturating_sub(1).min(self.entries.len().saturating_sub(1));
+        self.remove(self.active);
+    }
+
+    /// Remove entry `i`. Another active entry stays active; removing the active one hands over as
+    /// [`Self::remove_active`] does. With no entry `i` nothing changes.
+    pub fn remove(&mut self, i: usize) {
+        if i < self.entries.len() {
+            self.entries.remove(i);
+            if i <= self.active {
+                self.active = self.active.saturating_sub(1);
+            }
         }
     }
 
