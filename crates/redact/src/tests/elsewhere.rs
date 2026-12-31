@@ -260,7 +260,7 @@ fn a_large_attachment_does_not_starve_the_comment_search() {
         b"<< /Names [(big.bin) 7 0 R] >>".to_vec(),
         b"<< /Type /Annot /Subtype /Text /Rect [0 0 50 50] /Contents (Unrelated note) >>".to_vec(),
         b"<< /Type /Filespec /F (big.bin) /EF << /F 8 0 R >> >>".to_vec(),
-        stream("", &vec![b'x'; 4 << 20]),
+        stream("", vec![b'x'; 4 << 20]),
     ]);
     let found = crate::elsewhere::find(&doc, &removed, true);
     assert_eq!(found.comments, 0, "{found:?}");
