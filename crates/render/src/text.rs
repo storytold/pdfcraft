@@ -110,6 +110,13 @@ pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words:
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
 }
 
+/// `text`'s lines and runs of white space as one line, a query for [`PageText::find`]: a line
+/// break is a single space, except where the page search reads none (between two Chinese or
+/// Japanese characters, after a soft hyphen), where a space would stop the query matching.
+pub fn query_of_lines(text: &str) -> String {
+    search::query_of_lines(text)
+}
+
 /// The text of one page, in content order, with line structure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageText {

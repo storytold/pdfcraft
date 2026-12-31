@@ -127,7 +127,7 @@ fn widget_text_repeated_in_many_instances_spends_the_widget_budget() {
     let field = format!(r#"<field name="f" w="1in" h="0.3in"><ui><textEdit/></ui><assist><toolTip>{tip}</toolTip></assist></field>"#);
     let many =
         format!(r#"<template><subform layout="tb"><subform layout="tb"><occur initial="100" max="-1"/>{field}</subform></subform></template>"#);
-    assert!(matches!(layout_xml(&many), Err(XfaError::TooLarge(m)) if m.contains("field text")), "repeated tooltips must be refused");
+    assert!(matches!(layout_xml(&many), Err(XfaError::TooLarge(m)) if m.contains("fields hold too much text")), "repeated tooltips must be refused");
     let few = format!(r#"<template><subform layout="tb"><subform layout="tb"><occur initial="5" max="-1"/>{field}</subform></subform></template>"#);
     assert!(layout_xml(&few).is_ok(), "a few copies lay out");
 }
@@ -145,7 +145,7 @@ fn button_caption_and_script_repeated_in_many_instances_spend_the_widget_budget(
         let form = |n: usize| {
             format!(r#"<template><subform layout="tb"><subform layout="tb"><occur initial="{n}" max="-1"/>{field}</subform></subform></template>"#)
         };
-        assert!(matches!(layout_xml(&form(100)), Err(XfaError::TooLarge(m)) if m.contains("field text")), "repeated buttons must be refused");
+        assert!(matches!(layout_xml(&form(100)), Err(XfaError::TooLarge(m)) if m.contains("fields hold too much text")), "repeated buttons must be refused");
         assert!(layout_xml(&form(5)).is_ok(), "a few copies lay out");
     }
 }
