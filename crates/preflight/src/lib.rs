@@ -1577,12 +1577,23 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     // The catalog's metadata as it was, put back if problems remain: the claim is written only
     // for a file that then passes the checks (#6845).
     let earlier_metadata = cat.get(b"Metadata").cloned();
+    // An earlier metadata stream is replaced where it stands: left in the file, its own problems
+    // would still be found and keep the file from conforming.
+    let earlier_stream =
+        earlier_metadata.as_ref().and_then(Object::as_ref).map(|r| (r, doc.get(r))).filter(|(_, o)| matches!(&**o, Object::Stream(_)));
     let x = xmp::packet(doc, level);
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
     md.set(b"Subtype".to_vec(), Object::name("XML"));
     // Metadata stays uncompressed so other tools can find it.
-    let m = doc.add(Object::Stream(Stream::from_raw(md, x.into_bytes())));
+    let stream = Object::Stream(Stream::from_raw(md, x.into_bytes()));
+    let m = match &earlier_stream {
+        Some((r, _)) => {
+            doc.set_existing(*r, stream)?;
+            *r
+        }
+        None => doc.add(stream),
+    };
     cat.set(b"Metadata".to_vec(), Object::Ref(m));
     fixed.push(format!("Identified the file as {} in its XMP metadata", level.label()));
     doc.update_dict(root, |c| *c = cat)?;
@@ -1681,7 +1692,10 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
                 c.remove(b"Metadata");
             }
         })?;
-        doc.free(m);
+        match earlier_stream {
+            Some((r, o)) => doc.set_existing(r, (*o).clone())?,
+            None => doc.free(m),
+        }
         let claim = format!("Identified the file as {} in its XMP metadata", level.label());
         fixed.retain(|f| *f != claim);
         // The list is taken from the document as it now is, without the identification a failed
