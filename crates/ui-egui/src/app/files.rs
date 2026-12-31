@@ -1067,7 +1067,7 @@ impl PdfCraftApp {
     pub(crate) fn open_path_then(&mut self, ctx: &egui::Context, path: &str, then: Option<&'static str>) -> OpenOutcome {
         let routed_before = self.window_open_requests.len();
         let outcome = self.open_path_request(path, then, None, None);
-        // A file that was open already is focused at once, and the tool it was opened for runs on it.
+        // A managed window runs the tool when it selects the routed tab. Only run it here for an immediate selection.
         if let (OpenOutcome::Focused, Some(command)) = (&outcome, then)
             && self.window_open_requests.len() == routed_before
             && let Some((_, doc)) = self.active_ids()
