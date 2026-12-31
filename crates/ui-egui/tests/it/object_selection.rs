@@ -471,6 +471,17 @@ fn a_disabled_level_button_says_why() {
 }
 
 #[test]
+fn a_level_button_disabled_by_unsaved_typing_says_to_apply_or_cancel_it() {
+    let _gpu = crate::gpu();
+    let mut h = levels_harness("BT /F1 12 Tf 40 300 Td (Alpha) Tj ET BT /F1 12 Tf 40 150 Td (Beta) Tj ET");
+    let p = at(&h, 55.0, 200.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.state_mut().views[0].session.line_editor.as_mut().expect("the paragraph is open").text = "A draft still being edited".into();
+    h.run_steps(3);
+    assert_level_reason(&mut h, "Bring forward", "Apply or cancel the text edit first");
+}
+
+#[test]
 fn the_level_buttons_are_always_shown_and_follow_any_selection() {
     let mut h = harness();
     for label in LEVEL_BUTTONS {

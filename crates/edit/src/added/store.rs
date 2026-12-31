@@ -604,38 +604,29 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
         let last = candidates.iter().filter_map(|&i| i.checked_add(2)).max().unwrap_or(raw.len()).min(raw.len());
         let mut prefix = p.dict.clone();
         prefix.set(b"Contents".to_vec(), Object::Array(raw[..last].to_vec()));
-        let streams = match crate::text::content_streams(doc, &prefix) {
-            Ok(streams) => streams,
-            Err(e) if !needs_path.is_empty() => return Err(e),
-            Err(_) => Vec::new(),
-        };
-        if streams.is_empty() {
-            for (_, _, opening, closing) in wrappers.iter_mut().flatten() {
-                *opening = false;
-                *closing = false;
-            }
-        } else {
-            let pieces = crate::text::joined(&streams);
-            let ops = pieces.parse().ops;
-            let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
-            let joined = crate::restack::JoinedReplay::new(&ops, &pieces, last);
-            for j in needs_path {
-                let Some(entry) = raw.get(j) else { continue };
-                wrappers[j] = replay_wrapper(doc, entry, entry_path_open.get(j).copied().unwrap_or(false))
-                    .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing));
-            }
-            for &i in &candidates {
-                let (Some(open), Some(close)) = (i.checked_sub(1), i.checked_add(1)) else { continue };
-                let pair = close < raw.len()
-                    && wrappers[open].is_some_and(|(_, _, opening, closing)| opening && !closing)
-                    && wrappers[close].is_some_and(|(_, _, opening, closing)| !opening && closing)
-                    && joined.pair_is_joined(open, close);
-                if !pair {
-                    for j in [open, close] {
-                        if let Some((_, _, opening, closing)) = wrappers.get_mut(j).and_then(Option::as_mut) {
-                            *opening = false;
-                            *closing = false;
-                        }
+        // Refuse the delete when the prefix can't be read: keeping the wrappers while dropping the
+        // item would leave them owned by a drawing the page no longer lists.
+        let streams = crate::text::content_streams(doc, &prefix)?;
+        let pieces = crate::text::joined(&streams);
+        let ops = pieces.parse().ops;
+        let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
+        let joined = crate::restack::JoinedReplay::new(&ops, &pieces, last);
+        for j in needs_path {
+            let Some(entry) = raw.get(j) else { continue };
+            wrappers[j] = replay_wrapper(doc, entry, entry_path_open.get(j).copied().unwrap_or(false))
+                .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing));
+        }
+        for &i in &candidates {
+            let (Some(open), Some(close)) = (i.checked_sub(1), i.checked_add(1)) else { continue };
+            let pair = close < raw.len()
+                && wrappers[open].is_some_and(|(_, _, opening, closing)| opening && !closing)
+                && wrappers[close].is_some_and(|(_, _, opening, closing)| !opening && closing)
+                && joined.pair_is_joined(open, close);
+            if !pair {
+                for j in [open, close] {
+                    if let Some((_, _, opening, closing)) = wrappers.get_mut(j).and_then(Option::as_mut) {
+                        *opening = false;
+                        *closing = false;
                     }
                 }
             }
