@@ -771,7 +771,9 @@ fn walk(
                 page: page_of.get(&w).copied(),
                 rect: [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])],
                 on_state: on_state.filter(|_| matches!(kind, FieldKind::CheckBox | FieldKind::Radio)),
-                state: wd.name(b"AS").map(name_text),
+                // Read the same resolved state used by imports so the setter cannot mistake
+                // a read-only selected widget for an unchecked one.
+                state: wd.get(b"AS").and_then(|state| doc.resolve(state).as_name().map(name_text)),
                 tab: usize::MAX,
                 locked: annot_flags & 128 != 0,
                 hidden: annot_flags & (2 | 32) != 0,

@@ -889,27 +889,37 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
                                 .and_then(|v| v.as_name().map(pdfcraft_forms::name_text))
                                 .or_else(|| if current_v.is_none() { f.value.first().cloned() } else { None });
                             let mut missing = None;
-                            let mut active = None;
+                            let mut compatible_active = None;
+                            let mut active_count = 0;
+                            let mut explicit_for_value = false;
                             for (j, w) in f.widgets.iter().enumerate() {
                                 let Some(on) = w.on_state.as_deref() else { continue };
                                 let state = doc.get(w.obj).as_dict().and_then(|d| d.get(b"AS")).map(|s| doc.resolve(s));
                                 let state = state.as_ref().and_then(|s| s.as_name());
                                 if state.is_some_and(|s| s == pdfcraft_forms::name_bytes(on)) {
-                                    active = Some(j);
-                                    break;
+                                    active_count += 1;
+                                    explicit_for_value |= value.as_deref() == Some(on);
+                                    if f.export_of(j) == Some(first.as_str()) && compatible_active.is_none() {
+                                        compatible_active = Some(j);
+                                    }
                                 }
                                 if state.is_none() && value.as_deref() == Some(on) && missing.is_none() {
                                     missing = Some(j);
                                 }
                             }
-                            let active = active.or(missing);
-                            if active.is_some_and(|j| f.export_of(j) == Some(first.as_str()) && f.widgets[j].on_state == value) {
+                            if let Some(j) = missing.filter(|_| !explicit_for_value) {
+                                active_count += 1;
+                                if f.export_of(j) == Some(first.as_str()) && compatible_active.is_none() {
+                                    compatible_active = Some(j);
+                                }
+                            }
+                            if active_count == 1 && compatible_active.is_some_and(|j| f.widgets[j].on_state == value) {
                                 // Reimport of the current selection is a successful no-op, including
                                 // a selected read-only widget. Do not ask the setter to pick it again.
                                 report.fields += 1;
                                 continue;
                             }
-                            let matching = (i..f.widgets.len()).find(|&j| f.export_of(j) == Some(first.as_str()));
+                            let matching = compatible_active.or_else(|| (i..f.widgets.len()).find(|&j| f.export_of(j) == Some(first.as_str())));
                             if matching.is_none() {
                                 report.rejected.push(name.clone());
                                 continue;

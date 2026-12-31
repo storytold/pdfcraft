@@ -3539,3 +3539,56 @@ fn repeated_radio_import_entries_use_live_selection_not_initial_snapshot() {
     assert!(!f.widget_on(0) && f.widget_on(1), "last entry wins");
     assert_eq!(f.export_values(), vec!["X"]);
 }
+
+#[test]
+fn importing_an_exclusive_radio_selection_normalizes_multiple_active_widgets() {
+    for (locked, indirect) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut doc = blank();
+        for (i, state) in ["S", "L"].into_iter().enumerate() {
+            let x = 80.0 + 20.0 * i as f64;
+            add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: state.into() }, None).unwrap();
+        }
+        let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+        let state = f.widgets[0].on_state.as_ref().unwrap().clone();
+        let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+        doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+        doc.update_dict(f.obj, |d| d.set(b"Opt".to_vec(), Object::Array(["X", "Y"].map(|s| Object::String(PdfString::text(s))).to_vec()))).unwrap();
+        set_value(&mut doc, "Size", &FieldValue::Widget(0)).unwrap();
+        let selected = if indirect { Object::Ref(doc.add(Object::name(&state))) } else { Object::name(&state) };
+        doc.update_dict(f.widgets[1].obj, |d| {
+            d.set(b"AS".to_vec(), selected);
+            if locked {
+                d.set(b"Ff".to_vec(), Object::Int(1));
+            }
+        })
+        .unwrap();
+        let mut doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+        let raw_state = |d: &Document, widget: ObjRef| {
+            let object = d.get(widget);
+            let a = object.as_dict().unwrap().get(b"AS").unwrap();
+            (a.as_ref().is_some(), pdfcraft_forms::name_text(d.resolve(a).as_name().unwrap()))
+        };
+        let parent_value = |d: &Document, parent: ObjRef| {
+            let object = d.get(parent);
+            let value = object.as_dict().unwrap().get(b"V").unwrap();
+            pdfcraft_forms::name_text(d.resolve(value).as_name().unwrap())
+        };
+        assert_eq!(raw_state(&doc, f.widgets[0].obj), (false, state.clone()));
+        assert_eq!(raw_state(&doc, f.widgets[1].obj), (indirect, state.clone()));
+        assert_eq!(parent_value(&doc, f.obj), state);
+        assert_eq!(f.widgets[1].read_only, locked);
+        let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>X</value></field></fields></xfdf>"#;
+        let report = import(&mut doc, xml).unwrap();
+        let back = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&back).into_iter().find(|f| f.name == "Size").unwrap();
+        assert_eq!(raw_state(&back, f.widgets[0].obj), (false, state.clone()));
+        assert_eq!(raw_state(&back, f.widgets[1].obj), (locked && indirect, if locked { state.clone() } else { "Off".into() }));
+        assert_eq!(parent_value(&back, f.obj), state);
+        assert_eq!(f.widgets[1].read_only, locked);
+        assert_eq!(report.rejected.contains(&"Size".to_string()), locked, "locked={locked}, indirect={indirect}");
+        assert_eq!(report.fields, usize::from(!locked));
+        assert!(f.widget_on(0));
+        assert_eq!(f.widget_on(1), locked);
+    }
+}
