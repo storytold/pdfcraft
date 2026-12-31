@@ -1,13 +1,11 @@
 //! "Copy text" on a comment: its note, or for a text markup without one, the page text it marks.
 
 use super::{DocId, DocumentCopyJob, PdfCraftApp};
-use pdfcraft_render::PageText;
+use crate::canvas::PageSession;
+use pdfcraft_render::{Annotation, DocInfo, MAX_MARK_QUADS, PageInfo, PageText};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-/// The page text layers a view has read.
-pub(crate) type Texts = HashMap<usize, Arc<PageText>>;
-use pdfcraft_render::{Annotation, DocInfo, PageInfo};
 
 /// A mark's covered quads and the page they lie on, taken for a copy that reads the text elsewhere.
 pub(crate) struct Mark {
@@ -16,58 +14,151 @@ pub(crate) struct Mark {
     pub(crate) quads: Vec<[f32; 8]>,
 }
 
+/// What "Copy text" can do for a comment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyText {
+    /// There is a note, or text to read under the mark.
+    Ready,
+    /// The comment has no note and marks no text.
+    NoText,
+    /// The page's text could not be read.
+    Unreadable,
+    /// The mark has more quads than are read.
+    TooLarge,
+}
+
+impl CopyText {
+    /// Why nothing can be copied, `None` when something can.
+    pub(crate) fn reason(self) -> Option<String> {
+        match self {
+            CopyText::Ready => None,
+            CopyText::NoText => Some(tl!("There is no text to copy").to_string()),
+            CopyText::Unreadable => Some(tl!("The page's text could not be read").to_string()),
+            CopyText::TooLarge => Some(tl!("The marked text is too large to copy").to_string()),
+        }
+    }
+}
+
 fn has_note(a: &Annotation) -> bool {
     a.contents.as_deref().is_some_and(|c| !c.trim().is_empty())
 }
 
-fn marks_text(a: &Annotation) -> bool {
-    matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly") && !a.quads.is_empty()
+/// A text markup's state before any text is looked at: `Ready` only for a markup with quads within the cap.
+fn markup(a: &Annotation) -> CopyText {
+    let kind = matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly");
+    if !kind || a.quads.is_empty() {
+        CopyText::NoText
+    } else if a.quads.len() > MAX_MARK_QUADS {
+        CopyText::TooLarge
+    } else {
+        CopyText::Ready
+    }
 }
 
-/// Whether "Copy text" on `a` has something to copy as far as is known now: its note, or for a
-/// text markup, text under it (not yet known when the page's text layer isn't read).
-pub(crate) fn copy_text_available(texts: &Texts, failed: &HashSet<usize>, info: &DocInfo, a: &Annotation) -> bool {
-    if has_note(a) {
-        return true;
+/// One mark's last answer to "does it cover text", valid for the text layer and quads it was made for.
+struct Seen {
+    text: Arc<PageText>,
+    quads: Vec<[f32; 8]>,
+    covers: bool,
+}
+
+/// Per page session: whether each mark covers text, so a menu open on every frame tests a mark's glyphs once.
+/// An entry is dropped with the page's text layer, which an edit replaces.
+#[derive(Default)]
+pub(crate) struct MarkCover {
+    seen: RefCell<HashMap<(usize, usize), Seen>>,
+    scans: Cell<usize>,
+}
+
+impl MarkCover {
+    fn covers(&self, text: &Arc<PageText>, page: &PageInfo, a: &Annotation) -> bool {
+        let key = (a.page, a.index);
+        if let Some(seen) = self.seen.borrow().get(&key)
+            && Arc::ptr_eq(&seen.text, text)
+            && seen.quads == a.quads
+        {
+            return seen.covers;
+        }
+        self.scans.set(self.scans.get().saturating_add(1));
+        let covers = text.quads_cover_text(page, &a.quads);
+        let mut seen = self.seen.borrow_mut();
+        seen.retain(|(p, _), s| *p != a.page || Arc::ptr_eq(&s.text, text));
+        seen.insert(key, Seen { text: Arc::clone(text), quads: a.quads.clone(), covers });
+        covers
     }
-    if !marks_text(a) {
-        return false;
+
+    #[cfg(test)]
+    pub(crate) fn scans(&self) -> usize {
+        self.scans.get()
     }
-    match (texts.get(&a.page), info.pages.get(a.page)) {
-        (Some(text), Some(page)) => !text.text_in_quads(page, &a.quads).is_empty(),
-        (None, Some(_)) => !failed.contains(&a.page),
-        _ => false,
+}
+
+/// The parts of a page session that decide "Copy text", borrowed apart so a panel can ask while holding another
+/// part of the session.
+#[derive(Clone, Copy)]
+pub(crate) struct TextFields<'a> {
+    pub texts: &'a HashMap<usize, Arc<PageText>>,
+    pub failed: &'a HashSet<usize>,
+    pub cover: &'a MarkCover,
+}
+
+impl TextFields<'_> {
+    /// What "Copy text" can do for `a`: cheap enough to ask every frame a menu is open.
+    pub(crate) fn copy_text_state(self, info: &DocInfo, a: &Annotation) -> CopyText {
+        if has_note(a) {
+            return CopyText::Ready;
+        }
+        let kind = markup(a);
+        if kind != CopyText::Ready {
+            return kind;
+        }
+        match (self.texts.get(&a.page), info.pages.get(a.page)) {
+            (Some(text), Some(page)) if self.cover.covers(text, page, a) => CopyText::Ready,
+            (Some(_), Some(_)) => CopyText::NoText,
+            (None, Some(_)) if self.failed.contains(&a.page) => CopyText::Unreadable,
+            (None, Some(_)) => CopyText::Ready,
+            _ => CopyText::NoText,
+        }
+    }
+}
+
+impl PageSession {
+    pub(crate) fn text_fields(&self) -> TextFields<'_> {
+        TextFields { texts: &self.texts, failed: &self.text_failed, cover: &self.mark_cover }
+    }
+
+    pub(crate) fn copy_text_state(&self, info: &DocInfo, a: &Annotation) -> CopyText {
+        self.text_fields().copy_text_state(info, a)
     }
 }
 
 impl PdfCraftApp {
     /// "Copy text" of comment `(page, index)` in view `i`. A note is copied as it is. A text
     /// markup without one copies the text it marks, which the document must allow copying; a
-    /// page whose text is not read yet is read off the UI thread. An empty copy says so and leaves
-    /// the clipboard alone.
+    /// page whose text is not read yet is read off the UI thread. Nothing to copy says why and
+    /// leaves the clipboard alone.
     pub(crate) fn copy_comment_text(&mut self, i: usize, page: usize, index: usize) {
         self.cancel_text_copies();
         let Some(view) = self.views.get(i) else { return };
         let id = view.id;
         let Some(doc) = self.session.get(id) else { return };
         let Some(a) = doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)) else { return };
-        let (note, marks, quads) = (has_note(a).then(|| a.contents.clone()).flatten(), marks_text(a), a.quads.clone());
-        let info = doc.info.pages.get(page).cloned();
-        if let Some(note) = note {
+        if has_note(a) {
+            let note = a.contents.clone().unwrap_or_default();
             self.put_text(&note);
             return;
         }
-        let Some(info) = info.filter(|_| marks) else { return self.notify_tr(NOTHING) };
+        let (kind, quads, info) = (markup(a), a.quads.clone(), doc.info.pages.get(page).cloned());
+        let Some(info) = info.filter(|_| kind == CopyText::Ready) else { return self.say_no_copy(kind) };
         if !self.may_copy(id) {
             return;
         }
         let mark = Mark { page, info, quads };
         let Some(view) = self.views.get(i) else { return };
         let read = view.session.texts.get(&page).map(|t| t.text_in_quads(&mark.info, &mark.quads));
-        let failed = view.session.text_failed.contains(&page);
         match read {
-            Some(text) => self.put_marked(&text),
-            None if failed => self.notify_tr(NOTHING),
+            Some(text) => self.put_marked(Some(&text)),
+            None if view.session.text_failed.contains(&page) => self.put_marked(None),
             None => self.submit_marked(i, id, mark),
         }
     }
@@ -79,14 +170,24 @@ impl PdfCraftApp {
         }
     }
 
-    /// Puts the marked `text` on the clipboard, or says there is none.
-    pub(crate) fn put_marked(&mut self, text: &str) {
-        if text.is_empty() {
-            self.notify_tr(NOTHING);
-        } else {
-            self.put_text(text);
+    /// Puts the marked `text` on the clipboard; an empty one says there is none, and `None` (the page could not
+    /// be read) says so, either way leaving the clipboard as it was.
+    pub(crate) fn put_marked(&mut self, text: Option<&str>) {
+        match text {
+            Some(text) if !text.is_empty() => {
+                if let Some(clip) = &mut self.page_clipboard {
+                    clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.to_owned()));
+                }
+                self.put_text(text);
+            }
+            Some(_) => self.say_no_copy(CopyText::NoText),
+            None => self.say_no_copy(CopyText::Unreadable),
+        }
+    }
+
+    fn say_no_copy(&mut self, why: CopyText) {
+        if let Some(reason) = why.reason() {
+            self.notify(reason);
         }
     }
 }
-
-const NOTHING: &str = "There is no text to copy";

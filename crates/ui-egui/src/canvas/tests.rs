@@ -791,18 +791,25 @@ fn a_page_turned_by_hand_starts_its_own_display_time() {
 
 /// Three pages: two hold "fox", the third has no text at all.
 fn fox_pages_pdf() -> Vec<u8> {
+    fox_pdf(&[])
+}
+
+/// [`fox_pages_pdf`] with `annots` (annotation dictionary bodies) on its first page.
+fn fox_pdf(annots: &[&str]) -> Vec<u8> {
     let body = "BT /F1 14 Tf 20 150 Td (fox) Tj ET";
     let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
     let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {contents}/Resources << /Font << /F1 7 0 R >> >> >>");
-    let objects = [
+    let refs: String = (0..annots.len()).map(|k| format!("{} 0 R ", 8 + k)).collect();
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string(),
-        page("/Contents 6 0 R "),
+        page(&if annots.is_empty() { "/Contents 6 0 R ".to_string() } else { format!("/Contents 6 0 R /Annots [{refs}] ") }),
         page("/Contents 6 0 R "),
         page(""),
         content,
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
     ];
+    objects.extend(annots.iter().map(|a| format!("<< /Type /Annot /F 4 /C [1 1 0] {a} >>")));
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -821,10 +828,14 @@ fn fox_pages_pdf() -> Vec<u8> {
 /// The fox document open in an app whose text layers are read as on the web: no lanes, the canvas pass reads one
 /// itself. `wakes` counts the passes the reads ask for.
 fn web_text_app(wakes: Option<Arc<std::sync::atomic::AtomicUsize>>) -> PdfCraftApp {
+    web_text_app_of(fox_pages_pdf(), wakes)
+}
+
+fn web_text_app_of(bytes: Vec<u8>, wakes: Option<Arc<std::sync::atomic::AtomicUsize>>) -> PdfCraftApp {
     use craft::host::{InlineJobs, Wake};
 
     let mut app = PdfCraftApp::for_unit_tests();
-    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, bytes).unwrap();
     let wake = wakes.map_or_else(Wake::none, |wakes| {
         Wake::new(move || {
             wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -922,10 +933,14 @@ fn native_text_layers_still_submit_all_find_demand_to_workers() {
 /// The fox document's app as on the web (text layers and copies run by the app, a page per pass), with what reaches
 /// its clipboard.
 fn web_copy_app() -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    web_copy_app_of(fox_pages_pdf())
+}
+
+fn web_copy_app_of(bytes: Vec<u8>) -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
     use craft::host::{InlineJobs, Wake};
     use craft::platform::clipboard::{Clipboard, EventClipboard, TEXT};
 
-    let mut app = web_text_app(None);
+    let mut app = web_text_app_of(bytes, None);
     let copied: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let record = copied.clone();
     app.clipboard = Clipboard::new(EventClipboard::new(
@@ -976,6 +991,113 @@ fn web_copy_of_a_selection_across_an_unread_page_reaches_the_clipboard() {
     assert!(app.execute(&egui::Context::default(), "edit.copy"));
     passes_to_clipboard(&mut app, &copied);
     assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "both pages' parts");
+}
+
+/// A highlight over the fox page's word, one over blank paper, and a note comment.
+const FOX_MARK: &str = "/Subtype /Highlight /Rect [18 146 40 164] /QuadPoints [18 164 40 164 18 146 40 146]";
+const BLANK_MARK: &str = "/Subtype /Highlight /Rect [18 40 100 60] /QuadPoints [18 60 100 60 18 40 100 40]";
+const NOTE: &str = "/Subtype /Text /Rect [200 100 220 120] /Contents (Note)";
+
+fn notice(text: &str) -> craft::ui::notices::PostedNotice {
+    craft::ui::notices::PostedNotice::new(text)
+}
+
+/// Drains the text copies a few passes, as the passes of a running app would.
+fn drain_passes(app: &mut PdfCraftApp) {
+    let ctx = egui::Context::default();
+    for _ in 0..4 {
+        app.drain_text_copies(&ctx);
+    }
+}
+
+/// Copy text on a highlight whose page text is not read yet is read in the background and reaches the clipboard.
+#[test]
+fn web_copy_of_marked_text_on_an_unread_page_reaches_the_clipboard() {
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    assert!(!app.views[0].has_page_text(0), "the page is not read yet");
+    app.copy_comment_text(0, 0, 0);
+    assert!(copied.lock().unwrap().is_empty(), "nothing is copied before the read");
+    drain_passes(&mut app);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox"]);
+}
+
+/// A copy waiting for its page's text is dropped when the document closes before the text arrives.
+#[test]
+fn marked_text_is_not_copied_after_its_document_closed() {
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    app.copy_comment_text(0, 0, 0);
+    app.close_tab(0);
+    drain_passes(&mut app);
+    assert!(copied.lock().unwrap().is_empty(), "{:?}", copied.lock().unwrap());
+}
+
+/// A later copy replaces one still waiting for its page's text, so the older text never lands over it.
+#[test]
+fn a_later_copy_replaces_marked_text_still_being_read() {
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[FOX_MARK, NOTE]));
+    app.copy_comment_text(0, 0, 0);
+    app.copy_comment_text(0, 0, 1);
+    drain_passes(&mut app);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["Note"]);
+}
+
+/// A mark over no text, copied from a page read already or one read in the background, leaves the clipboard as it was
+/// and says why.
+#[test]
+fn marked_text_that_is_empty_never_reaches_the_clipboard() {
+    for read_first in [true, false] {
+        let (mut app, copied) = web_copy_app_of(fox_pdf(&[BLANK_MARK]));
+        app.put_text("before");
+        if read_first {
+            app.views[0].want_text(&app.session, &[0], &[], true);
+            assert!(app.views[0].has_page_text(0));
+        }
+        app.posted_notices.clear();
+        app.copy_comment_text(0, 0, 0);
+        drain_passes(&mut app);
+        assert_eq!(copied.lock().unwrap().as_slice(), ["before"], "read first: {read_first}");
+        assert!(app.posted_notices.contains(&notice("There is no text to copy")), "read first {read_first}: {:?}", app.posted_notices);
+    }
+}
+
+/// A page whose text could not be read is not "no text here": the notice says so, and nothing is written.
+#[test]
+fn marked_text_of_an_unreadable_page_says_it_could_not_be_read() {
+    let (mut app, copied) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    app.views[0].session.text_failed.insert(0);
+    app.copy_comment_text(0, 0, 0);
+    drain_passes(&mut app);
+    assert!(copied.lock().unwrap().is_empty());
+    assert!(app.posted_notices.contains(&notice("The page's text could not be read")), "{:?}", app.posted_notices);
+}
+
+/// The menus ask for a mark's state every frame: a mark is tested against its page's glyphs once per text layer and
+/// quad list, and a mark with more quads than are read is refused without being tested at all.
+#[test]
+fn a_marks_state_is_decided_once_per_text_layer_and_bounded() {
+    let (mut app, _) = web_copy_app_of(fox_pdf(&[FOX_MARK]));
+    app.views[0].want_text(&app.session, &[0], &[], true);
+    let id = app.views[0].id;
+    let info = app.session.get(id).unwrap().info.clone();
+    let mark = info.annotations.iter().find(|a| a.subtype == "Highlight").unwrap().clone();
+    let session = &mut app.views[0].session;
+    assert_eq!(session.copy_text_state(&info, &mark), crate::app::CopyText::Ready);
+    for _ in 0..50 {
+        assert_eq!(session.copy_text_state(&info, &mark), crate::app::CopyText::Ready);
+    }
+    assert_eq!(session.mark_cover.scans(), 1, "asking again costs no scan");
+    let mut moved = mark.clone();
+    moved.quads = vec![[200.0, 60.0, 260.0, 60.0, 200.0, 40.0, 260.0, 40.0]];
+    assert_eq!(session.copy_text_state(&info, &moved), crate::app::CopyText::NoText, "other quads are tested again");
+    assert_eq!(session.mark_cover.scans(), 2);
+    session.texts.clear();
+    session.texts.insert(0, std::sync::Arc::new(pdfcraft_render::PageText::default()));
+    assert_eq!(session.copy_text_state(&info, &mark), crate::app::CopyText::NoText, "a new text layer is tested again");
+    assert_eq!(session.mark_cover.scans(), 3);
+    let mut huge = mark.clone();
+    huge.quads = vec![mark.quads[0]; pdfcraft_render::MAX_MARK_QUADS + 1];
+    assert_eq!(session.copy_text_state(&info, &huge), crate::app::CopyText::TooLarge);
+    assert_eq!(session.mark_cover.scans(), 3, "a mark past the cap is not tested");
 }
 
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was

@@ -189,7 +189,12 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
             if row(ui, tl!(if marked { "Remove checkmark" } else { "Mark with checkmark" }), allowed) {
                 action = Some(CanvasAction::Edit(Box::new(Edit::MarkAnnotation { page, index, marked: !marked, author: prefs.author.clone() })));
             }
-            if row(ui, tl!("Copy text"), crate::app::copy_text_available(&view.session.texts, &view.session.text_failed, info, a)) {
+            let copy_state = view.session.copy_text_state(info, a);
+            let mut copy_item = MenuItem::new(tl!("Copy text").to_string()).enabled(copy_state == crate::app::CopyText::Ready);
+            if let Some(reason) = copy_state.reason() {
+                copy_item = copy_item.tooltip(reason);
+            }
+            if copy_item.show(ui).ran {
                 action = Some(CanvasAction::CopyText(page, index));
             }
             if let Some(edit) = mark_selection_row(ui, view, info, a, allowed) {

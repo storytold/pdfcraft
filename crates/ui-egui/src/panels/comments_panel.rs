@@ -19,6 +19,7 @@ use craft::ui::runtime::env::Env;
 use pdfcraft_engine::{Edit, NoteIcon, ReviewState, Shape};
 use pdfcraft_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
 
+use crate::app::TextFields;
 use crate::canvas::DocView;
 // PLAN: assumed `crate::comments::{kind_of, pdf_date_seconds, thread_id, rgb8}` re-exported (`rgb8` is private in w7's bridge) and `CommentView::{panel, select_keys, copy_text_request}` (pdf-comments-w7)
 use crate::comments::{CommentPrefs, CommentTool, kind_of, pdf_date_seconds, rgb8, thread_id};
@@ -216,14 +217,7 @@ fn annotation_at(info: &DocInfo, key: (usize, usize)) -> Option<&Annotation> {
 
 /// The rows a comment's card menu adds: its attachment, checkmark, copy and properties. Replies
 /// add none.
-fn card_rows(
-    doc: &pdfcraft_engine::Document,
-    texts: &crate::app::Texts,
-    failed: &std::collections::HashSet<usize>,
-    map: &ThreadMap,
-    thread: &CommentThread,
-    index: usize,
-) -> Vec<Entry<CardRow>> {
+fn card_rows(doc: &pdfcraft_engine::Document, texts: TextFields<'_>, map: &ThreadMap, thread: &CommentThread, index: usize) -> Vec<Entry<CardRow>> {
     let info = &doc.info;
     let Some(a) = (index == 0).then(|| map.key(thread.id, 0)).flatten().and_then(|key| annotation_at(info, key)) else {
         return Vec::new();
@@ -239,10 +233,10 @@ fn card_rows(
     }
     let check = if thread.marked { tl!("Remove checkmark") } else { tl!("Mark with checkmark") };
     rows.push(Entry::new(CardRow::ToggleCheck, check.to_string()));
-    let copyable = crate::app::copy_text_available(texts, failed, info, a);
-    let mut copy_text = Entry::new(CardRow::CopyText, tl!("Copy text").to_string()).enabled(copyable);
-    if !copyable {
-        copy_text = copy_text.disabled_reason(tl!("There is no text to copy").to_string());
+    let state = texts.copy_text_state(info, a);
+    let mut copy_text = Entry::new(CardRow::CopyText, tl!("Copy text").to_string()).enabled(state == crate::app::CopyText::Ready);
+    if let Some(reason) = state.reason() {
+        copy_text = copy_text.disabled_reason(reason);
     }
     rows.push(copy_text);
     rows.push(Entry::new(CardRow::Properties, tl!("Properties…").to_string()));
@@ -328,7 +322,15 @@ pub(crate) fn show(
         .read_only(!allowed)
         .now(now_seconds())
         .page_label(|page| info.pages.get(page).map_or("?", |p| p.label.as_str()).to_owned())
-        .card_rows(|thread, index| card_rows(doc, &view.session.texts, &view.session.text_failed, &map, thread, index))
+        .card_rows(|thread, index| {
+            card_rows(
+                doc,
+                TextFields { texts: &view.session.texts, failed: &view.session.text_failed, cover: &view.session.mark_cover },
+                &map,
+                thread,
+                index,
+            )
+        })
         .show(ui);
     // Picking a card in the panel (even one already selected on the page) acts on the card's
     // comment, forgetting any group subordinate a page click remembered (#4358).

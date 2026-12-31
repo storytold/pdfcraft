@@ -131,6 +131,37 @@ pub struct PageText {
     pub truncated: bool,
 }
 
+/// The most quads of one text markup that are read for its text; later ones are ignored.
+pub const MAX_MARK_QUADS: usize = 1024;
+
+/// A mark's quads with their bounding boxes, so a glyph far from every quad costs four comparisons per quad.
+struct QuadCover<'a> {
+    quads: Vec<([f32; 4], &'a [f32; 8])>,
+}
+
+impl<'a> QuadCover<'a> {
+    fn new(quads: &'a [[f32; 8]]) -> Self {
+        let quads = quads
+            .iter()
+            .take(MAX_MARK_QUADS)
+            .filter(|q| q.iter().all(|v| v.is_finite()))
+            .map(|q| {
+                let xs = [q[0], q[2], q[4], q[6]];
+                let ys = [q[1], q[3], q[5], q[7]];
+                let lo = |v: [f32; 4]| v.into_iter().fold(f32::INFINITY, f32::min);
+                let hi = |v: [f32; 4]| v.into_iter().fold(f32::NEG_INFINITY, f32::max);
+                ([lo(xs), lo(ys), hi(xs), hi(ys)], q)
+            })
+            .collect();
+        QuadCover { quads }
+    }
+
+    fn holds(&self, page: &PageInfo, g: &TextGlyph) -> bool {
+        let [x, y] = page.view_to_user((g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0);
+        self.quads.iter().any(|(b, q)| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && crate::quad_contains(q, x, y))
+    }
+}
+
 impl PageText {
     pub fn is_empty(&self) -> bool {
         self.glyphs.is_empty()
@@ -710,20 +741,37 @@ impl PageText {
     }
 
     /// The glyphs whose centre lies in one of `quads` (text-markup `/QuadPoints` in user space, any corner
-    /// order) on `page`, in text-layer order: the text a highlight, underline, strikeout or squiggly marks.
-    /// Words beside a quad are left out, as a glyph only partly inside counts when its centre is.
+    /// order) on `page`, in text-layer order. A glyph only partly inside counts when its centre is. Only the
+    /// first [`MAX_MARK_QUADS`] quads count and quads with a non-finite corner are ignored.
     pub fn glyphs_in_quads(&self, page: &PageInfo, quads: &[[f32; 8]]) -> Vec<usize> {
-        let inside = |g: &TextGlyph| {
-            let [x, y] = page.view_to_user((g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0);
-            quads.iter().any(|q| crate::quad_contains(q, x, y))
-        };
-        self.glyphs.iter().enumerate().filter(|(_, g)| inside(g)).map(|(i, _)| i).collect()
+        let cover = QuadCover::new(quads);
+        self.glyphs.iter().enumerate().filter(|(_, g)| cover.holds(page, g)).map(|(i, _)| i).collect()
     }
 
-    /// The text `quads` mark ([`Self::glyphs_in_quads`]), one line per marked line as a column
-    /// selection copies it ([`Self::column_text`]).
+    /// Whether any glyph lies in `quads` ([`Self::glyphs_in_quads`]), stopping at the first.
+    pub fn quads_cover_text(&self, page: &PageInfo, quads: &[[f32; 8]]) -> bool {
+        let cover = QuadCover::new(quads);
+        self.glyphs.iter().any(|g| cover.holds(page, g))
+    }
+
+    /// The text `quads` mark ([`Self::glyphs_in_quads`]) as the page's own text reads: the glyphs in text-layer
+    /// order, a line break where the line changes and a space where a word break or skipped glyphs fall within one.
     pub fn text_in_quads(&self, page: &PageInfo, quads: &[[f32; 8]]) -> String {
-        self.column_text(&self.glyphs_in_quads(page, quads))
+        let mut s = String::new();
+        let mut prev: Option<usize> = None;
+        for i in self.glyphs_in_quads(page, quads) {
+            let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { continue };
+            if let Some(p) = prev {
+                if self.line_of.get(p) != Some(&line) {
+                    s.push('\n');
+                } else if self.space_before.get(i).copied().unwrap_or(false) || p.checked_add(1) != Some(i) {
+                    s.push(' ');
+                }
+            }
+            s.push_str(&g.text);
+            prev = Some(i);
+        }
+        s
     }
 
     /// The text of a column selection ([`Self::glyphs_in`]) as it looks on the page: one row per

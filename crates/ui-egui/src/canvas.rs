@@ -342,6 +342,8 @@ pub struct PageSession {
     /// Addresses written as plain text on a page (#4207), with the text layer they were found in.
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
     pub(crate) text_failed: HashSet<usize>,
+    /// Whether each text markup covers text on its page's layer, for the menus' "Copy text" rows.
+    pub(crate) mark_cover: crate::app::MarkCover,
     /// The background jobs that extract text layers, made on the first pass that has the app's job host.
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
@@ -473,6 +475,7 @@ impl PageSession {
             selection_footer_percent: 0,
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
+            mark_cover: Default::default(),
             text_queue: None,
             text_renderer: Default::default(),
             highlight_fields,

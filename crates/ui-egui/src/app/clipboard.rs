@@ -6,7 +6,7 @@ use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 mod wayland;
 
 mod marked;
-pub(crate) use marked::{Mark, Texts, copy_text_available};
+pub(crate) use marked::{CopyText, Mark, MarkCover, TextFields};
 
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 use crate::state::CopyStep;
@@ -152,7 +152,7 @@ impl PdfCraftApp {
                     }
                     self.put_text(&text);
                 }
-                CopyStep::Marked(text) if wanted => self.put_marked(&text),
+                CopyStep::Marked(text) if wanted => self.put_marked(text.as_deref()),
                 CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
                 CopyStep::Done(_) | CopyStep::Marked(_) | CopyStep::More(_) => {}
             }

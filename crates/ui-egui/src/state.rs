@@ -188,6 +188,8 @@ pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
     mark: Option<crate::app::Mark>,
+    /// A mark's page could not be read.
+    unread: bool,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
@@ -201,8 +203,9 @@ pub(crate) struct DocumentCopyJob {
 /// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
 pub(crate) enum CopyStep {
     Done(String),
-    /// A mark's text: empty when nothing lay under it, which the copy says rather than going quiet.
-    Marked(String),
+    /// A mark's text: empty when nothing lay under it, `None` when its page could not be read; either way the copy
+    /// says so rather than going quiet.
+    Marked(Option<String>),
     More(Box<DocumentCopyJob>),
 }
 
@@ -220,6 +223,7 @@ impl DocumentCopyJob {
             pages,
             span: None,
             mark: None,
+            unread: false,
             bottoms,
             bytes: doc.bytes.clone(),
             password: doc.password.as_deref().map(std::sync::Arc::from),
@@ -287,7 +291,9 @@ impl DocumentCopyJob {
                         tag: 0,
                         preview: false,
                     };
-                    r.render(req).text.map(|t| self.part(page, &t)).unwrap_or_default()
+                    let read = r.render(req).text;
+                    self.unread |= read.is_none() && self.mark.is_some();
+                    read.map(|t| self.part(page, &t)).unwrap_or_default()
                 }
                 CopyPage::Skip => String::new(),
             };
@@ -298,7 +304,7 @@ impl DocumentCopyJob {
                 self.out.push_str(&text);
             }
         }
-        Some(if self.mark.is_some() { CopyStep::Marked(self.out) } else { CopyStep::Done(self.out) })
+        Some(if self.mark.is_some() { CopyStep::Marked((!self.unread).then_some(self.out)) } else { CopyStep::Done(self.out) })
     }
 
     /// The glyphs taken from `page`: all of them, or the part a selection covers.
