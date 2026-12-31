@@ -189,6 +189,28 @@ impl PageText {
     /// Glyph ranges of the matches a character matcher finds in the page text (words and lines
     /// separated by one space, original case). Used for pattern search (Search & Redact).
     pub fn find_with(&self, matcher: impl Fn(&[char]) -> Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+        self.find_separated(false, matcher)
+    }
+
+    /// [`Self::find_with`] for a matcher that tells the page's lines and columns apart: a line
+    /// break, or a gap on the line as wide as one between columns, is a line feed instead of a space.
+    pub fn find_with_breaks(&self, matcher: impl Fn(&[char]) -> Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+        self.find_separated(true, matcher)
+    }
+
+    /// Whether glyph `i` starts a line, or stands apart from the one before it by more than
+    /// [`COLUMN_GAP`] of its height.
+    fn starts_cell(&self, i: usize) -> bool {
+        let Some((before, g)) = i.checked_sub(1).and_then(|p| Some((self.glyphs.get(p)?, self.glyphs.get(i)?))) else { return false };
+        if self.line_of.get(i) != self.line_of.get(i - 1) {
+            return true;
+        }
+        let (end, start, top) = (before.quad[1], g.quad[0], g.quad[3]);
+        let gap = (start[0] - end[0]) * g.direction[0] + (start[1] - end[1]) * g.direction[1];
+        gap > (top[0] - start[0]).hypot(top[1] - start[1]) * COLUMN_GAP
+    }
+
+    fn find_separated(&self, breaks: bool, matcher: impl Fn(&[char]) -> Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
         let mut chars: Vec<char> = Vec::new();
         // `None` is a word or line separator inserted between glyphs. It is not part of either
         // glyph, so a match that starts or ends on it must not take the neighbouring glyph.
@@ -198,6 +220,13 @@ impl PageText {
             if i > 0 && gap && chars.last().is_some_and(|c| *c != ' ') {
                 chars.push(' ');
                 owner.push(None);
+            }
+            // The separator, or the space glyph that already stands there, becomes the break.
+            if breaks
+                && self.starts_cell(i)
+                && let Some(last) = chars.last_mut().filter(|c| **c == ' ')
+            {
+                *last = '\n';
             }
             for c in g.text.chars() {
                 chars.push(if c.is_whitespace() { ' ' } else { c });
@@ -789,6 +818,9 @@ impl PageText {
     }
 }
 
+/// A gap on a line wider than this many glyph heights parts two cells of a table or two columns; a
+/// word space is about a quarter of one, and a justified line rarely stretches it past one.
+const COLUMN_GAP: f32 = 1.5;
 /// Line heights above and below a point (or a one-row drag) looked over for a gutter.
 const GUTTER_ROWS: f32 = 4.0;
 /// The share of a row selection's visual rows that must have cells side by side for the rows to be

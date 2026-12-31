@@ -1,6 +1,7 @@
 //! Search & Redact patterns (Acrobat's Find Text ▸ Patterns): phone numbers, email addresses,
 //! credit card numbers, US Social Security numbers, dates and IBANs. Each matcher works on a page's
-//! text as characters and returns character ranges; callers map them to glyphs and areas.
+//! text as characters and returns character ranges; callers map them to glyphs and areas. A line
+//! feed in the text is the end of a line or of a table cell ([`find`]).
 
 use std::ops::Range;
 
@@ -646,8 +647,112 @@ fn scan(f: fn(&[char], usize) -> Option<usize>, text: &[char]) -> Vec<Range<usiz
     out
 }
 
-/// Character ranges of `text` matching `pattern`.
+/// Character ranges of `text` matching `pattern`. Each line of `text` is read on its own first, so
+/// the numbers of a list or a column are not taken for one long number; then what is left is read
+/// across the line ends, for a match that runs on into the next line.
 pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
+    if !text.contains(&'\n') {
+        return find_in(pattern, text);
+    }
+    let mut joined: Vec<char> = text.iter().map(|c| if *c == '\n' { ' ' } else { *c }).collect();
+    let mut found = Vec::new();
+    let mut start = 0;
+    for line in text.split(|c| *c == '\n') {
+        found.extend(find_in(pattern, line).into_iter().map(|r| r.start + start..r.end + start));
+        start += line.len() + 1;
+    }
+    // Part of an IBAN that runs over a line end can look like a number of its own.
+    if matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
+        let split = scan(iban, &joined).into_iter().filter(|r| text.get(r.clone()).is_some_and(|t| t.contains(&'\n')));
+        let inside = marked(text.len(), split);
+        found.retain(|r| !any_marked(&inside, r));
+    }
+    // A short phone number at a line end may be the head of one that goes on in the next line, and one
+    // at a line start the tail of one begun above.
+    let beside_break =
+        |r: &Range<usize>| text.get(r.end) == Some(&'\n') || r.start.checked_sub(1).is_some_and(|before| text.get(before) == Some(&'\n'));
+    let (parts, whole): (Vec<_>, Vec<_>) =
+        found.into_iter().partition(|r| pattern == Pattern::Phone && beside_break(r) && phone_digits(&text[r.clone()]) < NATIONAL_DIGITS.start);
+    // A character no matcher takes, so what the lines gave is not read again.
+    for r in &whole {
+        joined[r.clone()].fill('\0');
+    }
+    let part = marked(text.len(), parts.iter().cloned());
+    let across: Vec<Range<usize>> = find_in(pattern, &joined)
+        .into_iter()
+        .filter(|r| !any_marked(&part, r) || whole_across(&joined[r.clone()]))
+        .filter_map(|r| if pattern == Pattern::Phone { without_next_line(text, r) } else { Some(r) })
+        .collect();
+    let taken = marked(text.len(), across.iter().cloned());
+    let mut out = whole;
+    out.extend(parts.into_iter().filter(|r| !any_marked(&taken, r)));
+    out.extend(across);
+    out.sort_by_key(|r| r.start);
+    out
+}
+
+/// How many digits a phone number written without its country code usually has: 10, or 11 with a
+/// leading 1 or a long area code.
+const NATIONAL_DIGITS: Range<usize> = 10..12;
+/// The most digits a number with its country code usually has.
+const INTERNATIONAL_DIGITS: usize = 13;
+
+/// How many digits `found` has, without what only its way of writing adds: the `00` before a country
+/// code and the `(0)` after one.
+fn phone_digits(found: &[char]) -> usize {
+    let digits = found.iter().filter(|c| fold_number_char(**c).is_ascii_digit()).count();
+    let trunk = usize::from(abroad(found) && found.windows(3).any(|w| w == ['(', '0', ')']));
+    let prefix = if found.starts_with(&['0', '0']) { 2 } else { 0 };
+    digits.saturating_sub(trunk + prefix)
+}
+
+/// Whether `found`, a phone number, starts with a country code.
+fn abroad(found: &[char]) -> bool {
+    found.first() == Some(&'+') || found.starts_with(&['0', '0'])
+}
+
+/// Whether `found`, a phone number read across a line end, has the length of one number rather
+/// than of one and the start of the next line ("0211 12345", then "35000 Rennes").
+fn whole_across(found: &[char]) -> bool {
+    let digits = phone_digits(found);
+    if abroad(found) { digits <= INTERNATIONAL_DIGITS } else { NATIONAL_DIGITS.contains(&digits) }
+}
+
+/// `r`, a phone number read across a line end, up to that line end when what stands before it is a
+/// whole number already ("0299123456", then "35000 Rennes"). `None` when it is a column of plain
+/// numbers, each alone on its line ("35000", then "35200").
+fn without_next_line(text: &[char], r: Range<usize>) -> Option<Range<usize>> {
+    let found = text.get(r.clone())?;
+    let first = found.split(|c| *c == '\n').next()?;
+    if first.len() == found.len() {
+        return Some(r);
+    }
+    if NATIONAL_DIGITS.contains(&phone_digits(first)) {
+        return Some(r.start..r.start + first.len());
+    }
+    let at_line_start = r.start.checked_sub(1).is_none_or(|before| text.get(before) == Some(&'\n'));
+    let at_line_end = text.get(r.end).is_none_or(|after| *after == '\n');
+    let plain = found.iter().all(|c| *c == '\n' || c.is_ascii_digit());
+    (!(at_line_start && at_line_end && plain)).then_some(r)
+}
+
+/// For each of `len` characters, whether one of `ranges` holds it.
+fn marked(len: usize, ranges: impl Iterator<Item = Range<usize>>) -> Vec<bool> {
+    let mut held = vec![false; len];
+    for r in ranges {
+        if let Some(held) = held.get_mut(r) {
+            held.fill(true);
+        }
+    }
+    held
+}
+
+fn any_marked(held: &[bool], r: &Range<usize>) -> bool {
+    held.get(r.clone()).is_some_and(|held| held.contains(&true))
+}
+
+/// [`find`] in text read as one line.
+fn find_in(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     let f: fn(&[char], usize) -> Option<usize> = match pattern {
         Pattern::Phone => phone,
         Pattern::Email => email,
@@ -831,6 +936,59 @@ mod tests {
         assert_eq!(found(Pattern::Phone, "tel 01 23 45 67 89 / +33 1 23 45 67 89"), ["01 23 45 67 89", "+33 1 23 45 67 89"]);
         // Nor the head of a run too long to be one: 28 characters in, this one still goes on.
         assert_eq!(found(Pattern::Phone, "01 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7"), Vec::<String>::new());
+    }
+
+    /// The numbers of a list, or of the cells of a table, are each found whole.
+    #[test]
+    fn numbers_one_under_the_other_are_each_found() {
+        for (pattern, lines) in [
+            (Pattern::Phone, vec!["02 99 12 34 56", "02 99 12 34 57", "02 99 12 34 58"]),
+            (Pattern::Phone, vec!["+33 2 99 12 34 56", "+33 2 99 12 34 57"]),
+            (Pattern::Phone, vec!["+33 (0)2 99 12 34 56", "02.99.12.34.57"]),
+            (Pattern::Phone, vec!["(555) 123-4567", "(555) 123-4568"]),
+            (Pattern::Phone, vec!["0761 8852", "0761 8853"]),
+            (Pattern::CreditCard, vec!["4111 1111 1111 1111", "4111 1111 1111 1111", "5500 0000 0000 0004"]),
+            (Pattern::CreditCard, vec!["4111111111111111", "5500000000000004"]),
+            (Pattern::Ssn, vec!["123-45-6789", "123-45-6780"]),
+        ] {
+            assert_eq!(found(pattern, &lines.join("\n")), lines, "{lines:?}");
+        }
+    }
+
+    /// Digits that end the line above or start the line below are not part of the number.
+    #[test]
+    fn a_number_ends_with_its_line() {
+        assert_eq!(found(Pattern::Phone, "Jean\n02 99 12 34 56\n35000 Rennes"), ["02 99 12 34 56"]);
+        assert_eq!(found(Pattern::Phone, "12 rue du Port 35000\n02 99 12 34 56\nfin"), ["02 99 12 34 56"]);
+        assert_eq!(found(Pattern::Phone, "+298 123456\n35000 Rennes"), ["+298 123456"]);
+        // Digits without separators are no phone number by themselves, but with the next line's they read as one.
+        assert_eq!(found(Pattern::Phone, "0299123456\n35000 Rennes"), ["0299123456"]);
+        // A column of postcodes, which the page's text gives one after the other.
+        assert_eq!(found(Pattern::Phone, "Anne\n35000\n35200\n02 99 12 34 56"), ["02 99 12 34 56"]);
+        assert_eq!(found(Pattern::CreditCard, "Total 2026\n4111 1111 1111 1111\n12 26"), ["4111 1111 1111 1111"]);
+    }
+
+    /// A match that runs on into the next line is still found whole, below others too.
+    #[test]
+    fn a_match_that_runs_over_a_line_end_is_found_whole() {
+        for (pattern, text, want) in [
+            (Pattern::Phone, "tel 02 99 12\n34 56 fin", vec!["02 99 12\n34 56"]),
+            (Pattern::Phone, "tel 02 99 12 34\n56 fin", vec!["02 99 12 34\n56"]),
+            (Pattern::Phone, "tel +33 2 99 12 34\n56 fin", vec!["+33 2 99 12 34\n56"]),
+            (Pattern::Phone, "tel +33 (0)2 99 12 34\n56 fin", vec!["+33 (0)2 99 12 34\n56"]),
+            (Pattern::Phone, "tel +33 (0)1\n06 41 99 30 fin", vec!["+33 (0)1\n06 41 99 30"]),
+            (Pattern::Phone, "tel 0033 2 99 12 34\n56 fin", vec!["0033 2 99 12 34\n56"]),
+            (Pattern::Phone, "Tel.\n0299123456", vec!["0299123456"]),
+            (Pattern::Phone, "01 23 45 67 89\n02 99 12\n34 56", vec!["01 23 45 67 89", "02 99 12\n34 56"]),
+            (Pattern::CreditCard, "4111 1111\n1111 1111", vec!["4111 1111\n1111 1111"]),
+            (Pattern::CreditCard, "5500 0000 0000 0004\n4111 1111\n1111 1111", vec!["5500 0000 0000 0004", "4111 1111\n1111 1111"]),
+            (Pattern::Iban, "FR76 3000 6000\n0112 3456 7890 189", vec!["FR76 3000 6000\n0112 3456 7890 189"]),
+            (Pattern::Date, "le 14\njuillet 2024", vec!["14\njuillet 2024"]),
+        ] {
+            assert_eq!(found(pattern, text), want, "{text:?}");
+        }
+        // The second line of an IBAN is no phone number.
+        assert_eq!(found(Pattern::Phone, "FR76 3000 6000\n0112 3456 7890 189"), Vec::<String>::new());
     }
 
     #[test]
