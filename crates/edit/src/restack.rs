@@ -624,6 +624,15 @@ struct Frame {
 }
 
 impl Frame {
+    /// Roughly what a saved copy of this frame holds. Operators and clips are shared, so only
+    /// the lists and maps that point at them count.
+    fn saved_bytes(&self) -> usize {
+        // A map allocates a whole node for its first entry.
+        const MAP_NODE: usize = 512;
+        let maps = [self.paint.line.is_empty(), self.paint.text.is_empty()].iter().filter(|empty| !**empty).count();
+        size_of::<Frame>() + size_of_val(self.paint.gs.as_slice()) + size_of_val(self.clips.as_slice()) + maps * MAP_NODE
+    }
+
     /// Whether `other` draws exactly as this frame does: the same transform, clips and paint state
     /// (soft-mask transforms included), so a range moves between them with no restating.
     fn same_as(&self, other: &Frame) -> bool {
@@ -955,6 +964,10 @@ impl PaintState {
     }
 }
 
+/// The most the graphics states saved by open `q` operators may hold. Every `q` copies the frame,
+/// so deep nesting under many `gs` resources would otherwise allocate gigabytes.
+const MAX_SAVED_BYTES: usize = 64 << 20;
+
 /// The frame at each of `positions` (operator indexes, `ops.len()` meaning after the last),
 /// from one pass over the operators: the transform, the paint state and the clips in effect
 /// before that operator. `masked` names the page's ExtGStates that set a soft mask.
@@ -963,6 +976,7 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
     let Some(&last) = positions.last() else { return Ok(BTreeMap::new()) };
     let mut out = BTreeMap::new();
     let mut stack: Vec<Frame> = Vec::new();
+    let mut saved = 0usize;
     let mut now = Frame { ctm: Matrix::IDENTITY, paint: PaintState::default(), clips: Vec::new(), unsupported: None, bad_matrix: false };
     let mut path: Vec<Op> = Vec::new();
     let mut path_ctm: Option<Matrix> = None;
@@ -988,9 +1002,16 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
         }
         let Some(op) = ops.get(i) else { break };
         match op.op.as_slice() {
-            b"q" => stack.push(now.clone()),
+            b"q" => {
+                saved = saved.saturating_add(now.saved_bytes());
+                if saved > MAX_SAVED_BYTES {
+                    return Err(EditError::Invalid("the page saves too many graphics states to restack an object".into()));
+                }
+                stack.push(now.clone());
+            }
             b"Q" => {
                 if let Some(frame) = stack.pop() {
+                    saved = saved.saturating_sub(frame.saved_bytes());
                     now = frame;
                 }
             }
