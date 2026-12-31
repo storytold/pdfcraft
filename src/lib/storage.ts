@@ -112,6 +112,13 @@ export async function loadDocAnnotations(id: string): Promise<DocAnnotations> {
         comments: Array.isArray(val?.comments) ? val!.comments : [],
         texts: Array.isArray(val?.texts) ? val!.texts : [],
         fillSigns: Array.isArray(val?.fillSigns) ? val!.fillSigns : [],
+        shapes: Array.isArray(val?.shapes) ? val!.shapes : [],
+        attachments: Array.isArray(val?.attachments) ? val!.attachments : [],
+        audioNotes: Array.isArray(val?.audioNotes) ? val!.audioNotes : [],
+        formValues:
+          val?.formValues && typeof val.formValues === 'object' && !Array.isArray(val.formValues)
+            ? val.formValues
+            : {},
       });
     };
     req.onerror = () => reject(req.error);

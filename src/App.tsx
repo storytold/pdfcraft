@@ -73,6 +73,7 @@ import {
   SettingsModal,
 } from './components/ToolModals';
 import { CropPagesModal, OrganizePagesModal } from './components/OrganizeCropModals';
+import { PdfEditWorkspace } from './components/PdfEditWorkspace';
 
 function useResolvedDark(theme: AppPreferences['theme']): boolean {
   const [sysDark, setSysDark] = useState(
@@ -155,6 +156,7 @@ export default function App() {
   const [menuDoc, setMenuDoc] = useState<StoredDocMeta | null>(null);
   const [organizeDoc, setOrganizeDoc] = useState<StoredDocMeta | null>(null);
   const [cropState, setCropState] = useState<{ doc: StoredDocMeta; page: number } | null>(null);
+  const [editWorkspaceState, setEditWorkspaceState] = useState<{ doc: StoredDocMeta; page: number } | null>(null);
   const [compressDoc, setCompressDoc] = useState<StoredDocMeta | null>(null);
   const [exportDoc, setExportDoc] = useState<StoredDocMeta | null>(null);
   const [protectDoc, setProtectDoc] = useState<StoredDocMeta | null>(null);
@@ -476,6 +478,7 @@ export default function App() {
         else if (menuDoc) setMenuDoc(null);
         else if (organizeDoc) setOrganizeDoc(null);
         else if (cropState) setCropState(null);
+        else if (editWorkspaceState) setEditWorkspaceState(null);
         else if (compressDoc) setCompressDoc(null);
         else if (exportDoc) setExportDoc(null);
         else if (protectDoc) setProtectDoc(null);
@@ -513,6 +516,7 @@ export default function App() {
     compressDoc,
     createOpen,
     cropState,
+    editWorkspaceState,
     exportDoc,
     fileOpModal,
     historyTarget.open,
@@ -915,6 +919,11 @@ export default function App() {
               onOpenCrop={(page) => setCropState({ doc: activeDoc, page })}
               onOpenCompress={() => setCompressDoc(activeDoc)}
               onOpenExport={() => setExportDoc(activeDoc)}
+              onOpenEditWorkspace={(page) => setEditWorkspaceState({ doc: activeDoc, page })}
+              onImportSampleForm={async (bytes, name) => {
+                await storeNewPdf(name, bytes, 'open');
+                showToast(`Opened ${name}`);
+              }}
               onShowToast={showToast}
               refreshToken={refreshToken}
             />
@@ -923,9 +932,9 @@ export default function App() {
               onClick={() => setAiOpen((v) => !v)}
               aria-pressed={aiOpen}
               aria-label="Toggle local assistant panel"
-              className="no-print fixed right-4 bottom-4 z-30 hidden h-11 items-center gap-2 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface)] px-4 text-[13px] font-semibold text-[var(--pc-accent)] shadow-md hover:bg-[var(--pc-surface-raised)] lg:flex"
+              className="no-print absolute right-4 bottom-[136px] z-20 hidden h-10 items-center gap-1.5 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface)]/95 px-3.5 text-[12.5px] font-semibold text-[var(--pc-accent)] shadow-md backdrop-blur hover:bg-[var(--pc-surface-raised)] lg:flex"
             >
-              <Sparkles size={16} />
+              <Sparkles size={15} />
               <span>Assistant</span>
             </button>
           </div>
@@ -1293,6 +1302,26 @@ export default function App() {
           onSaveBytes={(bytes) => handleReplaceDocBytes(cropState.doc, bytes)}
         />
       )}
+      {editWorkspaceState && (
+        <PdfEditWorkspace
+          doc={editWorkspaceState.doc}
+          allDocs={activeDocs}
+          initialPageIndex={editWorkspaceState.page}
+          onClose={() => setEditWorkspaceState(null)}
+          onCreateCopy={async (name, bytes, detail) => {
+            const copy = await storeNewPdf(name, bytes, undefined, {
+              folder: editWorkspaceState.doc.folder,
+              localFolder: editWorkspaceState.doc.localFolder || 'General',
+            });
+            recordEvent(copy.id, copy.name, 'copied', detail || `Edited copy of ${editWorkspaceState.doc.name}`);
+          }}
+          onOverwriteSource={async (targetDoc, bytes, detail) => {
+            await handleReplaceDocBytes(targetDoc, bytes);
+            recordEvent(targetDoc.id, targetDoc.name, 'exported', detail || 'Validated overwrite save');
+          }}
+          onShowToast={showToast}
+        />
+      )}
       {compressDoc && (
         <CompressModal
           doc={compressDoc}
@@ -1337,7 +1366,9 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="pointer-events-none fixed bottom-20 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-[var(--pc-toast)] px-4 py-2 text-[13px] font-medium text-[var(--pc-on-toast)] shadow-lg md:bottom-6"
+          className={`pointer-events-none fixed left-1/2 z-[60] -translate-x-1/2 rounded-full bg-[var(--pc-toast)] px-4 py-2 text-[13px] font-medium text-[var(--pc-on-toast)] shadow-lg ${
+            activeDoc ? 'bottom-[84px]' : 'bottom-20 md:bottom-6'
+          }`}
         >
           {toast}
         </div>

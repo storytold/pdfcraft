@@ -109,6 +109,29 @@ class PdfDocumentSession implements DocumentSession {
 
   private readonly undoStack: Array<{ bytes: Uint8Array; pageCount: number; version: FileVersion }> = [];
   private readonly redoStack: Array<{ bytes: Uint8Array; pageCount: number; version: FileVersion }> = [];
+  private readonly maxUndoDepth = 15;
+  private readonly maxUndoBytes = 32 * 1024 * 1024; // 32 MiB byte budget
+  private undoBytesTotal = 0;
+
+  private pushUndo(snapshot: { bytes: Uint8Array; pageCount: number; version: FileVersion }): void {
+    // Always keep at least one snapshot only if it fits within twice the per-stack budget.
+    if (snapshot.bytes.byteLength > this.maxUndoBytes) {
+      this.undoStack.length = 0;
+      this.undoBytesTotal = 0;
+      return;
+    }
+    this.undoStack.push(snapshot);
+    this.undoBytesTotal += snapshot.bytes.byteLength;
+    while (
+      this.undoStack.length > this.maxUndoDepth ||
+      this.undoBytesTotal > this.maxUndoBytes
+    ) {
+      const dropped = this.undoStack.shift();
+      if (dropped) {
+        this.undoBytesTotal = Math.max(0, this.undoBytesTotal - dropped.bytes.byteLength);
+      }
+    }
+  }
 
   constructor(params: {
     sessionId: string;
@@ -176,7 +199,7 @@ class PdfDocumentSession implements DocumentSession {
               version: session._version,
             };
             const res = await guardBridgeCall(() => session.bridge.applyEdit(session.handleId, op, token));
-            session.undoStack.push(prevSnapshot);
+            session.pushUndo(prevSnapshot);
             session.redoStack.length = 0;
             session._bytes = res.bytes.slice();
             session._pageCount = res.pageCount;
@@ -193,6 +216,10 @@ class PdfDocumentSession implements DocumentSession {
             session.assertOpen();
             const prev = session.undoStack.pop();
             if (!prev) return false;
+            session.undoBytesTotal = Math.max(0, session.undoBytesTotal - prev.bytes.byteLength);
+            if (session.redoStack.length >= session.maxUndoDepth) {
+              session.redoStack.shift();
+            }
             session.redoStack.push({
               bytes: session._bytes.slice(),
               pageCount: session._pageCount,
@@ -208,7 +235,7 @@ class PdfDocumentSession implements DocumentSession {
             session.assertOpen();
             const next = session.redoStack.pop();
             if (!next) return false;
-            session.undoStack.push({
+            session.pushUndo({
               bytes: session._bytes.slice(),
               pageCount: session._pageCount,
               version: session._version,
@@ -326,12 +353,28 @@ class PdfDocumentSession implements DocumentSession {
       this._dirty = false;
       this.undoStack.length = 0;
       this.redoStack.length = 0;
+      this.undoBytesTotal = 0;
     }
     return result;
   }
 
+  public getUndoDepth(): number {
+    return this.undoStack.length;
+  }
+
+  public getRetainedUndoBytes(): number {
+    return this.undoBytesTotal;
+  }
+
   public releaseMemory(): void {
     if (!this._closed) {
+      this.redoStack.length = 0;
+      while (this.undoStack.length > 3) {
+        const dropped = this.undoStack.shift();
+        if (dropped) {
+          this.undoBytesTotal = Math.max(0, this.undoBytesTotal - dropped.bytes.byteLength);
+        }
+      }
       this.bridge.releaseMemory(this.handleId);
     }
   }
@@ -339,6 +382,10 @@ class PdfDocumentSession implements DocumentSession {
   public async close(): Promise<void> {
     if (this._closed) return;
     this._closed = true;
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.undoBytesTotal = 0;
+    this._bytes = new Uint8Array(0);
     this.tempFiles?.releaseAllForSession(this.sessionId);
     await guardBridgeCall(() => this.bridge.close(this.handleId));
   }

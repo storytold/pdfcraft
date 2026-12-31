@@ -112,5 +112,12 @@ All Android runtime dependencies are Apache-2.0 (permissive, Play & F-Droid comp
 
 *(Separate from the Android/Rust repository — covers only the temporary web runtime port in this AI Studio sandbox.)*
 
-- Runtime packages: `react ^18.3.1`, `react-dom ^18.3.1`, `pdfjs-dist ^4.10.38`, `pdf-lib ^1.17.1`, `lucide-react ^0.468.0`.
-- `bun audit` executed 2026-12-30: **0 vulnerabilities** (`checked 179 packages` in `207.00ms`).
+- Runtime packages (`package.json`, unchanged through **PC-011** — **0 new dependencies added**):
+  - `react` `^18.3.1` — **MIT**
+  - `react-dom` `^18.3.1` — **MIT**
+  - `pdfjs-dist` `^4.10.38` — **Apache-2.0**
+  - `pdf-lib` `^1.17.1` — **MIT**
+  - `lucide-react` `^0.468.0` — **ISC**
+- PC-011 cryptographic primitives (`src/security/*`): **zero third-party crypto packages** — ASN.1 DER, X.509 v3, CMS/PKCS#7, PAdES-B-B (`signingCertificateV2`), PDF incremental `/ByteRange` signing/verification, and AES-256-GCM `.pcvault` envelopes use contributor-original TypeScript (`MIT OR Apache-2.0`) and browser-native Web Crypto (`crypto.subtle`).
+- No Adobe assets, fonts, or proprietary icons were added (`AGENTS.md §1` compliant).
+- `bun audit` executed 2026-12-30: **0 vulnerabilities** (`checked 179 packages` in `207.00ms`). Note: verify `npm audit` / `bun audit` again on release CI because no lockfile packages changed in PC-011.

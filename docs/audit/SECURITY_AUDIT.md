@@ -85,3 +85,14 @@ Primary assets to protect:
 - **Hardened release signing guard:** Refuses silent fallback to the debug keystore unless `-Ppdfcraft.unsigned=true` or `-Ppdfcraft.allowDebugSignedRelease=true` is explicitly supplied (`app/build.gradle.kts:53-58,254-276,306-317`).
 - **Atomic metadata persistence:** `RecentFiles.kt` and `UserBookmarks.kt` write via temp file + atomic rename.
 - **Digital ID passwords never stored:** Prompted on each signing operation (`DigitalIds.kt`).
+
+---
+
+## 5. PC-011 Web & Policy Security Controls (2026-12-31)
+
+- **Non-exportable private keys by default:** `src/security/digitalIdStore.ts` generates Web Crypto `ECDSA-P256` and `RSA-2048` keys with `extractable = false`, stored in isolated IndexedDB (`pdfcraft-security-db`). Optional backup exports require a passphrase and encrypt via PBKDF2-SHA256 (150k) + AES-256-GCM; imports default back to non-exportable.
+- **No sensitive material in `localStorage` or logs:** Static grep across `src/security/` and `src/components/SecurityAndSignaturesPanel.tsx` returned zero uses of `eval(`, `new Function`, `dangerouslySetInnerHTML`, `.innerHTML`, `sessionStorage`, `console.log(`, or `localStorage` writes.
+- **Original signed document preservation:** `signPdfIncremental` appends incremental `/Type /Sig` updates to a new copy, preserving original prefix bytes verbatim. Viewer, Security panel, and Edit Workspace display `role="alert"` warnings whenever modifications may invalidate signatures.
+- **Authenticated encryption envelope:** `.pcvault` files bind filename, ISO `/P` permissions bitmask, and KDF parameters inside AES-256-GCM AAD (`src/security/pdfCryptoCore.ts`).
+- **Hostile ASN.1 input bounds:** `src/security/asn1Der.ts` caps nesting (`ASN1_MAX_DEPTH = 32`) and payload size (`ASN1_MAX_BYTES = 8 MiB`), rejecting indefinite-length BER, non-minimal lengths, and truncated frames.
+- **Android Keystore parity policy (uncompiled here):** `feature/security/PdfSecurityKeystorePolicy.kt` specifies StrongBox-backed non-exportable key generation with TEE fallback on API 28+. Native Gradle compilation and on-device Keystore verification remain required on CI.

@@ -30,6 +30,7 @@ import {
   renderPageToDataUrl,
 } from '../lib/pdfEngine';
 import { loadDocBytes } from '../lib/storage';
+import { SecurityAndSignaturesPanel } from './SecurityAndSignaturesPanel';
 
 interface ModalShellProps {
   title: string;
@@ -761,7 +762,7 @@ export function ExportModal({
   );
 }
 
-/* ---------------- Set Password Info Modal ---------------- */
+/* ---------------- Protect & Signatures Modal ---------------- */
 export function ProtectInfoModal({
   doc,
   onClose,
@@ -769,32 +770,45 @@ export function ProtectInfoModal({
   doc: StoredDocMeta;
   onClose: () => void;
 }) {
+  const [rawBytes, setRawBytes] = useState<Uint8Array | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadDocBytes(doc.id)
+      .then((b) => {
+        if (active) setRawBytes(b);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [doc.id]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
   return (
-    <ModalShell title="Set password" onClose={onClose} maxWidth="max-w-md">
-      <div className="flex items-start gap-3">
-        <Info size={22} className="mt-0.5 shrink-0 text-[var(--pc-accent)]" />
-        <div className="text-[14px] leading-[21px] text-[var(--pc-text-secondary)]">
-          <p className="text-[var(--pc-text)] font-medium">{doc.name}</p>
-          <p className="mt-2">
-            PDF AES/RC4 password encryption requires the native PdfCraft Rust engine (Android or
-            desktop build) and is not available in the browser-only web build.
-          </p>
-          <p className="mt-2">
-            All other viewing, markup, drawing, signature, page organization, cropping, combining,
-            and export features run locally in your browser without uploading your files.
-          </p>
-        </div>
-      </div>
-      <div className="mt-5 flex justify-end">
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-full bg-[var(--pc-button)] px-5 py-2 text-[14px] font-semibold text-white"
+    <>
+      <SecurityAndSignaturesPanel
+        docName={doc.name}
+        rawBytes={rawBytes}
+        initialTab="protect"
+        onShowToast={(msg) => setNotice(msg)}
+        onClose={onClose}
+      />
+      {notice && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-neutral-900 px-4 py-2 text-[12.5px] text-white shadow-lg"
         >
-          OK
-        </button>
-      </div>
-    </ModalShell>
+          {notice}
+        </div>
+      )}
+    </>
   );
 }
 

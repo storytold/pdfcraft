@@ -117,3 +117,89 @@
 | Soft-delete, Recently deleted, restore & retention sweep | `moveDocsToTrash`, `restoreDocsFromTrash`, `findExpiredTrashIds` | `moveToTrash`, `restoreFromTrash` | **Verified (Web) / Uncompiled (Android)** | Inline `Restore` / `Delete` added to `<lg` mobile trashed rows. |
 | Multi-select, batch actions & activity history log | `DocumentsView.tsx`, `App.tsx`, `DocumentHistoryModal` | Planned Room DAO wiring | **Verified (Web) / Planned (Android)** | Mobile `Select` sits in toolbar row (header untruncated at `390x844`). Batch tag/pin/favorite/move record `DocHistoryEvent`. |
 | SAF URI enforcement, permission revocation & recovery | `validateDocumentSourceUri`, `transitionPermissionState` | `SafUriValidator`, `markPermissionRevoked`, `restorePermission` | **Verified (Web) / Uncompiled (Android)** | Rejects `/sdcard/`, `file://`, Windows drive paths, `%2e%2e`, and `\`. |
+
+---
+
+## 7. PDF Engine & Bridge Stabilization (PC-007)
+
+**Location:** `src/lib/pdfCore.ts`, `src/lib/pdfEngine.ts`, `src/document/bridges/webPdfBridge.ts`, `src/document/adapters/pdfAdapter.ts`, `tests/pdfEngineStability.test.ts`, `tests/pdfEngineBenchmark.ts`, `apps/pdfcraft-android/android/core/bridge/`  
+**Verification:** See `docs/audit/PC-007_BENCHMARK_AND_VERIFICATION.md`. Web verified (`compile_applet`, `lint_applet`, `bun test` 30/30, `tsx --test` 9/9, real before/after benchmark). Rust `crates/*` and Android Kotlin/Gradle `NOT RUNNABLE` here.
+
+| Capability | Web Engine (`src/`) | Android Bridge (`core/bridge/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Input validation, limits & typed errors | `validatePdfBytes`, `PDF_LIMITS`, `PdfEngineError`, `normalizePdfError` | `NativeInputGuard`, expanded `RustErrorMapper` | **Verified (Web) / Uncompiled (Android)** | ISO 1024 B header check, 256 MiB cap, `NaN`/Inf guards, error mapping for password/xref/eof/depth/timeout. |
+| Memory bounds & cleanup | `clampCanvasDimensions`, `releaseCanvas()`, bounded undo (`15` / `32 MiB`), `close()` buffer drop | `NativeSessionRegistry` (cap 16, idempotent `close()`, `releaseMemoryAll()`) | **Verified (Web) / Uncompiled (Android)** | Undo memory **−50.3%** on 30-edit benchmark (`1.87 → 0.93 MiB`). |
+| Cached text extraction & search | `WebPdfEngineBridge` session text cache | Planned Rust cache | **Verified (Web) / Planned (Rust)** | `extractPageText ×8`: **1,001.8 → 197.9 ms (5.06×)**; `search ×3`: **303.5 → 2.5 ms (121.4×)**. |
+| Cooperative cancellation | `CancellationLike` across core, engine & bridge | `JobToken.onCancel` → `cancelJob(jobId)` + unregister | **Verified (Web) / Uncompiled (Android)** | Upstream Rust `lib.rs` `cancel_job` hook pending CI host. |
+| Malformed-PDF & deterministic fuzz tests | `tests/pdfEngineStability.test.ts` (7 malformed + 40 seeded fuzz) | Spec for `cargo-fuzz` in `PC-007_RUST_ENGINE_STABILIZATION.md` | **Verified (Web) / Pending CI (Rust)** | Zero uncaught non-`Error` throws, zero handle leaks. |
+| Android ABI & 16 KB ELF alignment policy | N/A | `NativeAbiPolicy` / `NativeBuildInfo` | **Uncompiled (Android)** | Enforces supported ABIs, `elfLoadAlignBytes >= 16384`, and `panicGuardEnabled`. |
+
+---
+
+## 8. PDF Reader (PC-008)
+
+**Location:** `src/reader/readerModel.ts`, `src/components/PdfViewer.tsx`, `src/components/PdfPageFrame.tsx`, `src/components/ReaderSidePanel.tsx`, `src/components/ReaderDialogs.tsx`, `tests/pdfReader.test.ts`, `apps/pdfcraft-android/android/feature/reader/`  
+**Verification:** See `docs/architecture/PC-008_PDF_READER.md`. Web verified (`compile_applet`, `lint_applet`, `bun test` 37/37, `tsx --test` 7/7, headless Chromium 0 errors / 0 warnings across desktop, navigator, two-page spread, dark reading mode, and `390×844` mobile resize). Android Kotlin/Gradle/instrumentation `NOT RUNNABLE` here.
+
+| Capability | Web Reader (`src/`) | Android Reader (`feature/reader/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Continuous, single & two-page views | `ReaderViewMode`, `getVisiblePageIndices`, responsive `lg` spread wrap | `ReaderUiState` (`CONTINUOUS`, `SINGLE`, `TWO_PAGE`) | **Verified (Web) / Uncompiled (Android)** | Cycles cleanly from header or More menu; wraps cleanly on phones (`<1024px`). |
+| Smooth zoom, rotation & resize | `clampZoom` (`0.5–3.0`), `Ctrl/Cmd+wheel`, `0/90/180/270°`, debounced `viewportWidth` | `ReaderUiState.rotationDegrees` + snapshot restore | **Verified (Web) / Uncompiled (Android)** | Re-fits canvases cleanly during viewport resize/orientation changes. |
+| Windowed virtualization & low-memory trim | `±2` / `±1` window, `canvas.width = 0` teardown, `ThumbnailLruCache`, `visibilitychange` | `shouldCachePageBitmap` low-memory window | **Verified (Web) / Uncompiled (Android)** | Verified live: 8-page PDF renders canvases/text only for pages 1–3 at page 1. |
+| Thumbnails, outline, bookmarks & attachments | `ReaderSidePanel` (4 tabs: Pages, Outline, Marks, Files) | Bookmarks snapshot + pending Compose bindings | **Verified (Web) / Uncompiled (Android)** | Persistent bookmarks CRUD; lazy LRU thumbnails; embedded attachment download. |
+| Text search, selection, copy & links | `Util.transform` text layer, Copy page text, internal/external links | Planned parity on Rust bridge | **Verified (Web) / Planned (Android)** | `validateExternalLink` blocks `javascript:`, `file:`, `intent:`, `data:`, `content:`. |
+| Password-protected PDFs | `PasswordUnlockDialog` (in-memory only, never persisted) | Rust bridge password error mapping | **Implemented (Web) / Uncompiled (Android)** | Resets cleanly on document switch. |
+| Dark reading mode, reflow & TTS | Preserved dark/reflow/Web Speech API controls | Existing Android UI | **Verified (Web)** | Dark two-page spread browser-verified (`pc008-reader-dark.png`). |
+| State persistence & reading progress | `localStorage` (`pdfcraft_reader_state_v1`) + progress bar + page jump | `SavedStateHandle`-ready `toSnapshotMap` / `restoreFromSnapshot` | **Verified (Web) / Uncompiled (Android)** | Editable page-jump input synced to visible page. |
+
+---
+
+## 9. PDF Editing Workspace (PC-009)
+
+**Location:** `src/editor/editModel.ts`, `src/lib/pdfEditCore.ts`, `src/components/EditWorkspaceObjectsCanvas.tsx`, `src/components/PdfEditWorkspace.tsx`, `tests/pdfEditWorkspace.test.ts`, `apps/pdfcraft-android/android/feature/editor/`  
+**Verification:** See `docs/architecture/PC-009_PDF_EDITING_WORKSPACE.md`. Web verified (`compile_applet`, `lint_applet`, `bun test` 44/44, `tsx --test` 7/7, headless Chromium 0 errors / 0 warnings). Android Kotlin/Gradle `NOT RUNNABLE` here.
+
+| Capability | Web Workspace (`src/`) | Android Policy (`feature/editor/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Add text, overlay replace patch & insert images | `EditWorkspaceObjectsCanvas` (drag/resize) + `applyEditWorkspaceCore` | Planned Rust engine parity | **Verified (Web)** | Honest `TEXT_EDITING_DISCLOSURE` shown in workspace header. |
+| Reorder, duplicate, rotate, delete, insert blank & crop | `Pages` tab + `EditWorkspaceState.plan` + object remapping | Planned Compose binding | **Verified (Web)** | Retains `>= 1` page; overlays stay anchored to moved pages. |
+| Merge, split by ranges & extract pages | `Split & Merge` tab + `parsePageRanges` + `splitPdfByRangesCore` | `PdfEditTransactionPolicy.parsePageRanges` | **Verified (Web) / Uncompiled (Android)** | Always outputs new PDF copies; validates bounds & order. |
+| Watermarks, headers/footers & page numbers | Live preview overlays + `pdf-lib` writer | Planned Rust engine parity | **Verified (Web)** | Supports `{page}`, `{total}`, `{date}` tokens and skip-cover option. |
+| Metadata editing & undo/redo | Pre-loaded Title/Author/Subject/Keywords/Creator + 30-step stack | Planned Rust engine parity | **Verified (Web)** | Verified round-trip after save & reopen. |
+| Transactional save, overwrite guard & validation | `executeTransactionalPdfSave` + `validateSavedPdfBytes` + Save dialog | `resolveSaveTarget` + `validateOutput` | **Verified (Web) / Uncompiled (Android)** | Defaults to `Save a copy`; blocks overwrite without explicit confirmation. |
+| Interrupted-session recovery | `localStorage` journal (`pdfcraft_edit_recovery_v1`, 7d TTL) | `EditRecoverySnapshot` + `isRecoveryFresh` | **Verified (Web) / Uncompiled (Android)** | Explicit Recover / Discard banner on reopen. |
+
+---
+
+## 10. Annotations, AcroForms & Safe JS Sandbox (PC-010)
+
+**Location:** `src/forms/safeScriptSandbox.ts`, `src/forms/acroFormModel.ts`, `src/lib/pdfFormCore.ts`, `src/lib/pdfCore.ts`, `src/components/AnnotationInspector.tsx`, `src/components/FormsPanel.tsx`, `src/components/PdfPageFrame.tsx`, `src/components/PdfViewer.tsx`, `tests/pdfAnnotationsAndForms.test.ts`, `apps/pdfcraft-android/android/feature/forms/`  
+**Verification:** See `docs/architecture/PC-010_ANNOTATIONS_AND_FORMS.md`. Web verified (`compile_applet`, `lint_applet`, `bun test` 53/53, headless Chromium 0 errors / 0 warnings). Android Kotlin/Gradle `NOT RUNNABLE` here.
+
+| Capability | Web Viewer (`src/`) | Android Policy (`feature/forms/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Highlight, underline, strikeout & squiggly | `PdfPageFrame` + `exportPdfWithAnnotationsCore` | Planned Rust engine parity | **Verified (Web)** | SVG wavy path on screen; zigzag strokes in PDF export. |
+| Sticky notes, free text & ink drawing | `PdfPageFrame` + `AnnotationInspector` + Undo/Redo | Planned Compose binding | **Verified (Web)** | Persisted in IndexedDB (`annotations` store). |
+| Shapes, arrows & lines | `rect`, `ellipse`, `line`, `arrow` with arrowheads | Planned Rust engine parity | **Verified (Web)** | Drag preview, click-to-select editing, PDF export. |
+| File attachments & audio notes | Size/MIME-validated pins, download, HTML5 `<audio>` | `sanitizeAttachmentName`, `validateAttachmentSize` | **Verified (Web) / Uncompiled (Android)** | Recording falls back gracefully when mic/MediaRecorder unavailable. |
+| AcroForm inspection, filling & export | `inspectPdfFormsCore`, `fillAndExportPdfFormCore`, `FormsPanel` | Planned Rust engine parity | **Verified (Web)** | Text, multiline, checkbox, radio, dropdown, option list, optional flatten; never overwrites source. |
+| Validation & cycle-safe calculations | `validateFormValues`, `runFormCalculations` | `detectCycles` | **Verified (Web) / Uncompiled (Android)** | Detects circular references; live recalculation in drawer. |
+| Zero-`eval` script sandbox | `evaluateSafeScript` (step/depth/token limits, blocklist) | `FormSandboxPolicy.inspectScript` | **Verified (Web) / Uncompiled (Android)** | Blocks `eval`, `Function`, `fetch`, `window`, `document`, `__proto__`, `constructor`, loops, etc. |
+| XFA / arbitrary Acrobat JS / RichMedia / PKCS#7 | Explicitly detected/blocked & disclosed in `Limits` tab | `UNSUPPORTED_FEATURES` list | **Documented (Honest Limit)** | Clearly surfaced in UI and architecture docs. |
+
+---
+
+## 11. Digital Signatures & PDF Security (PC-011)
+
+**Location:** `src/security/asn1Der.ts`, `src/security/digitalIdStore.ts`, `src/security/pdfSignatureCore.ts`, `src/security/pdfCryptoCore.ts`, `src/security/securityStorage.ts`, `src/components/SecurityAndSignaturesPanel.tsx`, `src/components/PdfViewer.tsx`, `src/components/PdfEditWorkspace.tsx`, `src/components/ToolModals.tsx`, `tests/pdfSecurityAndSignatures.test.ts`, `apps/pdfcraft-android/android/feature/security/`  
+**Verification:** See `docs/audit/PC-011_VERIFICATION_REPORT.md` & `docs/architecture/PC-011_SIGNATURES_AND_SECURITY.md`. Web verified (`compile_applet`, `lint_applet`, `bun test` 64/64, `bun audit` 0 vulns, headless Chromium desktop/tablet/phone 0 errors / 0 warnings). Android Kotlin/Gradle & Rust `crates/*` `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/security/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Drawn signatures & placement | `SignatureModal.tsx` + Fill & Sign | Existing Android UI | **Verified (Web)** | Visual ink signatures preserved alongside cryptographic signing. |
+| Digital IDs & certificate management | `digitalIdStore.ts` + `securityStorage.ts` (IndexedDB) | `PdfSecurityKeystorePolicy.kt` (StrongBox/TEE, API 30+ auth params) | **Verified (Web) / Uncompiled (Android)** | Non-exportable `ECDSA-P256`/`RSA-2048` by default; per-ID encrypted backup/import; PKCS#8 zeroization. |
+| PKCS#7 & PAdES-B-B incremental signing | `pdfSignatureCore.ts` (`adbe.pkcs7.detached`, `ETSI.CAdES.detached`) | Planned Rust engine (`crates/sign`) | **Verified (Web, Internal)** | Real CMS/DER + `signingCertificateV2` hash check + `sid` cert match; preserves original prefix bytes. **Cross-vendor interop not yet tested.** |
+| Signature verification & chain validation | `verifyPdfSignatures`, `validateCertificateChain`, trust pinning | Planned Rust engine | **Verified (Web)** | Checks digest alg (`SHA-256`), digest, CMS sig, `ESSCertIDv2` hash, full-range coverage, expiry, `BasicConstraints`, issuer DN, pinned roots. |
+| Signed-PDF modification warning | Memoized `role="alert"` banners in `PdfViewer`, panel & `PdfEditWorkspace` | `modificationWarningIfSigned` | **Verified (Web) / Uncompiled (Android)** | Warns before edits can invalidate existing signatures; save to copy. |
+| Permissions (`/P`) & password encryption | `pdfCryptoCore.ts` (`.pcvault` PBKDF2-200k + AES-256-GCM) | `encodePermissions` / `decodePermissions` | **Verified (Web) / Uncompiled (Android)** | Synced print flag, strict KDF/IV validation, filename sanitization; native ISO `/V 5 /R 6` PDF writing requires Rust engine. |
+| Dependency & license audit | `DEPENDENCY_AUDIT.md §7` (0 new npm deps, `bun audit` 0 vulns) | `DEPENDENCY_AUDIT.md §2–4` | **Verified** | Zero third-party crypto packages added for Web; all assets `AGENTS.md §1` compliant. |

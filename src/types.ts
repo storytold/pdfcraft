@@ -8,9 +8,16 @@ export type ViewerTool =
   | 'highlight'
   | 'underline'
   | 'strike'
+  | 'squiggly'
   | 'draw'
   | 'text'
-  | 'fillSign';
+  | 'shape'
+  | 'arrow'
+  | 'line'
+  | 'attach'
+  | 'audio'
+  | 'fillSign'
+  | 'forms';
 
 export type FileToolAction =
   | 'open'
@@ -108,7 +115,7 @@ export interface InkStroke {
 export interface HighlightMark {
   id: string;
   page: number;
-  kind: 'highlight' | 'underline' | 'strike';
+  kind: 'highlight' | 'underline' | 'strike' | 'squiggly';
   x: number; // normalized 0..1
   y: number;
   w: number;
@@ -152,12 +159,74 @@ export interface FillSignItem {
   fontSize?: number;
 }
 
+export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
+
+export interface ShapeAnnotation {
+  id: string;
+  page: number;
+  kind: ShapeKind;
+  x0: number; // normalized 0..1
+  y0: number;
+  x1: number;
+  y1: number;
+  color: string;
+  strokeWidth: number;
+  fillColor?: string;
+  opacity: number;
+}
+
+export interface FileAttachmentAnnotation {
+  id: string;
+  page: number;
+  x: number; // normalized 0..1
+  y: number;
+  name: string;
+  mime: string;
+  size: number;
+  dataBase64: string;
+  createdAt: number;
+}
+
+export interface AudioAnnotation {
+  id: string;
+  page: number;
+  x: number; // normalized 0..1
+  y: number;
+  label: string;
+  mime: string;
+  durationSec: number;
+  dataBase64: string;
+  createdAt: number;
+}
+
+export type FormFieldValue = string | boolean | string[];
+export type FormValueMap = Record<string, FormFieldValue>;
+
+export type SelectedAnnotationKind =
+  | 'ink'
+  | 'markup'
+  | 'comment'
+  | 'text'
+  | 'fillSign'
+  | 'shape'
+  | 'attachment'
+  | 'audio';
+
+export interface SelectedAnnotationRef {
+  kind: SelectedAnnotationKind;
+  id: string;
+}
+
 export interface DocAnnotations {
   inks: InkStroke[];
   markups: HighlightMark[];
   comments: CommentNote[];
   texts: TextAnnotation[];
   fillSigns: FillSignItem[];
+  shapes?: ShapeAnnotation[];
+  attachments?: FileAttachmentAnnotation[];
+  audioNotes?: AudioAnnotation[];
+  formValues?: FormValueMap;
 }
 
 export interface AppPreferences {
@@ -183,4 +252,8 @@ export const EMPTY_ANNOTATIONS: DocAnnotations = {
   comments: [],
   texts: [],
   fillSigns: [],
+  shapes: [],
+  attachments: [],
+  audioNotes: [],
+  formValues: {},
 };

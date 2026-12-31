@@ -96,3 +96,55 @@
   2. Wire `LocalDocumentLibrary` to Room DAOs and an FTS5 virtual table for large Android libraries (10k+ docs).
   3. Expose full single-item metadata/tag/move/copy/history sheet actions on mobile phones (`<1024px`) to match the `>=1024px` inspector pane.
   4. Expand Web `handleShareDoc` MIME inference once non-PDF/TXT formats are persisted locally.
+
+---
+
+## PC-007 PDF Engine & Bridge Stabilization Status (2026-12-31)
+
+- **Verified in this environment (Web PDF engine & benchmark):** `src/lib/pdfCore.ts`, hardened `src/lib/pdfEngine.ts`, upgraded `src/document/bridges/webPdfBridge.ts`, bounded `src/document/adapters/pdfAdapter.ts`, `tests/pdfEngineStability.test.ts` (9 pass, 0 fail via `tsx --test`), full `bun test` suite (**30 pass, 0 fail**), `compile_applet` (pass), `lint_applet` (pass), and real before/after benchmarks (`docs/audit/PC-007_BENCHMARK_AND_VERIFICATION.md`).
+- **Remaining PC-007 items on Rust/Android CI host (`NOT RUNNABLE` here):**
+  1. Apply `catch_unwind` at `MobileSession::execute`, `file_thumbnail`, and `digital_id_info` plus `cancel_job(job_id)` / `native_build_info()` in `apps/pdfcraft-android/src/lib.rs`.
+  2. Run workspace-wide `cargo clippy`, `cargo xtask deny`, `cargo tree -p pdfcraft-sign -i rsa`, `cargo test`, and `cargo-fuzz` (`fuzz_pdf_open`, `fuzz_page_render`).
+  3. Compile and run `./gradlew :core:bridge:testDebugUnitTest` covering hardened `PdfBridge.kt` & `RustErrorMapperTest.kt`.
+  4. Verify `readelf -lW` 16 KB ELF LOAD alignment on `arm64-v8a` / `x86_64` `.so` artifacts and resolve `outputs.upToDateWhen { false }` in `app/build.gradle.kts`.
+
+---
+
+## PC-008 PDF Reader Status (2026-12-31)
+
+- **Verified in this environment (Web Reader):** `src/reader/readerModel.ts`, `src/components/ReaderDialogs.tsx`, `src/components/ReaderSidePanel.tsx`, `src/components/PdfPageFrame.tsx`, upgraded `src/components/PdfViewer.tsx`, `tests/pdfReader.test.ts` (7/7), full `bun test` suite (**37 pass, 0 fail**), `compile_applet` (pass), `lint_applet` (pass), and headless Chromium verification across desktop, navigator drawer, two-page spread, dark reading mode, and `390×844` mobile resize (0 console errors, 0 warnings). See `docs/architecture/PC-008_PDF_READER.md`.
+- **Remaining PC-008 items on Android CI host (`NOT RUNNABLE` here):**
+  1. Compile and execute `./gradlew :feature:reader:testDebugUnitTest` for `PdfReaderState.kt` and `PdfReaderStateTest.kt`.
+  2. Wire `ReaderUiState` into Compose reader screens (outline/attachments/bookmarks sheets, two-page pager, low-memory `onTrimMemory` hook, and `SavedStateHandle` persistence).
+  3. Execute `ViewerOperationsTest` and macrobenchmark/frame-timing instrumentation tests on Android 12+ phone and tablet emulators/devices.
+
+---
+
+## PC-009 PDF Editing Workspace Status (2026-12-31)
+
+- **Verified in this environment (Web Editing Workspace):** `src/editor/editModel.ts`, `src/lib/pdfEditCore.ts`, `src/components/EditWorkspaceObjectsCanvas.tsx`, `src/components/PdfEditWorkspace.tsx`, `PdfViewer.tsx` / `App.tsx` integration, `tests/pdfEditWorkspace.test.ts` (7/7), full `bun test` suite (**44 pass, 0 fail**), `compile_applet` (pass), `lint_applet` (pass), and headless Chromium verification (0 console errors, 0 warnings). See `docs/architecture/PC-009_PDF_EDITING_WORKSPACE.md`.
+- **Remaining PC-009 items on Android/Rust CI host (`NOT RUNNABLE` here):**
+  1. Compile and run `./gradlew :feature:editor:testDebugUnitTest` covering `PdfEditTransaction.kt` and `PdfEditTransactionTest.kt`.
+  2. Connect Compose editing workspace UI to the Rust PDF engine (`crates/*`) for native watermarks, metadata, object overlays, split/extract/merge, and temp-file atomic transactional saves.
+  3. Add Rust engine integration tests for embedded-font text replacement fallback behavior on subsetted/CJK/scanned PDFs.
+
+---
+
+## PC-010 Annotations, AcroForms & Safe JS Sandbox Status (2026-12-31)
+
+- **Verified in this environment (Web Annotations & Forms):** `src/forms/safeScriptSandbox.ts`, `src/forms/acroFormModel.ts`, `src/lib/pdfFormCore.ts`, extended `src/lib/pdfCore.ts`, `src/components/AnnotationInspector.tsx`, `src/components/FormsPanel.tsx`, upgraded `PdfPageFrame.tsx` / `PdfViewer.tsx` / `App.tsx`, `tests/pdfAnnotationsAndForms.test.ts`, full `bun test` suite (**53 pass, 0 fail**), `compile_applet` (pass), `lint_applet` (pass), and headless Chromium verification (0 console errors, 0 warnings). See `docs/architecture/PC-010_ANNOTATIONS_AND_FORMS.md`.
+- **Remaining PC-010 items on Android/Rust CI host (`NOT RUNNABLE` here):**
+  1. Compile and run `./gradlew :feature:forms:testDebugUnitTest` covering `FormSandboxPolicy.kt` and `FormSandboxPolicyTest.kt`.
+  2. Wire native Android Compose form/annotation overlays to the Rust PDF engine (`crates/*`) including native annotation appearance streams, audio recording via `MediaRecorder`, and SAF attachment picking.
+  3. Evaluate full PKCS#7/PAdES cryptographic AcroForm signature support and native sandboxed JS engine (e.g., Boa/QuickJS with hard memory & fuel limits) in a follow-up milestone.
+
+---
+
+## PC-011 Digital Signatures & PDF Security Status (2026-12-31)
+
+- **Milestone Verification Complete (Web):** 10 defects found and fixed during verification (capture-phase `Escape` fix, CA-first `SignerInfo.sid` cert matching, `ESSCertIDv2.certHash` & SHA-256 enforcement, `pkcs8` zeroization, `.pcvault` KDF/IV/filename hardening, per-ID backup passphrases, synced printing checkbox, memoized warning banners, toast auto-dismiss, Android 12 `setUserAuthenticationParameters`). Re-verified: `compile_applet` (pass), `lint_applet` (pass), `bun test` (**64 pass, 0 fail**), `bun audit` (**0 vulnerabilities**), offline/static grep clean, and headless Chromium desktop/tablet/phone (**0 errors, 0 warnings**). See `docs/audit/PC-011_VERIFICATION_REPORT.md`.
+- **Remaining PC-011 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Perform external cross-vendor interoperability testing of signed PDFs against Adobe Acrobat Reader, Foxit, macOS Preview, Poppler `pdfsig`, and EU DSS before claiming PKCS#7/PAdES standards compliance.
+  2. Add `build.gradle.kts` for `feature/security`, compile and run `./gradlew :feature:security:testDebugUnitTest` covering `PdfSecurityKeystorePolicy.kt` and `PdfSecurityKeystorePolicyTest.kt`, and verify StrongBox→TEE fallback on physical Android 12+ hardware.
+  3. Wire native ISO 32000-2 `/V 5 /R 6` per-object PDF encryption writing and PAdES-B-T / LTA (TSA/OCSP/CRL) through the Rust engine (`crates/sign`) on a Rust CI host.
+  4. Resolve existing `uniffi` MPL-2.0 `deny.toml` exception and `rsa` RC advisory review (`SEC-07`) in `docs/audit/DEPENDENCY_AUDIT.md`.
