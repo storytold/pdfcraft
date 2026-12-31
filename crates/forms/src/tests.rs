@@ -5061,6 +5061,7 @@ fn detected_names_keep_the_marks_inside_words() {
     }
     assert_eq!(named("\u{1F469}\u{200D}\u{1F4BB}"), ["Above"], "an emoji leaves its joiner");
     assert_eq!(named("\u{301}"), ["Above"]);
+    assert_eq!(named("\u{E31}"), ["Above"], "a mark that is alphabetic");
 }
 
 #[test]

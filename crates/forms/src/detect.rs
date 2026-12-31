@@ -339,7 +339,8 @@ fn mid(r: [f64; 4]) -> f64 {
 /// accent of a decomposed "é") would otherwise break its word in two. Marks
 /// and joiners without a letter (what is left of an emoji sequence) are dropped.
 fn clean(label: &str) -> String {
-    let visible = |c: char| c.is_alphanumeric() || matches!(c, '-' | '/');
+    // Some marks are alphabetic too (the Thai vowel U+0E31).
+    let visible = |c: char| c.is_alphanumeric() && !is_combining_mark(c) || matches!(c, '-' | '/');
     let kept = |c: char| visible(c) || is_combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}');
     let s: String = label.chars().map(|c| if kept(c) { c } else { ' ' }).collect();
     let s = s.split_whitespace().filter(|word| word.chars().any(visible)).collect::<Vec<_>>().join(" ");
