@@ -2855,7 +2855,23 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let pdf = pdfcraft_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
+    // A picture occupying only 25% of its page is not a scan. Keep the original
+    // 40 × 30 pixels, but avoid the automatic OCR Edit would run on a full-page image.
+    let mut session = pdfcraft_engine::Session::new();
+    let blank = session.create_blank(80.0, 60.0, 1).unwrap();
+    let id = session.open("picture-fixture.pdf", None, blank, None).unwrap();
+    session
+        .apply(
+            id,
+            pdfcraft_engine::Edit::AddImage {
+                page: 0,
+                rect: Some([20.0, 15.0, 60.0, 45.0]),
+                name: "p.png".into(),
+                bytes: Arc::new(png.into_inner()),
+            },
+        )
+        .unwrap();
+    let pdf = session.save_bytes(id).unwrap();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -2866,6 +2882,13 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
         }
     });
     h.run_steps(4);
+    let doc = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
+    let images = doc.page_images(0);
+    assert_eq!(images.len(), 1, "the fixture still has exactly one picture");
+    let [x0, y0, x1, y1] = images[0].visible_rect.unwrap_or(images[0].rect);
+    let page = &doc.info.pages[0];
+    let coverage = ((x1 - x0) * (y1 - y0)).abs() / (f64::from(page.width) * f64::from(page.height));
+    assert!((coverage - 0.25).abs() < 0.001, "the fixture must not trigger automatic OCR: {coverage}");
     (px, h)
 }
 

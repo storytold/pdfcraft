@@ -35,6 +35,7 @@ fn recognize_undo_label(h: &Harness<'_, PdfCraftApp>) -> Option<String> {
 /// Presses OK of the open Recognize Text dialog (held OK: confirm files, the app answers, then a
 /// second confirm closes). Returns only once the run has started, is running, or has finished.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
+    use craft::ui::dialog::{HeldOk, dialog_id};
     let ctx = h.ctx.clone();
     let id = dialog_id("ocr.recognize");
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -69,6 +70,12 @@ fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
         }
     }
     panic!("Recognize Text did not file, start, or finish within {:?}", deadline);
+    // Recognize Text holds OK until the app has accepted the request. The first
+    // confirmation files it rather than closing the dialog.
+    assert!(!h.state_mut().dialogs.confirm_by_id(&ctx, id), "held OK must not close before the app answers");
+    assert_eq!(h.state().dialogs.held_state(id), Some(HeldOk::Waiting), "OK was enabled and filed");
+    h.run_steps(3);
+    assert!(!h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id), "the accepted dialog closed");
 }
 
 /// The text of the notice on screen.
@@ -105,6 +112,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(4);
     assert!(h.execute("ocr.recognize"));
     h.run_steps(2);
+    h.get_by_label("Current page (1)");
     h.get_by_label("Document language");
     h.get_by_label("Output");
     if !pdfcraft_engine::ocr::available() {
