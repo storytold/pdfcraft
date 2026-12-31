@@ -1251,16 +1251,70 @@ fn arabic_ligature_actual_text_is_one_editable_word_through_save_reopen() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Each of these writes to its required `path` and replaces an existing file there, so the MCP
-/// annotations must not tell clients the call is read-only or harmless (#130). The OCR
-/// dictionary's updates rewrite the file in place (lower-cased and sorted), so it counts too.
+/// Each tool can replace an existing file, even when writing to disk is optional (#130).
+/// Check `path` writers by name because many tools use `path` for input instead.
 #[test]
 fn file_writing_tools_are_not_read_only() {
-    for name in ["doc_export_data", "accessibility_report", "image_save", "ocr_dictionary"] {
-        let t = tools().into_iter().find(|t| t.name == name).unwrap();
+    let table = tools();
+    for name in [
+        "accessibility_report",
+        "comments_summarize",
+        "doc_combine",
+        "doc_compare_report",
+        "doc_create_multiple",
+        "doc_export_all_images",
+        "doc_export_data",
+        "doc_export_images",
+        "doc_export_office",
+        "doc_export_text",
+        "doc_optimize",
+        "doc_print",
+        "doc_reduce",
+        "doc_split",
+        "form_merge_data",
+        "image_save",
+        "measure_export",
+        "ocr_dictionary",
+        "page_extract",
+        "sign_document",
+        "sign_id_create",
+    ] {
+        let t = table.iter().find(|t| t.name == name).unwrap();
         assert!(!t.read_only, "{name} writes a file but advertises read-only");
         assert!(t.destructive, "{name} overwrites its path but advertises non-destructive");
     }
+}
+
+#[test]
+fn file_writing_tools_with_output_arguments_declare_replacements() {
+    for tool in tools() {
+        let props = &tool.input_schema["properties"];
+        if tool.read_only || !["out", "out_dir", "folder"].iter().any(|key| props.get(*key).is_some()) {
+            continue;
+        }
+        let new_files_only = matches!(
+            tool.name,
+            // Batch and Action Wizard choose an unused name.
+            "doc_batch" | "action_run"
+            // OCR refuses existing outputs.
+            | "ocr_recognize_files" | "ocr_recognize" | "ocr_review_apply"
+        );
+        assert!(tool.destructive || new_files_only, "{} needs a destructive flag or a reason it cannot replace files", tool.name);
+    }
+}
+
+#[test]
+fn file_writing_tools_replace_existing_combine_and_text_outputs() {
+    let dir = workdir("replace-outputs");
+    let mut a = auto(&dir);
+    std::fs::write(dir.join("ab.pdf"), b"old").unwrap();
+    std::fs::write(dir.join("ab.txt"), b"old").unwrap();
+    ok(&mut a, "doc_combine", json!({ "paths": ["a.pdf", "b.pdf"], "out": "ab.pdf" }));
+    let combined = ok(&mut a, "doc_open", json!({ "path": "ab.pdf" }));
+    assert_eq!(combined["pages"], 5);
+    ok(&mut a, "doc_export_text", json!({ "doc": combined["doc"], "path": "ab.txt" }));
+    let text = std::fs::read_to_string(dir.join("ab.txt")).unwrap();
+    assert_eq!(text, "Page 1\n\u{c}Page 2\n\u{c}Page 3\n\u{c}Page 1\n\u{c}Page 2\n");
 }
 
 #[test]
