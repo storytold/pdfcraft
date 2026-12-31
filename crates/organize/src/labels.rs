@@ -174,7 +174,8 @@ fn read_label_node(
                 let Some(nums) = nums.as_array() else { return Ok(()) };
                 label_work(left, nums.len().div_ceil(2))?;
                 for pair in nums.as_chunks::<2>().0 {
-                    let Some(start) = pair[0].as_int().and_then(|n| usize::try_from(n).ok()) else { continue };
+                    let key = with_label_object(doc, &pair[0], left, |k, _| Ok(k.as_int()))?;
+                    let Some(start) = key.and_then(|n| usize::try_from(n).ok()) else { continue };
                     with_label_object(doc, &pair[1], left, |spec, left| {
                         let Some(spec) = spec.as_dict() else { return Ok(()) };
                         let prefix = match spec.get(b"P") {
