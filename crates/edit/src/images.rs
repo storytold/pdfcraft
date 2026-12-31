@@ -5,7 +5,7 @@
 
 use kurbo::{BezPath, Point, Shape};
 use pdfcraft_content::{Matrix, Op, Pieces, parse, serialize_ops};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object};
 use std::sync::Arc;
 
 use crate::EditError;
@@ -940,22 +940,53 @@ fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 }
 
 /// A stencil inherits the nonstroking fill through q/Q and Form calls.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct StencilFill {
+    palette: Option<Arc<crate::colour::Space>>,
     rgb: [f64; 3],
     tint: bool,
 }
 
 impl StencilFill {
-    fn apply(&mut self, doc: &Document, spaces: Option<&Dict>, op: &Op) {
+    // Keep the converter's Indexed lookup, but take only the addressable bytes.
+    // The general space reader can decode an entire table without the export budget.
+    fn indexed(doc: &Document, items: &[Object], work: &mut ImageBudget) -> Option<crate::colour::Space> {
+        let [_, base, high, lookup] = items else { return None };
+        let base_ref = base.as_ref().map(|_| doc.resolve(base));
+        let base = base_ref.as_deref().unwrap_or(base);
+        if !matches!(base.as_name()?, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"G" | b"RGB" | b"CMYK") {
+            return None;
+        }
+        let base = crate::colour::space_of(doc, base, &Dict::new(), 0);
+        let hival = usize::from(u8::try_from(high.as_int()?).ok()?);
+        let n = (hival + 1) * base.components();
+        let table_ref = lookup.as_ref().map(|_| doc.resolve(lookup));
+        let table = match table_ref.as_deref().unwrap_or(lookup) {
+            Object::String(s) if work.pay_pixels(n as u64) => s.bytes.get(..n)?.to_vec(),
+            Object::Stream(s) => work.decode_filters(doc, s, 1024).ok()?,
+            _ => return None,
+        };
+        Some(crate::colour::Space::Indexed { base: Box::new(base), hival, table })
+    }
+
+    fn apply(&mut self, doc: &Document, spaces: Option<&Dict>, op: &Op, work: &mut ImageBudget) {
         match op.op.as_slice() {
             b"cs" => {
                 *self = Self::default();
                 let Some(space) = op.last_name().and_then(|name| spaces?.get(name)) else { return };
                 // Inspect just the family. A lookup table or an ICC profile can be large.
                 let held = space.as_ref().map(|_| doc.resolve(space));
-                let family = held.as_deref().unwrap_or(space).as_array().and_then(|a| a.first()).and_then(Object::as_name);
-                self.tint = matches!(family, Some(b"Separation" | b"DeviceN"));
+                let Some(items) = held.as_deref().unwrap_or(space).as_array() else { return };
+                match items.first().and_then(Object::as_name) {
+                    Some(b"Indexed" | b"I") => {
+                        if let Some(space) = Self::indexed(doc, items, work) {
+                            self.rgb = crate::colour::rgb(&space, &[0.0]);
+                            self.palette = Some(Arc::new(space));
+                        }
+                    }
+                    Some(b"Separation" | b"DeviceN") => self.tint = true,
+                    _ => {}
+                }
             }
             b"sc" | b"scn" if op.last_name().is_some() => self.rgb = [0.0; 3], // Pattern
             b"sc" | b"scn" if self.tint => {
@@ -965,6 +996,13 @@ impl StencilFill {
                 self.rgb = [1.0 - ink.clamp(0.0, 1.0); 3];
             }
             b"g" | b"rg" | b"k" | b"sc" | b"scn" => {
+                if matches!(op.op.as_slice(), b"sc" | b"scn")
+                    && let Some(space) = &self.palette
+                {
+                    self.rgb = crate::colour::rgb(space, &[op.num(0).unwrap_or(0.0)]);
+                    return;
+                }
+                self.palette = None;
                 self.tint = false;
                 self.rgb = crate::text::fill_color(std::slice::from_ref(op));
             }
@@ -1236,7 +1274,7 @@ fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
 /// [`page_images`] indexes, so they can't be passed to [`change_image`].
 pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
     let mut out = Vec::new();
-    if visit_reading_images(doc, page, false, |image, _| out.push(image))? {
+    if visit_reading_images(doc, page, false, &mut ImageBudget::with_work(0), |image, _, _| out.push(image))? {
         return Err(too_many_images());
     }
     Ok(out)
@@ -1257,12 +1295,14 @@ pub fn visit_reading_images(
     doc: &Document,
     page: usize,
     inline: bool,
-    mut visit: impl FnMut(PageImage, Option<InlinePicture<'_>>),
+    work: &mut ImageBudget,
+    mut visit: impl FnMut(PageImage, Option<InlinePicture<'_>>, &mut ImageBudget),
 ) -> Result<bool, EditError> {
     /// The CTM and `q` stack carry from one page stream to the next (§7.8.2); a form starts
     /// its own.
     /// The forms being read (cycle guard) and how many were entered (the page's budget).
-    struct Forms {
+    struct Forms<'a> {
+        work: &'a mut ImageBudget,
         inline: bool,
         count: usize,
         path: Vec<ObjRef>,
@@ -1274,8 +1314,8 @@ pub fn visit_reading_images(
         resources: &Dict,
         st: &mut ImageState,
         page_do: &dyn Fn(usize, &Op) -> (usize, usize),
-        forms: &mut Forms,
-        visit: &mut dyn FnMut(PageImage, Option<InlinePicture<'_>>),
+        forms: &mut Forms<'_>,
+        visit: &mut dyn FnMut(PageImage, Option<InlinePicture<'_>>, &mut ImageBudget),
     ) -> Result<bool, EditError> {
         let mut held = None;
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
@@ -1287,7 +1327,7 @@ pub fn visit_reading_images(
                 result => result?,
             }
             if forms.inline {
-                st.placement.fill.apply(doc, spaces, op);
+                st.placement.fill.apply(doc, spaces, op, forms.work);
             }
             let ctm = st.placement.matrix;
             let (name, object, width, height, inline) = if op.is("Do") {
@@ -1306,7 +1346,7 @@ pub fn visit_reading_images(
                     let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
-                    inner.placement.fill = st.placement.fill;
+                    inner.placement.fill = st.placement.fill.clone();
                     if let Some([x0, y0, x1, y1]) = bbox {
                         // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
                         // Keep every ancestor clip too: the next nested Form inherits this exact shape.
@@ -1370,6 +1410,7 @@ pub fn visit_reading_images(
                     clips: st.placement.clips.clone(),
                 },
                 inline,
+                forms.work,
             );
         }
         Ok(false)
@@ -1379,7 +1420,7 @@ pub fn visit_reading_images(
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
-    let mut forms = Forms { inline, count: 0, path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
+    let mut forms = Forms { work, inline, count: 0, path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
     walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut visit)
 }
 

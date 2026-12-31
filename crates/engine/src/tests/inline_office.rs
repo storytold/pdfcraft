@@ -8,14 +8,17 @@ const GRAY: &str = "BI /W 1 /H 1 /CS /Alias /BPC 8 /F /AHx ID 80> EI";
 
 fn with_page(body: &str, form: &str, check: impl FnOnce(&crate::Document)) {
     let stream = |dict: &str, data: &str| format!("<<{dict} /Length {}>>\nstream\n{data}\nendstream", data.len());
-    let spaces = "/Alias/DeviceRGB/Cs1[/CalRGB<</WhitePoint[0.9505 1 1.089]>>] \
+    let spaces = "/Alias/DeviceRGB/Palette[/Indexed/DeviceRGB 1 <FF000000FF00>]/Cs1[/CalRGB<</WhitePoint[0.9505 1 1.089]>>] \
                   /Ink[/Separation/Black/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]";
     let bytes = pdf_of(&[
         "<</Type/Catalog/Pages 2 0 R>>".into(),
         "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 300 300]>>".into(),
         format!("<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ColorSpace<<{spaces}>>/XObject<</Fm 5 0 R/Im 6 0 R>>>>>>"),
         stream("", body),
-        stream("/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray>>>>", form),
+        stream(
+            "/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray/Local[/Indexed/DeviceRGB 1 <FF000000FF00>]>>>>",
+            form,
+        ),
         stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", "Z"),
     ]);
     let mut session = Session::new();
@@ -160,4 +163,54 @@ fn office_keeps_earlier_pictures_and_reports_a_clip_limit_only() {
 fn inline_stencil_distinguishes_ink_tints_from_gray() {
     let body = format!("/DeviceGray cs 1 sc {STENCIL} /Ink cs 1 scn {STENCIL} 0 scn /Fm Do /DeviceCMYK cs 1 0 0 0 sc {STENCIL}");
     check_stencils(&body, STENCIL, &[[255; 3], [0; 3], [255; 3], [0, 255, 255]]);
+}
+
+#[test]
+fn indexed_stencils_use_the_palette_on_the_page_and_in_forms() {
+    let body = format!("/Palette cs {STENCIL} 1 sc {STENCIL} /Fm Do 0 scn {STENCIL}");
+    let form = format!("{STENCIL} 0 sc {STENCIL} /Local cs {STENCIL} 1 scn {STENCIL}");
+    let (red, green) = ([255, 0, 0], [0, 255, 0]);
+    check_stencils(&body, &form, &[red, green, green, red, red, green, red]);
+}
+
+#[test]
+fn inline_indexed_placements_pay_only_for_the_palette_they_can_address() {
+    use pdfcraft_cos::{Dict, Document, ImageBudget, Object, PdfString};
+    let check = |indirect: bool, extra: usize, work: u64| {
+        let mut doc = Document::new_empty();
+        let mut table = vec![255, 0, 0, 0, 255, 0];
+        table.resize(6 + extra, 0);
+        let mut colors = Dict::new();
+        let value =
+            Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::String(PdfString::literal(table))]);
+        colors.set(b"Palette".to_vec(), value);
+        let colors = if indirect { Object::Ref(doc.add(Object::Dict(colors))) } else { Object::Dict(colors) };
+        let mut resources = Dict::new();
+        resources.set(b"ColorSpace".to_vec(), colors);
+        let mut params = Dict::new();
+        for (key, n) in [("W", 2), ("H", 1), ("BPC", 8)] {
+            params.set(key.as_bytes().to_vec(), Object::Int(n));
+        }
+        params.set(b"CS".to_vec(), Object::name("Palette"));
+        let mut budget = ImageBudget::with_work(work);
+        let mut count = 0;
+        for _ in 0..32 {
+            match pdfcraft_create::inline_image_file(&doc, &resources, &params, &[0, 1], [0.0; 3], &mut budget) {
+                Ok((_, bytes)) => {
+                    assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgb8().as_raw(), &[255, 0, 0, 0, 255, 0]);
+                    count += 1;
+                }
+                Err(pdfcraft_create::InlineError::Limit) => break,
+                Err(pdfcraft_create::InlineError::Unreadable) => panic!("valid palette"),
+            }
+        }
+        (count, work - budget.work_left())
+    };
+    let (count, cost) = check(false, 0, u64::MAX);
+    assert_eq!(count, 32);
+    assert!(cost >= 32 * (2 + 6), "each placement pays for two samples and six palette bytes");
+    for indirect in [false, true] {
+        assert_eq!(check(indirect, 65536, cost), (32, cost));
+        assert_eq!(check(indirect, 65536, cost - 1).0, 31);
+    }
 }
