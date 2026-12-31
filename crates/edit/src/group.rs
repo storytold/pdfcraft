@@ -21,6 +21,7 @@ use crate::EditError;
 use crate::images::{PageImage, balanced_arrange_span, image_scopes, page_images, page_of};
 use crate::objects::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, editable_objects};
 use crate::text::{content_streams, first_op_after_damage, joined, rewritten_contents};
+use crate::ungroup::MAX_RESOURCES;
 
 /// Room the form's box leaves around its members, in points, so an antialiased edge is not cut.
 const BOX_MARGIN: f64 = 1.0;
@@ -91,6 +92,10 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
     let mut resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xobjects = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     check_no_pattern(doc, &resources, &ops, &members)?;
+    // The page must stay within the entry limit `ungroup` accepts, or the group could not be split.
+    if xobjects.len() >= MAX_RESOURCES {
+        return Err(refuse("the page has too many XObject resources to take the group apart again"));
+    }
     let name = free_name(&xobjects)?;
 
     let mut dict = Dict::new();
@@ -134,6 +139,13 @@ fn member_scopes(ops: &[Op], chosen: &[&PageImage], hidden: usize) -> Result<(Ve
         if !balanced_arrange_span(ops, first..last.saturating_add(1)) {
             return Err(refuse("an object crosses a graphics or marked-content boundary"));
         }
+        if ops.get(first..last.saturating_add(1)).is_none_or(leaves_path_open) {
+            return Err(refuse("an object leaves a path open, which the next painting operator would paint"));
+        }
+        // The renderer draws a `Do`'s last operand and the placement is read from its first.
+        if ops.get(image.op).is_none_or(|op| op.operands.len() != 1) {
+            return Err(refuse("an object is drawn with an operand too many"));
+        }
         if ctm.is_some_and(|m: Matrix| m.0 != matrix.0) {
             return Err(refuse("the objects are drawn in different coordinate systems"));
         }
@@ -145,6 +157,20 @@ fn member_scopes(ops: &[Op], chosen: &[&PageImage], hidden: usize) -> Result<(Ve
         return Err(refuse("one object is drawn inside another's graphics state"));
     }
     Ok((members, ctm.ok_or_else(|| refuse("nothing to group"))?))
+}
+
+/// Whether the operators end with a path begun and not painted or discarded. The current path is
+/// not part of the graphics state, so a `Q` does not close it: whatever paints next would paint it.
+fn leaves_path_open(ops: &[Op]) -> bool {
+    let mut open = false;
+    for op in ops {
+        match op.op.as_slice() {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => open = true,
+            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => open = false,
+            _ => {}
+        }
+    }
+    open
 }
 
 /// Nothing but a marked-content point may lie between the first and last member, so the group

@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use pdfcraft_cos::Document;
+use pdfcraft_cos::{Document, ObjRef, Object};
 
 use crate::images::{self, ImageChange};
 use crate::tests::page_content_bytes;
+use crate::ungroup::MAX_RESOURCES;
 use crate::{ObjectKind, ObjectTarget, group_objects};
 
 fn image(index: usize) -> ObjectTarget {
@@ -323,4 +324,72 @@ fn the_form_box_margin_is_in_points_whatever_the_scale() {
     let pdfcraft_cos::Object::Stream(form_stream) = object.as_ref() else { panic!("the group is a form stream") };
     let bbox: Vec<f64> = form_stream.dict.get(b"BBox").and_then(|b| b.as_array()).unwrap().iter().filter_map(|v| v.as_f64()).collect();
     assert!(near([bbox[0], bbox[1], bbox[2], bbox[3]], [9900.0, 9900.0, 40100.0, 40100.0], 1.0), "{bbox:?}");
+}
+
+const TWO: &str = "q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q";
+
+/// [`page`] whose /XObject resources hold `entries` names in all, `/Im0` among them.
+fn page_with_xobjects(content: &str, entries: usize) -> Document {
+    let mut doc = page(content);
+    let mut xobjects = pdfcraft_cos::Dict::new();
+    for n in 0..entries.saturating_sub(1) {
+        xobjects.set(format!("X{n}").into_bytes(), Object::Ref(ObjRef::new(6, 0)));
+    }
+    xobjects.set(b"Im0".to_vec(), Object::Ref(ObjRef::new(6, 0)));
+    doc.update_dict(ObjRef::new(3, 0), |d| {
+        let mut res = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap_or_default();
+        res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+    })
+    .unwrap();
+    doc
+}
+
+#[test]
+fn a_page_that_could_not_take_its_group_apart_again_refuses_the_group() {
+    let mut full = page_with_xobjects(TWO, MAX_RESOURCES);
+    let before = page_content_bytes(&full, 0);
+    let why = group_objects(&mut full, 0, &[image(0), image(1)]).unwrap_err().to_string();
+    assert!(why.contains("too many"), "{why}");
+    assert_eq!(page_content_bytes(&full, 0), before, "a refusal changes nothing");
+
+    // One entry of room is enough for the group, and the group can be ungrouped.
+    let mut room = page_with_xobjects(TWO, MAX_RESOURCES - 1);
+    let group = group_objects(&mut room, 0, &[image(0), image(1)]).unwrap();
+    images::change_image(&mut room, 0, group.index, &ImageChange::Ungroup).unwrap();
+}
+
+#[test]
+fn a_member_that_leaves_a_path_open_refuses_the_group() {
+    let first = "q 100 0 0 100 100 100 cm /Im0 Do Q";
+    for open in ["100 100 50 50 re", "0 0 m 10 10 l", "0 0 m 10 10 l h", "0 0 m 1 1 2 2 3 3 c"] {
+        let content = format!("{first} q 150 0 0 150 300 300 cm /Im0 Do {open} Q f");
+        let why = refused(&content, &[image(0), image(1)]);
+        assert!(why.contains("path"), "{open}: {why}");
+        // Discarded inside the member, the same path leaves nothing open.
+        group_text(&format!("{first} q 150 0 0 150 300 300 cm /Im0 Do {open} n Q"));
+    }
+}
+
+#[test]
+fn a_path_open_before_a_member_refuses_the_group() {
+    let why = refused(&format!("0 0 m 10 10 l {TWO} f"), &[image(0), image(1)]);
+    assert!(why.contains("shared content") || why.contains("path"), "{why}");
+    let why = refused("q 100 0 0 100 100 100 cm /Im0 Do Q 0 0 m 10 10 l q 150 0 0 150 300 300 cm /Im0 Do Q f", &[image(0), image(1)]);
+    assert!(!why.is_empty());
+}
+
+#[test]
+fn a_do_with_a_surplus_operand_refuses_the_group() {
+    let doc = |content: &str| page_with_xobjects(content, 1);
+    for content in [
+        "q 100 0 0 100 100 100 cm /Im0 /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q",
+        "q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 /Im0 Do Q",
+    ] {
+        let mut d = doc(content);
+        let before = page_content_bytes(&d, 0);
+        let why = group_objects(&mut d, 0, &[image(0), image(1)]).unwrap_err().to_string();
+        assert!(why.contains("operand"), "{why}");
+        assert_eq!(page_content_bytes(&d, 0), before, "a refusal changes nothing");
+    }
 }

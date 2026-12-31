@@ -51,7 +51,7 @@ pub(crate) const DEFAULT_SPACES: [&[u8]; 3] = [b"DefaultGray", b"DefaultRGB", b"
 const MAX_MOVED_PATTERNS: usize = 256;
 
 /// The most entries of one resource category merged: a form or page with more is refused.
-const MAX_RESOURCES: usize = 4096;
+pub(crate) const MAX_RESOURCES: usize = 4096;
 
 /// The deepest `q` nesting a form's content may have.
 const MAX_SAVES: usize = 4096;
