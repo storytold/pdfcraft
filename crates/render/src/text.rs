@@ -8,6 +8,7 @@
 //! On top of the glyph list: line grouping (baseline clustering), word gaps, plain-text output,
 //! case-insensitive search and reading-order selection.
 
+use crate::PageInfo;
 use craft_pdf::interpret::font::Glyph;
 use craft_pdf::interpret::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint, PathDrawMode,
@@ -706,6 +707,23 @@ impl PageText {
             (x0..=x1).contains(&cx) && (y0..=y1).contains(&cy)
         };
         self.glyphs.iter().enumerate().filter(|(_, g)| inside(g)).map(|(i, _)| i).collect()
+    }
+
+    /// The glyphs whose centre lies in one of `quads` (text-markup `/QuadPoints` in user space, any corner
+    /// order) on `page`, in text-layer order: the text a highlight, underline, strikeout or squiggly marks.
+    /// Words beside a quad are left out, as a glyph only partly inside counts when its centre is.
+    pub fn glyphs_in_quads(&self, page: &PageInfo, quads: &[[f32; 8]]) -> Vec<usize> {
+        let inside = |g: &TextGlyph| {
+            let [x, y] = page.view_to_user((g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0);
+            quads.iter().any(|q| crate::quad_contains(q, x, y))
+        };
+        self.glyphs.iter().enumerate().filter(|(_, g)| inside(g)).map(|(i, _)| i).collect()
+    }
+
+    /// The text `quads` mark ([`Self::glyphs_in_quads`]), one line per marked line as a column
+    /// selection copies it ([`Self::column_text`]).
+    pub fn text_in_quads(&self, page: &PageInfo, quads: &[[f32; 8]]) -> String {
+        self.column_text(&self.glyphs_in_quads(page, quads))
     }
 
     /// The text of a column selection ([`Self::glyphs_in`]) as it looks on the page: one row per

@@ -2444,6 +2444,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         )
     };
     let mut open_props: Option<(usize, usize)> = None;
+    let mut copy_text: Option<(usize, usize)> = None;
     let mut recolour: Option<pdfcraft_engine::Rgb> = None;
     let mut image_action = pick.image;
     match pick.canvas {
@@ -2457,10 +2458,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         }
         Some(comments::CanvasAction::Properties(p, i)) => open_props = Some((p, i)),
         Some(comments::CanvasAction::Colour(c)) => recolour = Some(c),
-        Some(comments::CanvasAction::CopyText(text)) => {
-            // A refused write says why itself.
-            app.put_text(&text);
-        }
+        Some(comments::CanvasAction::CopyText(p, i)) => copy_text = Some((p, i)),
         // Other…: the picker's answer colours every selected comment, as a colour cell does.
         Some(comments::CanvasAction::ColourRequest(request)) => {
             app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, colour| {
@@ -2480,6 +2478,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let link_open = follow_link(app, ui.ctx(), index, clicked_link, javascript_link);
     let tool = finish_sign_requests(app, ui.ctx(), index, tool, body_out.area_choice);
     app.quick_tool = tool;
+    if let Some((p, i)) = copy_text {
+        app.copy_comment_text(index, p, i);
+    }
     let requests = FrameRequests {
         open_props,
         field_props,

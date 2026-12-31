@@ -68,8 +68,8 @@ pub enum CanvasAction {
     Command(&'static str),
     /// Comment Properties for (page, index).
     Properties(usize, usize),
-    /// Put this text on the clipboard, through the app's clipboard service.
-    CopyText(String),
+    /// Copy the text of comment (page, index): its note, or the text a markup covers.
+    CopyText(usize, usize),
     /// Give every selected comment this colour.
     Colour(Rgb),
     /// Open the host's colour picker for the Colour submenu's Other… cell; its answer colours the selected comments.
@@ -189,8 +189,8 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
             if row(ui, tl!(if marked { "Remove checkmark" } else { "Mark with checkmark" }), allowed) {
                 action = Some(CanvasAction::Edit(Box::new(Edit::MarkAnnotation { page, index, marked: !marked, author: prefs.author.clone() })));
             }
-            if row(ui, tl!("Copy text"), true) {
-                action = Some(CanvasAction::CopyText(a.contents.clone().unwrap_or_default()));
+            if row(ui, tl!("Copy text"), crate::app::copy_text_available(&view.session.texts, &view.session.text_failed, info, a)) {
+                action = Some(CanvasAction::CopyText(page, index));
             }
             if let Some(edit) = mark_selection_row(ui, view, info, a, allowed) {
                 action = Some(CanvasAction::Edit(Box::new(edit)));

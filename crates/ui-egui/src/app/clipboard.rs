@@ -5,6 +5,9 @@ use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 #[cfg(target_os = "linux")]
 mod wayland;
 
+mod marked;
+pub(crate) use marked::{Mark, Texts, copy_text_available};
+
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 use crate::state::CopyStep;
 
@@ -123,7 +126,7 @@ impl PdfCraftApp {
 
     /// Queues `job`, the copy of document `id`'s text: run whole on a lane, or a page read at a
     /// time when the app runs it itself ([`Self::drain_text_copies`]).
-    fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
+    pub(super) fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
         let reads = if self.text_copies_inline { 1 } else { usize::MAX };
         self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
     }
@@ -149,8 +152,9 @@ impl PdfCraftApp {
                     }
                     self.put_text(&text);
                 }
+                CopyStep::Marked(text) if wanted => self.put_marked(&text),
                 CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
-                CopyStep::Done(_) | CopyStep::More(_) => {}
+                CopyStep::Done(_) | CopyStep::Marked(_) | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;

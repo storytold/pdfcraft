@@ -44,7 +44,7 @@ mod window;
 #[cfg(target_os = "macos")]
 pub(crate) use metal_fullscreen::MetalFullscreen;
 
-pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
+pub(crate) use clipboard::{Mark, ObjectClipMark, Texts, copy_refused, copy_text_available, print_refused};
 pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};

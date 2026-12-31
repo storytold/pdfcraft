@@ -187,6 +187,7 @@ pub(crate) enum CopyPage {
 pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
+    mark: Option<crate::app::Mark>,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
@@ -200,6 +201,8 @@ pub(crate) struct DocumentCopyJob {
 /// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
 pub(crate) enum CopyStep {
     Done(String),
+    /// A mark's text: empty when nothing lay under it, which the copy says rather than going quiet.
+    Marked(String),
     More(Box<DocumentCopyJob>),
 }
 
@@ -216,6 +219,7 @@ impl DocumentCopyJob {
         DocumentCopyJob {
             pages,
             span: None,
+            mark: None,
             bottoms,
             bytes: doc.bytes.clone(),
             password: doc.password.as_deref().map(std::sync::Arc::from),
@@ -235,6 +239,18 @@ impl DocumentCopyJob {
             }
         }
         job.span = Some(span);
+        job
+    }
+
+    /// A copy of the text under `mark`: the mark's page as [`Self::of`] takes it, every other skipped.
+    pub(crate) fn of_mark(v: &DocView, doc: &pdfcraft_engine::Document, mark: crate::app::Mark) -> DocumentCopyJob {
+        let mut job = DocumentCopyJob::of(v, doc);
+        for (page, p) in job.pages.iter_mut().enumerate() {
+            if page != mark.page {
+                *p = CopyPage::Skip;
+            }
+        }
+        job.mark = Some(mark);
         job
     }
 
@@ -282,11 +298,14 @@ impl DocumentCopyJob {
                 self.out.push_str(&text);
             }
         }
-        Some(CopyStep::Done(self.out))
+        Some(if self.mark.is_some() { CopyStep::Marked(self.out) } else { CopyStep::Done(self.out) })
     }
 
     /// The glyphs taken from `page`: all of them, or the part a selection covers.
     fn part(&self, page: usize, t: &pdfcraft_render::PageText) -> String {
+        if let Some(mark) = &self.mark {
+            return t.text_in_quads(&mark.info, &mark.quads);
+        }
         let range = match self.span {
             Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
             None => 0..t.glyphs.len(),
