@@ -1199,6 +1199,65 @@ fn covered_text_leaves_out_the_words_beside_the_cover() {
     }
 }
 
+/// Hindi drawn in visual order (ि before its consonant) is put into typing order for reading. A
+/// cover over some of the line's words still reports those words only, also when a neighbour is
+/// drawn by several runs (review on #10518).
+#[test]
+fn covered_text_in_a_visual_order_indic_line_leaves_out_the_words_beside_the_cover() {
+    // Every glyph is 10 wide: A ब, B ि, E ा, F क, G त, M द, N न.
+    let covered = |shows: &str, from: u32, to: u32| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(format!("0 g BT /F1 20 Tf 100 700 Td {shows} ET {} 690 {} 30 re f", 100 + from, to - from).as_bytes());
+        b.add(&format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+NotoSansDevanagari-Regular /FirstChar 32 /LastChar 90 /Widths [{}] /ToUnicode 6 0 R >>",
+            "500 ".repeat(59)
+        ));
+        b.add_stream(
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange \
+              9 beginbfchar <5A> <092800200915> <20> <0020> <41> <092C> <42> <093F> <45> <093E> <46> <0915> <47> <0924> <4D> <0926> <4E> <0928> endbfchar endcmap end end",
+        );
+        let findings = audit_redactions(&open(b.build())).expect("audit must run");
+        findings.into_iter().map(|f| f.covered_text).collect::<Vec<_>>()
+    };
+    let (kitab, din, kan) = ("किताब", "दिन", "कन");
+    // One run per word: किताब, दिन, कन.
+    let words = "(BFGEA) Tj ( BMN) Tj ( FN) Tj";
+    assert_eq!(covered(words, 0, 50), [kitab]);
+    assert_eq!(covered(words, 60, 90), [din]);
+    assert_eq!(covered(words, 100, 120), [kan]);
+    assert_eq!(covered(words, 60, 120), [format!("{din} {kan}")]);
+    // दिन drawn by two runs, which also draw its neighbours.
+    let split = "(BFGEA B) Tj (MN FN) Tj";
+    assert_eq!(covered(split, 0, 50), [kitab]);
+    assert_eq!(covered(split, 60, 90), [din]);
+    assert_eq!(covered(split, 100, 120), [kan]);
+    // A run per glyph.
+    let glyphs = "(B) Tj (F) Tj (G) Tj (E) Tj (A) Tj ( ) Tj (B) Tj (M) Tj (N) Tj ( ) Tj (F) Tj (N) Tj";
+    assert_eq!(covered(glyphs, 0, 50), [kitab]);
+    assert_eq!(covered(glyphs, 60, 90), [din]);
+    assert_eq!(covered(glyphs, 100, 120), [kan]);
+    // A positioning jump back inside a word gives it two boxes. दिन in two runs, with the jump in the
+    // second: ि 60-70, द 70-80, न 74-84, कन 94-114.
+    let jump = "(BFGEA B) Tj [(M) 300 (N FN)] TJ";
+    assert_eq!(covered(jump, 0, 50), [kitab]);
+    assert_eq!(covered(jump, 60, 84), [din]);
+    assert_eq!(covered(jump, 60, 70), [din]);
+    assert_eq!(covered(jump, 94, 114), [kan]);
+    // The jump in the first run, in किताब: कि 0-20, ताब 14-44, ि 54-64, दन 64-84, कन 94-114.
+    let jump = "[(BF) 300 (GEA B)] TJ (MN FN) Tj";
+    assert_eq!(covered(jump, 0, 44), [kitab]);
+    assert_eq!(covered(jump, 54, 84), [din]);
+    assert_eq!(covered(jump, 94, 114), [kan]);
+    // Z draws the end of दिन and all of कन as one glyph, "न क": no box is कन's own. The runs stay as
+    // drawn, and a cover over किताब still reports no neighbour of them.
+    let glyph = "(BFGEA ) Tj (B) Tj (MZ) Tj";
+    assert_eq!(covered(glyph, 0, 50), [kitab]);
+    assert_eq!(covered(glyph, 60, 70), ["\u{093F}"]);
+}
+
 /// Many covers over the same long line repeat its text in every finding: a small file must not
 /// expand into an unbounded report. Past the budget the audit fails rather than truncate.
 #[test]

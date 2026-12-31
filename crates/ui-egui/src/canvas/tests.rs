@@ -1242,3 +1242,21 @@ fn view_history_restores_scroll_position_and_pending_destinations() -> Result<()
     assert_eq!(v.view.go_to, Some(GoTo::Top { page: 1, fraction: 0.0 }));
     Ok(())
 }
+
+#[test]
+fn a_3d_model_mark_reads_on_any_paper() {
+    use craft::theme::{Rgba, contrast_ratio};
+    // Custom reading colours allow any background, mid tones and saturated ones too.
+    let levels = [0x00, 0x33, 0x55, 0x77, 0x80, 0x99, 0xBB, 0xDD, 0xFF];
+    for r in levels {
+        for g in levels {
+            for b in levels {
+                let paper = Color32::from_rgb(r, g, b);
+                let (title, notice) = super::page_overlays::model_mark_colours(paper);
+                for colour in [title, notice] {
+                    assert!(contrast_ratio(Rgba::from(colour), Rgba::from(paper)) >= 4.5, "{colour:?} on {paper:?}");
+                }
+            }
+        }
+    }
+}
