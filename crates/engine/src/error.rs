@@ -51,6 +51,8 @@ pub enum EditError {
     #[error(transparent)]
     Redact(#[from] pdfcraft_redact::RedactError),
     #[error("{0}")]
+    Region(#[from] pdfcraft_region::RegionError),
+    #[error("{0}")]
     Print(String),
     #[error("{0}")]
     Accessibility(String),
