@@ -436,3 +436,48 @@ fn a_template_entry_naming_a_visible_page_through_a_chain_keeps_it() {
         assert_eq!(pdfcraft_model::pages(&saved).len(), 1, "kids {kids}, entry {entry}: the visible page tree changed");
     }
 }
+
+/// The app writes a hidden template page as `/Type /Template`, not `/Type /Page`. Form fields removal
+/// and Sanitize take it out like a `/Type /Page` template page, and the saved file reads back.
+#[test]
+fn an_app_written_template_page_is_removed() {
+    let objs = || -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 5 0 R] >> >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Type /Template /MediaBox [0 0 300 300] /Contents 6 0 R >>".to_vec(),
+            stream("", b"BT /F1 10 Tf 10 100 Td (TEMPLATE-SECRET) Tj ET"),
+        ]
+    };
+    let mut doc = pdf(objs());
+    assert_eq!(scan_only(&doc, &[Hidden::FormFields]), [(Hidden::FormFields, 1)], "the template page is counted");
+    remove_hidden(&mut doc, &[Hidden::FormFields]).expect("form fields removal refused an app-written template page");
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "TEMPLATE-SECRET"), "the app-written template page survived form fields removal");
+    assert_eq!(pdfcraft_model::pages(&Document::open(Arc::new(bytes)).unwrap()).len(), 1, "the visible page tree changed");
+
+    let mut doc = pdf(objs());
+    sanitize(&mut doc).expect("sanitize refused an app-written template page");
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "TEMPLATE-SECRET"), "the app-written template page survived sanitize");
+    Document::open(Arc::new(bytes)).expect("the sanitized file reads back");
+}
+
+/// A visible page is a leaf even with a `/Kids` entry, as the page model reads it. A template entry
+/// that names it keeps it visible, so removal keeps its content.
+#[test]
+fn a_visible_page_with_kids_named_by_a_template_entry_keeps_its_content() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 3 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Kids [] >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (VISIBLE-TEXT) Tj ET"),
+    ];
+    let mut doc = pdf(objs);
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(holds(&bytes, "VISIBLE-TEXT"), "the visible page named by a template entry lost its content");
+    assert_eq!(pdfcraft_model::pages(&Document::open(Arc::new(bytes)).unwrap()).len(), 1, "the visible page tree changed");
+}

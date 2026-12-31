@@ -300,3 +300,32 @@ fn a_model_that_is_no_file_specification_is_unknown() {
     ]);
     assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
 }
+
+/// A name that matches the removed text doesn't keep the file's specification from being recorded and
+/// its contents read: a file whose name and contents both hold the text is one hit, not two.
+#[test]
+fn an_attachment_whose_name_and_contents_both_hold_the_text_is_one_hit() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        b"<< /Names [(Zephyrus.txt) 4 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (Zephyrus.txt) /EF << /F 5 0 R >> >>".to_vec(),
+        stream("", b"Zephyrus plan"),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
+/// A file specification written inside another specified file (here, in its `/Kids`) is searched
+/// even though that specification's own `/EF` was searched: the nested one's text counts.
+#[test]
+fn a_file_specification_nested_in_a_searched_one_is_searched() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        b"<< /Names [(a.bin) 4 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (a.bin) /EF << /F 5 0 R >> /Kids [<< /Type /Filespec /F (b.bin) /EF << /F 6 0 R >> >>] >>".to_vec(),
+        stream("", b"Quarterly figures"),
+        stream("", b"Zephyrus nested"),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}

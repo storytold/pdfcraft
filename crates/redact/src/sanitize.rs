@@ -286,7 +286,8 @@ fn visible_node(
     }
     let held = doc.resolve(o);
     let node = held.as_dict().ok_or(TreeGap::Malformed)?;
-    match node.get(b"Kids") {
+    // A `/Type /Page` is a leaf even with a `/Kids`, as the page model reads it (`pdfcraft_model`).
+    match node.get(b"Kids").filter(|_| node.name(b"Type") != Some(b"Page")) {
         Some(kids) => {
             let kids = doc.resolve(kids);
             for kid in kids.as_array().ok_or(TreeGap::Malformed)? {
@@ -325,7 +326,8 @@ fn unreadable_templates(gap: TreeGap) -> RedactError {
 }
 
 /// The template pages that removing the template tree blanks, read before anything in the document
-/// changes. Each is a page object (`/Type /Page`) that the visible page tree doesn't list: blanking
+/// changes. Each is a page object (`/Type /Page`, or `/Type /Template` as the app writes a hidden
+/// template page) that the visible page tree doesn't list: blanking
 /// it leaves a bare page, so the content, annotations and resources it held are unreachable from it
 /// while a reference to it (a named destination, say) still resolves to a page. A visible page the
 /// tree also names is left alone. A template entry that names anything else, or a tree or page
@@ -355,7 +357,7 @@ fn template_pages_to_blank(doc: &Document, root_dict: &Dict) -> Result<Vec<ObjRe
         }
         let held = doc.get(r);
         match held.as_dict() {
-            Some(d) if d.name(b"Type") == Some(b"Page") => blank.push(r),
+            Some(d) if matches!(d.name(b"Type"), Some(b"Page" | b"Template")) => blank.push(r),
             _ => {
                 return Err(RedactError::Refused(
                     "a form's template entry names an object that is not a page, so the template pages can't be removed safely; nothing was changed"

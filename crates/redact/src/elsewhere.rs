@@ -273,7 +273,11 @@ fn attachments(doc: &Document, search: &Search) -> usize {
                 match leaves.as_array() {
                     Some(leaves) => {
                         for pair in leaves.chunks(2) {
-                            n += usize::from(hit_text(doc, search, pair.first()) || spec_holds(&mut c, pair.get(1)));
+                            // Both are evaluated: the specification is recorded and its contents read
+                            // whatever its name says, so the `/EF` sweep below doesn't count them again.
+                            let named = hit_text(doc, search, pair.first());
+                            let spec = spec_holds(&mut c, pair.get(1));
+                            n += usize::from(named || spec);
                         }
                     }
                     None => n += 1,
@@ -301,13 +305,15 @@ fn attachments(doc: &Document, search: &Search) -> usize {
         }
     }
     // The embedded data the catalog reaches outside those lists: a movie's, a rich media asset's or a
-    // rendition's `/EF`, and a 3D model's `/3DD`. A specification already counted, and a stream
-    // already read, count nothing here. Failing to walk the graph counts as a place, as it does for
-    // XMP.
+    // rendition's `/EF`, and a 3D model's `/3DD`. A specification's own `/EF` already searched (its
+    // holder recorded in `c.specs`) counts nothing here, and a stream already read counts nothing.
+    // An `/EF` in a specification written inside another object is not searched by [`spec_holds`],
+    // so it is counted here even when its holder is recorded. Failing to walk the graph counts as a
+    // place, as it does for XMP.
     match crate::sanitize::owned_values(doc, b"EF") {
         Ok(values) => {
-            for (holder, _, v) in &values {
-                if !c.specs.contains(holder) {
+            for (holder, own, v) in &values {
+                if !*own || !c.specs.contains(holder) {
                     n = n.saturating_add(c.ef_places(v));
                 }
             }
