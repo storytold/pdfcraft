@@ -1201,6 +1201,36 @@ trailer << /Root 1 0 R >>
     assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
 }
 
+/// Finding the fonts of form XObjects reads every image of an encrypted file, so Properties does it
+/// when the Fonts tab is shown, and an edit under way on another tab is kept.
+#[test]
+fn properties_reads_the_fonts_when_their_tab_is_shown() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+FormSans >>")
+        .build();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, pdf).unwrap();
+    open_properties(&mut h, PropsTab::Description);
+    let fonts = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[s.active.unwrap()].id).unwrap().info.fonts.len()
+    };
+    assert_eq!(fonts(&h), 0, "the Description tab does not read the fonts");
+    set_properties_field(&mut h, "title", json!("Draft title"));
+    let dialog = h.state_mut().dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id("file.properties")).unwrap();
+    dialog.set_tab(PropsTab::Fonts.index());
+    h.run_steps(3);
+    assert_eq!(fonts(&h), 1);
+    assert!(h.query_all_by_label_contains("FormSans").next().is_some(), "the tab shows the fonts it read");
+    assert!(h.query_all_by_label_contains("Not embedded").next().is_some(), "a subset name alone doesn't make it embedded");
+    assert_eq!(properties_text(&h, "title").as_deref(), Some("Draft title"));
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -2808,7 +2838,23 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let pdf = pdfcraft_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
+    // A picture occupying only 25% of its page is not a scan. Keep the original
+    // 40 × 30 pixels, but avoid the automatic OCR Edit would run on a full-page image.
+    let mut session = pdfcraft_engine::Session::new();
+    let blank = session.create_blank(80.0, 60.0, 1).unwrap();
+    let id = session.open("picture-fixture.pdf", None, blank, None).unwrap();
+    session
+        .apply(
+            id,
+            pdfcraft_engine::Edit::AddImage {
+                page: 0,
+                rect: Some([20.0, 15.0, 60.0, 45.0]),
+                name: "p.png".into(),
+                bytes: Arc::new(png.into_inner()),
+            },
+        )
+        .unwrap();
+    let pdf = session.save_bytes(id).unwrap();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -2819,6 +2865,13 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
         }
     });
     h.run_steps(4);
+    let doc = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
+    let images = doc.page_images(0);
+    assert_eq!(images.len(), 1, "the fixture still has exactly one picture");
+    let [x0, y0, x1, y1] = images[0].visible_rect.unwrap_or(images[0].rect);
+    let page = &doc.info.pages[0];
+    let coverage = ((x1 - x0) * (y1 - y0)).abs() / (f64::from(page.width) * f64::from(page.height));
+    assert!((coverage - 0.25).abs() < 0.001, "the fixture must not trigger automatic OCR: {coverage}");
     (px, h)
 }
 
@@ -3195,22 +3248,32 @@ fn selection_control_wheel_still_zooms() {
     }
 }
 
+/// A selection drag keeps the wheel until its release, wherever the pointer is: a wheel turned outside the
+/// document scrolls it while the button is held, and no longer once it is up.
 #[test]
-fn selection_wheel_outside_document_does_not_scroll() {
+fn selection_wheel_outside_document_scrolls_only_while_the_button_is_held() {
     let (mut h, view, _) = selection_wheel_harness();
-    h.hover_at(egui::pos2(1398.0, 2.0));
+    let outside = egui::pos2(1398.0, 2.0);
+    h.hover_at(outside);
     h.run_steps(2);
-    let before = h.state().views[view].page_screen_rect(0).unwrap().top();
-    h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: egui::vec2(0.0, -1.0),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(40);
-    let after = h.state().views[view].page_screen_rect(0).unwrap().top();
-    assert!((after - before).abs() < 1.0, "outside wheel moved document: {before} -> {after}");
+    let wheeled = |h: &mut Harness<'static, PdfCraftApp>| {
+        let before = h.state().views[view].page_screen_rect(0).unwrap().top();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(40);
+        before - h.state().views[view].page_screen_rect(0).unwrap().top()
+    };
+    let held = wheeled(&mut h);
+    assert!(held > 1.0, "the wheel scrolls the document being selected in: {held}");
+    h.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let released = wheeled(&mut h);
+    assert!(released.abs() < 1.0, "outside wheel moved document: {released}");
 }
 
 #[test]

@@ -78,7 +78,8 @@ pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_star
 pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};
 
 /// A run's text, end index in the word boxes, joining space, font resource and paint position.
-type TextRun = (String, usize, bool, String, (usize, usize));
+/// Reordered words combining distinct paint positions have no single position.
+type TextRun = (String, usize, bool, String, Option<(usize, usize)>);
 
 /// One line of existing text.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +110,12 @@ pub struct TextLine {
     pub visual_order: bool,
     /// The Japanese or Hebrew fallback face the font subsets, when the line is in one (see [`same_font`]).
     face: Option<String>,
+    /// Which font object the line starts in, so what one font shows is not taken for another font
+    /// with the same resource name and `/BaseFont` when reading Indic order. An inline font is
+    /// known by its dictionary as written, so two reads of one page give the same identity.
+    font_id: Option<interp::FontId>,
+    /// The fonts the line joins, until its Indic order is read (then empty).
+    run_fonts: Vec<lines::RunFont>,
     /// Its box along and across its baseline, `[along0, across0, along1, across1]` (see
     /// [`TextLine::frame_rect`]). Upright text has `rect`; turned text has its own box, which is
     /// narrower than `rect` turned into the same frame.

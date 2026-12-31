@@ -792,6 +792,167 @@ fn page_label_limits_keep_other_ranges_when_one_is_too_long() {
     assert!(info.warnings[0].contains("physical page numbers"), "{:?}", info.warnings);
 }
 
+/// Page 1: a PRC model (as SOLIDWORKS writes it) after a comment, and a 3D annotation without
+/// data. Page 2: a 3D reference to a shared U3D stream, with a flipped `/Rect`; the same reference
+/// with no `/3DV`, so the shared stream's `/DV`; a U3D stream that is not a reference though it
+/// says `/Type /3DRef`; and a reference to a dictionary, not a stream.
+const MODELS_3D: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [5 0 R 6 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [8 0 R 13 0 R 14 0 R 15 0 R] >> endobj
+5 0 obj << /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (note) >> endobj
+6 0 obj << /Type /Annot /Subtype /3D /Rect [50 50 750 550] /3DD 9 0 R /3DV /D >> endobj
+7 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DV (Front) >> endobj
+8 0 obj << /Type /Annot /Subtype /3D /Rect [300 400 100 200] /3DD << /Type /3DRef /3D 10 0 R >> /3DV 11 0 R >> endobj
+9 0 obj << /Type /3D /Subtype /PRC /VA [11 0 R 12 0 R] /DV 1 /Length 3 >> stream
+PRC
+endstream endobj
+10 0 obj << /Type /3D /Subtype /U3D /VA [11 0 R 12 0 R] /DV 1 /Length 3 >> stream
+U3D
+endstream endobj
+11 0 obj << /Type /3DView /XN (Front) /MS /M /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 /P << /Subtype /P /FOV 30 /PS /Min >> >> endobj
+12 0 obj << /Type /3DView /XN (Default) /C2W [-0.5 0 0.5 0 1 0 -0.5 0 -0.5 4 5 6] /CO 7.5 /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0.5 0.5 1] >> >> endobj
+13 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD << /Type /3DRef /3D 10 0 R >> >> endobj
+14 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 16 0 R >> endobj
+15 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD << /Type /3DRef /3D << /Subtype /PRC >> >> >> endobj
+16 0 obj << /Type /3DRef /Subtype /U3D /3D 9 0 R /Length 3 >> stream
+U3D
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+#[test]
+fn models_3d_are_listed_with_their_format_and_view_and_not_as_comments() {
+    let info = inspect(Arc::new(MODELS_3D.to_vec()), None).expect("opens");
+    let default = View3d {
+        camera_to_world: [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, -0.5, 0.0, -0.5, 4.0, 5.0, 6.0],
+        center_of_orbit: 7.5,
+        projection: Projection3d::Orthographic { scale: 0.25, scaled: Dimension3d::Min },
+        background: Some([0.5, 0.5, 1.0]),
+    };
+    let front = View3d {
+        camera_to_world: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, -10.0, 0.0],
+        center_of_orbit: 10.0,
+        projection: Projection3d::Perspective { fov: 30.0, scaled: Dimension3d::Min },
+        background: None,
+    };
+    assert_eq!(
+        info.annots_3d,
+        [
+            // `/3DV /D`: the stream's `/DV`, its second view.
+            Annot3d { page: 0, index: 1, rect: [50.0, 50.0, 750.0, 550.0], format: Format3d::Prc, view: Some(default) },
+            // No data, so no views to name.
+            Annot3d { page: 0, index: 2, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::Unknown, view: None },
+            Annot3d { page: 1, index: 0, rect: [100.0, 200.0, 300.0, 400.0], format: Format3d::U3d, view: Some(front) },
+            // No `/3DV`: the shared stream's `/DV`, its second view.
+            Annot3d { page: 1, index: 1, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::U3d, view: Some(default) },
+            // A stream is the model itself, so its `/3D` is not followed to the PRC stream.
+            Annot3d { page: 1, index: 2, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::U3d, view: None },
+            // A reference to a dictionary names no model.
+            Annot3d { page: 1, index: 3, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::Unknown, view: None },
+        ]
+    );
+    assert_eq!(info.annotations.iter().map(|a| a.subtype.as_str()).collect::<Vec<_>>(), ["Text"]);
+}
+
+/// Listing a 3D annotation reads its stream's dictionary only: the lazy reader does not copy the model's data and
+/// keep it, and lists what the eager reader lists.
+#[test]
+fn listing_a_model_does_not_keep_its_data() {
+    let page = || PageInfo { width: 792.0, height: 612.0, crop: [0.0, 0.0, 792.0, 612.0], rotation: 0, label: String::new() };
+    // The fixture has no cross-reference table: saved, the lazy reader opens it without repair.
+    let mut saved = Vec::new();
+    Document::load_mem(MODELS_3D).expect("loads").save_to(&mut saved).expect("saves");
+    let eager = Document::load_mem(&saved).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(saved), None).expect("opens");
+    let mut listed = Vec::new();
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut info = DocInfo { pages: vec![page(), page()], ..Default::default() };
+        Inspector::new(reader).fill(&mut info);
+        assert_eq!(info.annots_3d.len(), 6, "{:?}", info.annots_3d);
+        listed.push(info.annots_3d);
+    }
+    assert_eq!(listed[0], listed[1]);
+    for stream in [9, 10, 16] {
+        assert!(!lazy.holds((stream, 0)), "the data of stream {stream} is not copied to read its dictionary");
+    }
+}
+
+/// A null `/3DV`, a name matching `/IN` (not `/XN`) though written in UTF-16BE, a hidden and a no-view annotation, and a
+/// view whose y and z axes are parallel, a name matching the `/XN` of a view whose `/IN` is null (its
+/// `/Rect` of indirect numbers), and the first annotation listed again.
+const MODEL_VIEW_EDGES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 13 0 R 4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV null >> endobj
+5 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV <FEFF0076006900650077002D0031> >> endobj
+6 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /F 2 >> endobj
+7 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /F 32 >> endobj
+8 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV (Flat) >> endobj
+9 0 obj << /Type /3D /Subtype /PRC /VA [10 0 R 11 0 R 12 0 R] /DV 0 /Length 3 >> stream
+PRC
+endstream endobj
+10 0 obj << /Type /3DView /IN (view-1) /XN (Front) /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 >> endobj
+11 0 obj << /Type /3DView /XN (Flat) /C2W [1 0 0 0 1 0 0 2 0 0 0 0] /CO 10 >> endobj
+12 0 obj << /Type /3DView /IN null /XN (Side) /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 >> endobj
+13 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 14 0 R 15 0 R] /3DD 9 0 R /3DV (Side) >> endobj
+14 0 obj 20 endobj
+15 0 obj 30 endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+#[test]
+fn model_views_follow_null_selectors_and_internal_names_and_skip_hidden_models_and_flat_cameras() {
+    let info = inspect(Arc::new(MODEL_VIEW_EDGES.to_vec()), None).expect("opens");
+    let front = View3d {
+        camera_to_world: [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, -10.0, 0.0],
+        center_of_orbit: 10.0,
+        projection: Projection3d::Perspective { fov: 90.0, scaled: Dimension3d::Width },
+        background: None,
+    };
+    let listed: Vec<_> = info.annots_3d.iter().map(|a| (a.index, a.view)).collect();
+    // Index 0: null `/3DV` uses `/DV`. Index 1: `view-1`, in UTF-16BE, is the first view's `/IN`. 2 and 3 are
+    // hidden. Index 4: the named view has no usable camera. Index 5: a null `/IN` is absent, so
+    // `(Side)` matches the third view's `/XN`.
+    assert_eq!(listed, [(0, Some(front)), (1, Some(front)), (4, None), (5, Some(front))]);
+    // Index 6 lists the first annotation again, so it is counted once. A /Rect's numbers may be indirect.
+    assert_eq!(info.annots_3d[3].rect, [0.0, 0.0, 20.0, 30.0]);
+}
+
+#[test]
+fn any_3d_annotation_is_read_with_its_view_hidden_repeated_or_not() {
+    let bytes = Arc::new(MODEL_VIEW_EDGES.to_vec());
+    let at = |index| super::annot_3d(bytes.clone(), None, 0, index);
+    // Hidden (2) and NoView (3) models, left out of `annots_3d`, still have the stream's `/DV`.
+    for index in [2, 3] {
+        let a = at(index).expect("a 3D annotation");
+        assert_eq!((a.page, a.index, a.view.map(|v| v.center_of_orbit)), (0, index, Some(10.0)));
+    }
+    // The first annotation's second listing reads as the first does.
+    assert_eq!(at(6).map(|a| (a.index, a.view)), at(0).map(|a| (6, a.view)));
+    assert_eq!(at(5).map(|a| a.rect), Some([0.0, 0.0, 20.0, 30.0]));
+    // Past the list, and on no page, there is none.
+    assert!(at(7).is_none());
+    assert!(super::annot_3d(bytes.clone(), None, 1, 0).is_none());
+}
+
+#[test]
+fn a_saved_view_reference_to_a_missing_object_is_absent() {
+    let file = String::from_utf8(MODEL_VIEW_EDGES.to_vec()).expect("text");
+    // A reference to an object the file doesn't have is null (§7.3.10), so `/3DV` falls back to the
+    // stream's `/DV`, and without one to its first view, as a null or missing `/3DV` does.
+    for (from, to) in [("/DV 0 ", "/DV 0 "), ("/DV 0 ", "")] {
+        let file = file.replace("/3DV null", "/3DV 99 0 R").replace(from, to);
+        assert!(file.contains("/3DV 99 0 R"));
+        let bytes = Arc::new(file.into_bytes());
+        let view = super::annot_3d(bytes.clone(), None, 0, 0).expect("a 3D annotation").view;
+        assert_eq!(view.map(|v| v.center_of_orbit), Some(10.0), "{to:?}");
+        assert_eq!(inspect(bytes, None).expect("opens").annots_3d[0].view, view);
+    }
+}
+
 const ATTACHMENTS: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 6 0 R] >> >> >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -1228,6 +1389,70 @@ fn an_annotation_reached_through_a_reference_chain_is_listed_once() {
         let mut info = DocInfo { pages: vec![page.clone(), page.clone()], ..Default::default() };
         Inspector::new(reader).fill(&mut info);
         assert_eq!(info.links.len(), 1, "{:?}", info.links);
+    }
+}
+
+/// The font list reads the form XObjects pages draw, and the forms inside them: a form's own font
+/// was missing, and a page whose text is all in a form was said to use no font. The forms here name
+/// each other, the nested one gives its `/Subtype` by reference, and the second page inherits the
+/// resources that name its form.
+#[test]
+fn fonts_used_only_inside_form_xobjects_are_listed() {
+    let form = |subtype: &str, resources: &str| {
+        format!("<< /Subtype {subtype} /BBox [0 0 9 9] /Resources << {resources} >> /Length 0 >>\nstream\n\nendstream")
+    };
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 5 0 R /Im 11 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        form("/Form", "/Font << /F 8 0 R >> /XObject << /In 6 0 R >>"),
+        form("12 0 R", "/Font << /F 9 0 R >> /XObject << /Out 5 0 R >>"),
+        form("/Form", "/Font << /F 10 0 R >>"),
+        font("OuterSans"),
+        font("NestedSans"),
+        font("InheritedSans"),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\nx\nendstream".into(),
+        "/Form".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        assert!(fonts.is_empty(), "opening a file does not look for forms: {fonts:?}");
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["InheritedSans", "NestedSans", "OuterSans"]);
+        assert!(fonts.iter().all(|f| !f.embedded));
+    }
+    assert!(!lazy.holds((11, 0)), "the image's data is not copied to find out that it is no form");
+}
+
+/// A form can name the resources its page inherits. The page's own `/F` hides theirs on the page,
+/// not in the form, so both fonts are listed. The form's font gives its name by reference.
+#[test]
+fn a_form_that_shares_the_inherited_resources_has_its_font_listed() {
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources 4 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 6 0 R >> /XObject << /Fm 5 0 R >> >> >>".into(),
+        "<< /Font << /F 7 0 R >> >>".into(),
+        "<< /Subtype /Form /BBox [0 0 9 9] /Resources 4 0 R /Length 0 >>\nstream\n\nendstream".into(),
+        font("PageSans"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont 8 0 R >>".into(),
+        "/FormSans".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["FormSans", "PageSans"]);
     }
 }
 
@@ -3861,4 +4086,34 @@ mod javascript_links_tests {
             assert_eq!(script, source);
         }
     }
+}
+
+/// A link, a comment and a form widget, their `/Rect`s as `{link}`, `{comment}` and `{widget}`.
+#[test]
+fn links_comments_and_widgets_read_a_rect_of_indirect_numbers_as_a_direct_one() {
+    let read = |link: &str, comment: &str, widget: &str| {
+        let pdf = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Link /Rect {link} /A << /S /URI /URI (https://example.com/) >> >> endobj
+5 0 obj << /Type /Annot /Subtype /Square /Rect {comment} >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect {widget} /P 3 0 R >> endobj
+10 0 obj 10 endobj
+11 0 obj 20.5 endobj
+12 0 obj 110 endobj
+13 0 obj 220 endobj
+14 0 obj [10 0 R 11 0 R 12 0 R 13 0 R] endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+        );
+        let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+        (info.links[0].rect, info.annotations[0].rect, info.fields[0].rect)
+    };
+    let want = [10.0, 20.5, 110.0, 220.0];
+    let direct = read("[10 20.5 110 220]", "[10 20.5 110 220]", "[10 20.5 110 220]");
+    assert_eq!(direct, (want, want, Some(want)));
+    // Each number indirect, given in the other order of corners, and the array itself indirect.
+    assert_eq!(read("[10 0 R 11 0 R 12 0 R 13 0 R]", "[12 0 R 13 0 R 10 0 R 11 0 R]", "14 0 R"), direct);
 }
