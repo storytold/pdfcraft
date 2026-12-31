@@ -6242,6 +6242,27 @@ trailer << /Root 1 0 R >>
     check(&s);
 }
 
+/// Sorted by date, comments come in the order they were changed, whatever time zone each program
+/// wrote and also within one minute.
+#[test]
+fn a_comment_summary_by_date_follows_the_time_of_each_change() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, rect_comment(0, [40.0, 40.0, 90.0, 90.0])).unwrap();
+    let top = s.get(id).unwrap().info.annotations.iter().find(|a| a.is_comment()).unwrap().clone();
+    let at = |index: usize, date: &str, text: &str| pdfcraft_render::Annotation {
+        index,
+        modified: Some(pdfcraft_render::pretty_date(date)),
+        modified_pdf: Some(date.into()),
+        contents: Some(text.into()),
+        ..top.clone()
+    };
+    for (later, earlier) in [("D:20261001123000Z", "D:20261001140500+02'00'"), ("D:20261001123050Z", "D:20261001123010Z")] {
+        let text = comment_summary("doc.pdf", &[at(0, later, "LATER"), at(1, earlier, "EARLIER")], SummarySort::Date);
+        let (first, second) = (text.find("EARLIER"), text.find("LATER"));
+        assert!(first.is_some() && first < second, "{earlier} before {later}: {text}");
+    }
+}
+
 /// #820: the generated summary includes replies to replies, indented one level deeper.
 #[test]
 fn comment_summary_includes_replies_to_replies() {
