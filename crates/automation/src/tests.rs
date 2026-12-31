@@ -500,6 +500,56 @@ fn a_derived_name_export_refuses_a_taken_name_and_writes_nothing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_save_refuses_a_file_changed_on_disk_and_leaves_that_version_intact() {
+    let dir = staging_dir("save-changed-on-disk");
+    std::fs::write(dir.join("in.pdf"), numbered_pages(2)).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = json(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].clone();
+    // Another program replaces the file after the document was opened.
+    std::fs::write(dir.join("in.pdf"), b"another version").unwrap();
+    json(&mut a, "page_rotate", json!({ "doc": doc, "pages": [1], "degrees": 90 }));
+    let error = a.call("doc_save", &json!({ "doc": doc })).unwrap_err().to_string();
+    assert!(error.contains("changed on disk"), "the refusal says why: {error}");
+    assert_eq!(std::fs::read(dir.join("in.pdf")).unwrap(), b"another version");
+    // The edit can still be kept, as a new file, and the other version stays as it is.
+    json(&mut a, "doc_save", json!({ "doc": doc, "path": "copy.pdf" }));
+    assert_eq!(std::fs::read(dir.join("in.pdf")).unwrap(), b"another version");
+    assert!(dir.join("copy.pdf").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_save_never_writes_over_another_open_document() {
+    let dir = staging_dir("save-open-elsewhere");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let first = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({ "doc": first.0, "path": "one.pdf" }));
+    let before = std::fs::read(dir.join("one.pdf")).unwrap();
+    let second = search_document(&mut a, 2);
+    let error = a.call("doc_save", &json!({ "doc": second.0, "path": "one.pdf" })).unwrap_err().to_string();
+    assert!(error.contains("another open document"), "{error}");
+    assert_eq!(std::fs::read(dir.join("one.pdf")).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_link_to_the_document_file_keeps_the_link_and_the_path() {
+    let dir = staging_dir("save-through-link");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({ "doc": id.0, "path": "own.pdf" }));
+    std::os::unix::fs::symlink(dir.join("own.pdf"), dir.join("link.pdf")).unwrap();
+    json(&mut a, "page_rotate", json!({ "doc": id.0, "pages": [1], "degrees": 90 }));
+    let before = std::fs::read(dir.join("own.pdf")).unwrap();
+    let out = json(&mut a, "doc_save", json!({ "doc": id.0, "path": "link.pdf" }));
+    assert!(std::fs::symlink_metadata(dir.join("link.pdf")).unwrap().file_type().is_symlink(), "the link is kept");
+    assert_ne!(std::fs::read(dir.join("own.pdf")).unwrap(), before, "the document's own file is the one written");
+    assert!(out["path"].as_str().unwrap().ends_with("own.pdf"), "the recorded path does not move to the link: {out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The names in a folder: what a test can see was left behind.
 fn listing(dir: &Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

@@ -336,7 +336,20 @@ impl Automation {
                 self.resolve(&own, true)?
             }
         };
+        // A name that is another way to the document's own file (a link, or a hard link) is that
+        // file: the save writes the recorded path, so the link is not replaced by a file and the
+        // recorded path does not move to the name given.
+        let alias = explicit.is_some() && doc.path.as_deref().is_some_and(|own| Path::new(own) != target && same_identity(Path::new(own), &target));
+        let target = match (alias, doc.path.as_deref()) {
+            (true, Some(own)) => self.resolve(own, true)?,
+            _ => target,
+        };
         let same_file = explicit.is_none() || doc.path.as_deref().is_some_and(|p| Path::new(p) == target);
+        // Another open document's file is never written over: that document would change under it.
+        if self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| same_identity(Path::new(p), &target))) {
+            return Err(failed(format!("{}: another open document is that file; save to a different path", target.display())));
+        }
+        self.refuse_overwrite(id, &target, same_file)?;
         // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
         let full = a.opt_bool("full")?.unwrap_or(!same_file);
         let flatten_fill_sign = a.opt_bool("flatten_fill_sign")?.unwrap_or(false);
@@ -366,6 +379,27 @@ impl Automation {
             o.insert("will_save".into(), crate::a11y::form_tools::js_output_json(&scripts));
         }
         Ok(out)
+    }
+
+    /// Refuses to write over an existing file whose bytes are not the ones this document was opened
+    /// from or last saved as: a file another program changed on disk, or a different file. Nothing
+    /// is written then, and the message says to save to a new path. A file that is not there yet is
+    /// written. `is_own` says the target is the document's own file (only the wording differs).
+    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool) -> Result<()> {
+        if std::fs::symlink_metadata(target).is_err() {
+            return Ok(());
+        }
+        let doc = self.session.get(id).ok_or_else(|| failed("the document is no longer open"))?;
+        let baseline = doc.file_bytes();
+        if read_input_bytes(target).is_ok_and(|bytes| bytes == *baseline) {
+            return Ok(());
+        }
+        let shown = target.display();
+        if is_own {
+            Err(failed(format!("{shown} changed on disk since it was opened or last saved; not overwritten (save to a new path)")))
+        } else {
+            Err(failed(format!("{shown} exists and is not this document's file; not overwritten (save to a new path)")))
+        }
     }
 
     /// Rename the document's file in its own folder (#2102). Both the old and the new name are
