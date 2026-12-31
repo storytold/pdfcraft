@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, SaveOptions, write_full};
+use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
 
 use super::{covered_japanese_chars, ink_in, page_content_bytes, reopen, skia_subset_page, text_page};
 use crate::added::{AddedText, Content, add_content, delete_content, first_undrawable, list_added, text_rect, update_content};
@@ -205,6 +205,56 @@ fn mixed_text_font_names_in_literal_text_do_not_own_neighbours_fonts() {
             }
             let doc = reopen(&doc);
             assert_eq!(fonts(&doc).get(name), owned.get(name), "neighbour's font removed: {text}, delete={delete}");
+        }
+    }
+}
+
+#[test]
+fn mixed_text_reusing_a_page_font_does_not_own_it_after_save_and_reopen() {
+    // Generated from our text_page fixture: ordinary page text uses a font whose resource name
+    // happens to match an added item's private-font prefix. No craft-fonts input is needed.
+    for name in ["PCCjkOriginal", "PCArOriginal"] {
+        let mut original = text_page(&format!("BT /{name} 18 Tf 72 700 Td (Original) Tj ET"));
+        let page = pdfcraft_model::pages(&original).remove(0);
+        let mut resources = original.dict(page.dict.get(b"Resources").unwrap()).unwrap();
+        let mut fonts = original.dict(resources.get(b"Font").unwrap()).unwrap();
+        let font = original.dict(fonts.get(b"F1").unwrap()).unwrap();
+        fonts.set(name.as_bytes().to_vec(), fonts.get(b"F1").unwrap().clone());
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        original.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        let original_rect = [60.0, 680.0, 250.0, 730.0];
+        let original_ink = ink_in(&original, original_rect);
+        assert!(original_ink > 0, "the original text is visible before adding an item");
+        let item = AddedText { text: "Added".into(), rect: [72.0, 480.0, 400.0, 520.0], font_resource: Some(name.into()), ..Default::default() };
+        add_content(&mut original, 0, &Content::Text(item.clone())).unwrap();
+        for legacy in [false, true] {
+            let mut fixture = reopen(&original);
+            if legacy {
+                // Files written before ownership was recorded must not guess from Tf either.
+                let obj = list_added(&fixture)[0].obj;
+                fixture
+                    .update_dict(obj, |d| {
+                        let Some(Object::Dict(added)) = d.get_mut(b"PCAdded") else { panic!("the added item's parameters") };
+                        added.remove(b"OwnedFonts");
+                    })
+                    .unwrap();
+            }
+            for delete in [false, true] {
+                let mut doc = reopen(&fixture);
+                if delete {
+                    delete_content(&mut doc, 0, 0).unwrap();
+                } else {
+                    update_content(&mut doc, 0, 0, &Content::Text(AddedText { text: "Retyped".into(), ..item.clone() })).unwrap();
+                }
+                for saved in [reopen(&doc), Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap()] {
+                    let page = pdfcraft_model::pages(&saved).remove(0);
+                    let resources = saved.dict(page.dict.get(b"Resources").unwrap()).unwrap();
+                    let fonts = saved.dict(resources.get(b"Font").unwrap()).unwrap();
+                    assert_eq!(saved.dict(fonts.get(name.as_bytes()).unwrap()), Some(font.clone()));
+                    assert_eq!(text::text_lines(&saved, 0).unwrap()[0].text, "Original");
+                    assert_eq!(ink_in(&saved, original_rect), original_ink, "original text changed: {name}, legacy={legacy}, delete={delete}");
+                }
+            }
         }
     }
 }
