@@ -18621,7 +18621,7 @@ fn extract_page_ranges_refuse_invalid_selections_before_output() {
 }
 
 /// Once page 1 is extracted and deleted, the next page is page 1: its file must not replace the
-/// first one, the only copy left. If a page can't be written, no page is deleted and no file is left.
+/// first one, the only copy left. If a page can't be written, no page is deleted; the files already written are kept and named in the error's receipt.
 #[test]
 fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
     let dir = workdir("extract-separate-again");
@@ -18644,8 +18644,10 @@ fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
         std::fs::write(full.join(format!("b-page2 ({n}).pdf")), "").unwrap();
     }
     let args = json!({ "doc": doc, "subset": "all", "separate": true, "delete": true, "out_dir": "full" });
-    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Failed(ref message)) if message.contains("no unused output name")));
-    assert!(!full.join("b-page1.pdf").exists(), "the file of the first page is removed");
+    // The first page's file was written before the second page had no name left: it is kept and
+    // named in the receipt, not removed.
+    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Partial { ref message, .. }) if message.contains("no unused output name")));
+    assert!(full.join("b-page1.pdf").is_file(), "the file of the first page is kept");
     assert_eq!(std::fs::read_to_string(full.join("b-page2.pdf")).unwrap(), "keep");
     assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty, "no page is deleted");
 }

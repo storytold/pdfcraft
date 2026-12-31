@@ -528,23 +528,110 @@ fn a_separate_extraction_whose_page_name_is_taken_writes_nothing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A page export that fails on a later page removes the pages it already wrote, so a retry finds
-/// their names free. The stem makes page 1's name exactly 255 bytes, the longest a file name may
-/// be, so page 10's name, one byte longer, cannot be written.
+/// A page export that fails on a later page keeps the pages it already wrote and says which page
+/// failed: the receipt names the page kept, the page that failed and the reason, and no page left
+/// untried. A retry into the same folder is refused for the name kept; a retry into a new folder
+/// writes its page. The stem makes page 1's name exactly 255 bytes, the longest a file name may be,
+/// so page 10's name, one byte longer, cannot be written.
 #[cfg(unix)]
 #[test]
-fn a_page_export_that_fails_part_way_leaves_no_page_and_a_retry_succeeds() {
+fn a_page_export_that_fails_part_way_keeps_its_pages_and_reports_them() {
     let dir = staging_dir("export-pages-partial");
     let mut a = Automation::new().with_root(&dir).unwrap();
     let name = format!("{}.pdf", "a".repeat(244));
     let id = a.session.open(name.as_str(), None, Arc::new(numbered_pages(10)), None).unwrap();
     let args = json!({"doc": id.0, "folder": "out", "pages": [1, 10], "dpi": 36});
-    assert!(a.call("doc_export_images", &args).is_err(), "page 10's name is too long");
-    assert!(listing(&dir.join("out")).is_empty(), "page 1, written before it, is removed");
-    let retry = json(&mut a, "doc_export_images", json!({"doc": id.0, "folder": "out", "pages": [1], "dpi": 36}));
-    assert_eq!(retry["count"].as_u64(), Some(1));
-    assert_eq!(listing(&dir.join("out")).len(), 1);
+    let receipt = match a.call("doc_export_images", &args).unwrap_err() {
+        ToolError::Partial { receipt, .. } => receipt,
+        other => panic!("a receipt is expected: {other:?}"),
+    };
+    assert!(receipt["completed"][0].as_str().unwrap().ends_with("_page_1.png"), "{receipt}");
+    assert!(receipt["failed"]["path"].as_str().unwrap().ends_with("_page_10.png"), "{receipt}");
+    assert_eq!(receipt["not_attempted"], json!([]), "{receipt}");
+    assert_eq!(listing(&dir.join("out")).len(), 1, "page 1, written before it, is kept");
+    let retry = a.call("doc_export_images", &json!({"doc": id.0, "folder": "out", "pages": [1], "dpi": 36})).unwrap_err().to_string();
+    assert!(retry.contains("already taken"), "{retry}");
+    assert_eq!(listing(&dir.join("out")).len(), 1, "the refused retry writes nothing");
+    let again = json(&mut a, "doc_export_images", json!({"doc": id.0, "folder": "elsewhere", "pages": [1], "dpi": 36}));
+    assert_eq!(again["count"].as_u64(), Some(1));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A separate extraction whose later page cannot be written keeps the page files before it and
+/// reports them: the receipt names the page that failed and the reason, and no page is left untried.
+/// The stem makes page 1's name exactly 255 bytes, so page 10's name cannot be written.
+#[cfg(unix)]
+#[test]
+fn a_separate_extraction_that_fails_on_a_later_page_keeps_the_pages_before_it() {
+    let dir = staging_dir("extract-separate-partial");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let stem = "a".repeat(245);
+    let name = format!("{stem}.pdf");
+    let id = a.session.open(name.as_str(), None, Arc::new(numbered_pages(10)), None).unwrap();
+    let args = json!({"doc": id.0, "pages": [1, 10], "separate": true, "out_dir": "out"});
+    let receipt = match a.call("page_extract", &args).unwrap_err() {
+        ToolError::Partial { receipt, .. } => receipt,
+        other => panic!("a receipt is expected: {other:?}"),
+    };
+    assert!(receipt["completed"][0].as_str().unwrap().ends_with("-page1.pdf"), "{receipt}");
+    assert!(receipt["failed"]["path"].as_str().unwrap().ends_with("-page10.pdf"), "{receipt}");
+    assert_eq!(receipt["not_attempted"], json!([]), "{receipt}");
+    assert_eq!(listing(&dir.join("out")), [format!("{stem}-page1.pdf")], "page 1's file is kept");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A single-file extract to an `out` name that is already there is refused before anything is
+/// extracted, and the file keeps its bytes.
+#[test]
+fn a_page_extract_to_a_taken_out_name_refuses_and_keeps_the_file() {
+    let dir = staging_dir("extract-out-taken");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    std::fs::write(dir.join("taken.pdf"), b"keep me").unwrap();
+    let args = json!({"doc": id.0, "pages": [1], "out": "taken.pdf", "open": false});
+    let error = a.call("page_extract", &args).unwrap_err().to_string();
+    assert!(error.contains("already taken"), "{error}");
+    assert_eq!(std::fs::read(dir.join("taken.pdf")).unwrap(), b"keep me");
+    assert_eq!(listing(&dir), ["taken.pdf"], "nothing else is written");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A separate extraction whose page name is another hard link to a file is refused like any taken
+/// name: the link's file keeps its bytes, and no page is written.
+#[test]
+fn a_separate_extraction_into_a_hard_link_refuses_and_writes_nothing() {
+    let dir = staging_dir("extract-separate-hardlink");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(dir.join("keep.pdf"), b"keep me").unwrap();
+    std::fs::hard_link(dir.join("keep.pdf"), dir.join("out").join("synthetic-page1.pdf")).unwrap();
+    let args = json!({"doc": id.0, "pages": [1, 2], "separate": true, "out_dir": "out"});
+    let error = a.call("page_extract", &args).unwrap_err().to_string();
+    assert!(error.contains("synthetic-page1.pdf"), "{error}");
+    assert_eq!(listing(&dir.join("out")), ["synthetic-page1.pdf"], "page 2 is not written either");
+    assert_eq!(std::fs::read(dir.join("keep.pdf")).unwrap(), b"keep me");
+    assert_eq!(std::fs::read(dir.join("out").join("synthetic-page1.pdf")).unwrap(), b"keep me");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An open document whose file was opened by a relative spelling and then removed from disk is still
+/// that file: a save of another document to the absolute spelling of the same name is refused, and
+/// nothing is written there.
+#[test]
+fn a_save_to_the_absolute_spelling_of_a_removed_relative_document_is_refused() {
+    let cwd = std::env::current_dir().unwrap();
+    let dir = tempfile::tempdir_in(&cwd).unwrap();
+    let file = dir.path().join("open.pdf");
+    std::fs::write(&file, numbered_pages(2)).unwrap();
+    let relative = file.strip_prefix(&cwd).unwrap().to_string_lossy().into_owned();
+    let mut a = Automation::new();
+    json(&mut a, "doc_open", json!({ "path": relative }));
+    std::fs::remove_file(&file).unwrap();
+    let other = search_document(&mut a, 2);
+    let error = a.call("doc_save", &json!({ "doc": other.0, "path": file.to_string_lossy() })).unwrap_err().to_string();
+    assert!(error.contains("another open document"), "{error}");
+    assert!(!file.exists(), "nothing is written under the removed name");
 }
 
 #[test]

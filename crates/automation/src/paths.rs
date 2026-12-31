@@ -1,5 +1,5 @@
 use super::error::{Result, ToolError, failed};
-use super::{Automation, Path, PathBuf, file_access};
+use super::{Automation, Path, PathBuf, file_access, json};
 
 impl Automation {
     // ---- paths -------------------------------------------------------------------------------
@@ -279,50 +279,36 @@ pub(crate) fn publish_new_output(path: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
-/// The new files one tool call has published so far. Dropped without [`OutputBatch::commit`] (a
-/// later file failed, or the call returned early), it removes them, so a retry finds their names
-/// free. A file is removed only while it is still the file published there (same device and
-/// inode): one another writer put in its place is kept. Where the file identity is not read (not
-/// Unix), nothing is removed, since nothing can be shown to be the file this call made.
-#[derive(Default)]
-pub(crate) struct OutputBatch {
-    made: Vec<(PathBuf, Option<(u64, u64)>)>,
-}
-
-impl OutputBatch {
-    /// Records `path`, which this call has just published as a new file.
-    pub(crate) fn adopt(&mut self, path: &Path) {
-        self.made.push((path.to_path_buf(), file_key(path)));
+/// The error for a multi-file write that stopped after some of its files were written. Nothing is
+/// removed: the files in `completed` stay where they are. The receipt names them, the output that
+/// failed and why (`failure`: its path when it has one, and the reason), and the `not_attempted`
+/// outputs. With nothing completed, the failure alone is returned.
+pub(crate) fn stopped_after(completed: &[PathBuf], failure: Option<(Option<&Path>, &str)>, not_attempted: &[PathBuf]) -> ToolError {
+    let shown = |p: &Path| p.to_string_lossy().into_owned();
+    let (failed_path, reason) = failure.unwrap_or((None, "stopped"));
+    // A reason that already names the failed path (a write error does) is not named twice.
+    let described = match failed_path {
+        Some(path) if reason.starts_with(shown(path).as_str()) => reason.to_string(),
+        Some(path) => format!("{}: {reason}", shown(path)),
+        None => reason.to_string(),
+    };
+    if completed.is_empty() {
+        return failed(described);
     }
-
-    /// Keeps every file in the batch: nothing is removed when it is dropped.
-    pub(crate) fn commit(mut self) {
-        self.made.clear();
-    }
-}
-
-impl Drop for OutputBatch {
-    fn drop(&mut self) {
-        for (path, key) in &self.made {
-            if key.is_some() && file_key(path) == *key {
-                // Best effort: a file that can't be removed stays, and the error reported is the publish's.
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-}
-
-/// Publishes each `(path, bytes)` as a new file, in order, through `publish`, all or none of them
-/// (see [`OutputBatch`]): when one fails, the files published before it are removed and the error
-/// is returned.
-pub(crate) fn publish_all(outputs: &[(PathBuf, &[u8])], mut publish: impl FnMut(&Path, &[u8]) -> Result<()>) -> Result<()> {
-    let mut batch = OutputBatch::default();
-    for &(ref path, bytes) in outputs {
-        publish(path.as_path(), bytes)?;
-        batch.adopt(path.as_path());
-    }
-    batch.commit();
-    Ok(())
+    let kept: Vec<String> = completed.iter().map(|p| shown(p.as_path())).collect();
+    let rest: Vec<String> = not_attempted.iter().map(|p| shown(p.as_path())).collect();
+    let message = format!(
+        "stopped after {} written, kept and not removed: {}. Failed: {described}. Not attempted: {}. A retry needs its names free: use another folder, or move the files already written first.",
+        kept.len(),
+        kept.join(", "),
+        if rest.is_empty() { "none".to_string() } else { rest.join(", ") },
+    );
+    let receipt = json!({
+        "completed": kept,
+        "failed": failure.map(|(path, reason)| json!({ "path": path.map(shown), "reason": reason })),
+        "not_attempted": rest,
+    });
+    ToolError::Partial { message, receipt }
 }
 
 /// Replaces the file at `path` with `bytes`, as an atomic rename, after `check` has accepted the
@@ -372,54 +358,21 @@ mod publish_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
     }
 
-    /// A later file that cannot be published removes the earlier files of its batch, and only those:
-    /// the name that was taken keeps its bytes, and a retry publishes once the name is free.
+    /// A multi-file write that stopped after some files keeps them: the receipt names them, the
+    /// output that failed and why, and the outputs not attempted. With nothing written, it is a
+    /// plain failure.
     #[test]
-    fn a_failed_later_file_removes_the_earlier_files_of_its_batch() {
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("b.pdf"));
-        let outputs = [(first.clone(), &b"one"[..]), (second.clone(), &b"two"[..])];
-        let mut calls = 0;
-        // Another writer takes the second name just before it is published.
-        let rival = |p: &Path, bytes: &[u8]| {
-            calls += 1;
-            if calls == 2 {
-                std::fs::write(&second, b"theirs").unwrap();
-            }
-            publish_new_output(p, bytes)
-        };
-        assert!(publish_all(&outputs, rival).is_err());
-        assert!(!first.exists(), "the earlier file this batch made is removed");
-        assert_eq!(std::fs::read(&second).unwrap(), b"theirs", "the file another writer made is kept");
-        std::fs::remove_file(&second).unwrap();
-        publish_all(&outputs, publish_new_output).unwrap();
-        assert_eq!(std::fs::read(&first).unwrap(), b"one");
-        assert_eq!(std::fs::read(&second).unwrap(), b"two");
-    }
-
-    /// A file another writer puts in place of one the batch made is not removed when the batch fails.
-    #[test]
-    fn a_batch_keeps_a_file_another_writer_replaced_after_it_was_published() {
-        let dir = tempfile::tempdir().unwrap();
-        let (made, blocker) = (dir.path().join("made.pdf"), dir.path().join("blocker.pdf"));
-        let mut batch = OutputBatch::default();
-        publish_new_output(&made, b"mine").unwrap();
-        batch.adopt(&made);
-        std::fs::write(&blocker, b"theirs").unwrap();
-        // The rename gives the name a file with another identity.
-        std::fs::rename(&blocker, &made).unwrap();
-        drop(batch);
-        assert_eq!(std::fs::read(&made).unwrap(), b"theirs");
-    }
-
-    /// A batch that is committed keeps its files.
-    #[test]
-    fn a_committed_batch_keeps_its_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kept.pdf");
-        let outputs = [(path.clone(), &b"kept"[..])];
-        publish_all(&outputs, publish_new_output).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    fn a_stopped_write_names_what_it_kept_what_failed_and_what_it_did_not_attempt() {
+        let planned: Vec<PathBuf> = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].into_iter().map(PathBuf::from).collect();
+        let error = stopped_after(&planned[..1], Some((Some(planned[1].as_path()), "disk full")), &planned[2..]);
+        let ToolError::Partial { message, receipt } = error else { panic!("a receipt is expected") };
+        assert!(message.contains("a.pdf") && message.contains("b.pdf: disk full") && message.contains("c.pdf, d.pdf"), "{message}");
+        assert_eq!(receipt["completed"], json!(["a.pdf"]));
+        assert_eq!(receipt["failed"]["path"], json!("b.pdf"));
+        assert_eq!(receipt["failed"]["reason"], json!("disk full"));
+        assert_eq!(receipt["not_attempted"], json!(["c.pdf", "d.pdf"]));
+        let first = stopped_after(&[], Some((Some(planned[0].as_path()), "disk full")), &planned[1..]);
+        assert!(matches!(first, ToolError::Failed(ref m) if m == "a.pdf: disk full"), "{first:?}");
     }
 
     /// A replacement whose check refuses leaves the file as it was; one the check accepts replaces it.

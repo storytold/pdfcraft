@@ -1,8 +1,8 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{
-    OutputBatch, child, file_key, hard_link_alias, link_count, publish_all, publish_new_output, publish_output, read_input, read_input_bytes,
-    same_identity, write_atomic,
+    child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, read_input, read_input_bytes, same_identity, stopped_after,
+    write_atomic,
 };
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
@@ -1087,10 +1087,15 @@ impl Automation {
                 .map(|(k, img)| child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len())))
                 .collect();
             self.refuse_taken(&planned)?;
-            // Every image is written or none is: a later write that fails removes the ones before it.
-            let outputs: Vec<(PathBuf, &[u8])> =
-                planned.iter().zip(out.images.iter()).map(|(path, img)| (path.clone(), img.data.as_slice())).collect();
-            publish_all(&outputs, publish_new_output)?;
+            // A write that fails stops the export with a receipt: the images before it are kept, not removed.
+            let mut written: Vec<PathBuf> = Vec::new();
+            for (k, (path, img)) in planned.iter().zip(out.images.iter()).enumerate() {
+                if let Err(e) = publish_new_output(path, &img.data) {
+                    let reason = e.to_string();
+                    return Err(stopped_after(&written, Some((Some(path.as_path()), reason.as_str())), &planned[k + 1..]));
+                }
+                written.push(path.clone());
+            }
             let files: Vec<Value> = planned
                 .iter()
                 .zip(out.images.iter())
@@ -1111,26 +1116,29 @@ impl Automation {
         self.refuse_taken(&planned)?;
         let mut files = Vec::new();
         let mut lowered = Vec::new();
-        // A write error stops the export as it is, not as a page error.
-        let mut write_error = None;
-        // The pages written so far are removed by the batch when the export stops early.
-        let mut batch = OutputBatch::default();
+        // The pages written so far, kept if the export stops early. A write error stops the export as
+        // it is, not as a page error: the receipt names the page that failed and the pages not reached.
+        let mut written: Vec<PathBuf> = Vec::new();
+        let mut write_error: Option<(PathBuf, String)> = None;
         let exported = ex.images(&pages, dpi, format, |p, img| {
             let path = child(&folder, &format!("{stem}_page_{}.{}", p + 1, format.extension()));
             publish_new_output(&path, &img).map_err(|e| {
                 let message = e.to_string();
-                write_error = Some(e);
+                write_error = Some((path.clone(), message.clone()));
                 message
             })?;
-            batch.adopt(&path);
             files.push(path.to_string_lossy().into_owned());
+            written.push(path);
             Ok(())
         });
-        if let Some(e) = write_error {
-            return Err(e);
+        if let Some((path, message)) = write_error {
+            let not_attempted: Vec<PathBuf> = planned.iter().filter(|q| !written.contains(*q) && q.as_path() != path.as_path()).cloned().collect();
+            return Err(stopped_after(&written, Some((Some(path.as_path()), message.as_str())), &not_attempted));
         }
-        exported.map_err(failed)?;
-        batch.commit();
+        if let Err(message) = exported {
+            let not_attempted: Vec<PathBuf> = planned.iter().filter(|q| !written.contains(*q)).cloned().collect();
+            return Err(stopped_after(&written, Some((None, message.as_str())), &not_attempted));
+        }
         for &p in &pages {
             // A page too large for the renderer at `dpi` is drawn at the most it allows.
             let used = ex.dpi_used(p, dpi);

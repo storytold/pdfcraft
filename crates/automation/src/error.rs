@@ -1,3 +1,5 @@
+use super::Value;
+
 /// Why a tool call failed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolError {
@@ -7,6 +9,11 @@ pub enum ToolError {
     InvalidArgs(String),
     /// The tool ran and failed (the message is for the agent to read).
     Failed(String),
+    /// A multi-file write stopped after some of its files were written. Those files are kept (nothing
+    /// is removed). `message` says so for a reader; `receipt` is the same facts for a program: the
+    /// `completed` paths, the `failed` output (its `path`, when it has one, and `reason`), and the
+    /// `not_attempted` paths.
+    Partial { message: String, receipt: Value },
 }
 
 impl std::fmt::Display for ToolError {
@@ -14,6 +21,7 @@ impl std::fmt::Display for ToolError {
         match self {
             ToolError::UnknownTool(t) => write!(f, "unknown tool {t:?}"),
             ToolError::InvalidArgs(m) | ToolError::Failed(m) => f.write_str(m),
+            ToolError::Partial { message, .. } => f.write_str(message),
         }
     }
 }

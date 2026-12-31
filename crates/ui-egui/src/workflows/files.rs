@@ -641,7 +641,7 @@ impl PdfCraftApp {
                         return;
                     }
                 }
-                for (name, bytes) in &named {
+                for (index, (name, bytes)) in named.iter().enumerate() {
                     let files = app.host.files();
                     let target = if keep_existing { crate::actions_ui::free_name(files, &dir, name) } else { Ok(name.clone()) };
                     let written = target.and_then(|target| {
@@ -655,7 +655,16 @@ impl PdfCraftApp {
                             }
                         }
                         Err(e) => {
-                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e)]);
+                            // The files already written stay; the notice says how many, and which were not tried.
+                            let done = index.to_string();
+                            let total = named.len().to_string();
+                            let rest: Vec<&str> = named[index + 1..].iter().map(|(n, _)| n.as_str()).collect();
+                            let rest = if rest.is_empty() { "none".to_string() } else { rest.join(", ") };
+                            let shown = dir.display().to_string();
+                            app.notify_fmt(
+                                "Wrote {done} of {total} files to {dir}; couldn't write {name}: {e}. The files already written are kept. Not attempted: {rest}",
+                                &[("done", &done), ("total", &total), ("dir", &shown), ("name", name), ("e", &e), ("rest", &rest)],
+                            );
                             return;
                         }
                     }
