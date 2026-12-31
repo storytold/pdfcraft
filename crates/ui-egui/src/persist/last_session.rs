@@ -1,0 +1,139 @@
+//! Reopen the files from the last session (Preferences ▸ Documents and view, #442): which files
+//! were open when PdfCraft last closed, the page each showed and the active tab. Local only, like
+//! the recent-files list, and kept only while the preference is on.
+
+use craft::platform::session::{self, MAX_DOCUMENTS, Session, SessionDocument};
+
+use crate::{PdfCraftApp, TabGroupId, panes::Place};
+
+/// A file can join a group that already exists, or create one shared with other session opens.
+pub(crate) enum OpenGroup {
+    Existing((TabGroupId, Place)),
+    #[cfg(not(target_arch = "wasm32"))]
+    Restored(std::sync::Arc<RestoredGroup>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedGroup {
+    id: u64,
+    title: String,
+    color: crate::TabGroupColor,
+    collapsed: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct RestoredGroup {
+    saved: SavedGroup,
+    live: std::sync::OnceLock<TabGroupId>,
+}
+
+impl PdfCraftApp {
+    pub(crate) fn group_destination(&mut self, group: OpenGroup) -> (TabGroupId, Place) {
+        match group {
+            OpenGroup::Existing(group) => group,
+            #[cfg(not(target_arch = "wasm32"))]
+            OpenGroup::Restored(group) => {
+                // A missing file, failed open or cancelled password must not create an empty group.
+                let id = group.live.get_or_init(|| {
+                    let saved = &group.saved;
+                    let id = self.create_tab_group(saved.title.clone(), saved.color);
+                    if let Some(g) = self.group_mut(id) {
+                        g.collapsed = saved.collapsed;
+                        g.open_progress = if saved.collapsed { 0.0 } else { 1.0 };
+                    }
+                    id
+                });
+                (*id, Place::Main)
+            }
+        }
+    }
+
+    /// The files open now. Documents that were never saved to a file are left out (crash
+    /// recovery keeps their unsaved work), and so is everything on the web, which has no paths.
+    pub(crate) fn open_session(&self) -> Session {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // PLAN: assumed `DocView::current(&self) -> usize` (pdf-canvas-w11)
+            let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute);
+            let documents = self
+                .first_views()
+                .filter_map(|v| {
+                    let path = path(v)?;
+                    let mut view = serde_json::json!({ "page": v.current() });
+                    if let Some(g) = v.group.and_then(|id| self.group(id)) {
+                        view["group"] = serde_json::json!(SavedGroup { id: g.id.0, title: g.title.clone(), color: g.color, collapsed: g.collapsed });
+                    }
+                    Some(SessionDocument { path, window: None, view })
+                })
+                .take(MAX_DOCUMENTS)
+                .collect();
+            let active = self.active.and_then(|i| self.views.get(i)).and_then(path);
+            Session { documents, active }
+        }
+        #[cfg(target_arch = "wasm32")]
+        Session::default()
+    }
+
+    /// What to save as the last session: the files open when the quit began, once the app is
+    /// really quitting (unsaved tabs close one by one before that), else the files open now.
+    pub(crate) fn session_to_save(&self) -> Session {
+        self.session_keeper.to_save(self.quitting(), self.open_session())
+    }
+
+    /// Consume the saved group only for the named launch that replaced its session open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_launch_group(&mut self, path: &str) -> Option<OpenGroup> {
+        let file = pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()).map(|(file, _)| file);
+        let file = std::path::Path::new(file.as_deref().unwrap_or(path));
+        let index = self.launch_groups.iter().position(|(saved, _)| craft::platform::open::same_file(std::path::Path::new(saved), file, None))?;
+        Some(self.launch_groups.remove(index).1)
+    }
+
+    /// At startup, with the preference on: reopen the last session's files at the pages they
+    /// showed and bring its active tab forward. Files that are gone are skipped, and so are
+    /// `skip` (files the app is about to open anyway, e.g. from the command line) and documents
+    /// the Recovery dialog offers, so neither opens twice.
+    ///
+    /// Only one password prompt can wait at a time: the first encrypted file asks for its
+    /// password and later ones stay closed (in the recent-files list, if there is one).
+    pub fn reopen_last_files(&mut self, skip: &[String]) {
+        let last = std::mem::take(&mut self.last_session);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.launch_groups.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.reopen_last_session {
+            // A launch file may carry open parameters (`a.pdf#page=2`): the file they are for is the one to skip.
+            let file = |path: &String| pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()).map(|(file, _)| file);
+            let skip: Vec<String> = skip.iter().map(|path| file(path).unwrap_or_else(|| path.clone())).map(|path| session::absolute(&path)).collect();
+            let recovered: Vec<String> =
+                self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())).collect();
+            let is_open = |path: &str| {
+                self.views.iter().any(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute).as_deref() == Some(path))
+            };
+            // The opens are queued: each takes the page it showed with it, and only the session's active file comes
+            // to the front.
+            let mut groups = std::collections::HashMap::new();
+            for document in last.to_reopen(&recovered, is_open) {
+                let group = document.view.get("group").and_then(|v| serde_json::from_value::<SavedGroup>(v.clone()).ok()).map(|saved| {
+                    let shared = groups.entry(saved.id).or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
+                    OpenGroup::Restored(std::sync::Arc::clone(shared))
+                });
+                if skip.contains(&session::absolute(&document.path)) {
+                    // The launch opens this file once, in front, with the same shared group
+                    // as its restored siblings. Creating the group still waits for success.
+                    if let Some(group) = group {
+                        self.launch_groups.push((document.path.clone(), group));
+                    }
+                    continue;
+                }
+                let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
+                let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
+                let front = last.active.as_deref().is_none_or(|active| active == document.path);
+                self.reopen_path(&document.path, place, front, group);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (last, skip);
+    }
+}

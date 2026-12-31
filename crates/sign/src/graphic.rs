@@ -1,7 +1,7 @@
 //! A picture in a visible signature, where the signer's name would be large (Acrobat: Configure
 //! Signature Appearance ▸ Draw or Image, and typed signatures). Drawn as Fill & Sign draws its
-//! signatures: ink smoothed and stroked with round ends, typed outlines filled even-odd, images
-//! with their alpha as a soft mask.
+//! signatures: ink smoothed and stroked with round ends, typed outlines filled with the non-zero
+//! winding rule, images with their alpha as a soft mask.
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ const MAX_PIXELS: u64 = 1 << 24;
 pub enum Graphic {
     /// Drawn strokes, y up, in units where the drawing pad is 1 wide (as Fill & Sign saves them).
     Strokes(Vec<Vec<[f64; 2]>>),
-    /// Closed outlines, y up, filled even-odd: a typed signature in the script font.
+    /// Closed outlines, y up, filled with the non-zero winding rule: a typed signature in the script font.
     Outlines(Vec<Vec<[f64; 2]>>),
     /// Straight (not premultiplied) RGBA pixels, rows from the top.
     Image { width: u32, height: u32, rgba: Arc<Vec<u8>> },
@@ -96,8 +96,9 @@ impl Graphic {
     }
 
     /// Check the graphic and draw it into `area` (`[x, y, w, h]` in the appearance's space):
-    /// content operators, and the image XObject added to `doc` that they name `/Im1`.
-    pub(crate) fn draw(&self, doc: &mut Document, area: [f64; 4]) -> Result<(String, Option<ObjRef>), SignError> {
+    /// content operators, and the image XObject added to `doc` that they name `/Im1`. An image
+    /// is added once: `shared` keeps it, so later calls for the same graphic reuse it.
+    pub(crate) fn draw(&self, doc: &mut Document, area: [f64; 4], shared: &mut Option<ObjRef>) -> Result<(String, Option<ObjRef>), SignError> {
         self.check()?;
         let n = crate::pdf::fmt;
         match self {
@@ -141,13 +142,13 @@ impl Graphic {
                     }
                     c.push_str("h\n");
                 }
-                c.push_str("f*\nQ\n");
+                c.push_str("f\nQ\n");
                 Ok((c, None))
             }
             Graphic::Image { width, height, rgba } => {
                 let (w, h) = (f64::from(*width), f64::from(*height));
                 let (k, x, y) = fit([0.0, 0.0, w, h], area);
-                let image = image_xobject(doc, *width, *height, rgba);
+                let image = *shared.get_or_insert_with(|| image_xobject(doc, *width, *height, rgba));
                 Ok((format!("q {} 0 0 {} {} {} cm /Im1 Do Q\n", n(w * k), n(h * k), n(x), n(y)), Some(image)))
             }
         }
