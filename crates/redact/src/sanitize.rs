@@ -108,6 +108,9 @@ fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
 
 /// The most name-tree nodes one count reads.
 const NAME_TREE_NODE_BUDGET: usize = 100_000;
+/// How deep a name tree is followed; a node below it counts as holding entries (see
+/// [`name_tree_len_seen`]).
+const NAME_TREE_MAX_DEPTH: usize = 32;
 
 /// Entries of a name tree (`/Names` leaves, `/Kids` recursion). Each indirect node is read once,
 /// however many `/Kids` arrays list it, so shared or cyclic kids cost one step per node rather
@@ -121,15 +124,19 @@ fn name_tree_len(doc: &Document, node: &Dict) -> usize {
 
 fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, visited: &mut usize) -> usize {
     *visited = visited.saturating_add(1);
-    if depth > 32 || *visited > NAME_TREE_NODE_BUDGET {
-        return 0;
-    }
     let leaves = node.get(b"Names").and_then(|n| doc.resolve(n).as_array().map(|a| a.len() / 2)).unwrap_or(0);
-    let mut n = leaves;
     let kids = node.get(b"Kids").map(|k| doc.resolve(k));
-    for k in kids.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice) {
+    let kids = kids.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
+    // Past a limit, the node's own entries are counted and what lies below it is not read: it may
+    // hold entries, so it counts as one more (a tree that is too deep is never taken for an empty
+    // one). Only a node with nothing below it, as a genuinely empty tree is, counts nothing more.
+    if depth > NAME_TREE_MAX_DEPTH || *visited > NAME_TREE_NODE_BUDGET {
+        return leaves.saturating_add(usize::from(!kids.is_empty()));
+    }
+    let mut n = leaves;
+    for k in kids {
         if *visited > NAME_TREE_NODE_BUDGET {
-            break;
+            return n.saturating_add(1);
         }
         let held;
         let kid = match k {
@@ -146,6 +153,47 @@ fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std:
         }
     }
     n
+}
+
+/// The page objects a template name tree (`/Templates`) names, read as [`name_tree_len`] reads it.
+/// Removing the tree doesn't remove them: a destination or other reference can still name one, and
+/// a full save keeps a page that is named (#2539 review).
+fn name_tree_pages(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, out: &mut Vec<ObjRef>) {
+    if depth > NAME_TREE_MAX_DEPTH {
+        return;
+    }
+    if let Some(leaves) = node.get(b"Names").and_then(|n| doc.resolve(n).as_array().cloned()) {
+        out.extend(leaves.chunks(2).filter_map(|pair| pair.get(1)?.as_ref()));
+    }
+    let kids = node.get(b"Kids").and_then(|k| doc.resolve(k).as_array().cloned()).unwrap_or_default();
+    for k in kids.iter().take(NAME_TREE_NODE_BUDGET) {
+        if let Some(r) = k.as_ref()
+            && seen.insert(r)
+            && let Some(kid) = doc.get(r).as_dict().cloned()
+        {
+            name_tree_pages(doc, &kid, depth + 1, seen, out);
+        }
+    }
+}
+
+/// Takes the page objects a template tree names out of the document's reach: each one that is not
+/// on the visible page tree becomes a bare page, so the content, annotations and resources it held
+/// are no longer reachable from it. The page object itself stays, since a reference to it (a
+/// named destination, say) still resolves to a page.
+fn blank_template_pages(doc: &mut Document, templates: &Dict) {
+    let mut refs = Vec::new();
+    name_tree_pages(doc, templates, 0, &mut std::collections::HashSet::new(), &mut refs);
+    if refs.is_empty() {
+        return;
+    }
+    let visible: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
+    for r in refs {
+        if !visible.contains(&r) && doc.get(r).as_dict().is_some() {
+            let mut bare = Dict::new();
+            bare.set(b"Type".to_vec(), Object::Name(b"Page".to_vec()));
+            doc.set(r, Object::Dict(bare));
+        }
+    }
 }
 
 /// The most distinct outline items one count reads, over all levels together.
@@ -1432,8 +1480,10 @@ pub(crate) fn remove_counted(
                 cat.remove(b"AcroForm");
                 // The template pages go with the form that spawns pages from them.
                 if let Some(n) = names.as_mut()
-                    && n.remove(b"Templates").is_some()
+                    && let Some(templates) = sub(doc, n, b"Templates")
                 {
+                    blank_template_pages(doc, &templates);
+                    n.remove(b"Templates");
                     templates_removed = true;
                 }
             }

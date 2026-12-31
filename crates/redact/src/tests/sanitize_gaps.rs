@@ -171,3 +171,46 @@ fn multimedia_counts_do_not_follow_the_page_back_reference() {
     assert!(!holds(&bytes, "MOVIE-SECRET") && !holds(&bytes, "MODEL-SECRET"), "embedded data survived");
 }
 
+/// A template tree nested deeper than the walk follows still counts its pages: the scan reports
+/// them, so the form fields category is offered rather than shown as having nothing. A tree with
+/// no entries at all counts nothing.
+#[test]
+fn a_template_tree_nested_too_deep_is_still_counted() {
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+    ];
+    // 5–43: a chain of name tree nodes, each the only kid of the one before it; 44 holds the
+    // template page (45), whose content is 46.
+    for n in 5..=43 {
+        objs.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
+    }
+    objs.push(b"<< /Names [(t) 45 0 R] >>".to_vec());
+    objs.push(b"<< /Type /Page /MediaBox [0 0 300 300] /Contents 46 0 R >>".to_vec());
+    objs.push(stream("", b"BT /F1 10 Tf 10 100 Td (TEMPLATE-SECRET) Tj ET"));
+    let doc = pdf(objs);
+    let counted: usize = scan_only(&doc, &[Hidden::FormFields]).iter().map(|c| c.1).sum();
+    assert!(counted > 0, "a template tree past the walk's depth was counted as empty");
+
+    let empty = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [] >> >> >>");
+    let counted: usize = scan_only(&empty, &[Hidden::FormFields]).iter().map(|c| c.1).sum();
+    assert_eq!(counted, 0, "an empty template tree counts nothing");
+}
+
+/// A template page that a named destination still names is not removed with the template tree,
+/// so its content would stay in the saved file. Form fields removal takes its content out, while
+/// a visible page is left as it was.
+#[test]
+fn a_template_page_named_by_a_destination_loses_its_content() {
+    let mut doc =
+        template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 5 0 R] >> >> /Dests << /Hidden [5 0 R /Fit] >> >>");
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "TEMPLATE-SECRET"), "the template page's content survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let pages = pdfcraft_model::pages(&saved);
+    assert_eq!(pages.len(), 1, "the visible page tree is unchanged");
+    assert!(pages[0].dict.contains(b"Contents"), "the visible page lost its content");
+}
