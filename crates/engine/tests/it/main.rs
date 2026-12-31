@@ -13,6 +13,7 @@ mod marked_content_isolation;
 mod ocr_edit;
 mod ocr_remove;
 mod office_export_images;
+mod optimize_unembed_fonts;
 mod page_templates;
 mod private_image_resize;
 mod private_text_glyphs;
