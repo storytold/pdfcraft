@@ -145,10 +145,16 @@ mod tests {
             args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--version"]),
             args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "-V"]),
             args(&["--profile-root", absolute(), "--launch-profile", NIGHTLY_V1_CONTRACT, "--version"]),
-            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--", "--version"]),
         ] {
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
             assert!(launch.is_version_query(), "{argv:?}");
+        }
+        // After the launcher's `--`, an argument is a file name, also one spelled like the flag.
+        for name in ["--version", "-V"] {
+            let argv = args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--", name]);
+            let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
+            assert!(!launch.is_version_query(), "{argv:?}");
+            assert_eq!(launch.passthrough_args, args(&[name]));
         }
         for argv in [args(&[]), args(&["--help"]), args(&["--version", "--version"])] {
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
