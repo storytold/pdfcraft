@@ -27,10 +27,6 @@ use super::{
 use crate::canvas::{PageGeometry, PageSession};
 use crate::tools::caret_rows;
 
-/// How long a date field's draft may get, whatever the field's own limit: a date written out in full, with its weekday
-/// and time, is shorter in every language.
-const DATE_DRAFT: usize = 64;
-
 /// Where a field's text is laid out: its frame on the page and the screen points per page point.
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -57,6 +53,8 @@ struct FieldLayout {
     origin: Pos2,
     /// The width of a comb cell, for a comb field.
     cell: Option<f32>,
+    /// The chars in a comb's cells: a longer date scrolls through them.
+    in_cells: Range<usize>,
     font: f32,
     /// The text as drawn: bullets for a password.
     shown: String,
@@ -115,10 +113,13 @@ impl FieldLayout {
         // The page's combs divide the whole width from the field's edge, with no margin.
         let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| upright.width() / n as f32);
         let mut origin = upright.min + vec2(3.0, 1.0);
-        if cell.is_some() {
+        let mut in_cells = 0..count;
+        if let Some(cell) = cell {
             // A date can be typed past the last cell, so the cells scroll to keep the caret in view.
-            let past = caret.min(count).saturating_sub(f.max_len.unwrap_or(count));
-            origin.x = upright.min.x - past as f32 * cell.unwrap_or(0.0);
+            let cells = f.max_len.unwrap_or(count);
+            let past = caret.min(count).saturating_sub(cells);
+            in_cells = past..count.min(past.saturating_add(cells));
+            origin.x = upright.min.x - past as f32 * cell;
         } else {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
@@ -128,7 +129,7 @@ impl FieldLayout {
                 origin.x += ((inner_w - width) * factor).max(0.0) - (caret_at.max.x - inner_w).max(0.0);
             }
         }
-        Self { frame: geo.frame, galley, rows, row_height, origin, cell, font, shown }
+        Self { frame: geo.frame, galley, rows, row_height, origin, cell, in_cells, font, shown }
     }
 
     fn last_row(&self) -> usize {
@@ -197,7 +198,7 @@ impl FieldLayout {
             self.frame.paint_galley(painter, self.origin, self.galley.clone(), Color32::BLACK);
             return;
         };
-        for (i, c) in self.shown.chars().enumerate() {
+        for (i, c) in self.shown.chars().enumerate().take(self.in_cells.end).skip(self.in_cells.start) {
             let glyph = painter.layout_no_wrap(c.to_string(), FontId::proportional(self.font), Color32::BLACK);
             let x = self.origin.x + i as f32 * cell + (cell - glyph.size().x) / 2.0;
             self.frame.paint_galley(painter, pos2(x, self.origin.y), glyph, Color32::BLACK);
@@ -247,11 +248,10 @@ impl TextEditorHost for FieldHost<'_> {
         }
         let byte = |s: &str, at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
         // The framework drops a refused replace whole, so a paste keeps the part that fits here.
-        // A date is never cut, since what is left can be another date ("12/29/2026" cut to 8 is "12/29/20"): its
-        // commit writes it in the field's format, or says it is too long.
+        // A date is never cut, however long, since what is left can be another date ("12/29/2026" cut to 8 is
+        // "12/29/20"): its commit writes it in the field's format, or says it is too long.
         let date = takes_dates(self.field);
-        let most = self.field.max_len.map(|max| if date { max.max(DATE_DRAFT) } else { max });
-        let room = most.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
+        let room = self.field.max_len.filter(|_| !date).map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
         let insert: String = text.chars().take(room).collect();
         let before = self.text.clone();
         let mut after = before.clone();

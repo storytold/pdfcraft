@@ -763,7 +763,7 @@ pub(crate) fn draft_edit(focus: &Focus, form: &[FormField]) -> Option<Edit> {
     let value = match f.kind {
         // Against the text the editor opened with, so opening and leaving a field whose line
         // breaks the editor normalised writes nothing.
-        FormFieldKind::Text if !is_draft_text(f, typed) => FieldValue::Text(typed.clone()),
+        FormFieldKind::Text if !is_draft_text(f, &focus.text) && !is_draft_text(f, typed) => FieldValue::Text(typed.clone()),
         // Typed into an editable combo box: a shown text picks its option, anything else is the
         // value itself (the engine maps it, and refuses free text when Edit is clear).
         FormFieldKind::Combo if editable_combo(f) && focus.text != draft_text(f) && f.value.first() != Some(&focus.text) => {

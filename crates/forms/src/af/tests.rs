@@ -468,6 +468,9 @@ fn a_typed_date_in_the_fields_format_is_the_same_date() {
     // An XFA field reads 30 to 99 as 19xx, Acrobat's formats 50 to 99.
     let xfa = Actions { xfa_date: true, ..date("mm/dd/yy") };
     assert_eq!((xfa.date_in_format("12/29/2035"), date("mm/dd/yy").date_in_format("12/29/2035")), (None, Some("12/29/35".into())));
+    // It shows an ISO date as that day, whatever order its own pattern has.
+    let day_first = Actions { xfa_date: true, ..date("yy-dd-mm") };
+    assert_eq!(day_first.date_in_format("2026-10-11").as_deref(), Some("26-11-10"), "11 October");
 }
 
 /// Date, time and mask formats show values in their pattern and refuse what doesn't fit.
