@@ -1,0 +1,106 @@
+use super::{Session, pdf_of};
+use crate::compare::OfficeFormat::{Docx, Html, HtmlSimple, Markdown, Pptx, Rtf};
+use std::sync::Arc;
+
+// Two pixels, red then green. The page alias is RGB, the Form's local alias is gray.
+const RGB: &str = "BI /W 2 /H 1 /CS /Alias /BPC 8 /F [/AHx /Fl] ID 789cfbcfc0c0f09f010007fe01ff> EI";
+const GRAY: &str = "BI /W 1 /H 1 /CS /Alias /BPC 8 /F /AHx ID 80> EI";
+
+fn with_page(body: &str, form: &str, check: impl FnOnce(&crate::Document)) {
+    let stream = |dict: &str, data: &str| format!("<<{dict} /Length {}>>\nstream\n{data}\nendstream", data.len());
+    let bytes = pdf_of(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 300 300]>>".into(),
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ColorSpace<</Alias/DeviceRGB>>/XObject<</Fm 5 0 R/Im 6 0 R>>>>>>".into(),
+        stream("", body),
+        stream("/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray>>>>", form),
+        stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", "Z"),
+    ]);
+    let mut session = Session::new();
+    let id = session.open("inline.pdf", None, Arc::new(bytes), None).unwrap();
+    check(session.get(id).unwrap());
+}
+
+#[test]
+fn office_formats_keep_inline_images() {
+    with_page(&format!("q 80 0 0 40 10 50 cm {RGB} Q"), "", |doc| {
+        for (format, marker) in [
+            (Rtf, r"\pict"),
+            (Docx, "word/media/image"),
+            (Pptx, "ppt/media/image"),
+            (Html, "data:image/png;base64,"),
+            (HtmlSimple, "data:image/png;base64,"),
+        ] {
+            let out = doc.export_office_checked(format);
+            assert!(out.bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "{format:?}");
+            assert!(out.truncated_pages.is_empty(), "{format:?}");
+        }
+        let pic = &doc.export_pages()[0].images[0];
+        assert_eq!(image::load_from_memory(&pic.bytes).unwrap().to_rgb8().as_raw(), &[255, 0, 0, 0, 255, 0]);
+    });
+}
+
+#[test]
+fn inline_form_images_use_local_resources_and_keep_draw_order() {
+    let body = format!("q 10 0 0 10 5 0 cm /Im Do Q q 80 0 0 40 20 0 cm {RGB} Q /Fm Do /Im Do");
+    with_page(&body, &format!("0 60 -30 0 70 10 cm {GRAY}"), |doc| {
+        let pics = &doc.export_pages()[0].images;
+        assert_eq!(pics.len(), 4);
+        assert_eq!(pics[0].rect[0], 5.0);
+        assert_eq!(pics[1].rect[0], 20.0);
+        assert_eq!(pics[2].rotation, 90.0);
+        assert_eq!(pics[2].size, [60.0, 30.0]);
+        assert_eq!(image::load_from_memory(&pics[2].bytes).unwrap().to_rgb8().as_raw(), &[128; 3]);
+        assert!(Arc::ptr_eq(&pics[0].bytes, &pics[3].bytes));
+    });
+}
+
+#[test]
+fn inline_stencil_inherits_the_saved_fill_in_a_form() {
+    let body = "1 0 0 rg q 0 1 0 rg Q /Fm Do";
+    with_page(body, "20 0 0 10 5 15 cm BI /W 2 /H 1 /IM true /F /AHx ID 40> EI", |doc| {
+        let pics = &doc.export_pages()[0].images;
+        assert_eq!(pics.len(), 1);
+        let pixels = image::load_from_memory(&pics[0].bytes).unwrap().to_rgba8();
+        assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(pixels.get_pixel(1, 0).0[3], 0);
+    });
+}
+
+#[test]
+fn broken_inline_data_leaves_the_other_pictures_without_reporting_a_limit() {
+    // One gray sample is too short for the page's RGB colour space.
+    let body = format!("/Im Do {GRAY} q 60 0 0 20 10 30 cm {RGB} Q");
+    with_page(&body, "", |doc| {
+        let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+        assert_eq!(pages[0].images.len(), 2);
+        assert!(missing.is_empty());
+    });
+}
+
+#[test]
+fn oversized_inline_images_report_the_page_once_and_keep_other_pictures() {
+    let huge = "BI /W 4096 /H 4097 /CS /RGB /BPC 8 /F /AHx ID FF> EI";
+    let body = format!("/Im Do {huge} BI /W 99999999 /H 99999999 /CS /RGB /BPC 8 /F /AHx ID FF> EI q 60 0 0 20 10 30 cm {RGB} Q");
+    with_page(&body, "", |doc| {
+        let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+        assert_eq!(missing, [0]);
+        assert_eq!(pages[0].images.len(), 2);
+        assert_eq!(doc.export_office_checked(Rtf).truncated_pages, [0]);
+        assert!(doc.export_office_checked(Markdown).truncated_pages.is_empty());
+    });
+}
+
+#[test]
+fn each_inline_placement_counts_against_the_export_limits() {
+    with_page("/Fm Do /Fm Do", GRAY, |doc| {
+        let pics = &doc.export_pages()[0].images;
+        assert_eq!(pics.len(), 2);
+        let (pages, missing) = doc.export_pages_checked(true, pics[0].bytes.len());
+        assert_eq!(pages[0].images.len(), 1);
+        assert_eq!(missing, [0]);
+        let (pages, missing) = doc.export_pages_within(true, 1 << 20, &mut pdfcraft_cos::ImageBudget::with_work(0));
+        assert!(pages[0].images.is_empty());
+        assert_eq!(missing, [0]);
+    });
+}

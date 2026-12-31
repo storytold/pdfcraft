@@ -941,6 +941,8 @@ fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 
 #[derive(Clone)]
 struct Placement {
+    // Stencil images paint with the current nonstroking colour.
+    fill: Option<[f64; 3]>,
     matrix: Matrix,
     clip: [f64; 4],
     clips: Vec<ClipPath>,
@@ -959,7 +961,7 @@ struct ImageState {
 impl ImageState {
     fn new(matrix: Matrix, clip: [f64; 4], clips: Vec<ClipPath>) -> Self {
         Self {
-            placement: Placement { matrix, clip, clips },
+            placement: Placement { matrix, clip, clips, fill: Some([0.0; 3]) },
             stack: Vec::new(),
             path: BezPath::new(),
             subpath_start: None,
@@ -996,6 +998,10 @@ impl ImageState {
             return Err(EditError::Invalid("the image clip or graphics state exceeds its complexity budget".into()));
         }
         match op.op.as_slice() {
+            b"g" => self.placement.fill = op.nums::<1>().map(|[g]| [g; 3]),
+            b"rg" => self.placement.fill = op.nums::<3>(),
+            b"k" => self.placement.fill = op.nums::<4>().map(|[c, m, y, k]| crate::colour::cmyk(c, m, y, k)),
+            b"cs" | b"sc" | b"scn" => self.placement.fill = None,
             b"q" => self.stack.push(self.placement.clone()),
             b"Q" => {
                 if let Some(saved) = self.stack.pop() {
@@ -1185,10 +1191,35 @@ fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
 /// XObjects (Export to Word, HTML and RTF). Read-only: indexes into this list are not
 /// [`page_images`] indexes, so they can't be passed to [`change_image`].
 pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    let mut out = Vec::new();
+    if visit_reading_images(doc, page, false, |image, _| out.push(image))? {
+        return Err(too_many_images());
+    }
+    Ok(out)
+}
+
+/// Borrow inline samples only for the duration of their placement, including in repeated Forms.
+pub struct InlinePicture<'a> {
+    pub dict: &'a Dict,
+    pub data: &'a [u8],
+    pub resources: &'a Dict,
+    pub fill: Option<[f64; 3]>,
+}
+
+/// Visit pictures in painting order. Include inline images only for export, never in editable indexes.
+/// Returns true if the page exceeded its placement limit. Already visited pictures remain usable.
+pub fn visit_reading_images(
+    doc: &Document,
+    page: usize,
+    inline: bool,
+    mut visit: impl FnMut(PageImage, Option<InlinePicture<'_>>),
+) -> Result<bool, EditError> {
     /// The CTM and `q` stack carry from one page stream to the next (§7.8.2); a form starts
     /// its own.
     /// The forms being read (cycle guard) and how many were entered (the page's budget).
     struct Forms {
+        inline: bool,
+        count: usize,
         path: Vec<ObjRef>,
         budget: crate::text::FormBudget,
     }
@@ -1199,14 +1230,14 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         st: &mut ImageState,
         page_do: &dyn Fn(usize, &Op) -> (usize, usize),
         forms: &mut Forms,
-        out: &mut Vec<PageImage>,
-    ) -> Result<(), EditError> {
+        visit: &mut dyn FnMut(PageImage, Option<InlinePicture<'_>>),
+    ) -> Result<bool, EditError> {
         let mut held = None;
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
         for (i, op) in ops.iter().enumerate() {
             st.apply(op)?;
             let ctm = st.placement.matrix;
-            if op.is("Do") {
+            let (name, object, width, height, inline) = if op.is("Do") {
                 let Some(name) = op.name(0) else { continue };
                 let drawn = xo.and_then(|xo| xo.get(name));
                 if let Some(form) = crate::text::form_call(doc, resources, name, ctm, &forms.path, &mut forms.budget) {
@@ -1222,6 +1253,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
+                    inner.placement.fill = st.placement.fill;
                     if let Some([x0, y0, x1, y1]) = bbox {
                         // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
                         // Keep every ancestor clip too: the next nested Form inherits this exact shape.
@@ -1239,7 +1271,9 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                         inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
                     }
                     let drawn_by = page_do(i, op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
+                    if walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, visit)? {
+                        return Ok(true);
+                    }
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -1251,38 +1285,49 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
-                if out.len() >= MAX_PAGE_IMAGES {
-                    return Err(too_many_images());
-                }
-                let (stream, op) = page_do(i, op);
-                out.push(PageImage {
+                (name, Some(r), pixels(doc, &s.dict, b"Width"), pixels(doc, &s.dict, b"Height"), None)
+            } else if forms.inline
+                && let Some((dict, data)) = &op.inline
+            {
+                let side = |key: &[u8], short: &[u8]| pixels(doc, dict, if dict.get(key).is_some() { key } else { short });
+                let inline = InlinePicture { dict, data, resources, fill: st.placement.fill };
+                (b"".as_slice(), None, side(b"Width", b"W"), side(b"Height", b"H"), Some(inline))
+            } else {
+                continue;
+            };
+            if forms.count >= MAX_PAGE_IMAGES {
+                return Ok(true);
+            }
+            forms.count += 1;
+            let (stream, op) = page_do(i, op);
+            visit(
+                PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
                     clip_rect: Some(st.placement.clip),
                     matrix: ctm.0,
                     name: String::from_utf8_lossy(name).into_owned(),
-                    object: Some(r),
+                    object,
                     is_form: false,
-                    width: pixels(doc, &s.dict, b"Width"),
-                    height: pixels(doc, &s.dict, b"Height"),
+                    width,
+                    height,
                     stream,
                     op,
                     draw_matrix: ctm.0,
                     clips: st.placement.clips.clone(),
-                });
-            }
+                },
+                inline,
+            );
         }
-        Ok(())
+        Ok(false)
     }
     let p = page_of(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-    let mut out = Vec::new();
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
-    let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
-    Ok(out)
+    let mut forms = Forms { inline, count: 0, path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
+    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut visit)
 }
 
 /// The four stacking order arrangements.

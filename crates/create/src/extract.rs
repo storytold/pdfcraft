@@ -104,6 +104,105 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
     out
 }
 
+/// A placement in a content stream has no object number. Distinguish a limit
+/// from unreadable data just as the Office exporter does for image XObjects.
+#[derive(Debug)]
+pub enum InlineError {
+    Limit,
+    Unreadable,
+}
+
+/// Encode a parsed BI operator without adding any objects to the PDF.
+/// The existing sample decoder understands abbreviated filters and device spaces.
+pub fn inline_image_file(
+    doc: &Document,
+    resources: &Dict,
+    params: &Dict,
+    data: &[u8],
+    fill: Option<[f64; 3]>,
+    budget: &mut ImageBudget,
+) -> Result<(&'static str, Vec<u8>), InlineError> {
+    use InlineError::{Limit, Unreadable};
+
+    if params.get(b"Filter").or_else(|| params.get(b"F")).and_then(Object::as_array).is_some_and(|a| a.len() > pdfcraft_filters::MAX_CHAIN) {
+        return Err(Limit);
+    }
+    let mut dict = Dict::new();
+    for (short, key) in [
+        ("W", "Width"),
+        ("H", "Height"),
+        ("BPC", "BitsPerComponent"),
+        ("CS", "ColorSpace"),
+        ("F", "Filter"),
+        ("DP", "DecodeParms"),
+        ("D", "Decode"),
+        ("IM", "ImageMask"),
+    ] {
+        let long = params.get(key.as_bytes());
+        let abbr = params.get(short.as_bytes());
+        if let (Some(a), Some(b)) = (long, abbr)
+            && a != b
+        {
+            return Err(Unreadable);
+        }
+        if let Some(value) = long.or(abbr) {
+            dict.set(key.as_bytes().to_vec(), value.clone());
+        }
+    }
+    let width = dict.int(b"Width").filter(|n| *n > 0).ok_or(Unreadable)?;
+    let height = dict.int(b"Height").filter(|n| *n > 0).ok_or(Unreadable)?;
+    let (w, h) = size(width, height).ok_or(Limit)?;
+    // At most four unpacked channels, including a stencil's alpha. Bound
+    // both the input copy and the working samples before allocating either.
+    const MAX_INLINE_BYTES: usize = 64 << 20;
+    let pixels = w.checked_mul(h).ok_or(Limit)?;
+    if pixels > MAX_INLINE_BYTES / 4 || data.len() > MAX_INLINE_BYTES || !budget.spend(data.len() as u64) {
+        return Err(Limit);
+    }
+    if let Some(name) = dict.name(b"ColorSpace")
+        && !matches!(name, b"DeviceGray" | b"G" | b"DeviceRGB" | b"RGB" | b"DeviceCMYK" | b"CMYK")
+    {
+        let spaces = doc.resolve(resources.get(b"ColorSpace").ok_or(Unreadable)?);
+        let value = spaces.as_dict().and_then(|d| d.get(name)).ok_or(Unreadable)?;
+        dict.set(b"ColorSpace".to_vec(), value.clone());
+    }
+    let stencil = matches!(dict.get(b"ImageMask"), Some(Object::Bool(true)));
+    let s = Stream::from_raw(dict, data.to_vec());
+    let refused = budget.refused();
+    let result = if stencil {
+        let color = fill.filter(|rgb| rgb.iter().all(|v| v.is_finite())).ok_or(Unreadable)?;
+        inline_stencil(doc, &s, budget, w, h, color)
+    } else {
+        image(doc, &s, budget, &mut Masks::default())
+    };
+    result.map_err(|_| if budget.refused() > refused { Limit } else { Unreadable })
+}
+
+/// A stencil paints its zero bits in the current fill colour. The other
+/// samples stay transparent, even over another picture.
+fn inline_stencil(
+    doc: &Document,
+    s: &Stream,
+    budget: &mut ImageBudget,
+    w: usize,
+    h: usize,
+    fill: [f64; 3],
+) -> Result<(&'static str, Vec<u8>), String> {
+    let ink = match s.dict.get(b"Decode").and_then(Object::as_array).map(Vec::as_slice) {
+        None => 0,
+        Some([a, b]) if a.as_f64() == Some(0.0) && b.as_f64() == Some(1.0) => 0,
+        Some([a, b]) if a.as_f64() == Some(1.0) && b.as_f64() == Some(0.0) => 1,
+        _ => return Err("invalid stencil Decode array".into()),
+    };
+    let bytes = decoded(doc, s, &filters(doc, s)?, budget)?;
+    let mut alpha = unpack(&bytes, w, h, 1, 1).ok_or("missing inline stencil samples")?;
+    for a in &mut alpha {
+        *a = if *a == ink { 255 } else { 0 };
+    }
+    let rgb = fill.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).repeat(alpha.len());
+    png(w as u32, h as u32, &rgb, Some(&alpha)).map(|bytes| ("png", bytes))
+}
+
 /// One image XObject as a file: JPEG as is, else PNG ("Save image as").
 pub fn image_file(doc: &Document, image: ObjRef) -> Result<(&'static str, Vec<u8>), String> {
     image_file_within(doc, image, &mut ImageBudget::new(doc))
