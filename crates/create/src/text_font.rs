@@ -25,13 +25,13 @@ pub(crate) fn drawn_as(c: char) -> char {
     if c == '\u{ad}' { '-' } else { c }
 }
 
-/// The line (1-based, lines split at `\n`) and character of the first one the bundled face can't
+/// The line (1-based, accepting LF, CRLF and CR) and character of the first one the bundled face can't
 /// draw, or `None` when it draws all of `text`.
 pub(crate) fn first_missing(text: &str) -> Option<(usize, char)> {
     let face = face();
     let draws = |s: &str| !s.chars().any(char::is_control) && face.is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, s));
     let mut buf = [0u8; 4];
-    text.split('\n').enumerate().find_map(|(i, line)| {
+    text.lines().flat_map(|line| line.split('\r')).enumerate().find_map(|(i, line)| {
         // A whole line at once; the character only for a line the face can't draw.
         let drawn: String = line.chars().filter(|c| !layout(*c)).map(drawn_as).collect();
         if draws(&drawn) {
