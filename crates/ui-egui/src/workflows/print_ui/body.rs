@@ -248,7 +248,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
             tl!("This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…"),
         ));
     }
-    if let Some(e) = &d.driver_error {
+    if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
@@ -331,8 +331,9 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
         lbl(tl!("Pages to Print")),
         vec![
             radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
-            // Typed text, not a from-to range: it reads page labels ("iii", "1-4").
-            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))).enabled_when("which", "range"),
+            // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
+            // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
+            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
             choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
             check("reverse", lbl(tl!("Reverse pages")), d.reverse),
         ],
@@ -425,18 +426,26 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
 
 fn advanced_section(d: &PrintDraft) -> PrintSection {
     let dpi: Vec<(String, Label)> = IMAGE_DPI.iter().map(|v| ((*v as u32).to_string(), lbl(format!("{} dpi", *v as u32)))).collect();
+    let dpi = choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string());
+    // Print colours as black prints pictures too, so the resolution is live while either is on.
+    let dpi = if d.black_only { dpi } else { dpi.enabled_when("as_image", true) };
     PrintSection::new(
         lbl(tl!("Advanced")),
         vec![
             check("as_image", lbl(tl!("Print as image")), d.as_image),
-            choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).enabled_when("as_image", true),
+            dpi,
             note(
                 "note.image",
                 tl!("Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."),
             ),
+            check("black_only", lbl(tl!("Print colours as black")), d.black_only),
+            note(
+                "note.black_only",
+                tl!("Prints the pages as pure black and white pictures: everything that isn't white comes out solid black, with no grey screen."),
+            ),
         ],
     )
-    .folded(d.as_image)
+    .folded(d.as_image || d.black_only)
 }
 
 /// The values of every row the draft decides.
@@ -465,6 +474,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
     f.set("content", id_of(&CONTENT, d.content));
     f.set("as_image", d.as_image);
+    f.set("black_only", d.black_only);
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
@@ -526,6 +536,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(p) = text("paper").and_then(|t| d.paper_index(t))
         && p != d.paper
     {
+        d.pending_setup_paper = None;
         let before = d.paper;
         d.paper = p;
         d.paper_overridden = true;
@@ -631,6 +642,11 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = f.bool("as_image")
     {
         d.as_image = v;
+    }
+    if on("black_only")
+        && let Some(v) = f.bool("black_only")
+    {
+        d.black_only = v;
     }
     if on("dpi")
         && let Some(v) = text("dpi").and_then(|t| t.parse::<f64>().ok()).filter(|v| IMAGE_DPI.contains(v))

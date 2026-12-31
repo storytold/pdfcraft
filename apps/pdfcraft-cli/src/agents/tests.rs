@@ -117,19 +117,18 @@ fn allowed_window_takes_the_window_tools_and_documents_stay_in_the_agent_folders
     let _ = std::fs::remove_dir_all(base);
 }
 
-// While the person doesn't let agents in, nothing reaches the window and `mcp` works as it
-// always did: no folders forced on the session.
+// Without consent or explicit command folders, neither window access nor an unconfined
+// document session is authorized.
 #[test]
-fn not_allowed_means_no_window_tools_and_an_unconfined_session() {
+fn not_allowed_means_no_window_tools_and_no_unconfined_session() {
     let base = temp("off");
     let (dir, folder) = (base.join("settings"), base.join("agents"));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = sessions(&dir, |_| false, &folder);
 
     let refused = tool(&mut s, "ui_state", json!({})).unwrap_err();
-    assert!(refused.contains("needs the open PdfCraft window"), "{refused}");
-    let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
-    assert_eq!(folders["confined"], false);
+    assert!(refused.contains("consent is off"), "{refused}");
+    assert!(s.session().is_err(), "missing consent cannot authorize an unconfined session");
     assert!(!folder.exists(), "no agent folder is made for an agent the person didn't let in");
     let _ = std::fs::remove_dir_all(base);
 }
@@ -140,8 +139,10 @@ fn a_stale_connection_file_is_no_window() {
     let base = temp("stale");
     let (dir, folder) = (base.join("settings"), base.join("agents"));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    publish(&dir, port, &generate_token().unwrap());
+    // The connected client holds its local port for the test without listening on it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    publish(&dir, client.local_addr().unwrap().port(), &generate_token().unwrap());
     let mut s = sessions(&dir, |_| true, &folder);
 
     assert!(tool(&mut s, "ui_state", json!({})).is_err(), "nothing listens there");
@@ -252,5 +253,18 @@ fn a_closed_app_keeps_the_commands_own_folders_as_given() {
     let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
     assert!(folders["read_folder"].as_str().is_some_and(|f| Path::new(f) == input), "{folders}");
     assert!(folders["write_folder"].is_null(), "{folders}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn withdrawing_consent_refuses_the_existing_session_without_explicit_roots() {
+    let base = temp("withdraw-consent");
+    let (dir, folder) = (base.join("settings"), base.join("agents"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("agents.json"), json!({"connectAgents": true}).to_string()).unwrap();
+    let mut s = sessions(&dir, |consent| consent, &folder);
+    assert!(s.session().is_ok(), "consent authorizes a scoped closed-window session");
+    std::fs::write(dir.join("agents.json"), json!({"connectAgents": false}).to_string()).unwrap();
+    assert!(s.session().is_err(), "withdrawal must not widen the existing session");
     let _ = std::fs::remove_dir_all(base);
 }

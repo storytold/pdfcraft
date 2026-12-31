@@ -53,7 +53,15 @@ fn window(dir: &Path, folder: &Path, switch: Arc<AtomicBool>) -> Harness<'static
         let host = Host::builder(crate::control::info()).files(files).build();
         let mut app = PdfCraftApp::with_host(Arc::new(host), crate::control::services());
         let watched = switch.clone();
-        let switch = AgentSwitch::watch_with(true, move || watched.load(Ordering::SeqCst), Duration::from_millis(10), || {});
+        let switch = AgentSwitch::watch_with(
+            true,
+            move || watched.load(Ordering::SeqCst),
+            || {
+                std::thread::sleep(Duration::from_millis(10));
+                true
+            },
+            || {},
+        );
         let mut settings = AgentSettings::default();
         settings.read_root = folder.to_string_lossy().into_owned();
         settings.write_root = folder.to_string_lossy().into_owned();
@@ -121,8 +129,7 @@ fn the_switch_starts_and_stops_the_window_for_agents() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-// An agent opens files only from the agent folder, and can't answer a file pick with a path
-// outside it.
+// An agent opens files only from the agent folder.
 #[test]
 fn agent_requests_stay_in_the_agent_folders() {
     let base = temp("folders");
@@ -138,8 +145,6 @@ fn agent_requests_stay_in_the_agent_folders() {
     let refused = agent_call(&mut h, &client, "ui.open", json!({"path": secret})).unwrap_err();
     assert!(refused.contains("outside the agent folders"), "{refused}");
     assert!(h.state().views.is_empty(), "nothing opened");
-    let refused = agent_call(&mut h, &client, "ui.pick", json!({"files": [secret]})).unwrap_err();
-    assert!(refused.contains("outside the agent folders"), "{refused}");
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -163,5 +168,24 @@ fn a_bound_request_runs_only_under_the_folders_it_was_checked_against() {
     assert_eq!(state["agents"]["allowed"], true, "the checked folders hold: it ran");
     let refused = agent_call(&mut h, &client, "agents.call", bound(&other)).unwrap_err();
     assert!(refused.contains("changed"), "{refused}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn control_requests_cannot_queue_file_picker_answers() {
+    let base = temp("picker");
+    let (dir, folder) = (base.join("settings"), base.join("agents"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = window(&dir, &folder, Arc::new(AtomicBool::new(true)));
+    assert!(frames_until(&mut h, || read_connection(&dir).ok().flatten().is_some()));
+    let client = connect(&dir);
+    let path = folder.to_string_lossy().into_owned();
+    let cancel = json!({"cancel": true});
+    let bound = json!({"method": "ui.pick", "params": cancel, "folders": {"read": path, "write": path}});
+
+    for (method, params) in [("ui.pick", cancel), ("agents.call", bound)] {
+        let refused = agent_call(&mut h, &client, method, params).unwrap_err();
+        assert!(refused.contains("picker answers cannot be queued"), "{refused}");
+    }
     let _ = std::fs::remove_dir_all(base);
 }
