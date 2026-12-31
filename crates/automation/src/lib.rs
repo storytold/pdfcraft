@@ -39,6 +39,7 @@ mod print_colour;
 mod printing;
 mod reading;
 mod redact;
+mod region;
 mod rename_ink;
 mod signing;
 mod spots_to_process;
