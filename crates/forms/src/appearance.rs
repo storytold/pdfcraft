@@ -492,12 +492,19 @@ fn widget_dash(doc: &Document, bs: Option<&Dict>) -> String {
     let Some(raw) = bs.and_then(|b| b.get(b"D")) else { return "[3] 0 d\n".into() };
     let held = raw.as_ref().map(|_| doc.resolve(raw));
     let value = held.as_deref().unwrap_or(raw);
+    if matches!(value, Object::Null) {
+        return "[3] 0 d\n".into();
+    }
     let Some(values) = value.as_array().filter(|a| !a.is_empty() && a.len() <= 64) else { return String::new() };
     let lengths: Option<Vec<_>> = values
         .iter()
         .map(|v| {
             let held = v.as_ref().map(|_| doc.resolve(v));
-            held.as_deref().unwrap_or(v).as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(n)
+            held.as_deref().unwrap_or(v).as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| {
+                // Preserve positive sub-millipoint dash lengths rather than emitting all zeros.
+                let rounded = n(x);
+                if x > 0.0 && rounded == "0" { x.to_string() } else { rounded }
+            })
         })
         .collect();
     let Some(lengths) = lengths.filter(|a| a.iter().any(|x| x != "0")) else { return String::new() };
