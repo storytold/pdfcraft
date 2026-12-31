@@ -240,6 +240,10 @@ impl Automation {
             }),
             Some(v) => Some(v.as_u64().filter(|n| (1..=3).contains(n)).ok_or_else(|| bad("certify must be 1, 2 or 3"))? as u8),
         };
+        let lock_document = a.opt_bool("lock_document")?.unwrap_or(false);
+        if lock_document && certify.is_some() {
+            return Err(bad("lock_document can't be combined with certify; certify with no_changes instead"));
+        }
         let graphic = match a.get("graphic") {
             None | Some(Value::Null) => None,
             Some(g) if rect.is_none() && field.is_none() => return Err(bad(format!("graphic {g} needs a visible signature: pass rect or field"))),
@@ -269,6 +273,12 @@ impl Automation {
         let scripted = signing.as_deref().is_some_and(|f| {
             self.session.sign_event_scripted(doc_id, f, SignEvent::Before) || self.session.sign_event_scripted(doc_id, f, SignEvent::After)
         });
+        // What a postSign script fills in would break the lock it follows.
+        if lock_document && run_scripts && signing.as_deref().is_some_and(|f| self.session.sign_event_scripted(doc_id, f, SignEvent::After)) {
+            return Err(failed(
+                "this field's postSign script changes the form after signing, which would break the lock; leave out lock_document or run_form_scripts",
+            ));
+        }
         // Each field's value and whether it is read-only, to tell what the preSign scripts changed.
         let values = |me: &Automation| -> std::collections::BTreeMap<String, (Vec<String>, bool)> {
             me.session.get(doc_id).map(|d| d.form.iter().map(|f| (f.name.clone(), (f.value.clone(), f.read_only()))).collect()).unwrap_or_default()
@@ -290,8 +300,20 @@ impl Automation {
         } else {
             Vec::new()
         };
-        let opts =
-            SignOptions { field, page, rect, reason, location, contact, certify, appearance, appearance_labels, graphic, ..SignOptions::default() };
+        let opts = SignOptions {
+            field,
+            page,
+            rect,
+            reason,
+            location,
+            contact,
+            certify,
+            lock_document,
+            appearance,
+            appearance_labels,
+            graphic,
+            ..SignOptions::default()
+        };
         let signed = self.session.sign(doc_id, &id, opts).map_err(|e| match e {
             // A graphic the signer refuses is the caller's to fix.
             pdfcraft_engine::EditError::Sign(m) if m.starts_with("the signature graphic") => bad(m),

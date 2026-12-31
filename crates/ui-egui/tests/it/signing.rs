@@ -369,6 +369,7 @@ fn certifying_without_a_visible_signature() {
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certify as \"Test Signer EC\"");
     h.get_by_label("Permitted actions after certifying");
+    assert!(h.query_by_label("Lock document after signing").is_none(), "certifying sets its own permissions");
     h.state_mut().sign_draft.as_mut().unwrap().password = "test".into();
     support::outside_menus(&h, "Sign").click();
     h.run_steps(6);
@@ -542,6 +543,43 @@ fn sign_the_empty_field(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(6);
 }
 
+/// Ticking "Lock document after signing" reaches the signed file: a field filled afterwards is a
+/// change the signature does not permit.
+#[test]
+fn locking_the_document_while_signing_forbids_a_later_fill() {
+    let dir = dir().join("lock");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness_with(dir.clone(), FORM_FIXTURE);
+    let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
+    let id = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap();
+    h.state_mut().add_digital_id(p12, &id.certificate);
+    h.execute("sign.digital");
+    let (a, b) = (at(&h, 40.0, 90.0), at(&h, 220.0, 40.0));
+    drag(&mut h, a, b);
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+    let warning =
+        "Changing a form field later will invalidate this signature. PdfCraft doesn't flag later comments or new signatures yet, but other apps may.";
+    assert!(h.query_by_label(warning).is_none());
+    h.get_by_label("Lock document after signing").click();
+    h.run_steps(3);
+    h.get_by_label(warning);
+    h.state_mut().sign_draft.as_mut().unwrap().password = "test".into();
+    support::outside_menus(&h, "Sign").click();
+    h.run_steps(6);
+    assert_eq!(h.state().sign_draft.as_ref().and_then(|d| d.error.clone()), None);
+
+    let mut session = pdfcraft_engine::Session::new();
+    let doc = session.open("signed.pdf", None, Arc::new(std::fs::read(dir.join("contract_signed.pdf")).unwrap()), None).unwrap();
+    session
+        .apply(doc, pdfcraft_engine::Edit::SetFieldValue { name: "Company".into(), value: pdfcraft_engine::FieldValue::Text("Acme".into()) })
+        .unwrap();
+    let filled = session.save_bytes(doc).unwrap();
+    let doc = session.open("filled.pdf", None, filled, None).unwrap();
+    let signature = session.get(doc).unwrap().signatures.iter().find(|s| s.signed).unwrap();
+    assert_eq!(signature.status, SignatureStatus::Invalid, "{:?}", signature.details);
+}
+
 /// Whether the page's hover tip shows and says `text`.
 fn tip_says(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
     let tips: Vec<egui::Rect> = h.query_all_by_role(egui::accesskit::Role::Tooltip).map(|n| n.rect()).collect();
@@ -625,7 +663,15 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
         d.selected = Some(entry);
         d.step = SignStep::SignAs;
         d.password = "test".into();
+        d.lock_document = true;
     }
+    h.run_steps(2);
+    // The postSign script changes the form, which would break a lock: refused, nothing signed.
+    support::outside_menus(&h, "Sign").click();
+    h.run_steps(3);
+    h.get_by_label_contains("so the document can't be locked");
+    assert!(!dir.join("contract_signed.pdf").exists());
+    h.state_mut().sign_draft.as_mut().unwrap().lock_document = false;
     h.run_steps(2);
     support::outside_menus(&h, "Sign").click();
     h.run_steps(6);

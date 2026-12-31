@@ -10127,6 +10127,17 @@ fn signing_an_xfa_box_runs_its_signing_scripts_through_tools() {
             .any(|f| f["name"].as_str().is_some_and(|n| n == "when" || n.ends_with(".when[0]")) && f["value"].is_null()),
         "{now}"
     );
+    // The postSign script changes the form, so the document can't be locked too: refused before
+    // preSign runs.
+    let locking = a.call(
+        "sign_document",
+        &json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "field": name("sign"), "out": "locked.pdf", "run_form_scripts": true, "lock_document": true }),
+    );
+    assert!(matches!(&locking, Err(ToolError::Failed(m)) if m.contains("would break the lock")), "{locking:?}");
+    assert!(!dir.join("locked.pdf").exists());
+    let now = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let when = now["fields"].as_array().unwrap().iter().find(|f| f["name"].as_str().is_some_and(|n| n == "when" || n.ends_with(".when[0]"))).unwrap();
+    assert!(when["value"].is_null(), "{now}");
     // A signed file that can't be written (`out` is a folder): not signed, and what preSign did
     // is taken back.
     std::fs::create_dir_all(dir.join("taken")).unwrap();

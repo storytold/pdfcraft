@@ -6398,11 +6398,11 @@ title = "Lock document or fields after signing"
 area = "H"
 tier = "P1"
 milestone = "M9"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["sign.digital"]
+tools = ["sign_document"]
+evidence = ["crates/sign/tests/it/field_locks.rs::signing_with_a_document_lock_locks_every_field", "crates/sign/tests/it/field_locks.rs::a_document_lock_is_written_on_the_field_and_in_the_signature", "crates/automation/tests/it/sign_lock_document.rs::sign_document_locks_the_document_when_asked", "crates/ui-egui/tests/it/signing.rs::locking_the_document_while_signing_forbids_a_later_fill"]
+notes = "Lock document after signing (Sign dialog, sign_document lock_document) writes a whole-document lock, /Action /All with /P 1, as the field's /Lock (replacing one the form's author set) and as a FieldMDP reference in the signature. A field changed afterwards makes the signature invalid. Not offered when certifying, which sets its own permissions, and refused for a dynamic form whose postSign script would change it after signing. Missing: locking chosen fields only; PdfCraft doesn't read /P yet, so it reports later comments and signatures in new fields as permitted (#6865)"
 
 [[feature]]
 id = "sign.pkcs7-detached"
@@ -6474,7 +6474,7 @@ status = "partial"
 commands = []
 tools = ["sign_list"]
 evidence = ["crates/sign/tests/it/field_locks.rs::changing_a_field_the_signature_locks_invalidates_it", "crates/sign/tests/it/field_locks.rs::exclude_locks_every_field_it_does_not_name", "crates/sign/src/pdf/locks.rs::a_fieldmdp_reference_in_the_value_locks_fields"]
-notes = "validation reads a signed field's /Lock and the FieldMDP references in its value (All, Include, Exclude; a listed name covers the fields below it) from the signed revision; a later change to a locked field or its widgets makes the signature invalid (modification: locked field), and a lock that can't be read or compared leaves it unknown. Not yet: writing a lock when signing, refusing to fill a locked field, and the /Lock /P permissions"
+notes = "validation reads a signed field's /Lock and the FieldMDP references in its value (All, Include, Exclude; a listed name covers the fields below it) from the signed revision; a later change to a locked field or its widgets makes the signature invalid (modification: locked field), and a lock that can't be read or compared leaves it unknown. Signing writes a whole-document lock (sign.lock-after-signing). Not yet: writing a lock for chosen fields, refusing to fill a locked field, and the /Lock /P permissions"
 
 [[feature]]
 id = "sign.document-timestamp"
