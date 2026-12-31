@@ -6,7 +6,7 @@ use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
 use crate::OrganizeError;
 
-/// The navigation panel shown on opening (`/PageMode`).
+/// The panel shown on opening, or on leaving full screen for a full-screen document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Navigation {
     #[default]
@@ -46,6 +46,7 @@ pub enum Magnification {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InitialView {
+    /// In full screen this is the panel to show on exit (Table 147).
     pub navigation: Navigation,
     pub layout: Layout,
     pub magnification: Magnification,
@@ -63,10 +64,6 @@ pub struct InitialView {
     pub language: Option<String>,
     /// Right-edge binding (`/Direction /R2L`).
     pub right_to_left: bool,
-    /// The navigation panel on leaving full screen (`/ViewerPreferences /NonFullScreenPageMode`,
-    /// ISO 32000-2 Table 147), read only when `full_screen` is set. It is read, not written:
-    /// [`set_initial_view`] leaves the entry as it is.
-    pub non_full_screen: Navigation,
 }
 
 fn catalog(doc: &Document) -> Result<(pdfcraft_cos::ObjRef, Dict), OrganizeError> {
@@ -74,19 +71,29 @@ fn catalog(doc: &Document) -> Result<(pdfcraft_cos::ObjRef, Dict), OrganizeError
     Ok((r, doc.get(r).as_dict().cloned().ok_or(OrganizeError::NoPageTree)?))
 }
 
+/// Only PDF 2.0 allows the Attachments panel on leaving full screen (Table 147).
+pub fn supports_full_screen_attachments(doc: &Document) -> bool {
+    crate::transition::at_least(doc, "2.0")
+}
+
+fn navigation(mode: Option<&[u8]>) -> Navigation {
+    match mode {
+        Some(b"UseOutlines") => Navigation::Bookmarks,
+        Some(b"UseThumbs") => Navigation::Pages,
+        Some(b"UseAttachments") => Navigation::Attachments,
+        Some(b"UseOC") => Navigation::Layers,
+        _ => Navigation::PageOnly,
+    }
+}
+
 /// The document's initial view as stored.
 pub fn initial_view(doc: &Document) -> InitialView {
     let Ok((_, c)) = catalog(doc) else { return InitialView::default() };
     let name = |d: &Dict, k: &[u8]| d.get(k).map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec));
+    let mode = name(&c, b"PageMode");
     let mut v = InitialView {
-        navigation: match name(&c, b"PageMode").as_deref() {
-            Some(b"UseOutlines") => Navigation::Bookmarks,
-            Some(b"UseThumbs") => Navigation::Pages,
-            Some(b"UseAttachments") => Navigation::Attachments,
-            Some(b"UseOC") => Navigation::Layers,
-            _ => Navigation::PageOnly,
-        },
-        full_screen: name(&c, b"PageMode").as_deref() == Some(b"FullScreen"),
+        navigation: navigation(mode.as_deref()),
+        full_screen: mode.as_deref() == Some(b"FullScreen"),
         layout: match name(&c, b"PageLayout").as_deref() {
             Some(b"SinglePage") => Layout::SinglePage,
             Some(b"OneColumn") => Layout::SinglePageContinuous,
@@ -108,14 +115,11 @@ pub fn initial_view(doc: &Document) -> InitialView {
         v.hide_toolbar = flag(b"HideToolbar");
         v.hide_window_ui = flag(b"HideWindowUI");
         v.right_to_left = name(&vp, b"Direction").as_deref() == Some(b"R2L");
-        // Table 147: meaningful only with `/PageMode /FullScreen`, and only these four values.
         if v.full_screen {
-            v.non_full_screen = match name(&vp, b"NonFullScreenPageMode").as_deref() {
-                Some(b"UseOutlines") => Navigation::Bookmarks,
-                Some(b"UseThumbs") => Navigation::Pages,
-                Some(b"UseOC") => Navigation::Layers,
-                _ => Navigation::PageOnly,
-            };
+            v.navigation = navigation(name(&vp, b"NonFullScreenPageMode").as_deref());
+            if v.navigation == Navigation::Attachments && !supports_full_screen_attachments(doc) {
+                v.navigation = Navigation::PageOnly;
+            }
         }
     }
     // The opening destination: an explicit array, a GoTo action's `/D`, or a named destination (a
@@ -177,10 +181,8 @@ fn same_magnification(a: Magnification, b: Magnification) -> bool {
 /// kept unless the page or magnification asks for a destination, and an opening action whose page
 /// and magnification `v` leaves as [`initial_view`] reads them is kept as it is.
 pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), OrganizeError> {
-    let same_destination = {
-        let now = initial_view(doc);
-        now.page == v.page && same_magnification(now.magnification, v.magnification)
-    };
+    let now = initial_view(doc);
+    let same_destination = now.page == v.page && same_magnification(now.magnification, v.magnification);
     let (root, c) = catalog(doc)?;
     let pages = crate::walk(doc)?;
     if v.page >= pages.len() {
@@ -188,6 +190,22 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
     }
     let page_ref = pages[v.page].0;
     let mut vp = c.get(b"ViewerPreferences").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let panel = match v.navigation {
+        Navigation::PageOnly => "UseNone",
+        Navigation::Bookmarks => "UseOutlines",
+        Navigation::Pages => "UseThumbs",
+        Navigation::Attachments => "UseAttachments",
+        Navigation::Layers => "UseOC",
+    };
+    // Preserve inactive preferences and unrecognised or indirect values on unrelated edits.
+    if v.full_screen && (!now.full_screen || now.navigation != v.navigation) {
+        if v.navigation == Navigation::Attachments && !supports_full_screen_attachments(doc) {
+            return Err(OrganizeError::Invalid(
+                "Showing Attachments after full screen requires PDF 2.0. Choose another panel or turn off full screen.".into(),
+            ));
+        }
+        vp.set(b"NonFullScreenPageMode".to_vec(), Object::name(panel));
+    }
     for (k, on) in [
         (&b"FitWindow"[..], v.fit_window),
         (b"CenterWindow", v.center_window),
@@ -227,22 +245,12 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
         Magnification::FitVisible => Some(vec![Object::Ref(page_ref), Object::name("FitB")]),
     };
     doc.update_dict(root, |c| {
-        let mode = if v.full_screen {
-            Some("FullScreen")
+        if v.full_screen {
+            c.set(b"PageMode".to_vec(), Object::name("FullScreen"));
+        } else if v.navigation == Navigation::PageOnly {
+            c.remove(b"PageMode");
         } else {
-            match v.navigation {
-                Navigation::PageOnly => None,
-                Navigation::Bookmarks => Some("UseOutlines"),
-                Navigation::Pages => Some("UseThumbs"),
-                Navigation::Attachments => Some("UseAttachments"),
-                Navigation::Layers => Some("UseOC"),
-            }
-        };
-        match mode {
-            Some(m) => c.set(b"PageMode".to_vec(), Object::name(m)),
-            None => {
-                c.remove(b"PageMode");
-            }
+            c.set(b"PageMode".to_vec(), Object::name(panel));
         }
         let layout = match v.layout {
             Layout::Default => None,
@@ -353,17 +361,17 @@ mod tests {
             ("UseThumbs", Navigation::Pages),
             ("UseOC", Navigation::Layers),
             ("UseNone", Navigation::PageOnly),
-            // Not a value Table 147 lists.
+            // Table 147 allows Attachments only from PDF 2.0. This document is PDF 1.7.
             ("UseAttachments", Navigation::PageOnly),
             ("FullScreen", Navigation::PageOnly),
         ] {
             let v = initial_view(&with_modes("FullScreen", Object::name(mode)));
             assert!(v.full_screen);
-            assert_eq!(v.non_full_screen, want, "{mode}");
+            assert_eq!(v.navigation, want, "{mode}");
             // Ignored unless the document opens in full screen.
             let v = initial_view(&with_modes("UseThumbs", Object::name(mode)));
-            assert_eq!((v.navigation, v.non_full_screen), (Navigation::Pages, Navigation::PageOnly), "{mode}");
+            assert_eq!(v.navigation, Navigation::Pages, "{mode}");
         }
-        assert_eq!(initial_view(&with_modes("FullScreen", Object::Int(1))).non_full_screen, Navigation::PageOnly);
+        assert_eq!(initial_view(&with_modes("FullScreen", Object::Int(1))).navigation, Navigation::PageOnly);
     }
 }

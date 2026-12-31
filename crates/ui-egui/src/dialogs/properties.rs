@@ -253,11 +253,24 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(id) else { return };
         let (values, context, tabs) = (Values::read(doc), Context::read(doc), self.properties_tabs(doc, space));
         let fields = values.to_fields();
+        let allow_attachments = doc.supports_full_screen_attachments();
         *self.props_fonts.lock().unwrap_or_else(PoisonError::into_inner) = font_rows(doc);
         let fonts = self.props_fonts.clone();
         self.props_session = Some(EditSession::new(values, context));
         let dialog = HostedParamDialog::new(ctx, PROPERTIES_KEY, fields, move |fields| {
             let mut tabs = tabs.clone();
+            if !allow_attachments && let Some(tab) = tabs.get_mut(PropsTab::InitialView.index()) {
+                // Either control may be set first. Leave the chosen one available to change.
+                let reason = tl!("Showing Attachments after full screen requires PDF 2.0.");
+                for row in &mut tab.rows {
+                    let PropertyRow::Field(param) = row else { continue };
+                    if param.key == "navigation" && fields.bool("full_screen") == Some(true) {
+                        **param = (**param).clone().disabled_option("attachments", reason.to_string());
+                    } else if param.key == "full_screen" && fields.text("navigation") == Some("attachments") {
+                        **param = (**param).clone().disabled().hint(reason.to_string());
+                    }
+                }
+            }
             if let Some(tab) = tabs.get_mut(PropsTab::Fonts.index()) {
                 tab.rows.clone_from(&fonts.lock().unwrap_or_else(PoisonError::into_inner));
             }

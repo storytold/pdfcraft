@@ -133,7 +133,7 @@ impl Values {
         fields
     }
 
-    /// The values `fields` hold, over `base` for what the dialog does not carry (the view's non-full-screen panel).
+    /// The values `fields` hold, using `base` for missing fields.
     /// `None` when the fields cannot be read as values.
     pub(crate) fn from_fields(fields: &DialogFields, base: &Self) -> Option<Self> {
         let description: Vec<String> = INFO_KEYS

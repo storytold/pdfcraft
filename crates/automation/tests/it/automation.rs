@@ -11263,6 +11263,30 @@ fn optimizing_to_a_target_size() {
 }
 
 #[test]
+fn full_screen_navigation_through_tools() {
+    let dir = workdir("full-screen-navigation");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].clone();
+    let r = ok(&mut a, "doc_initial_view", json!({"doc":doc,"full_screen":true,"navigation":"bookmarks","magnification":100}));
+    assert_eq!(r["initial_view"]["magnification"], "ActualSize");
+    assert_eq!(r["initial_view"]["navigation"], "Bookmarks");
+    let r = ok(&mut a, "doc_initial_view", json!({"doc":doc,"hide_toolbar":true}));
+    assert_eq!(r["initial_view"]["navigation"], "Bookmarks");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"saved.pdf"}));
+    let saved = ok(&mut a, "doc_open", json!({"path":"saved.pdf"}))["doc"].clone();
+    let r = ok(&mut a, "doc_initial_view", json!({"doc":saved}));
+    assert_eq!(r["initial_view"]["navigation"], "Bookmarks");
+    assert_eq!(r["initial_view"]["full_screen"], true);
+    let r = ok(&mut a, "doc_initial_view", json!({"doc":saved,"navigation":"page"}));
+    assert_eq!(r["initial_view"]["navigation"], "PageOnly");
+    ok(&mut a, "edit_undo", json!({"doc":saved}));
+    let r = ok(&mut a, "doc_initial_view", json!({"doc":saved}));
+    assert_eq!(r["initial_view"]["navigation"], "Bookmarks");
+    let e = err(&mut a, "doc_initial_view", json!({"doc":saved,"navigation":"attachments"}));
+    assert!(e.to_string().contains("PDF 2.0"), "{e}");
+}
+
+#[test]
 fn initial_view_through_tools() {
     let dir = workdir("initial-view");
     let mut a = auto(&dir);

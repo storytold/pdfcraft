@@ -632,6 +632,11 @@ impl Document {
         }
     }
 
+    /// Whether this PDF can request Attachments on leaving full screen.
+    pub fn supports_full_screen_attachments(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_organize::view::supports_full_screen_attachments(&e.cos))
+    }
+
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
     }

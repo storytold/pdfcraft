@@ -54,9 +54,8 @@ impl PdfCraftApp {
         // A document that asks for full screen gets the panel it names for outside it
         // (`/NonFullScreenPageMode`, Table 147), there when the prompt is declined or full
         // screen is left.
-        let navigation = if v.full_screen { v.non_full_screen } else { v.navigation };
         if self.active == Some(index) && !self.right_panel_closed {
-            let panel = match navigation {
+            let panel = match v.navigation {
                 N::PageOnly => None,
                 N::Bookmarks => Some(RightPanel::Bookmarks),
                 N::Pages => Some(RightPanel::Pages),

@@ -499,7 +499,13 @@ impl Automation {
                 o => return Err(bad(format!("binding is left or right, not {o:?}"))),
             };
         }
-        let mut out = if v != before { self.apply(a, Edit::SetInitialView(Box::new(v.clone())))? } else { json!({}) };
+        let mut out = if v != before {
+            let result = self.apply(a, Edit::SetInitialView(Box::new(v)))?;
+            v = self.doc(a)?.initial_view();
+            result
+        } else {
+            json!({})
+        };
         out["initial_view"] = json!({
             "navigation": format!("{:?}", v.navigation),
             "layout": format!("{:?}", v.layout),
