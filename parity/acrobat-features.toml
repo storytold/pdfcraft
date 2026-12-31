@@ -2274,9 +2274,10 @@ evidence = [
   "crates/edit/src/group_tests.rs::the_group_takes_the_members_place_in_the_paint_order",
   "crates/edit/src/group_tests.rs::state_changes_between_members_refuse_the_group",
   "crates/edit/src/group_tests.rs::tagged_content_refuses_the_group",
+  "crates/edit/src/group_tests.rs::a_pattern_colour_in_force_at_a_member_refuses_the_group",
   "crates/automation/tests/it/automation.rs::grouping_page_objects_through_tools",
 ]
-notes = "Engine and headless tool only; no menu command or on-page gesture yet. Image and Form artwork on one page become one Form XObject drawn where the members were, with one undo step; image_edit ungroup splits it again. Refused: text, added items and vector paths, members under a shared clip, in different graphics states or in tagged content, and anything drawn between the members in paint order (bring them together first). Grouping objects that have other content between them, grouping inside a Form and dragging a group as one on the canvas remain planned."
+notes = "Engine and headless tool only; no menu command or on-page gesture yet. Image and Form artwork on one page become one Form XObject drawn where the members were, with one undo step; image_edit ungroup splits it again. Refused: text, added items and vector paths, members under a shared clip, in different graphics states, in tagged content or painted with a pattern, and anything drawn between the members in paint order (bring them together first). Grouping objects that have other content between them, grouping inside a Form and dragging a group as one on the canvas remain planned."
 
 [[feature]]
 id = "edit.align-distribute-objects"

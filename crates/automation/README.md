@@ -180,7 +180,7 @@ into the same or another open document, stepped as the app steps a paste. See
 
 `object_group {doc, page, objects, generation?}` groups two or more Image or Form artwork references into one
 Form drawn where the members were (one undo step); `image_edit` `ungroup` splits it again. Text, added
-items and vector paths, members under a shared clip, members in tagged content, and anything drawn between the
+items and vector paths, members under a shared clip, members in tagged content or painted with a pattern colour, and anything drawn between the
 members in paint order are refused with no change; bring the objects next to each other first.
 
 ## Accessibility review record

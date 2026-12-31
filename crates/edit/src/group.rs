@@ -7,7 +7,9 @@
 //! is one selectable item that moves, resizes and deletes as a whole and can be ungrouped again.
 //! Nothing may be drawn between the members, so no member changes its place in the paint order and
 //! every member keeps the graphics and text state it inherits. Members inside marked content that
-//! belongs to the structure tree are refused, because a form cuts that link.
+//! carries properties (other than layers and artifacts), the way tagged content does, are refused,
+//! because a form cuts that link. Members painted with a pattern colour are refused too: a pattern
+//! is placed in the default space of the stream that paints it, and the new form's space differs.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -88,6 +90,7 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
     let bbox = form_box(&members, ctm)?;
     let mut resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xobjects = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    check_no_pattern(doc, &resources, &ops, &members)?;
     let name = free_name(&xobjects)?;
 
     let mut dict = Dict::new();
@@ -167,8 +170,9 @@ fn check_between(ops: &[Op], members: &[Member]) -> Result<(), EditError> {
     Ok(())
 }
 
-/// A marked-content sequence other than layer (`OC`) or `Artifact` content is what the structure
-/// tree points at by MCID; moved into a form it would lose that link.
+/// Any `BDC` with properties other than a layer (`OC`) or `Artifact` is treated as tagged content,
+/// whether or not it carries an MCID; an MCID is what the structure tree points at, and moved
+/// into a form it would lose that link.
 fn is_structure_open(op: &Op) -> bool {
     op.is("BDC") && !matches!(op.operands.first().and_then(Object::as_name), Some(b"OC" | b"Artifact"))
 }
@@ -208,6 +212,55 @@ fn check_untagged(doc: &Document, ops: &[Op], members: &[Member], chosen: &[&Pag
     Ok(())
 }
 
+/// Refuse when a pattern is the fill or stroke colour space anywhere in a member, including one
+/// inherited from before it. A pattern's matrix maps to the default space of the stream that paints
+/// it; inside the new form that space is the form's, so the pattern would change scale or place.
+/// Shadings painted with `sh` do not reach here: they are drawn between or beside members, which
+/// [`check_between`] already refuses.
+fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Member]) -> Result<(), EditError> {
+    let (Some(head), Some(tail)) = (members.first(), members.last()) else { return Ok(()) };
+    let spaces = resources.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
+    let (mut fill, mut stroke) = (false, false);
+    let mut saved: Vec<(bool, bool)> = Vec::new();
+    for (at, op) in ops.iter().enumerate().take(tail.last.saturating_add(1)) {
+        let named = || is_pattern_space(doc, &spaces, op.operands.first());
+        if op.is("q") {
+            saved.push((fill, stroke));
+        } else if op.is("Q") {
+            (fill, stroke) = saved.pop().unwrap_or((fill, stroke));
+        } else if op.is("cs") {
+            fill = named();
+        } else if op.is("CS") {
+            stroke = named();
+        } else if op.is("g") || op.is("rg") || op.is("k") {
+            fill = false;
+        } else if op.is("G") || op.is("RG") || op.is("K") {
+            stroke = false;
+        }
+        if (fill || stroke) && at >= head.first && members.iter().any(|m| at >= m.first && at <= m.last) {
+            return Err(refuse("an object is painted with a pattern, which would change scale or place in a group; group copies without the pattern"));
+        }
+    }
+    Ok(())
+}
+
+/// A colour space name is a pattern space unless it is a device space or a named space that is
+/// found and is not `Pattern`; an unknown name counts as a pattern so the refusal errs safe.
+fn is_pattern_space(doc: &Document, spaces: &Dict, operand: Option<&Object>) -> bool {
+    let Some(name) = operand.and_then(Object::as_name) else { return true };
+    if matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") {
+        return false;
+    }
+    if name == b"Pattern" {
+        return true;
+    }
+    let Some(space) = spaces.get(name).map(|s| doc.resolve(s)) else { return true };
+    match space.as_ref() {
+        Object::Array(a) => a.first().and_then(Object::as_name) == Some(b"Pattern".as_slice()),
+        other => other.as_name() == Some(b"Pattern".as_slice()),
+    }
+}
+
 /// The members' union, with a margin, in the space they are drawn in (`ctm` maps it to the page).
 fn form_box(members: &[Member], ctm: Matrix) -> Result<[f64; 4], EditError> {
     let inverse = ctm.invert().ok_or_else(|| refuse("the coordinate system they are drawn in has no area"))?;
@@ -220,7 +273,7 @@ fn form_box(members: &[Member], ctm: Matrix) -> Result<[f64; 4], EditError> {
             out = [out[0].min(u), out[1].min(v), out[2].max(u), out[3].max(v)];
         }
     }
-    // The margin is in points; the form's space is scaled by the CTM.
+    // The margin is about a point; the form's space is scaled by the CTM, which may be skewed.
     let [ca, cb, cc, cd, ..] = ctm.0;
     let scale = (ca * cd - cb * cc).abs().sqrt();
     let margin = if scale.is_finite() && scale > 0.0 { BOX_MARGIN / scale } else { BOX_MARGIN };

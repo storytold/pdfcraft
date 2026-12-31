@@ -19,16 +19,28 @@ fn page(content: &str) -> Document {
 
 /// [`page`] with `image_extra` added to the image's dictionary.
 fn page_with(content: &str, image_extra: &str) -> Document {
+    page_full(content, image_extra, "")
+}
+
+/// [`page_with`] with `res_extra` added to the page's resources.
+fn page_full(content: &str, image_extra: &str, res_extra: &str) -> Document {
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 {image_extra} >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream"
+    );
+    page_raw(content, &image, res_extra)
+}
+
+/// A page whose /Im0 (object 6) is `xobject`, whatever kind it is.
+fn page_raw(content: &str, xobject: &str, res_extra: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> >> >>"
-            .into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> {res_extra} >> >>"
+        ),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        format!(
-            "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 {image_extra} >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream"
-        ),
+        xobject.to_string(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -206,10 +218,77 @@ fn layer_and_artifact_marked_content_does_not_block_the_group() {
 }
 
 #[test]
-fn a_form_or_image_that_is_itself_tagged_refuses_the_group() {
+fn artifact_marked_content_with_properties_does_not_block_the_group() {
+    group_text("/Artifact <</Type /Pagination>> BDC q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q EMC");
+}
+
+#[test]
+fn marked_content_with_properties_but_no_mcid_is_refused_as_tagged() {
+    let err = refused(&format!("/Span <</ActualText (x)>> BDC {THREE} EMC"), &[image(0), image(1)]);
+    assert!(err.contains("tagged"), "{err}");
+}
+
+#[test]
+fn an_image_that_is_itself_tagged_refuses_the_group() {
     let mut doc = page_with(THREE, "/StructParent 0");
     let err = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
     assert!(err.contains("tagged"), "{err}");
+}
+
+#[test]
+fn a_form_that_is_itself_tagged_refuses_the_group() {
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /StructParents 0 /Length 12 >>\nstream\n0 0 1 1 re f\nendstream";
+    let mut doc = page_raw(THREE, form, "");
+    let err = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
+    assert!(err.contains("tagged"), "{err}");
+}
+
+const PATTERNS: &str = "/Pattern << /P0 7 0 R >> /ColorSpace << /Cs0 [/Pattern /DeviceRGB] /Cs1 [/ICCBased 7 0 R] >>";
+
+#[test]
+fn a_pattern_colour_in_force_at_a_member_refuses_the_group() {
+    let member = "q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q";
+    for content in [
+        // Set before the members, under a scaling matrix, as a producer that flips or scales would.
+        format!("1.5 0 0 1.5 0 0 cm /Pattern cs /P0 scn {member}"),
+        format!("1.5 0 0 1.5 0 0 cm /Pattern CS /P0 SCN {member}"),
+        // Through a named colour space resource.
+        format!("/Cs0 cs 1 0 0 /P0 scn {member}"),
+        // Set inside a member, before a stencil mask or a form paints.
+        "q 100 0 0 100 100 100 cm /Pattern cs /P0 scn /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q".to_string(),
+        // An unknown colour space name is treated as a pattern.
+        format!("/Missing cs {member}"),
+    ] {
+        let mut doc = page_full(&content, "", PATTERNS);
+        let before = page_content_bytes(&doc, 0);
+        let err = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
+        assert!(err.contains("pattern"), "{content}: {err}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refusal changes nothing");
+    }
+}
+
+#[test]
+fn a_pattern_that_is_no_longer_in_force_or_never_reaches_a_member_does_not_refuse() {
+    let member = "q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q";
+    for content in [
+        // Restored by Q before the members.
+        format!("q /Pattern cs /P0 scn 0 0 5 5 re f Q {member}"),
+        // Replaced by a device colour.
+        format!("/Pattern cs /P0 scn 0.5 g {member}"),
+        // A non-pattern named space.
+        format!("/Cs1 cs {member}"),
+        // A pattern used only after the members.
+        format!("{member} /Pattern cs /P0 scn 0 0 5 5 re f"),
+    ] {
+        let mut doc = page_full(&content, "", PATTERNS);
+        group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_or_else(|e| panic!("{content}: {e}"));
+    }
+}
+
+#[test]
+fn a_shading_painted_between_the_members_refuses_the_group() {
+    let err = refused("q 100 0 0 100 100 100 cm /Im0 Do Q /Sh0 sh q 150 0 0 150 300 300 cm /Im0 Do Q", &[image(0), image(1)]);
+    assert!(err.contains("drawn between") && err.contains("`sh`"), "{err}");
 }
 
 #[test]
