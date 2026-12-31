@@ -2338,6 +2338,25 @@ fn a_predefined_cmap_writes_vertically_by_its_name() {
 }
 
 #[test]
+fn cid_widths_record_whether_the_read_was_complete() {
+    let doc = Document::new_empty();
+    for widths in [
+        vec![Object::Int(1), Object::Array(vec![Object::Int(600), Object::Int(700)])],
+        vec![Object::Int(1), Object::Int(1), Object::Int(600), Object::Int(2), Object::Int(2), Object::Int(700)],
+    ] {
+        for limit in [1, 2] {
+            let mut metrics = Metrics::fallback();
+            metrics.composite = true;
+            metrics.read_cid_widths(&doc, &widths, limit);
+            assert_eq!(metrics.widths_dropped, limit == 1);
+            assert_eq!(metrics.width(1), 600.0 * metrics.scale);
+            let second = if limit == 1 { metrics.default } else { 700.0 };
+            assert_eq!(metrics.width(2), second * metrics.scale);
+        }
+    }
+}
+
+#[test]
 fn widths_the_font_declares_are_told_from_fallbacks() {
     let mut doc = Document::new_empty();
     let simple = |doc: &mut Document, base: &str, widths: Option<Vec<Object>>| {

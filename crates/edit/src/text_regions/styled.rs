@@ -1,3 +1,5 @@
+use pdfcraft_fonts::source_shaping::MAX_SHAPED_ROW;
+
 use super::super::interp::TextState;
 use super::grouping::{across, is_centred, row_rect};
 use super::{
@@ -1324,7 +1326,7 @@ fn has_thai_source_face(cache: &HashMap<String, LegacyFace>, family: &str) -> bo
 /// A visual row may use several subsets of the same exact face (often a separate subset for
 /// punctuation). Shape Thai clusters intact, and retain each glyph's original PDF font/code.
 fn shape_existing_thai(cache: &HashMap<String, LegacyFace>, primary: &str, text: &str) -> Result<ShapedText, EditError> {
-    if text.len() > 262_144 {
+    if text.len() > MAX_SHAPED_ROW {
         return Err(EditError::Invalid("the Thai source row exceeds its shaping budget".into()));
     }
     let first = cache.get(primary).ok_or_else(|| EditError::Invalid("the Thai source face is missing".into()))?;
@@ -1453,9 +1455,17 @@ fn thai_clusters(text: &str) -> Vec<&str> {
     starts.windows(2).filter_map(|w| text.get(*w.first()?..*w.get(1)?)).collect()
 }
 
+fn rows_fit_shaper(span: &str, limit: usize) -> bool {
+    span.split(row_break).all(|row| row.len() <= limit)
+}
+
 /// Whether the approved Thai face can replace this source, whose embedded subset cannot
 /// shape the replacement. A usable complete source program always takes precedence.
 fn matching_thai_outline(doc: &Document, fonts: &Dict, source: &TextLine, span: &str) -> bool {
+    // A row beyond the limit gives no evidence that the source face lacks glyphs.
+    if !rows_fit_shaper(span, MAX_SHAPED_ROW) {
+        return false;
+    }
     let Some(face) = pdfcraft_fonts::document_thai_font() else { return false };
     // The bundled face is Regular and upright. A source its descriptor or name marks bold or
     // italic keeps that style, so completing it with these outlines would be a silent change:
@@ -1499,7 +1509,7 @@ fn covers_rows(bytes: &[u8], span: &str) -> bool {
 /// Use the same Thai script selection and mark/cluster positioning as Add Text, including
 /// rows beginning with Latin or digits (guessing from their first character would select Latin).
 fn shape_thai_row(text: &str) -> Result<pdfcraft_fonts::source_shaping::ShapedRun, EditError> {
-    if text.len() > 262_144 || text.contains(row_break) {
+    if text.len() > MAX_SHAPED_ROW || text.contains(row_break) {
         return Err(EditError::Invalid("shape one bounded text row at a time".into()));
     }
     let clusters =
@@ -2647,7 +2657,13 @@ pub(crate) fn rewrite_styled_block(
 
 #[cfg(test)]
 mod tests {
-    use super::styled_run_end;
+    use super::{rows_fit_shaper, styled_run_end};
+
+    #[test]
+    fn font_selection_checks_bytes_in_each_row() {
+        assert!(rows_fit_shaper("ก\nข", 3));
+        assert!(!rows_fit_shaper("กข", 3));
+    }
 
     #[test]
     fn styled_runs_stop_at_style_or_font_changes() {

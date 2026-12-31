@@ -45,7 +45,7 @@ pub(crate) struct Evidence {
     /// `[x0, y0, x1, y1]` in user space around each shown string's run from its origin to where
     /// it advances to, and from its baseline to one font size above. `None` when any of it is in
     /// glyphs whose widths the font does not declare ([`Metrics::width_declared`]) or that have no
-    /// Unicode mapping, or in a font that writes vertically.
+    /// Unicode mapping, or in a font that writes vertically. Incomplete font metrics also prevent a known extent.
     pub extent: Option<[f64; 4]>,
 }
 
@@ -167,9 +167,9 @@ struct Shown {
 
 impl Shown {
     fn show(&mut self, state: &State, bytes: &[u8]) {
-        // A vertical font's glyphs advance down the page, invisible or not, so the text after
-        // them is placed where the extents do not follow.
-        self.unbounded |= state.vertical;
+        // An unknown advance can change the position of later text, even for invisible glyphs.
+        let incomplete = state.metrics.as_ref().is_some_and(|m| m.codespaces_dropped || m.widths_dropped);
+        self.unbounded |= state.vertical || (!bytes.is_empty() && incomplete);
         let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible) else {
             self.unbounded |= state.metrics.is_none();
             return;
@@ -560,6 +560,35 @@ mod tests {
         let found = walk(b"q BT /F1 12 Tf 0 -1 1 0 72 760 Tm (Body) Tj ET BT /F1 12 Tf 1 Tc 50 Tz 1 0 0 1 72 700 Tm [(Bo) -500 (dy)] TJ ET Q");
         assert_eq!(rounded(found[0].extent), Some([72.0, 730.0, 84.0, 760.0]));
         assert_eq!(rounded(found[1].extent), Some([72.0, 700.0, 92.0, 712.0]));
+    }
+
+    #[test]
+    fn incomplete_font_metrics_keep_the_text_but_not_its_extent() {
+        let mut font = Dict::new();
+        font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        let metrics = Metrics::from_dict(&Document::new_empty(), &font);
+        for (codes, widths) in [(false, false), (true, false), (false, true)] {
+            let mut m = metrics.clone();
+            m.codespaces_dropped = codes;
+            m.widths_dropped = widths;
+            let state = State {
+                ctm: Matrix::IDENTITY,
+                tm: Matrix::IDENTITY,
+                tlm: Matrix::IDENTITY,
+                size: 10.0,
+                leading: 0.0,
+                rise: 0.0,
+                spacing: [0.0, 0.0, 1.0],
+                invisible: false,
+                metrics: Some(Rc::new(m)),
+                vertical: false,
+            };
+            let mut shown = Shown::default();
+            shown.show(&state, b"Page");
+            let found = shown.finish();
+            assert_eq!(found.text, "Page");
+            assert_eq!(found.extent.is_some(), !codes && !widths);
+        }
     }
 
     #[test]

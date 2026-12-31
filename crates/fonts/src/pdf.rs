@@ -177,6 +177,8 @@ pub struct Metrics {
     /// limit): how the font's codes split into characters is then a guess, and a caller that must
     /// know which text a string holds (redaction) refuses to rely on it.
     pub codespaces_dropped: bool,
+    /// The width limit left some entries of `/W` unread.
+    pub widths_dropped: bool,
 }
 
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
@@ -1276,6 +1278,7 @@ impl Metrics {
             glyphless: false,
             past_allowance: false,
             codespaces_dropped: false,
+            widths_dropped: false,
         }
     }
 
@@ -1381,41 +1384,10 @@ impl Metrics {
                 m.default = dw;
                 m.explicit_default = true;
             }
-            if let Some(w) = desc.get(b"W").map(|w| doc.resolve(w)).and_then(|w| w.as_array().cloned()) {
-                let mut ranges = Vec::new();
-                let mut i = 0;
-                // Widths read from arrays, counting an array again each time it is listed: `[c [..]]`
-                // pairs naming one long shared array would otherwise read it once per pair.
-                let mut visits = 0usize;
-                while i < w.len() {
-                    let Some(c0) = doc.resolve(&w[i]).as_f64().map(|v| v as u32) else { break };
-                    match w.get(i + 1).map(|o| doc.resolve(o)) {
-                        Some(a) if a.as_array().is_some() => {
-                            for (k, x) in a.as_array().into_iter().flatten().enumerate() {
-                                visits += 1;
-                                if visits > MAX_CMAP_ENTRIES {
-                                    break;
-                                }
-                                // A run past the last CID ends there: wrapping would give CID 0 its width.
-                                let Some(cid) = u32::try_from(k).ok().and_then(|k| c0.checked_add(k)) else { break };
-                                if let Some(v) = doc.resolve(x).as_f64() {
-                                    m.cid_widths.insert(cid, v);
-                                }
-                            }
-                            i += 2;
-                        }
-                        Some(c1) => {
-                            if let (Some(c1), Some(v)) = (c1.as_f64(), w.get(i + 2).and_then(|x| doc.resolve(x).as_f64()))
-                                && ranges.len() < MAX_CMAP_ENTRIES
-                            {
-                                ranges.push((c0, c1 as u32, v));
-                            }
-                            i += 3;
-                        }
-                        None => break,
-                    }
-                }
-                m.cid_ranges = Spans::new(ranges);
+            if let Some(w) = desc.get(b"W").map(|w| doc.resolve(w))
+                && let Some(widths) = w.as_array()
+            {
+                m.read_cid_widths(doc, widths, MAX_CMAP_ENTRIES);
             }
             descriptor = dict(doc, desc.get(b"FontDescriptor"));
         } else {
@@ -1482,6 +1454,46 @@ impl Metrics {
             }
         }
         m
+    }
+
+    fn read_cid_widths(&mut self, doc: &Document, w: &[Object], limit: usize) {
+        let mut ranges = Vec::new();
+        let mut i = 0;
+        // Widths read from arrays, counting an array again each time it is listed: `[c [..]]`
+        // pairs naming one long shared array would otherwise read it once per pair.
+        let mut remaining = limit;
+        while i < w.len() {
+            let Some(c0) = doc.resolve(&w[i]).as_f64().map(|v| v as u32) else { break };
+            match w.get(i + 1).map(|o| doc.resolve(o)) {
+                Some(a) if a.as_array().is_some() => {
+                    for (k, x) in a.as_array().into_iter().flatten().enumerate() {
+                        if remaining == 0 {
+                            self.widths_dropped = true;
+                            break;
+                        }
+                        remaining -= 1;
+                        // A run past the last CID ends there: wrapping would give CID 0 its width.
+                        let Some(cid) = u32::try_from(k).ok().and_then(|k| c0.checked_add(k)) else { break };
+                        if let Some(v) = doc.resolve(x).as_f64() {
+                            self.cid_widths.insert(cid, v);
+                        }
+                    }
+                    i += 2;
+                }
+                Some(c1) => {
+                    if let (Some(c1), Some(v)) = (c1.as_f64(), w.get(i + 2).and_then(|x| doc.resolve(x).as_f64())) {
+                        if ranges.len() == limit {
+                            self.widths_dropped = true;
+                        } else {
+                            ranges.push((c0, c1 as u32, v));
+                        }
+                    }
+                    i += 3;
+                }
+                None => break,
+            }
+        }
+        self.cid_ranges = Spans::new(ranges);
     }
 
     /// Split a string into `(code, byte length)`.

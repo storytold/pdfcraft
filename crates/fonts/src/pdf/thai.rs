@@ -351,7 +351,7 @@ impl LegacyThaiFont {
     /// Shape into glyphs that are already in this exact source face.
     pub fn shape(&self, text: &str) -> Result<ExistingThaiRun, String> {
         use skrifa::MetadataProvider as _;
-        if text.len() > 262_144 || text.contains(['\n', '\r']) {
+        if text.len() > crate::source_shaping::MAX_SHAPED_ROW || text.contains(['\n', '\r']) {
             return Err("shape one bounded Thai source row at a time".into());
         }
         // Only the legacy shaper needs the PUA alternates; a positioned program moves its marks.

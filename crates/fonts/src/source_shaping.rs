@@ -54,7 +54,7 @@ fn positions_thai_marks(face: &FontRef) -> bool {
 /// Longest row, in bytes, shaped in one call. The shaper may emit up to 256 glyphs for each input
 /// byte, so the row bounds the glyph buffer (about 2 million glyphs here) before the geometry
 /// check on the result can run.
-const MAX_SHAPED_ROW: usize = 8192;
+pub const MAX_SHAPED_ROW: usize = 8192;
 
 pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
     shape_inner(bytes, text, false)
