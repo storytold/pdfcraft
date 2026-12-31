@@ -65,7 +65,6 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
         clip: Some(Vec::new()),
     };
     let mut saved: Vec<State> = Vec::new();
-    let mut lost_saves = 0usize;
     // The path being built: its rectangles in page space, and whether it has anything else.
     // Each rectangle of the current path: its box on the page, and whether it winds
     // counterclockwise there (its width and height and the CTM's determinant agree in sign).
@@ -78,13 +77,12 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
                 if saved.len() < MAX_SAVES {
                     saved.push(st.clone());
                 } else {
-                    lost_saves = lost_saves.saturating_add(1);
+                    // The detector cannot restore an untracked graphics state reliably.
+                    return Ok(None);
                 }
             }
             b"Q" => {
-                if lost_saves > 0 {
-                    lost_saves -= 1;
-                } else if let Some(s) = saved.pop() {
+                if let Some(s) = saved.pop() {
                     st = s;
                 }
             }

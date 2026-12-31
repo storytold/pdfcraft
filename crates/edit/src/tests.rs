@@ -20864,7 +20864,7 @@ fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
 #[test]
 fn page_background_tracks_blend_and_mask_resets_independently() {
     // Synthetic opaque red page fill after separate graphics-state changes.
-    for (prefix, expected) in [
+    let mut cases = vec![
         ("/Mul gs /Normal gs", true),
         ("/Mul gs /Mask gs /Normal gs", false),
         ("/Mul gs /Mask gs /NoMask gs", false),
@@ -20872,7 +20872,12 @@ fn page_background_tracks_blend_and_mask_resets_independently() {
         ("/Mask gs /NoMask gs", true),
         ("q /Mul gs Q", true),
         ("/Mul gs q /Normal gs Q", false),
-    ] {
+    ];
+    let boundary = [63, 64].map(|depth| "q ".repeat(depth));
+    let overflow_cases: Vec<_> =
+        boundary.iter().flat_map(|q| [format!("{q}/Mul gs q /Normal gs Q"), format!("{q}/Mask gs q /NoMask gs Q")]).collect();
+    cases.extend(overflow_cases.iter().map(|s| (s.as_str(), false)));
+    for (prefix, expected) in cases {
         let mut d = fixture_with_content(&format!("{prefix} 1 0 0 rg 0 0 600 800 re f"));
         let mut group = Dict::new();
         group.set(b"S".to_vec(), Object::name("Transparency"));
