@@ -350,7 +350,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 }
 
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
-/// `current` (1-based): the pages, the settings, the skip options and the output folder, with the
+/// `current` (0-based): the pages, the settings, the skip options and the output folder, with the
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
@@ -499,7 +499,7 @@ impl PdfCraftApp {
             return;
         }
         let count = self.session.get(id).map_or(1, |d| d.info.pages.len().max(1));
-        let current = self.views[vi].current() + 1;
+        let current = self.views[vi].current();
         let fields = fields_from(&self.ocr_draft, count);
         let dialog = HostedParamDialog::new(ctx, "ocr.recognize", fields, move |f| recognize_dialog(f, count, current)).held_ok();
         // PLAN: assumed `crate::dialogs::host::open(app: &mut PdfCraftApp, dialog: HostedParamDialog)` from pdf-dialogs-w4.
