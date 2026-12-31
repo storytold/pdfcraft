@@ -5044,16 +5044,19 @@ fn document_scripts_read_each_name_tree_node_once() {
 }
 
 /// A sign inside a word that isn't a letter itself (a virama, a tone mark, a decomposed accent)
-/// doesn't break the word in the field's name.
+/// doesn't break the word in the field's name. Such signs alone are no name.
 #[test]
 fn detected_names_keep_the_marks_inside_words() {
     use crate::detect::*;
     let shapes = Shapes { boxes: vec![[160.0, 400.0, 300.0, 415.0]], rules: Vec::new() };
-    for label in ["हस्ताक्षर", "ที่อยู่", "Pre\u{301}nom"] {
+    let named = |label: &str| -> Vec<String> {
         let words = [Word { text: format!("{label}:"), rect: [100.0, 402.0, 150.0, 412.0] }];
-        let names: Vec<String> = detect(&words, &shapes, &[], &[]).into_iter().map(|c| c.name).collect();
-        assert_eq!(names, [label]);
+        detect(&words, &shapes, &[], &[]).into_iter().map(|c| c.name).collect()
+    };
+    for label in ["हस्ताक्षर", "ที่อยู่", "Pre\u{301}nom"] {
+        assert_eq!(named(label), [label]);
     }
+    assert_eq!(named("\u{200D}\u{301}"), named(""));
 }
 
 #[test]

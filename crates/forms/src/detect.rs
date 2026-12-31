@@ -336,11 +336,13 @@ fn mid(r: [f64; 4]) -> f64 {
 
 /// A label's words made into a field name: letters with their combining marks, digits and spaces,
 /// no trailing colon. A mark that isn't alphabetic (the virama of "हस्ताक्षर", a Thai tone mark, the
-/// accent of a decomposed "é") would otherwise break its word in two.
+/// accent of a decomposed "é") would otherwise break its word in two. Marks
+/// and joiners without a letter (what is left of an emoji sequence) are dropped.
 fn clean(label: &str) -> String {
-    let kept = |c: char| c.is_alphanumeric() || is_combining_mark(c) || matches!(c, ' ' | '-' | '/' | '\u{200C}' | '\u{200D}');
+    let visible = |c: char| c.is_alphanumeric() || matches!(c, '-' | '/');
+    let kept = |c: char| visible(c) || is_combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}');
     let s: String = label.chars().map(|c| if kept(c) { c } else { ' ' }).collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = s.split_whitespace().filter(|word| word.chars().any(visible)).collect::<Vec<_>>().join(" ");
     s.chars().take(40).collect::<String>().trim().to_string()
 }
 
