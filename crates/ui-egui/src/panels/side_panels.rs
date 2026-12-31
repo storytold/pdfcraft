@@ -387,8 +387,8 @@ pub(crate) struct DockSpecs {
     toolbar_cells: usize,
     /// Maximum body height for a toolbar docked across the page. The dock adds its strip allowance.
     toolbar_body_height: Option<f32>,
-    /// Maximum body width for a toolbar docked beside the page.
-    toolbar_body_width: Option<f32>,
+    /// Minimum and maximum body width for a toolbar docked beside the page.
+    toolbar_body_width: Option<(f32, f32)>,
     /// The page area's title.
     document_title: String,
 }
@@ -432,7 +432,8 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 match (self.toolbar_body_width, self.toolbar_body_height) {
                     (None, None) => spec,
                     (width, height) => {
-                        spec.limits(SizeLimits::at_most(egui::vec2(width.unwrap_or(SizeLimits::BOUND), height.unwrap_or(SizeLimits::BOUND))))
+                        let (least, most) = width.unwrap_or((0.0, SizeLimits::BOUND));
+                        spec.limits(SizeLimits::new(egui::vec2(least, 0.0), egui::vec2(most, height.unwrap_or(SizeLimits::BOUND))))
                     }
                 }
             }
@@ -489,7 +490,11 @@ fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui) {
                 // A minimized window offers no height; one column then, not as many as the tools have.
                 let room = app.hotbar.layout_height.filter(|height| *height >= 1.0).unwrap_or(ui.available_height());
                 let steps = if room >= 1.0 { grid.steps_for_height(room, |width| crate::hotbar::measure_rail(app, ui, width)) } else { 1 };
-                specs.toolbar_body_width = Some(grid.width(steps));
+                // A split saved narrower than those columns would leave the lower tools below the frame, so the frame
+                // is no narrower either, as far as the page keeps half of the width the two share.
+                let shared = app.hotbar.page_width.map(|page| page + app.hotbar.layout_width.unwrap_or(0.0));
+                let least = shared.map_or(steps, |width| steps.min(grid.steps_within(width / 2.0)));
+                specs.toolbar_body_width = Some((grid.width(least), grid.width(steps)));
             }
             _ => {}
         }
@@ -541,6 +546,10 @@ impl DockPanels<PanelId> for Panels<'_> {
                 Some(rect.height())
             }
             GroupAt::Show(rect) if panels.contains(&PanelId::Document) => {
+                if self.app.hotbar.page_width != Some(rect.width()) {
+                    self.app.hotbar.page_width = Some(rect.width());
+                    ui.ctx().request_repaint();
+                }
                 document_view(self.app, ui, rect);
                 Some(rect.height())
             }
