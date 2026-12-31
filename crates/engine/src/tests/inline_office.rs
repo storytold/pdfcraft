@@ -8,10 +8,12 @@ const GRAY: &str = "BI /W 1 /H 1 /CS /Alias /BPC 8 /F /AHx ID 80> EI";
 
 fn with_page(body: &str, form: &str, check: impl FnOnce(&crate::Document)) {
     let stream = |dict: &str, data: &str| format!("<<{dict} /Length {}>>\nstream\n{data}\nendstream", data.len());
+    let spaces = "/Alias/DeviceRGB/Cs1[/CalRGB<</WhitePoint[0.9505 1 1.089]>>] \
+                  /Ink[/Separation/Black/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]";
     let bytes = pdf_of(&[
         "<</Type/Catalog/Pages 2 0 R>>".into(),
         "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 300 300]>>".into(),
-        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ColorSpace<</Alias/DeviceRGB>>/XObject<</Fm 5 0 R/Im 6 0 R>>>>>>".into(),
+        format!("<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ColorSpace<<{spaces}>>/XObject<</Fm 5 0 R/Im 6 0 R>>>>>>"),
         stream("", body),
         stream("/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray>>>>", form),
         stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", "Z"),
@@ -103,4 +105,59 @@ fn each_inline_placement_counts_against_the_export_limits() {
         assert!(pages[0].images.is_empty());
         assert_eq!(missing, [0]);
     });
+}
+
+const STENCIL: &str = "BI /W 2 /H 1 /IM true /F /AHx ID 40> EI";
+
+fn check_stencils(body: &str, form: &str, colors: &[[u8; 3]]) {
+    with_page(body, form, |doc| {
+        let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+        assert!(missing.is_empty());
+        let pics = &pages[0].images;
+        assert_eq!(pics.len(), colors.len());
+        for (pic, &[r, g, b]) in pics.iter().zip(colors) {
+            let pixels = image::load_from_memory(&pic.bytes).unwrap().to_rgba8();
+            assert_eq!(pixels.get_pixel(0, 0).0, [r, g, b, 255]);
+            assert_eq!(pixels.get_pixel(1, 0).0[3], 0);
+        }
+    });
+}
+
+#[test]
+fn inline_stencil_uses_the_named_fill_on_the_page_and_in_a_form() {
+    let body = format!("/Cs1 cs 1 0 0 sc {STENCIL} /Fm Do 0 1 0 scn {STENCIL}");
+    check_stencils(&body, STENCIL, &[[255, 0, 0], [255, 0, 0], [0, 255, 0]]);
+}
+
+#[test]
+fn selecting_a_device_space_resets_the_stencil_to_black() {
+    for space in ["DeviceGray", "DeviceRGB", "DeviceCMYK"] {
+        check_stencils(&format!("1 0 0 rg /{space} cs {STENCIL}"), "", &[[0; 3]]);
+    }
+}
+
+#[test]
+fn unknown_pattern_keeps_the_inline_stencil_and_transparency() {
+    check_stencils(&format!("1 0 0 rg /Pattern cs /Tiles scn {STENCIL}"), "", &[[0; 3]]);
+}
+
+#[test]
+fn office_keeps_earlier_pictures_and_reports_a_clip_limit_only() {
+    let body = format!("/Im Do {} /Im Do", "0 0 100 100 re W n ".repeat(257));
+    with_page(&body, "", |doc| {
+        let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+        assert_eq!(pages[0].images.len(), 1);
+        assert_eq!(missing, [0]);
+    });
+    with_page("/Im Do 100000000000000 0 m /Im Do", "", |doc| {
+        let (pages, missing) = doc.export_pages_checked(true, 1 << 20);
+        assert_eq!(pages[0].images.len(), 1);
+        assert!(missing.is_empty());
+    });
+}
+
+#[test]
+fn inline_stencil_distinguishes_ink_tints_from_gray() {
+    let body = format!("/DeviceGray cs 1 sc {STENCIL} /Ink cs 1 scn {STENCIL} 0 scn /Fm Do /DeviceCMYK cs 1 0 0 0 sc {STENCIL}");
+    check_stencils(&body, STENCIL, &[[255; 3], [0; 3], [255; 3], [0, 255, 255]]);
 }

@@ -461,6 +461,8 @@ pub struct OfficeExport {
     /// couldn't bake in; their other content is kept. A picture no format can encode (a JPX image,
     /// say) is left out of every format without being listed.
     /// Inline images count at each placement and have their own input and sample size limits.
+    /// If the picture count or clip and graphics state budget runs out, the page is listed
+    /// and pictures collected before the limit are kept.
     pub truncated_pages: Vec<usize>,
 }
 

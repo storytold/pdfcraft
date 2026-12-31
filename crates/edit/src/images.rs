@@ -939,10 +939,43 @@ fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]).then_some(r)
 }
 
+/// A stencil inherits the nonstroking fill through q/Q and Form calls.
+#[derive(Clone, Copy, Default)]
+struct StencilFill {
+    rgb: [f64; 3],
+    tint: bool,
+}
+
+impl StencilFill {
+    fn apply(&mut self, doc: &Document, spaces: Option<&Dict>, op: &Op) {
+        match op.op.as_slice() {
+            b"cs" => {
+                *self = Self::default();
+                let Some(space) = op.last_name().and_then(|name| spaces?.get(name)) else { return };
+                // Inspect just the family. A lookup table or an ICC profile can be large.
+                let held = space.as_ref().map(|_| doc.resolve(space));
+                let family = held.as_deref().unwrap_or(space).as_array().and_then(|a| a.first()).and_then(Object::as_name);
+                self.tint = matches!(family, Some(b"Separation" | b"DeviceN"));
+            }
+            b"sc" | b"scn" if op.last_name().is_some() => self.rgb = [0.0; 3], // Pattern
+            b"sc" | b"scn" if self.tint => {
+                // Approximate spot inks by the strongest tint, as in colour::rgb.
+                // Zero means no ink, the opposite of DeviceGray.
+                let ink = op.operands.iter().filter_map(Object::as_f64).fold(0.0, f64::max);
+                self.rgb = [1.0 - ink.clamp(0.0, 1.0); 3];
+            }
+            b"g" | b"rg" | b"k" | b"sc" | b"scn" => {
+                self.tint = false;
+                self.rgb = crate::text::fill_color(std::slice::from_ref(op));
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Placement {
-    // Stencil images paint with the current nonstroking colour.
-    fill: Option<[f64; 3]>,
+    fill: StencilFill,
     matrix: Matrix,
     clip: [f64; 4],
     clips: Vec<ClipPath>,
@@ -958,10 +991,25 @@ struct ImageState {
     app_crop: bool,
 }
 
+enum ImageStateError {
+    Coordinates,
+    Limit,
+}
+
+impl From<ImageStateError> for EditError {
+    fn from(error: ImageStateError) -> Self {
+        let message = match error {
+            ImageStateError::Coordinates => "the image path contains invalid coordinates",
+            ImageStateError::Limit => "the image clip or graphics state exceeds its complexity budget",
+        };
+        Self::Invalid(message.into())
+    }
+}
+
 impl ImageState {
     fn new(matrix: Matrix, clip: [f64; 4], clips: Vec<ClipPath>) -> Self {
         Self {
-            placement: Placement { matrix, clip, clips, fill: Some([0.0; 3]) },
+            placement: Placement { matrix, clip, clips, fill: StencilFill::default() },
             stack: Vec::new(),
             path: BezPath::new(),
             subpath_start: None,
@@ -988,20 +1036,16 @@ impl ImageState {
         if x.is_finite() && y.is_finite() { Some(Point::new(x, y)) } else { None }
     }
 
-    fn apply(&mut self, op: &Op) -> Result<(), EditError> {
+    fn apply(&mut self, op: &Op) -> Result<(), ImageStateError> {
         if matches!(op.op.as_slice(), b"cm" | b"m" | b"l" | b"c" | b"v" | b"y" | b"re")
             && op.operands.iter().any(|v| v.as_f64().is_some_and(|v| !v.is_finite() || v.abs() > 1e12))
         {
-            return Err(EditError::Invalid("the image path contains invalid coordinates".into()));
+            return Err(ImageStateError::Coordinates);
         }
         if self.path.elements().len() > 16384 || self.stack.len() > 4096 || self.placement.clips.len() > 256 {
-            return Err(EditError::Invalid("the image clip or graphics state exceeds its complexity budget".into()));
+            return Err(ImageStateError::Limit);
         }
         match op.op.as_slice() {
-            b"g" => self.placement.fill = op.nums::<1>().map(|[g]| [g; 3]),
-            b"rg" => self.placement.fill = op.nums::<3>(),
-            b"k" => self.placement.fill = op.nums::<4>().map(|[c, m, y, k]| crate::colour::cmyk(c, m, y, k)),
-            b"cs" | b"sc" | b"scn" => self.placement.fill = None,
             b"q" => self.stack.push(self.placement.clone()),
             b"Q" => {
                 if let Some(saved) = self.stack.pop() {
@@ -1203,11 +1247,12 @@ pub struct InlinePicture<'a> {
     pub dict: &'a Dict,
     pub data: &'a [u8],
     pub resources: &'a Dict,
-    pub fill: Option<[f64; 3]>,
+    pub fill: [f64; 3],
 }
 
 /// Visit pictures in painting order. Include inline images only for export, never in editable indexes.
-/// Returns true if the page exceeded its placement limit. Already visited pictures remain usable.
+/// Returns true at the placement limit or, for Office export, the clip or graphics state limit.
+/// Already visited pictures remain usable.
 pub fn visit_reading_images(
     doc: &Document,
     page: usize,
@@ -1234,8 +1279,16 @@ pub fn visit_reading_images(
     ) -> Result<bool, EditError> {
         let mut held = None;
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
+        let mut colors = None;
+        let spaces = if forms.inline { crate::text::resource_dict(doc, resources, b"ColorSpace", &mut colors) } else { None };
         for (i, op) in ops.iter().enumerate() {
-            st.apply(op)?;
+            match st.apply(op) {
+                Err(ImageStateError::Limit) if forms.inline => return Ok(true),
+                result => result?,
+            }
+            if forms.inline {
+                st.placement.fill.apply(doc, spaces, op);
+            }
             let ctm = st.placement.matrix;
             let (name, object, width, height, inline) = if op.is("Do") {
                 let Some(name) = op.name(0) else { continue };
@@ -1290,7 +1343,7 @@ pub fn visit_reading_images(
                 && let Some((dict, data)) = &op.inline
             {
                 let side = |key: &[u8], short: &[u8]| pixels(doc, dict, if dict.get(key).is_some() { key } else { short });
-                let inline = InlinePicture { dict, data, resources, fill: st.placement.fill };
+                let inline = InlinePicture { dict, data, resources, fill: st.placement.fill.rgb };
                 (b"".as_slice(), None, side(b"Width", b"W"), side(b"Height", b"H"), Some(inline))
             } else {
                 continue;

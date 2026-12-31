@@ -119,7 +119,7 @@ pub fn inline_image_file(
     resources: &Dict,
     params: &Dict,
     data: &[u8],
-    fill: Option<[f64; 3]>,
+    fill: [f64; 3],
     budget: &mut ImageBudget,
 ) -> Result<(&'static str, Vec<u8>), InlineError> {
     use InlineError::{Limit, Unreadable};
@@ -170,7 +170,7 @@ pub fn inline_image_file(
     let s = Stream::from_raw(dict, data.to_vec());
     let refused = budget.refused();
     let result = if stencil {
-        let color = fill.filter(|rgb| rgb.iter().all(|v| v.is_finite())).ok_or(Unreadable)?;
+        let color = if fill.iter().all(|v| v.is_finite()) { fill } else { [0.0; 3] };
         inline_stencil(doc, &s, budget, w, h, color)
     } else {
         image(doc, &s, budget, &mut Masks::default())
