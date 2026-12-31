@@ -1464,6 +1464,46 @@ fn a_signature_applied_after_its_list_filled_up_is_not_kept() {
 }
 
 #[test]
+fn cancelling_a_change_keeps_the_signature_that_was_ready_to_place() {
+    let mut h = harness();
+    for name in ["Ada", "Bea"] {
+        assert!(h.state_mut().signatures.add("", SavedSig::Typed(name.into())));
+        assert!(h.state_mut().initials.add("", SavedSig::Typed(name[..1].into())));
+    }
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    for (first, second, initials) in [("Signature 1", "Signature 2", false), ("Initials 1", "Initials 2", true)] {
+        let active =
+            |h: &Harness<'static, PdfCraftApp>| if initials { h.state().initials.active_index() } else { h.state().signatures.active_index() };
+        press(&mut h, first);
+        h.run_steps(2);
+        assert_eq!(active(&h), Some(0));
+        let change = format!("Change {second}");
+        hover_card(&mut h, second);
+        h.get_by_label(&change).click();
+        h.run_steps(2);
+        assert!(pad_open(&h));
+        assert_eq!(active(&h), Some(0), "the pad's entry is not the one to place until Apply");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(!pad_open(&h));
+        assert_eq!(active(&h), Some(0), "{first} is still the one to place");
+        assert_eq!(h.get_by_label(first).accesskit_node().is_selected(), Some(true));
+
+        // Apply changes the second and makes it the one to place.
+        hover_card(&mut h, second);
+        h.get_by_label(&change).click();
+        h.run_steps(2);
+        type_and_apply(&mut h, "Cy");
+        assert_eq!(active(&h), Some(1));
+        let library = if initials { &h.state().initials } else { &h.state().signatures };
+        assert_eq!(library.active().cloned(), Some(SavedSig::Typed("Cy".into())));
+        assert_eq!(library.entries()[0].signature, SavedSig::Typed(if initials { "A" } else { "Ada" }.into()));
+    }
+}
+
+#[test]
 fn a_changed_signature_replaces_only_the_entry_its_pad_opened_on() {
     let typed = |text: &str| SavedSig::Typed(text.into());
     let saved = |h: &Harness<'static, PdfCraftApp>| h.state().signatures.entries().iter().map(|e| e.signature.clone()).collect::<Vec<_>>();

@@ -6,7 +6,7 @@ use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt
 
 use crate::PdfCraftApp;
 use crate::editing::PendingLock;
-use crate::fill_sign::FillTool;
+use crate::fill_sign::{FillTool, LabelledSignature};
 // PLAN: `fill_sign::scan` must be `pub(crate) mod scan` (pdf-forms-w5 owns `fill_sign.rs`).
 use crate::fill_sign::scan;
 
@@ -16,6 +16,21 @@ use crate::fill_sign::scan;
 pub(crate) fn open(app: &mut PdfCraftApp, initials: bool, editing: bool) {
     let library = if initials { &app.initials } else { &app.signatures };
     let changes = if editing { library.active_entry().cloned() } else { None };
+    open_pad(app, initials, changes);
+}
+
+/// Opens the pad on saved signature (initials) `i`, as its card's Change does. The active entry stays the one to
+/// place until Apply.
+pub(crate) fn change(app: &mut PdfCraftApp, initials: bool, i: usize) {
+    let library = if initials { &app.initials } else { &app.signatures };
+    if let Some(entry) = library.entries().get(i).cloned() {
+        open_pad(app, initials, Some(entry));
+    }
+}
+
+/// Opens the pad to change `changes`, or with `None` to add an entry.
+fn open_pad(app: &mut PdfCraftApp, initials: bool, changes: Option<LabelledSignature>) {
+    let library = if initials { &app.initials } else { &app.signatures };
     if changes.is_none() && library.is_full() {
         notify_full(app, initials);
         return;
