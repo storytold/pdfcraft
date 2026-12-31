@@ -2206,7 +2206,7 @@ mod tests {
 
     /// A page whose words can't be written keeps its earlier text, counts nothing and is not
     /// edited: the Unicode writer (a character beyond WinAnsi) and the Latin one skip a word with
-    /// no length along `up` or `across`, or no text.
+    /// no length along `up` or `across`, or no text but blanks.
     #[test]
     fn a_replacing_result_with_nothing_writable_keeps_the_earlier_layer() {
         let (flat_up, flat_across) = ([30.0, 0.0], [0.0, 0.0]);
@@ -2216,6 +2216,8 @@ mod tests {
             ("latin, zero up", placed("new", [30.0, 0.0], [0.0, 0.0])),
             ("latin, zero across", placed("new", flat_across, [0.0, 10.0])),
             ("latin, no text", placed("", flat_up, [0.0, 10.0])),
+            ("blanks", placed("  \t", flat_up, [0.0, 10.0])),
+            ("wide blank", placed("\u{3000}", flat_up, [0.0, 10.0])),
         ];
         for (name, word) in cases {
             let (count, same, texts) = replace_with(vec![word]);

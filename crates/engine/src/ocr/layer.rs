@@ -30,11 +30,11 @@ pub(crate) fn validate_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>
     Ok(count)
 }
 
-/// Whether the writers put `w` on the page: it has text and a box with length along both sides.
+/// Whether the writers put `w` on the page: its text isn't blank and its box has length both ways.
 /// Both writers and the replace decision use this one test, so a page is only stripped of its old
 /// text when something is written in its place.
 pub(crate) fn is_writable(w: &PlacedWord) -> bool {
-    !w.text.is_empty() && w.up[0].hypot(w.up[1]) > 0.0 && w.across[0].hypot(w.across[1]) > 0.0
+    !w.text.trim().is_empty() && w.up[0].hypot(w.up[1]) > 0.0 && w.across[0].hypot(w.across[1]) > 0.0
 }
 
 /// Writes the writable words of `words` as one invisible layer.
