@@ -11,7 +11,7 @@ use craft::ui::dialog::dialog_id;
 use craft::ui::display::{Picture, PictureSize};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind};
 use craft::ui::primitives::StrokeWidth;
 use craft::ui::runtime::env::{Env, UnitKind};
 use egui::{CornerRadius, Rect, Stroke, pos2, vec2};
@@ -160,6 +160,14 @@ fn margins_of(f: &DialogFields) -> [f64; 4] {
     MARGIN_KEYS.map(|k| f.number(k).unwrap_or(0.0).max(0.0))
 }
 
+/// Switch all four rows together, before either the preview or OK reads the new box.
+fn box_changed(fields: &mut DialogFields) {
+    let Some(margins) = fields.text("box").and_then(|id| fields.list(id)) else { return };
+    for (key, value) in MARGIN_KEYS.into_iter().zip(margins.into_owned()) {
+        fields.set(key, value);
+    }
+}
+
 /// Draws the media box and the new box inside it, to scale. The media box is in user space and the
 /// margins in physical points, so they are drawn divided by the page's `/UserUnit`, `page_unit`.
 fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, media: [f64; 4], margins: [f64; 4], page_unit: f64) {
@@ -259,7 +267,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
     let units: Vec<NumberUnit> = Unit::ALL.iter().map(|u| NumberUnit::new(unit_id(*u), unit_kind(*u), u.label(), 1.0 / u.per_point())).collect();
     let unit_choices = Unit::ALL.iter().map(|u| (unit_id(*u).to_string(), u.label().into())).collect();
     let mut rows = vec![
-        Param::new("box", tl!("Box"), ParamKind::choice(boxes, Some("crop".to_string()))),
+        Param::new("box", tl!("Box"), ParamKind::choice(boxes, Some("crop".to_string()))).on_change(box_changed),
         Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string()))),
     ];
     for (label, key) in [(tl!("Top"), "top"), (tl!("Bottom"), "bottom"), (tl!("Left"), "left"), (tl!("Right"), "right")] {
@@ -363,16 +371,27 @@ impl PdfCraftApp {
         for (key, v) in MARGIN_KEYS.iter().zip(d.margins) {
             fields.set(*key, v);
         }
+        // Keep each box's opening margins under its choice id. For a drawn crop, switching back
+        // must restore the rectangle, not the page's stored crop box.
+        if let Some(page) = page {
+            for (which, id, _) in BOXES {
+                let margins = if which == d.which { d.margins } else { page_margins(&page, which, page_unit) };
+                fields.set(id, FieldValue::List(margins.map(FieldValue::Number).into()));
+            }
+        }
         fields.set("range", PageRangeOptions::field_value(&d.range));
         let media = page.map(|b| b[0]);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
             // Resizable, so the preview, which fills the room under the fields, grows with it.
-            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields)).shaped(|dialog| {
-                dialog
-                    .resizable(true)
-                    .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
-                    .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
-            })
+            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit))
+                .caption_column(true)
+                .values(Bind::bound(fields))
+                .shaped(|dialog| {
+                    dialog
+                        .resizable(true)
+                        .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
+                        .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
+                })
         });
         crate::dialogs::host::open(self, dialog);
     }
