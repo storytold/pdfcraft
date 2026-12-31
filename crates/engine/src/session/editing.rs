@@ -4,7 +4,7 @@ use super::{
     Arc, DocId, Document, Edit, EditCtx, EditError, Label, MAX_UNDO, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session,
     XFA_REMOVED_PREFIX, XFA_SCRIPTS_OFF, carry_verdict_marks, check_permission, comment_list, display_bytes, display_config, editor_signatures,
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
-    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
+    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa,
 };
 use crate::edit::{comments_without_permission, keep_comments};
 use crate::{EditNotice, MarkKind, print_preview_layers};
@@ -36,6 +36,40 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
         }
         other => other,
     })
+}
+
+/// The template for sharing values among copies of a field: the one the edit or the document
+/// already has (`known`), else the unfiltered one, parsed once and kept in `kept` only if a field
+/// shares a data node.
+fn sharing_template(
+    known: Option<std::sync::Arc<pdfcraft_xfa::model::Template>>,
+    kept: &mut Option<Option<std::sync::Arc<pdfcraft_xfa::model::Template>>>,
+    next: &pdfcraft_cos::Document,
+) -> Option<std::sync::Arc<pdfcraft_xfa::model::Template>> {
+    known.or_else(|| {
+        kept.get_or_insert_with(|| pdfcraft_xfa::template_of(next).ok().filter(pdfcraft_xfa::has_shared_bindings).map(std::sync::Arc::new)).clone()
+    })
+}
+
+/// Give the copies of each field in `written` that share a data node the value the edit gave
+/// it (with `tpl`, the form's template, if it is an XFA form), reporting what could not be
+/// shared. Returns the copies that refused the value, which the data write leaves out.
+fn share_bound_values(
+    next: &mut pdfcraft_cos::Document,
+    tpl: Option<&pdfcraft_xfa::model::Template>,
+    written: &[crate::xfa_form::WrittenField],
+    cx: &mut EditCtx,
+) -> Result<std::collections::HashSet<pdfcraft_cos::ObjRef>, EditError> {
+    let Some(tpl) = tpl.filter(|_| !written.is_empty()) else {
+        return Ok(std::collections::HashSet::new());
+    };
+    let datasets = &mut cx.xfa_datasets;
+    let shared = guard(|| crate::xfa_form::xfa_share_bound_values(next, tpl, written, datasets))
+        .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
+        .map_err(EditError::Write)
+        .inspect_err(|_| discard_edit_callbacks(cx))?;
+    cx.xfa_out.errors.extend(shared.warnings);
+    Ok(shared.skipped)
 }
 
 /// Whether `edit` changes which pages the document has, or their order, size or rotation, by
@@ -228,6 +262,22 @@ impl Session {
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
+    /// Unembed fonts as one undoable [`Edit::UnembedFonts`], and say what it did to each font. The
+    /// plan is this edit's own, made in the one pass that changed the document, not a preview's.
+    pub fn unembed_fonts(
+        &mut self,
+        id: DocId,
+        fonts: Option<Vec<String>>,
+        keep_subset_tag: bool,
+    ) -> Result<pdfcraft_optimize::unembed::Plan, EditError> {
+        let nothing = || EditError::Invalid("unembedding fonts gave no result; the document was not changed".into());
+        let mut begun = self.begin_edit(id, Edit::UnembedFonts { fonts, keep_subset_tag })?.ok_or_else(nothing)?;
+        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+        let plan = begun.cx.unembedded.take();
+        self.finish_edit(id, begun, checked)?;
+        plan.ok_or_else(nothing)
+    }
+
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
     fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
         let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };
@@ -384,27 +434,65 @@ impl Session {
         // every calculation (and a reset recalculates). They read the data, so it is brought up
         // to date first. The fields whose exit scripts ran are noted once the edit is kept.
         let mut exited: Vec<String> = Vec::new();
+        /// The fields edit `e` (and the edits it batches) gives new values, and whether it
+        /// resets the form. `changed`: the fields typed into, whose scripts run. `written`: every
+        /// field given a value, typed or set by a script change, in the order the edit applies
+        /// them, for sharing among copies, each with the field object a script change named (a
+        /// form with duplicate field names); kept apart so script changes run no extra scripts.
+        fn collect(e: &Edit, changed: &mut Vec<String>, written: &mut Vec<crate::xfa_form::WrittenField>, reset: &mut bool) {
+            match e {
+                Edit::SetFieldValue { name, .. } => {
+                    changed.push(name.clone());
+                    written.push((name.clone(), None));
+                }
+                Edit::ApplyScriptChanges { changes } => {
+                    written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| (c.name.clone(), c.object)));
+                }
+                // A reset gives its fields their defaults, in batch order: a named one shares the
+                // default it gave; a whole-form one undoes every value the batch gave before it.
+                Edit::ResetForm { names } => {
+                    *reset = true;
+                    match names {
+                        Some(names) => written.extend(names.iter().map(|n| (n.clone(), None))),
+                        None => written.clear(),
+                    }
+                }
+                Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, written, reset)),
+                _ => {}
+            }
+        }
+        let mut changed: Vec<String> = Vec::new();
+        let mut written: Vec<crate::xfa_form::WrittenField> = Vec::new();
+        let mut reset = false;
+        collect(&edit, &mut changed, &mut written, &mut reset);
+        // Copies of a field that share one data node (`match="global"`) take the value the edit
+        // gave one of them, before every field's value is written into the data (where an
+        // unchanged copy would put the old value back) and before scripts read it. Scripts on or
+        // off: the binding is the form's, not a script's, so a form without scripts (whose
+        // template `xfa::template` leaves out) parses its template once, kept only if a field
+        // shares a node, so the edits after skip the parse.
+        let shared_tpl = if is_xfa && (!written.is_empty() || matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content)) {
+            sharing_template(cx.xfa.clone().or_else(|| doc.xfa_template.clone()), &mut doc.xfa_shared_template, &next)
+        } else {
+            None
+        };
+        let mut xfa_skipped = share_bound_values(&mut next, shared_tpl.as_deref().filter(|_| is_xfa), &written, &mut cx)?;
+        let sync_skip = |cos: &pdfcraft_cos::Document, skipped: &std::collections::HashSet<pdfcraft_cos::ObjRef>| {
+            let mut all = skipped.clone();
+            if let Some(tpl) = shared_tpl.as_deref() {
+                all.extend(crate::xfa_form::unchanged_shared_copies(cos, tpl, &doc.form, &written));
+            }
+            all
+        };
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+                let skip = sync_skip(&next, &xfa_skipped);
                 let datasets = &mut cx.xfa_datasets;
-                let notes = guard(|| xfa_sync_datasets(&mut next, Some(&tpl), datasets))
+                let notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, Some(&tpl), datasets, &skip))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                     .map_err(EditError::Write)?;
                 cx.xfa_out.errors.extend(notes);
             }
-            /// The fields edit `e` (and the edits it batches) gives new values, and whether it
-            /// resets the form.
-            fn collect(e: &Edit, changed: &mut Vec<String>, reset: &mut bool) {
-                match e {
-                    Edit::SetFieldValue { name, .. } => changed.push(name.clone()),
-                    Edit::ResetForm { .. } => *reset = true,
-                    Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, reset)),
-                    _ => {}
-                }
-            }
-            let mut changed: Vec<String> = Vec::new();
-            let mut reset = false;
-            collect(&edit, &mut changed, &mut reset);
             if !changed.is_empty() || reset {
                 let highlight = cx.highlight();
                 let mut run = xfa::XfaRun {
@@ -427,6 +515,12 @@ impl Session {
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
+                // A relayout here replaced field objects after sharing ran, so earlier object refs
+                // in `xfa_skipped` no longer apply; an earlier relayout in the batch (such as an
+                // import before sharing) must not clear exclusions recorded after it.
+                if run.relaid {
+                    xfa_skipped.clear();
+                }
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
                 cx.pages = run.page_count;
@@ -447,8 +541,9 @@ impl Session {
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
-            let (tpl, datasets) = (cx.xfa.as_deref(), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets))
+            let skip = sync_skip(&next, &xfa_skipped);
+            let (tpl, datasets) = (shared_tpl.as_deref().or(cx.xfa.as_deref()), &mut cx.xfa_datasets);
+            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &skip))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;
@@ -686,6 +781,11 @@ impl Session {
         if scope == Scope::Links {
             return Self::refresh_links(doc);
         }
+        // 3D annotations' indexes are /Annots positions too. A comment edit (or its undo) that adds
+        // or removes a 3D annotation changes which models there are: inspect again.
+        if scope == Scope::Comments && doc.editor.as_ref().is_some_and(|e| !reindex_annots_3d(&mut doc.info.annots_3d, &e.cos)) {
+            return Self::refresh(doc);
+        }
         // Metadata edits keep the renderer, which holds the working file anyway.
         if scope != Scope::Metadata {
             Self::release_working(doc);
@@ -732,6 +832,7 @@ impl Session {
                 doc.info.annotations = comment_list(&editor.cos);
                 // Link indexes are positions in /Annots, so comment insertion/deletion can move them.
                 doc.links = OnceLock::new();
+                // So are 3D annotations' (reindexed above).
             }
             Scope::Form => {
                 // PERF: keystroke path, index once. A linear find per field is O(F^2);
@@ -941,7 +1042,7 @@ impl Session {
         }
         doc.info = info;
         doc.config.print_layers = print_preview_layers(Some(&editor.cos), &doc.info.layers);
-        doc.fonts_stale = false;
+        doc.fonts_stale = true;
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
         doc.form = Arc::new(form);
@@ -958,6 +1059,23 @@ impl Session {
         doc.bytes = bytes;
         Ok(())
     }
+}
+
+/// Moves each listed 3D annotation to its current `/Annots` position, after comments were added
+/// or removed around it. `false`, leaving `list` as it was, when the pages no longer show the
+/// same 3D annotations on the same pages (one was added, deleted, moved, or another put in its
+/// place, which its `/Rect` tells): the caller then inspects the file again. A model without a
+/// usable `/Rect` can't be told apart, so it too is inspected again.
+fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::Document) -> bool {
+    let Ok(now) = pdfcraft_annot::shown_model_3d_positions(cos) else { return false };
+    let same = |a: &pdfcraft_render::Annot3d, n: &pdfcraft_annot::Shown3d| a.page == n.page && n.rect.is_some_and(|r| r.map(|v| v as f32) == a.rect);
+    if now.len() != list.len() || !list.iter().zip(&now).all(|(a, n)| same(a, n)) {
+        return false;
+    }
+    for (a, n) in list.iter_mut().zip(&now) {
+        a.index = n.index;
+    }
+    true
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
@@ -1113,5 +1231,56 @@ mod page_count_tests {
                 other => panic!("{said}: {other:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reindex_tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::{Annot3d, Format3d};
+
+    use super::reindex_annots_3d;
+
+    /// A one-page document whose page has `annots` as its `/Annots`.
+    fn cos(annots: &str) -> pdfcraft_cos::Document {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots {annots} >>"),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        pdfcraft_cos::Document::open(Arc::new(out)).expect("opens")
+    }
+
+    fn listed(rect: [f32; 4]) -> Annot3d {
+        Annot3d { page: 0, index: 1, rect, format: Format3d::Prc, view: None }
+    }
+
+    #[test]
+    fn a_model_is_moved_only_when_its_rect_shows_it_is_the_same_one() {
+        let doc = cos("[<< /Type /Annot /Subtype /3D /Rect [350 350 50 50] >>]");
+        // The same model, now first: moved, its /Rect compared normalized.
+        let mut same = [listed([50.0, 50.0, 350.0, 350.0])];
+        assert!(reindex_annots_3d(&mut same, &doc));
+        assert_eq!(same[0].index, 0);
+        // Another model in its place: the list is left as it was, for a fresh inspection.
+        let mut other = [listed([10.0, 10.0, 20.0, 20.0])];
+        assert!(!reindex_annots_3d(&mut other, &doc));
+        assert_eq!(other[0].index, 1);
+        // A model without four numbers in its /Rect can't be told apart, so it is inspected again.
+        let mut unsure = [listed([0.0; 4])];
+        assert!(!reindex_annots_3d(&mut unsure, &cos("[<< /Type /Annot /Subtype /3D /Rect [0 0 1] >>]")));
     }
 }
