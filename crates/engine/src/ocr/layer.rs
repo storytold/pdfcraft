@@ -30,8 +30,18 @@ pub(crate) fn validate_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>
     Ok(count)
 }
 
+/// Whether the writers put `w` on the page: it has text and a box with length along both sides.
+/// Both writers and the replace decision use this one test, so a page is only stripped of its old
+/// text when something is written in its place.
+pub(crate) fn is_writable(w: &PlacedWord) -> bool {
+    !w.text.is_empty() && w.up[0].hypot(w.up[1]) > 0.0 && w.across[0].hypot(w.across[1]) > 0.0
+}
+
+/// Writes the writable words of `words` as one invisible layer.
 pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) -> Result<(), EditError> {
     validate_words(words)?;
+    let kept: Vec<PlacedWord> = words.iter().filter(|w| is_writable(w)).cloned().collect();
+    let words = &kept[..];
     // Keep the existing Latin layout, including Helvetica's proportional advance widths.
     if words.iter().all(|w| {
         w.text
@@ -102,9 +112,6 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
     let mut content = String::from("/OCR BMC\nq\nBT\n3 Tr\n");
     for w in words {
         let count = w.text.chars().count();
-        if count == 0 || w.up[0].hypot(w.up[1]) <= 0.0 || w.across[0].hypot(w.across[1]) <= 0.0 {
-            continue;
-        }
         let mut start = 0;
         let mut run = Vec::new();
         let mut font_index = None;

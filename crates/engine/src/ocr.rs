@@ -1187,11 +1187,18 @@ impl Session {
     /// [`Self::apply_ocr`]; with `replace`, each page that gets words loses its invisible text
     /// first, in the same step ([`OcrSettings::replace_invisible_text`]). A page whose invisible
     /// text can't come off whole gets no words (a job passes it over before reading; a document
-    /// changed since is judged here), and the other pages are still written.
+    /// changed since is judged here), and the other pages are still written. A page with no
+    /// writable word ([`layer::is_writable`]) keeps what it has and counts nothing; the count is
+    /// the words written.
     fn apply_ocr_with(&mut self, id: DocId, found: &[OcrPage], replace: bool) -> Result<usize, EditError> {
         let mut edits: Vec<Edit> = Vec::new();
         let mut words = 0usize;
-        for p in found.iter().filter(|p| !p.words.is_empty()) {
+        for p in found {
+            layer::validate_words(&p.words)?;
+            let writable: Vec<_> = p.words.iter().filter(|w| layer::is_writable(w)).cloned().collect();
+            if writable.is_empty() {
+                continue;
+            }
             if replace {
                 match self.get(id).map_or(pdfcraft_edit::InvisibleText::Stays, |d| d.invisible_text(p.page)) {
                     pdfcraft_edit::InvisibleText::Stays => continue,
@@ -1199,8 +1206,8 @@ impl Session {
                     pdfcraft_edit::InvisibleText::None => {}
                 }
             }
-            words += p.words.len();
-            edits.push(Edit::AddOcrText { page: p.page, words: p.words.clone() });
+            words += writable.len();
+            edits.push(Edit::AddOcrText { page: p.page, words: writable });
         }
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Recognize text".into(), edits })?;
@@ -2178,6 +2185,55 @@ mod tests {
         s.apply_ocr_checked(id, &found[1..], &renewed).unwrap();
         for (page, text) in crate::tests::page_texts(&s, id).iter().enumerate() {
             assert!(text.contains("word") && !text.contains("earlier"), "page {page}, applied page by page: {text:?}");
+        }
+    }
+
+    fn placed(text: &str, across: [f64; 2], up: [f64; 2]) -> PlacedWord {
+        PlacedWord { text: text.into(), origin: [20.0, 50.0], across, up, confidence: None, source: "ocrs".into() }
+    }
+
+    /// Applies `words` to page 0 of a page that has an earlier layer, replacing; returns the count
+    /// and whether the document's bytes and history stayed as they were.
+    fn replace_with(words: Vec<PlacedWord>) -> (usize, bool, Vec<String>) {
+        let (mut s, id) = scan_with_an_earlier_layer();
+        let guard = s.ocr_job(id, &[], OcrSettings { replace_invisible_text: true, ..Default::default() }).unwrap().guard;
+        let (bytes, step) = (s.get(id).unwrap().bytes.clone(), s.get(id).unwrap().undo_step());
+        let page = OcrPage { page: 0, words, already_on_page: 0, skipped: None, notes: Vec::new() };
+        let count = s.apply_ocr_checked(id, &[page], &guard).unwrap();
+        let same = Arc::ptr_eq(&bytes, &s.get(id).unwrap().bytes) && step == s.get(id).unwrap().undo_step();
+        (count, same, crate::tests::page_texts(&s, id))
+    }
+
+    /// A page whose words can't be written keeps its earlier text, counts nothing and is not
+    /// edited: the Unicode writer (a character beyond WinAnsi) and the Latin one skip a word with
+    /// no length along `up` or `across`, or no text.
+    #[test]
+    fn a_replacing_result_with_nothing_writable_keeps_the_earlier_layer() {
+        let (flat_up, flat_across) = ([30.0, 0.0], [0.0, 0.0]);
+        let cases = [
+            ("unicode, zero up", placed("日本", [30.0, 0.0], [0.0, 0.0])),
+            ("unicode, zero across", placed("日本", flat_across, [0.0, 10.0])),
+            ("latin, zero up", placed("new", [30.0, 0.0], [0.0, 0.0])),
+            ("latin, zero across", placed("new", flat_across, [0.0, 10.0])),
+            ("latin, no text", placed("", flat_up, [0.0, 10.0])),
+        ];
+        for (name, word) in cases {
+            let (count, same, texts) = replace_with(vec![word]);
+            assert_eq!(count, 0, "{name}");
+            assert!(same, "{name}: the document changed");
+            assert!(texts.concat().contains("earlier"), "{name}: {texts:?}");
+        }
+    }
+
+    /// One writable word is enough: the old layer comes off and only the writable word counts.
+    #[test]
+    fn one_writable_word_replaces_the_earlier_layer_and_counts_alone() {
+        for skipped in [placed("日本", [30.0, 0.0], [0.0, 0.0]), placed("zero", [0.0, 0.0], [0.0, 10.0])] {
+            let (count, same, texts) = replace_with(vec![skipped, placed("fresh", [40.0, 0.0], [0.0, 10.0])]);
+            let text = texts.concat();
+            assert_eq!(count, 1);
+            assert!(!same);
+            assert!(text.contains("fresh") && !text.contains("earlier") && !text.contains("日本") && !text.contains("zero"), "{text:?}");
         }
     }
 
