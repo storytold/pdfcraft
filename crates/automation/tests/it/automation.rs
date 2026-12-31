@@ -123,9 +123,11 @@ fn saving_a_pdf_keeps_the_destinations_extended_attributes() {
             assert_eq!(&bytes[..len], *value, "full={full}, {name}");
         }
     }
-    // Save As preserves the destination's metadata, not attributes from the open input file.
+    // Save As preserves the destination's metadata, not attributes from the open input file. The
+    // destination starts as the document's last-saved bytes, so the save may replace it. It is
+    // written from those bytes rather than copied, so no attribute of the input comes with it.
     let other = dir.join("other.pdf");
-    std::fs::write(&other, fixture(1)).unwrap();
+    std::fs::write(&other, std::fs::read(&target).unwrap()).unwrap();
     setxattr(&other, "com.pdfcraft.test", b"destination", XattrFlags::empty()).unwrap();
     ok(&mut a, "doc_save", json!({"doc": doc, "path": "other.pdf"}));
     let mut bytes = [0u8; 256];
