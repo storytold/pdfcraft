@@ -15424,6 +15424,7 @@ fn added_text_keeps_the_spaces_that_open_a_line() {
     assert_eq!(rows("Items:\n    first\n  second one", 200.0), ["Items:", "    first", "  second one"]);
     assert_eq!(rows("  one two three four", 60.0), ["  one two", "three four"]);
     assert_eq!(rows("      wide", 20.0), ["      wide"]);
+    assert_eq!(rows("  one two  \n\nnext", 41.0), ["  one two", "", "next"], "a space that no longer fits adds no row");
 }
 
 /// Character spacing on added text (#4245) is the PDF's `Tc`, kept in `/PCAdded` so the item

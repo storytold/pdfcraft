@@ -60,6 +60,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // The spaces that open a paragraph are drawn, but are no row of their own: the first word
         // stays beside them. The space where a row ends is dropped.
         let mut opening = true;
+        let rows_before = out.len();
         for (i, word) in para.split(' ').enumerate() {
             let word_w = measure(word);
             let joins = !line.is_empty() || (opening && i > 0);
@@ -77,7 +78,10 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
             }
             opening &= word.is_empty();
         }
-        out.push((line, rtl, index));
+        // A space that ended the last full row leaves nothing for a row of its own.
+        if !line.is_empty() || out.len() == rows_before {
+            out.push((line, rtl, index));
+        }
     }
     out
 }
