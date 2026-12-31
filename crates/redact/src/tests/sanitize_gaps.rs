@@ -67,22 +67,58 @@ fn multimedia_embedded_data_is_an_attachment() {
     assert!(!holds(&bytes, "MODEL-SECRET"), "the 3D model survived");
 }
 
-/// A hidden template page (`/Names /Templates`) is not one of the document's pages, but it still
-/// holds its content: full removal (Sanitize Document) takes it out of the saved file.
-#[test]
-fn a_hidden_template_page_goes_with_sanitize() {
+/// A document of one visible page and one hidden template page (`/Names /Templates`) whose content
+/// is `TEMPLATE-SECRET`, with `catalog` as its catalog.
+fn template_fixture(catalog: &[u8]) -> Document {
     let objs: Vec<Vec<u8>> = vec![
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 5 0 R] >> >> >>".to_vec(),
+        catalog.to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
         stream("", b"BT ET"),
         b"<< /Type /Page /MediaBox [0 0 300 300] /Contents 6 0 R >>".to_vec(),
         stream("", b"BT /F1 10 Tf 10 100 Td (TEMPLATE-SECRET) Tj ET"),
     ];
-    let mut doc = pdf(objs);
+    pdf(objs)
+}
+
+/// A hidden template page (`/Names /Templates`) is not one of the document's pages, but it still
+/// holds its content: full removal (Sanitize Document) takes it out of the saved file.
+#[test]
+fn a_hidden_template_page_goes_with_sanitize() {
+    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 5 0 R] >> >> >>");
     assert!(saved_bytes(&doc).windows(15).any(|w| w == b"TEMPLATE-SECRET"), "the template page is in the file before");
     sanitize(&mut doc).unwrap();
     let bytes = saved_bytes(&doc);
     assert!(!bytes.windows(15).any(|w| w == b"TEMPLATE-SECRET"), "the hidden template page survived sanitize");
     Document::open(Arc::new(bytes)).expect("the sanitized file reads back");
+}
+
+/// Template pages are form machinery, so they belong to Form fields: removing scripts alone leaves
+/// them, as it leaves the form's fields.
+#[test]
+fn removing_scripts_keeps_the_template_pages() {
+    let mut doc = template_fixture(
+        b"<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /Named /N /NextPage >> /Names << /Templates << /Names [(t) 5 0 R] >> >> >>",
+    );
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(saved_bytes(&doc).windows(15).any(|w| w == b"TEMPLATE-SECRET"), "scripts-only removal took the template page");
+}
+
+/// Form fields removal takes the template pages, and the scan counts them under Form fields, so a
+/// category-by-category removal reports them. An AcroForm with no fields counts its own item too.
+#[test]
+fn form_fields_removal_takes_the_template_pages_and_the_scan_counts_them() {
+    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) 5 0 R] >> >> >>");
+    assert_eq!(scan_only(&doc, &[Hidden::FormFields]), [(Hidden::FormFields, 1)], "the template page is counted");
+    let done = remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    assert_eq!(done, [(Hidden::FormFields, 1)]);
+    assert!(!saved_bytes(&doc).windows(15).any(|w| w == b"TEMPLATE-SECRET"), "form fields removal left the template page");
+
+    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> /Names << /Templates << /Names [(t) 5 0 R] >> >> >>");
+    assert_eq!(scan_only(&doc, &[Hidden::FormFields]), [(Hidden::FormFields, 2)], "the AcroForm and the template page are counted");
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!bytes.windows(15).any(|w| w == b"TEMPLATE-SECRET"), "form fields removal left the template page");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    assert!(saved.get(saved.root().unwrap()).as_dict().is_some_and(|c| c.get(b"AcroForm").is_none()), "the AcroForm is gone");
 }

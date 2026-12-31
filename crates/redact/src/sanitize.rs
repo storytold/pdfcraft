@@ -19,7 +19,9 @@ pub enum Hidden {
     Attachments,
     /// Comments and markup annotations (with their pop-ups).
     Comments,
-    /// Interactive form fields (flattened: their appearance stays as page content).
+    /// Interactive form fields (flattened: their appearance stays as page content), and the
+    /// template pages a form's script spawns pages from (`/Names /Templates`), which are kept out
+    /// of the page tree but still hold content.
     FormFields,
     /// Text drawn invisibly (render modes 3 and 7) or wholly off the page.
     HiddenText,
@@ -1098,13 +1100,15 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 Hidden::Comments => annots().iter().filter(|a| is_comment(a.name(b"Subtype").unwrap_or(b""))).count(),
                 Hidden::FormFields => {
                     let n = pdfcraft_forms::fields(doc).len();
-                    if n > 0 {
+                    let fields = if n > 0 {
                         n
                     } else if cat.contains(b"AcroForm") {
                         1
                     } else {
                         0
-                    }
+                    };
+                    // the template pages a form's script spawns pages from
+                    fields + sub(doc, names(), b"Templates").map_or(0, |t| name_tree_len(doc, &t))
                 }
                 Hidden::HiddenText => content_pass(&mut doc2, true, false, false).map(|(n, _)| n).unwrap_or(0),
                 Hidden::HiddenLayers => {
@@ -1313,13 +1317,16 @@ pub(crate) fn remove_counted(
     every_page: bool,
 ) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
-    let (root, _) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+    let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
     let mut done = Vec::new();
     // What a full save keeps before anything is removed: an image that leaves, by whatever route
     // below, takes a shared JBIG2 dictionary with it (`unshare_unmarked`, last).
     let kept_before = crate::globals::kept(doc)?;
-    let has_acroform = doc.get(root).as_dict().is_some_and(|d| d.contains(b"AcroForm"));
-    let fields = which.contains(&Hidden::FormFields) && (count(Hidden::FormFields) > 0 || has_acroform);
+    let has_acroform = root_dict.contains(b"AcroForm");
+    // The FormFields count includes the template pages, which are not fields: only a count above
+    // them means there are fields to flatten.
+    let template_pages = sub(doc, &root_dict, b"Names").and_then(|n| sub(doc, &n, b"Templates")).map_or(0, |t| name_tree_len(doc, &t));
+    let fields = which.contains(&Hidden::FormFields) && (count(Hidden::FormFields) > template_pages || has_acroform);
     // Pages' annotation lists change only for these; otherwise every page is left as it is.
     let annotations = every_page || fields || which.iter().any(|h| matches!(h, Hidden::Comments | Hidden::Attachments | Hidden::LinksActionsScripts));
     // Every annotation the pages list now: whatever is no longer listed at the end (flattened
@@ -1360,6 +1367,7 @@ pub(crate) fn remove_counted(
     let off = hidden_layers(doc);
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
+    let mut templates_removed = false;
     for &h in which {
         match h {
             Hidden::Metadata => {
@@ -1415,6 +1423,12 @@ pub(crate) fn remove_counted(
             }
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
+                // The template pages go with the form that spawns pages from them.
+                if let Some(n) = names.as_mut()
+                    && n.remove(b"Templates").is_some()
+                {
+                    templates_removed = true;
+                }
             }
             Hidden::PrivateData => {
                 for page in page_thumbnails(doc) {
@@ -1429,15 +1443,6 @@ pub(crate) fn remove_counted(
         if n > 0 {
             done.push((h, n));
         }
-    }
-    // Hidden template pages (the pages a form's template spawns pages from) belong to no category
-    // of their own, so they go only with full removal (Sanitize Document, every category chosen).
-    let mut templates_removed = false;
-    if HIDDEN.iter().all(|h| which.contains(h))
-        && let Some(n) = names.as_mut()
-        && n.remove(b"Templates").is_some()
-    {
-        templates_removed = true;
     }
     if let Some(n) = names {
         cat.set(b"Names".to_vec(), Object::Dict(n));
