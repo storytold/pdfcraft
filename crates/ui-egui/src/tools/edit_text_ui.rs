@@ -636,28 +636,29 @@ impl LineEditor {
     }
 
     /// The typing the page doesn't have yet, as a rewrite of the paragraph that changes nothing else: `None` when the box
-    /// holds the page's text. Applied before a format, it makes the typing and the format two undo steps (#9549). The
+    /// held the page's text. `typed` is the box's text before the format, which can change it (a list press puts its
+    /// markers in). Applied before the format, it makes the typing and the format two undo steps (#9549). The
     /// rows' alignments go with it, since the page doesn't record them: those from before this format, carried over to
     /// the typed text, so a row alignment picked now stays in the format's step.
     ///
     /// Also `None` when the typing has to go in with the format, as one step: typing that empties the paragraph or
     /// leaves an empty line in it can change which paragraphs the page has, so the format could no longer name this one;
     /// and a font this format brings may be what the typed characters need.
-    pub(crate) fn typing_style(&self) -> Option<pdfcraft_engine::BlockStyle> {
+    pub(crate) fn typing_style(&self, typed: &str) -> Option<pdfcraft_engine::BlockStyle> {
         // A blank row at the start counts too; a line break at the end leaves none.
-        let reflows = self.text.trim().is_empty() || self.text.trim_end().lines().any(|line| line.trim().is_empty());
-        (self.text != self.original && !reflows && self.font_resource.is_none())
-            .then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(), ..Default::default() })
+        let reflows = typed.trim().is_empty() || typed.trim_end().lines().any(|line| line.trim().is_empty());
+        (typed != self.original && !reflows && self.font_resource.is_none())
+            .then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(typed), ..Default::default() })
     }
 
-    fn typed_aligns(&self) -> Vec<Option<pdfcraft_engine::TextAlign>> {
-        pdfcraft_engine::paragraph_align::remap(&self.original, &self.text, &self.look0.aligns)
+    fn typed_aligns(&self, typed: &str) -> Vec<Option<pdfcraft_engine::TextAlign>> {
+        pdfcraft_engine::paragraph_align::remap(&self.original, typed, &self.look0.aligns)
     }
 
-    /// After [`Self::typing_style`]'s rewrite: the page has the typed text; the format is still to apply.
-    pub(crate) fn typing_applied(&mut self) {
-        self.look0.aligns = self.typed_aligns();
-        self.original = self.text.clone();
+    /// After [`Self::typing_style`]'s rewrite: the page has the `typed` text; the format is still to apply.
+    pub(crate) fn typing_applied(&mut self, typed: &str) {
+        self.look0.aligns = self.typed_aligns(typed);
+        self.original = typed.to_owned();
     }
 
     /// After applying formatting: the paragraph now has it. The selection stays, so the next

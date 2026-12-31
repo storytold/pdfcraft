@@ -428,12 +428,13 @@ impl PdfCraftApp {
         }
     }
 
-    /// Apply the open paragraph's formatting as one change; the paragraph stays open.
-    pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
+    /// Apply the open paragraph's formatting as one change; the paragraph stays open. `before` is the box's text before
+    /// that formatting: the markers a list press puts in are part of the format, not typing.
+    pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor, before: &str) {
         // Typing the page doesn't have yet goes in first, as its own step, so Undo takes back the format alone (#9549).
-        let typed = match ed.typing_style() {
+        let typed = match ed.typing_style(before) {
             Some(style) => {
-                let typing = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+                let typing = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: before.to_owned(), style };
                 if !self.apply_edit(ctx, typing) {
                     self.views[index].session.line_editor = Some(ed);
                     return;
@@ -446,10 +447,10 @@ impl PdfCraftApp {
                 let kept = self
                     .session
                     .get(id)
-                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
+                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(before.split_whitespace())))
                     .unwrap_or(false);
                 if kept {
-                    ed.typing_applied();
+                    ed.typing_applied(before);
                 } else if self.session.undo(id).is_err() {
                     self.views[index].session.line_editor = Some(ed);
                     return;

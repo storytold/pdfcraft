@@ -5646,7 +5646,7 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
 }
 
 /// Format text ▸ Numbered list, and Bulleted list, on the paragraph being edited, then only the
-/// keyboard: the button sets the list as one undo step and keeps the caret at the end of the text;
+/// keyboard: the button sets the list as one undo step, marker and list together, and keeps the caret at the end of the text;
 /// Enter there starts the next item and typing goes after its marker; deleting item 2's row
 /// whole numbers the item below it 2 (the list numbers one after another); Enter in an empty item
 /// ends the list and typing goes where its marker was; Backspace right after a marker takes the
@@ -5669,21 +5669,43 @@ fn a_list_set_in_format_text_goes_on_with_enter_and_stops_with_backspace() {
         h.run_steps(1);
     };
     let chars = |s: String| s.chars().count();
-    for (button, first, second, third) in [("Numbered list", "1. ", "2. ", "3. "), ("Bulleted list", "• ", "• ", "• ")] {
+    // The paragraph open with the caret at its end, `more` typed there, then the button pressed.
+    let pressed = |button: &str, more: &str| {
         let mut h = harness(1, |_| {});
         assert!(h.execute("edit.edit_text"));
         h.run_steps(2);
         open_paragraph(&mut h);
         h.key_press_modifiers(Modifiers::COMMAND, Key::End);
-        h.run_steps(1);
+        typed(&mut h, None, more);
         h.get_by_role_and_label(Role::Button, button).click();
         h.run_steps(4);
-        {
-            let s = h.state();
-            let doc = s.session.get(s.views[0].id).unwrap();
-            assert_eq!(doc.can_undo(), Some("Edit text"), "{button}");
-            assert_eq!(doc.text_blocks(0)[0].editor_text, format!("{first}Page 1"), "{button}");
-        }
+        h
+    };
+    let on_page = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        (doc.text_blocks(0)[0].editor_text.clone(), doc.can_undo().map(str::to_owned))
+    };
+    let undo = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(4);
+    };
+    let step = Some("Edit text".to_owned());
+    for (button, first, second, third) in [("Numbered list", "1. ", "2. ", "3. "), ("Bulleted list", "• ", "• ", "• ")] {
+        // One Undo takes back the marker and the list together: the page is as it was opened.
+        let mut h = pressed(button, "");
+        assert_eq!(on_page(&h), (format!("{first}Page 1"), step.clone()), "{button}");
+        undo(&mut h);
+        assert_eq!(on_page(&h), ("Page 1".to_owned(), None), "{button}: one Undo takes back the marker and the list");
+        // Typing from before the press is a step of its own, without the marker (#9549).
+        let mut h = pressed(button, "!");
+        assert_eq!(on_page(&h), (format!("{first}Page 1!"), step.clone()), "{button}");
+        undo(&mut h);
+        assert_eq!(on_page(&h), ("Page 1!".to_owned(), step.clone()), "{button}: the first Undo keeps the typing alone");
+        undo(&mut h);
+        assert_eq!(on_page(&h), ("Page 1".to_owned(), None), "{button}: the second takes back the typing");
+
+        let mut h = pressed(button, "");
         typed(&mut h, Some(Key::Enter), "Two");
         assert_eq!(text(&h), format!("{first}Page 1\n{second}Two"), "{button}");
         typed(&mut h, Some(Key::Enter), "Three");

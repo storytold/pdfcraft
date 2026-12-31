@@ -101,7 +101,8 @@ fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, which: Reco
         Recolour::Paragraph => {
             if let Some(mut ed) = app.views.get(view).and_then(|v| v.session.line_editor.clone()) {
                 ed.look.set_color(rgb);
-                app.apply_line_format(ctx, view, ed);
+                let text = ed.text.clone();
+                app.apply_line_format(ctx, view, ed, &text);
             }
         }
         Recolour::Draft => {
@@ -745,7 +746,7 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
             let before = (ed.text.clone(), ed.selection);
             if apply_paragraph(ctx, app, &mut ed, &changes) {
                 let listed = ed.list.iter().any(|on| *on).then(|| (ed.text.clone(), ed.selection));
-                app.apply_line_format(ctx, view, *ed);
+                app.apply_line_format(ctx, view, *ed, &before.0);
                 if let Some((text, selection)) = listed
                     && let Some(open) = app.views.get_mut(view).and_then(|v| v.session.line_editor.as_mut())
                 {
