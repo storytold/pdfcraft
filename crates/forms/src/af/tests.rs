@@ -475,6 +475,10 @@ fn dates_times_and_masks() {
     assert_eq!(format_value(&Format::Time("h:MM tt".into()), "14:05"), "2:05 pm");
     assert_eq!(format_value(&Format::Time("HH:MM".into()), "2:05 pm"), "14:05");
     assert_eq!(format_value(&Format::Special(2), "5551234567"), "(555) 123-4567");
+    let phone = Format::Special(2);
+    assert_eq!(keystroke(&phone, "Phone", "555-1234"), Ok("555-1234".into()), "a local number");
+    assert_eq!(format_value(&phone, "5551234"), "555-1234");
+    assert!(keystroke(&phone, "Phone", "555-123").is_err() && keystroke(&phone, "Phone", "55512345").is_err());
     assert_eq!(format_value(&Format::Special(3), "123-45-6789"), "123-45-6789");
     assert!(keystroke(&Format::Special(0), "Zip", "1234").is_err());
     assert_eq!(format_value(&Format::Mask("AA-9999".into()), "ab1234"), "ab-1234");
