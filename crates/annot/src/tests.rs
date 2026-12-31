@@ -1505,7 +1505,7 @@ fn stamps_draw_their_label_and_by_line() {
     let shape = Shape::Stamp {
         rect: [100.0, 100.0, 260.0, 142.0],
         stamp: StampKind::DynApproved,
-        lang: StampLang::En,
+        label: None,
         by: Some("By Ada at 2:14 pm, Oct 02, 2026".into()),
     };
     let i = add_annotation(
@@ -1518,7 +1518,7 @@ fn stamps_draw_their_label_and_by_line() {
     assert_eq!((s.subtype.as_str(), s.index), ("Stamp", i));
     let ap = ap_content(&doc, &list(&doc, 0)[i]);
     assert!(ap.contains("(APPROVED) Tj") && ap.contains("(By Ada at 2:14 pm, Oct 02, 2026) Tj") && ap.contains("/HelvB"), "{ap}");
-    let sign = Shape::Stamp { rect: [100.0, 300.0, 220.0, 330.0], stamp: StampKind::SignHere, lang: StampLang::En, by: None };
+    let sign = Shape::Stamp { rect: [100.0, 300.0, 220.0, 330.0], stamp: StampKind::SignHere, label: None, by: None };
     let j = add_annotation(
         &mut doc,
         &NewAnnotation { page: 0, style: Style::default_for(&sign), shape: sign, contents: String::new(), author: "Ada".into() },
@@ -1557,7 +1557,7 @@ fn a_stamp_line_draws_names_outside_winansi_and_fits_the_stamp() {
         let line = format!("By {name} at {at}");
         for width in [160.0, 90.0] {
             let rect = [100.0, 100.0, 100.0 + width, 142.0];
-            let dynamic = Shape::Stamp { lang: Default::default(), rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let dynamic = Shape::Stamp { label: None, rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
             let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line.clone()) };
             for shape in [dynamic, custom] {
                 let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: name.into() };
@@ -1578,7 +1578,7 @@ fn a_stamp_line_draws_names_outside_winansi_and_fits_the_stamp() {
 /// when it has no line.
 fn dynamic_stamp_line(name: &str, width: f64, height: f64) -> Option<(f64, String)> {
     let shape = Shape::Stamp {
-        lang: Default::default(),
+        label: None,
         rect: [100.0, 100.0, 100.0 + width, 100.0 + height],
         stamp: StampKind::DynApproved,
         by: Some(format!("By {name} at 10:37 pm, Dec 24, 2026")),
@@ -1629,7 +1629,7 @@ fn a_stamp_is_marked_only_for_a_character_it_draws() {
             let (w, h) = if turn == 90 { (height, width) } else { (width, height) };
             let rect = [100.0, 100.0, 100.0 + w, 100.0 + h];
             let line = format!("By {name} at 10:37 pm, Dec 24, 2026");
-            let dynamic = Shape::Stamp { lang: Default::default(), rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let dynamic = Shape::Stamp { label: None, rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
             let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line) };
             for shape in [dynamic, custom] {
                 let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() };
@@ -1648,7 +1648,7 @@ fn a_stamp_is_marked_only_for_a_character_it_draws() {
 #[test]
 fn a_widened_stamp_that_had_no_line_can_be_restyled() {
     let stamp = Shape::Stamp {
-        lang: Default::default(),
+        label: None,
         rect: [100.0, 100.0, 112.0, 142.0],
         stamp: StampKind::DynApproved,
         by: Some("By 王 at 10:37 pm, Dec 24, 2026".into()),
@@ -1664,95 +1664,30 @@ fn a_widened_stamp_that_had_no_line_can_be_restyled() {
     assert_eq!(pdfcraft_fonts::undrawn_mark(d), Some('王'));
 }
 
+/// A stamp placed with a translated label shows it, also once restyled, with the Central European
+/// letters WinAnsi lacks; one Helvetica has no glyph for is reported.
 #[test]
-fn every_language_has_its_own_stamp_label() {
-    let expected = [
-        (StampLang::En, "PRELIMINARY RESULTS"),
-        (StampLang::Fr, "RÉSULTATS PRÉLIMINAIRES"),
-        (StampLang::De, "VORLÄUFIGE ERGEBNISSE"),
-        (StampLang::Es, "RESULTADOS PRELIMINARES"),
-        (StampLang::It, "RISULTATI PRELIMINARI"),
-        (StampLang::Pt, "RESULTADOS PRELIMINARES"),
-        (StampLang::Ca, "RESULTATS PRELIMINARS"),
-        (StampLang::Nb, "FORELØPIGE RESULTATER"),
-        (StampLang::Fi, "ALUSTAVAT TULOKSET"),
-        (StampLang::Id, "HASIL AWAL"),
-        (StampLang::PtPt, "RESULTADOS PRELIMINARES"),
-        (StampLang::Cs, "PŘEDBĚŽNÉ VÝSLEDKY"),
-        (StampLang::Pl, "WYNIKI WSTĘPNE"),
-        (StampLang::Sl, "PRELIMINARNI REZULTATI"),
-        (StampLang::Tr, "ÖN SONUÇLAR"),
-        (StampLang::Lt, "PRELIMINARŪS REZULTATAI"),
-        (StampLang::Sq, "REZULTATE PARAPRAKE"),
-        (StampLang::Ro, "REZULTATE PRELIMINARE"),
-        (StampLang::Hu, "ELŐZETES EREDMÉNYEK"),
-    ];
-    assert_eq!(expected.len(), StampLang::ALL.len(), "one expectation per language");
-    for (lang, label) in expected {
-        assert_eq!(StampKind::PreliminaryResults.label_in(lang), label, "{}", lang.code());
-    }
-}
-
-#[test]
-fn stamps_are_drawn_in_their_language() {
+fn a_stamp_shows_the_label_it_was_placed_with() {
     let mut doc = fixture();
-    let shape = Shape::Stamp { rect: [100.0, 100.0, 260.0, 142.0], stamp: StampKind::Confidential, lang: StampLang::Fr, by: None };
-    let i = add_annotation(
-        &mut doc,
-        &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() },
-        &Meta::default(),
-    )
-    .unwrap();
-    assert!(ap_content(&doc, &list(&doc, 0)[i]).contains("(CONFIDENTIEL) Tj"));
-    let shape = Shape::Stamp { rect: [100.0, 200.0, 300.0, 242.0], stamp: StampKind::PreliminaryResults, lang: StampLang::Cs, by: None };
-    let i = add_annotation(
-        &mut doc,
-        &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() },
-        &Meta::default(),
-    )
-    .unwrap();
-    let ap = ap_content(&doc, &list(&doc, 0)[i]);
-    assert!(!ap.contains('?'), "every Czech letter has a glyph: {ap}");
-    let shape =
-        Shape::Stamp { rect: [100.0, 300.0, 300.0, 342.0], stamp: StampKind::DynApproved, lang: StampLang::Pl, by: Some("Przez Łukasz".into()) };
-    let i = add_annotation(
-        &mut doc,
-        &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Łukasz".into() },
-        &Meta::default(),
-    )
-    .unwrap();
-    assert!(!ap_content(&doc, &list(&doc, 0)[i]).contains('?'), "a Polish name is drawn");
-    assert!(appearance::undrawable_text(&list(&doc, 0)[i]).is_none(), "and is not reported as undrawable");
-    let shape =
-        Shape::Stamp { rect: [100.0, 400.0, 300.0, 442.0], stamp: StampKind::DynApproved, lang: StampLang::Pl, by: Some("Łukasz \u{13000}".into()) };
-    let i = add_annotation(
-        &mut doc,
-        &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Łukasz".into() },
-        &Meta::default(),
-    )
-    .unwrap();
-    assert_eq!(appearance::undrawable_text(&list(&doc, 0)[i]).map(|u| u.1), Some('\u{13000}'), "only the letter with no glyph is reported");
-    assert_eq!(StampLang::for_interface("ja"), StampLang::En, "no translation falls back to English");
-    for lang in StampLang::ALL {
-        assert_eq!(StampLang::for_interface(lang.code()), lang);
-        assert!(StampKind::ALL.iter().all(|k| k.size_in(lang).0 >= 80.0 && !k.label_in(lang).is_empty()));
-        let by = lang.by_sample();
-        let drawn = |t: &str| pdfcraft_fonts::first_undrawable(&appearance::fold_extra(t)).is_none();
-        assert!(StampKind::ALL.iter().all(|k| drawn(k.label_in(lang))) && drawn(&by), "{lang:?} is drawn in Helvetica");
-    }
-}
+    let place = |doc: &mut Document, label: &str| {
+        let shape = Shape::Stamp { rect: [100.0, 100.0, 300.0, 142.0], stamp: StampKind::PreliminaryResults, label: Some(label.into()), by: None };
+        let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() };
+        add_annotation(doc, &new, &Meta::default()).unwrap()
+    };
+    let french = place(&mut doc, "PROVISOIRE");
+    let opacity = StyleChange { opacity: Some(0.5), ..Default::default() };
+    set_style(&mut doc, 0, french, opacity, &Meta::default()).unwrap();
+    let ap = ap_content(&doc, &list(&doc, 0)[french]);
+    assert!(ap.contains("(PROVISOIRE) Tj") && !ap.contains("PRELIMINARY"), "{ap}");
 
-#[test]
-fn a_stamp_in_a_language_this_version_lacks_keeps_its_artwork() {
-    let mut d = Dict::new();
-    d.set(b"Subtype".to_vec(), Object::name("Stamp"));
-    d.set(b"Rect".to_vec(), Object::Array([100.0, 100.0, 220.0, 130.0].into_iter().map(Object::Real).collect()));
-    d.set(b"Name".to_vec(), Object::name("Approved"));
-    d.set(b"PCStamp".to_vec(), Object::Bool(true));
-    d.set(b"PCLang".to_vec(), Object::name("fr"));
-    assert!(appearance::build(&bare_doc(), &d).is_some());
-    d.set(b"PCLang".to_vec(), Object::name("ja"));
-    assert!(appearance::build(&bare_doc(), &d).is_none(), "not redrawn in English");
+    let czech = place(&mut doc, "PŘEDBĚŽNÉ VÝSLEDKY");
+    assert!(!ap_content(&doc, &list(&doc, 0)[czech]).contains('?'), "every Czech letter has a glyph");
+    assert_eq!(appearance::undrawable_text(&list(&doc, 0)[czech]), None);
+    let japanese = place(&mut doc, "承認");
+    assert_eq!(appearance::undrawable_text(&list(&doc, 0)[japanese]), Some(("the stamp's label", '承')));
+
+    let width = |label: &str| StampKind::PreliminaryResults.size_for(label).0;
+    assert!(width("PŘEDBĚŽNÉ VÝSLEDKY A ZÁVĚRY") > width("PŘEDBĚŽNÉ VÝSLEDKY"), "the stamp grows with its label");
 }
 
 #[test]
@@ -3354,7 +3289,7 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     let stamp = Shape::Stamp {
         rect: [100.0, 100.0, 260.0, 142.0],
         stamp: StampKind::DynApproved,
-        lang: StampLang::En,
+        label: None,
         by: Some("By 张三 at 2:14 pm, Oct 02, 2026".into()),
     };
     let s = add_annotation(

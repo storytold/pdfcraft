@@ -3,7 +3,7 @@ use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shap
 use super::modify::{circle_text_style, free_text_da, min_font_size, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
     FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, StampKind,
-    StampLang, Style,
+    Style,
 };
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
@@ -316,12 +316,12 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
-/// A palette stamp's own keys: its name, its language when not English, PdfCraft's mark, its
+/// A palette stamp's own keys: its name, its text when not the English one, PdfCraft's mark, its
 /// "By" line, and `turn`, the page's rotation as displayed when it was placed.
-fn set_stamp_keys(d: &mut Dict, stamp: StampKind, lang: StampLang, by: Option<&str>, turn: i64) {
+fn set_stamp_keys(d: &mut Dict, stamp: StampKind, label: Option<&str>, by: Option<&str>, turn: i64) {
     d.set(b"Name".to_vec(), Object::name(stamp.name()));
-    if lang != StampLang::En {
-        d.set(b"PCLang".to_vec(), Object::name(lang.code()));
+    if let Some(l) = label.filter(|l| *l != stamp.label()) {
+        d.set(b"PCLabel".to_vec(), PdfString::text(l));
     }
     // Marks the stamp as drawn by PdfCraft: other stamps with standard names keep
     // their own artwork.
@@ -395,10 +395,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
             }
         }
-        Shape::Stamp { stamp, lang, by, .. } => {
+        Shape::Stamp { stamp, label, by, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
             let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-            set_stamp_keys(&mut d, *stamp, *lang, by.as_deref(), turn);
+            set_stamp_keys(&mut d, *stamp, label.as_deref(), by.as_deref(), turn);
         }
         Shape::TypedSignature { contours, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));

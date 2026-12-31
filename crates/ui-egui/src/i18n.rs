@@ -582,6 +582,12 @@ pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
     lang.i18n().tc(lang.lang, context, s)
 }
 
+/// The translation of `s` under `context` (or the plain one), `None` without any, for a caller that
+/// must know it would be writing English.
+pub fn translated_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> Option<&'a str> {
+    lang.i18n().get(lang.lang, context, s).or_else(|| lang.i18n().get(lang.lang, "", s))
+}
+
 /// A string keyed by its command id, falling back to the translation of the English `label`. Only
 /// PdfCraft's own `@id` rows count ([`own_id`]).
 pub fn tr_id<'a>(lang: Lang, id: &str, label: &'a str) -> &'a str {

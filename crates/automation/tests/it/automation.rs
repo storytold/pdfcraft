@@ -8936,53 +8936,33 @@ fn stamps_through_tools() {
     assert!(matches!(a.call("stamp_custom", &json!({ "doc": doc, "page": 1, "path": "nope.png", "at": [1, 1] })), Err(ToolError::Failed(_))));
 }
 
-/// Stamps are placed and saved in the language asked for, and an unknown one is refused; the tool
-/// description lists every language.
+/// A stamp is placed with the label and line asked for, says so when a letter can't be drawn, and
+/// refuses a line it would not show.
 #[test]
-fn stamps_in_other_languages_through_tools() {
-    use pdfcraft_engine::StampLang;
-    let dir = workdir("stamps_languages");
+fn stamps_with_their_own_text_through_tools() {
+    let dir = workdir("stamps_text");
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
-    let add =
-        json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "approved", "dynamic": true, "lang": "pl", "at": [150, 100], "author": "Łukasz" });
-    ok(&mut a, "comment_add", add);
-    let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
-    assert_eq!(list["count"], 1, "{list}");
-    // The stamp is written in Polish: its language is saved as /PCLang, which `comment_list` doesn't report.
-    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out/pl.pdf" }));
-    // The saved language of every stamp on the page, in the order they were placed.
-    let saved_langs = |file: &str| -> Option<Vec<Option<Vec<u8>>>> {
-        let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(file)).ok()?)).ok()?;
-        let pages = d.get(d.root()?).as_dict()?.reference(b"Pages")?;
-        let kids = d.get(pages).as_dict()?.get(b"Kids")?.clone();
-        let page = d.resolve(&kids).as_array()?.first()?.clone();
-        let annots = d.resolve(&page).as_dict()?.get(b"Annots")?.clone();
-        let stamps = d.resolve(&annots).as_array()?.to_vec();
-        Some(stamps.iter().map(|s| d.resolve(s).as_dict().and_then(|a| a.name(b"PCLang")).map(<[u8]>::to_vec)).collect())
+    let stamp = |extra: Value| {
+        let mut call = json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "approved", "at": [150, 100], "author": "Łukasz" });
+        call.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        call
     };
-    assert_eq!(saved_langs("out/pl.pdf"), Some(vec![Some(b"pl".to_vec())]), "the stamp's saved language");
-    let comment_add = tools().into_iter().find(|t| t.name == "comment_add").unwrap();
-    let listed = comment_add.description.split("optional `lang` (").nth(1).and_then(|s| s.split(')').next()).unwrap_or_default();
-    let listed: Vec<&str> = listed.split(", ").collect();
-    assert_eq!(listed.len(), StampLang::ALL.len() - 1, "{listed:?}");
-    let mut placed: Vec<Option<Vec<u8>>> = vec![Some(b"pl".to_vec())];
-    for lang in StampLang::ALL.into_iter().filter(|l| *l != StampLang::En) {
-        assert!(listed.contains(&lang.code()), "{} is listed", lang.code());
-        let call = json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "draft", "lang": lang.code(), "at": [150, 300] });
-        ok(&mut a, "comment_add", call);
-        placed.push(Some(lang.code().as_bytes().to_vec()));
+    let placed = ok(&mut a, "comment_add", stamp(json!({ "dynamic": true, "label": "ZATWIERDZONO", "line": "Przez {name}" })));
+    assert!(placed.get("warnings").is_none(), "{placed}");
+    let placed = ok(&mut a, "comment_add", stamp(json!({ "label": "承認" })));
+    assert!(placed["warnings"].to_string().contains('承'), "{placed}");
+    for refused in [json!({ "label": " " }), json!({ "label": "X".repeat(201) }), json!({ "line": "Przez {name}" })] {
+        assert!(matches!(a.call("comment_add", &stamp(refused.clone())), Err(ToolError::InvalidArgs(_))), "{refused}");
     }
-    // The code is matched case-insensitively, and one the list lacks is refused rather than placed in English.
-    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "draft", "lang": " PL ", "at": [150, 300] }));
-    placed.push(Some(b"pl".to_vec()));
-    // Every stamp keeps the language it was placed in, through the save.
-    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out/all.pdf" }));
-    assert_eq!(saved_langs("out/all.pdf"), Some(placed), "each stamp's saved language");
-    let unknown = json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "draft", "lang": "xx", "at": [150, 300] });
-    assert!(matches!(a.call("comment_add", &unknown), Err(ToolError::InvalidArgs(m)) if m.contains("unknown stamp language")));
-    let schema = &comment_add.input_schema["properties"]["lang"]["enum"];
-    assert_eq!(schema.as_array().map(Vec::len), Some(StampLang::ALL.len()), "{schema}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out/pl.pdf" }));
+    let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("out/pl.pdf")).unwrap())).unwrap();
+    let pages = d.get(d.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+    let kids = d.resolve(d.get(pages).as_dict().unwrap().get(b"Kids").unwrap()).as_array().unwrap().to_vec();
+    let annots = d.resolve(d.resolve(&kids[0]).as_dict().unwrap().get(b"Annots").unwrap()).as_array().unwrap().to_vec();
+    let first = d.resolve(&annots[0]).as_dict().unwrap().clone();
+    let text = |key: &[u8]| first.get(key).and_then(pdfcraft_cos::Object::as_string).map(|s| s.to_text());
+    assert_eq!((text(b"PCLabel").as_deref(), text(b"PCByLine").as_deref()), (Some("ZATWIERDZONO"), Some("Przez Łukasz")));
 }
 
 /// #4077: a PDF page placed at a given width (a text column, 483 pt) through `rect`, fitted

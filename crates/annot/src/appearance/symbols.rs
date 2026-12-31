@@ -335,8 +335,15 @@ const EXTRA_GLYPHS: &[(char, &str, char)] = &[
     ('ı', "dotlessi", 'i'),
 ];
 
+/// The first character of a palette stamp's label that Helvetica has no letter for, which would be
+/// drawn as `?`.
+pub fn undrawable_in_label(label: &str) -> Option<char> {
+    let enc = StampEncoding::new(&[label]);
+    label.chars().find(|c| !enc.extra.iter().any(|e| e.0 == *c) && pdfcraft_fonts::first_undrawable(c.encode_utf8(&mut [0; 4])).is_some())
+}
+
 /// `s` with the [`EXTRA_GLYPHS`] letters replaced by their base letters, to measure it.
-pub(crate) fn fold_extra(s: &str) -> String {
+fn fold_extra(s: &str) -> String {
     s.chars().map(|c| EXTRA_GLYPHS.iter().find(|g| g.0 == c).map_or(c, |g| g.2)).collect()
 }
 

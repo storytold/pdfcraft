@@ -56,7 +56,7 @@ pub(crate) struct FillPrefs<'a> {
 // &PageToolCx, input: FillInput<'a>, ..)` with `&'a mut` session fields in `FillInput`, which cannot be borrowed while a
 // cx holding the whole `&mut PageSession` is lent; `page_tool` takes the session beside it (pdf-canvas-w8 passes it).
 // PLAN: pdf-canvas-w8's literal also fills `sizes`, `can_crop`, `presenting`, `navigation`, `wake` and the stamp and
-// Fill & Sign choices (`author`, `date_text`, `fill`, `by_line`, `custom_stamp`), which the arms read as production did.
+// Fill & Sign choices (`author`, `date_text`, `fill`, `stamp_text`, `custom_stamp`), which the arms read as production did.
 #[derive(Clone, Copy)]
 pub(crate) struct PageToolCx<'a> {
     /// The open document.
@@ -114,10 +114,8 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) date_text: &'a Result<String, String>,
     /// The Fill & Sign choices.
     pub(crate) fill: FillPrefs<'a>,
-    /// The by-line of a dynamic stamp.
-    pub(crate) by_line: &'a str,
-    /// The language the built-in stamps are written in.
-    pub(crate) stamp_lang: pdfcraft_engine::StampLang,
+    /// The built-in stamp's label and "By" line, in the interface language.
+    pub(crate) stamp_text: (&'a str, Option<&'a str>),
     /// The custom stamp chosen, and the line filled in for it (#1741).
     pub(crate) custom_stamp: Option<(&'a CustomStamp, Option<&'a str>)>,
 }
@@ -416,9 +414,7 @@ pub(crate) fn page_tool<'a>(
             Arm::Area(Box::new(EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry()).button_held(cx.button_held)))
         }
         QuickTool::Stamp(kind) => Arm::Stamp(StampTool::new(
-            StampChoice::Builtin(kind),
-            cx.stamp_lang,
-            cx.by_line.to_owned(),
+            StampChoice::Builtin { kind, label: cx.stamp_text.0.to_owned(), by: cx.stamp_text.1.map(str::to_owned) },
             None,
             cx.author.to_owned(),
             map,
@@ -427,8 +423,6 @@ pub(crate) fn page_tool<'a>(
         QuickTool::CustomStamp(_) => match cx.custom_stamp {
             Some((stamp, line)) => Arm::Stamp(StampTool::new(
                 StampChoice::Custom(stamp.clone()),
-                cx.stamp_lang,
-                cx.by_line.to_owned(),
                 line.map(str::to_owned),
                 cx.author.to_owned(),
                 map,

@@ -3,6 +3,30 @@ use super::{
     apply_layer_state, comment_summary, display_config, local_utc_offset, outline_rows, parse_ymd, render_threads, use_layer_choices,
 };
 
+/// `template` with `{name}`, `{date}` and `{time}` filled in, cut to [`MAX_STAMP_LINE`](crate::MAX_STAMP_LINE).
+fn fill_stamp_line(template: &str, author: &str, date: &str, time: &str) -> String {
+    // One pass over the template, so a placeholder the author's name happens to contain
+    // (`Ada {date}`) stays as written rather than being filled in too.
+    let mut filled = String::new();
+    let mut rest = template.trim();
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("{name}") {
+            filled.push_str(author.trim());
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("{date}") {
+            filled.push_str(date);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("{time}") {
+            filled.push_str(time);
+            rest = after;
+        } else {
+            filled.push(c);
+            rest = rest.get(c.len_utf8()..).unwrap_or_default();
+        }
+    }
+    filled.chars().take(crate::MAX_STAMP_LINE).collect()
+}
+
 impl Session {
     pub fn new() -> Self {
         Self::default()
@@ -74,51 +98,35 @@ impl Session {
     /// stamps' "By" line has them. Cut to [`MAX_STAMP_LINE`](crate::MAX_STAMP_LINE) characters.
     pub fn stamp_line(&self, template: &str, author: &str) -> String {
         let (date, time) = self.stamp_date_time();
-        // One pass over the template, so a placeholder the author's name happens to contain
-        // (`Ada {date}`) stays as written rather than being filled in too.
-        let mut filled = String::new();
-        let mut rest = template.trim();
-        while let Some(c) = rest.chars().next() {
-            if let Some(after) = rest.strip_prefix("{name}") {
-                filled.push_str(author.trim());
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("{date}") {
-                filled.push_str(&date);
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("{time}") {
-                filled.push_str(&time);
-                rest = after;
-            } else {
-                filled.push(c);
-                rest = rest.get(c.len_utf8()..).unwrap_or_default();
-            }
-        }
-        filled.chars().take(crate::MAX_STAMP_LINE).collect()
+        fill_stamp_line(template, author, &date, &time)
+    }
+
+    /// [`stamp_line`](Self::stamp_line) for a line in another language: `{date}` in `date_format`
+    /// (Preferences ▸ Date format's patterns, with the names of date language `language`) and
+    /// `{time}` on the 24-hour clock. A pattern that isn't a date's is written year first.
+    pub fn stamp_line_in(&self, template: &str, author: &str, date_format: &str, language: &str) -> String {
+        let names = crate::dates::date_language(language).unwrap_or(&crate::dates::DATE_LANGUAGES[0]);
+        let pattern = crate::dates::check_date_format(date_format).unwrap_or("yyyy-mm-dd");
+        let ((y, mo, day), (hh, mm)) = self.stamp_clock();
+        let date = crate::dates::format_day(pattern, (i64::from(y), mo, day), names);
+        fill_stamp_line(template, author, &date, &format!("{hh:02}:{mm:02}"))
+    }
+
+    /// Now in local time: (year, month, day), (hour, minute).
+    fn stamp_clock(&self) -> ((u32, u32, u32), (u32, u32)) {
+        let offset = self.local_offset();
+        let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
+        let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        ((num(2, 6), num(6, 8), num(8, 10)), (num(10, 12), num(12, 14)))
     }
 
     /// Now, as the stamps write it: ("Oct 02, 2026", "2:14 pm"), local time.
     fn stamp_date_time(&self) -> (String, String) {
-        let offset = self.local_offset();
-        let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
-        let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        let (y, mo, day, hh, mm) = (num(2, 6), num(6, 8), num(8, 10), num(10, 12), num(12, 14));
+        let ((y, mo, day), (hh, mm)) = self.stamp_clock();
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
         let month = MONTHS.get(mo.clamp(1, 12) as usize - 1).copied().unwrap_or("Jan");
         (format!("{month} {day:02}, {y}"), format!("{h12}:{mm:02} {}", if hh < 12 { "am" } else { "pm" }))
-    }
-
-    /// A dynamic stamp's second line in `lang`: "Par Ada le 02/10/2026 à 14:14" (local time, 24 h).
-    pub fn stamp_by_line_in(&self, author: &str, lang: crate::StampLang) -> String {
-        let Some((by, on, pattern, at)) = lang.by_words() else { return self.stamp_by_line(author) };
-        let offset = self.local_offset();
-        let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
-        let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        let (day, hh, mm) = ((i64::from(num(2, 6)), num(6, 8), num(8, 10)), num(10, 12), num(12, 14));
-        let who = if author.trim().is_empty() { String::new() } else { format!("{by} {}", author.trim()) };
-        let names = crate::dates::date_language(lang.code()).unwrap_or(&crate::dates::DATE_LANGUAGES[0]);
-        let date = crate::dates::format_day(pattern, day, names);
-        [who, on.to_string(), date, at.to_string(), format!("{hh:02}:{mm:02}")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
     }
 
     /// Today's date in local time: (year, month, day). With an injected clock (tests) the clock
