@@ -138,6 +138,7 @@ fn a_highlight_with_a_note_still_copies_the_note() {
     let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
     copy_from_page_menu(&mut h, 30.0, 155.0);
     assert_eq!(clipboard.copied().as_deref(), Some("Check this"));
+    let clipboard = RecordingClipboard::default();
     let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
     copy_from_card_menu(&mut h, 30.0, 155.0);
     assert_eq!(clipboard.copied().as_deref(), Some("Check this"));
