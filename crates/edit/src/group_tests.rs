@@ -272,6 +272,9 @@ fn a_pattern_colour_in_force_at_a_member_refuses_the_group() {
         // A colour operator without its numbers does not end the pattern.
         format!("/Pattern cs /P0 scn rg {member}"),
         format!("/Pattern CS /P0 SCN 0 0 0 K {member}"),
+        // A pattern picked by name paints without a pattern colour space.
+        format!("1.5 0 0 1.5 0 0 cm 0 g /P0 scn {member}"),
+        format!("1.5 0 0 1.5 0 0 cm 0 G /P0 SCN {member}"),
     ] {
         let mut doc = page_full(&content, "", PATTERNS);
         let before = page_content_bytes(&doc, 0);

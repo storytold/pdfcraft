@@ -258,6 +258,10 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
             fill = named();
         } else if op.is("CS") {
             stroke = named();
+        } else if op.is("scn") && names_a_pattern(op) {
+            fill = true;
+        } else if op.is("SCN") && names_a_pattern(op) {
+            stroke = true;
         } else if sets_device_colour(op, ["g", "rg", "k"]) {
             fill = false;
         } else if sets_device_colour(op, ["G", "RG", "K"]) {
@@ -270,6 +274,12 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
         }
     }
     Ok(())
+}
+
+/// Whether a `scn` or `SCN` picks a pattern by name. The renderer paints with it even when the colour
+/// space in force is not a pattern space.
+fn names_a_pattern(op: &Op) -> bool {
+    op.operands.iter().any(|o| o.as_name().is_some())
 }
 
 /// Whether `op` is one of the gray, RGB and CMYK operators `names` and ends with the numbers it
