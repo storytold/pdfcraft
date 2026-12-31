@@ -19043,6 +19043,43 @@ fn a_wrapped_japanese_paragraph_has_no_spaces_at_its_wraps() {
     assert_eq!(read, ["\u{3042}\u{3042}\u{3042} \u{3042}\u{3042}\u{3042}"], "two entries");
 }
 
+/// A wrap this app wrote says whether it took a space, and the paragraph's text follows it: a space
+/// typed between two Japanese characters stays.
+#[test]
+fn a_recorded_wrap_decides_whether_the_joined_text_has_a_space() {
+    for (gap, joint) in [(0, ""), (1, " ")] {
+        let mut doc = text_page(&format!("BT /F1 12 Tf 50 700 Td ({0}) Tj /PCSoft << /N {gap} >> BDC EMC 0 -14 Td ({0}) Tj ET", "A".repeat(20)));
+        let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <5A> <3042> endbfrange";
+        let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(cmap))).unwrap();
+        let kana = "\u{3042}".repeat(20);
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, format!("{kana}{joint}{kana}"), "{gap}");
+    }
+}
+
+/// Widening a paragraph of several styles rejoins its wraps, also when the reflowed text is the
+/// paragraph's own text.
+#[test]
+fn widening_a_paragraph_of_two_styles_rejoins_its_wraps() {
+    let mut doc = text_page(
+        "BT /F1 12 Tf 72 700 Td (This sentence is long ) Tj 1 0 0 rg (enough to fill a measure.) Tj \
+         0 g /PCSoft << /N 1 >> BDC EMC 0 -14 Td (Tail) Tj ET",
+    );
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!((block.rows.len(), block.reflow_text.as_str()), (2, block.text.as_str()));
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &text::BlockStyle { width: Some(450.0), ..Default::default() }).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, block.reflow_text);
+}
+
+/// Punctuation that Chinese shares with Latin text wraps without a space beside Chinese only, and
+/// halfwidth Hangul is Korean, whose words have spaces.
+#[test]
+fn wraps_without_space_only_in_chinese_and_japanese() {
+    use crate::wraps_without_space as solid;
+    assert!(solid('説', '“') && solid('”', '他') && solid('…', '他') && solid('ｱ', 'ｲ'));
+    assert!(!solid('”', 'a') && !solid('…', '“') && !solid('他', 'a') && !solid('\u{ffa1}', '\u{ffa2}') && !solid('한', '글'));
+}
+
 /// The bundled Thai face is Regular: a subset of the same family that its descriptor marks bold
 /// (a variable-font instance keeps the family name) is not completed with it silently. The
 /// edit is refused, unchanged, until a replacement is chosen explicitly.

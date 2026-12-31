@@ -489,8 +489,12 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         if !block.text.is_empty() {
             if block.text.ends_with('-') {
                 block.text.pop();
-            } else if !(fills_measure(block.rows.last(), row, lines) && wraps_solid(&block.text, row_text)) {
-                block.text.push(' ');
+            } else {
+                // A wrap this app wrote records whether it took a space.
+                let recorded = row.first().and_then(|i| lines.get(*i)).filter(|line| line.soft_break).map(|line| line.soft_gap == 0);
+                if !recorded.unwrap_or_else(|| fills_measure(block.rows.last(), row, lines) && wraps_solid(&block.text, row_text)) {
+                    block.text.push(' ');
+                }
             }
         }
         block.text.push_str(row_text);
