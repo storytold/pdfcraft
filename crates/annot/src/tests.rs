@@ -1655,6 +1655,100 @@ fn a_widened_stamp_that_had_no_line_can_be_restyled() {
     assert_eq!(pdfcraft_fonts::undrawn_mark(d), Some('王'));
 }
 
+mod link_appearance {
+    use super::{document_of, list, reopen};
+    use crate::links::{self, Highlight, LinkStyle};
+    use pdfcraft_cos::{Document, Object};
+
+    fn pair(style: &str, shared: &str) -> Document {
+        let link = format!("<< /Type /Annot /Subtype /Link /Rect [10 20 110 40] /Dest [3 0 R /Fit] {style} >>");
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+            link.as_bytes(),
+            link.as_bytes(),
+            shared.as_bytes(),
+        ])
+    }
+
+    fn edited(mut doc: Document, change: impl FnOnce(&mut LinkStyle)) -> Document {
+        let mut style = links::list(&doc)[0].style;
+        change(&mut style);
+        links::set(&mut doc, 0, 0, None, None, Some(&style)).unwrap();
+        reopen(&doc)
+    }
+
+    #[test]
+    fn highlight_only_keeps_legacy_dashes_and_gray() {
+        let doc = pair("/Border [2 4 3 [9 5]] /C [0.25]", "null");
+        let mut expected = list(&doc, 0).remove(0);
+        expected.set(b"H".to_vec(), Object::name("O"));
+        let doc = edited(doc, |s| s.highlight = Highlight::Outline);
+        assert_eq!(list(&doc, 0)[0], expected);
+        let style = links::list(&doc)[0].style;
+        assert!(style.dashed);
+        assert_eq!(style.color, [0.25; 3]);
+    }
+
+    #[test]
+    fn colour_only_keeps_the_original_border_style_and_highlight() {
+        let doc = pair("/BS << /S /B /W 4 /Private 42 >> /Border [1 2 0] /H /Custom /C []", "null");
+        let mut expected = list(&doc, 0).remove(0);
+        expected.set(b"C".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(0), Object::Int(0)]));
+        let doc = edited(doc, |s| s.color = [1., 0., 0.]);
+        assert_eq!(list(&doc, 0)[0], expected);
+    }
+
+    #[test]
+    fn unchanged_style_round_trips_original_keys() {
+        for (colour, rgb) in [("[0.25]", [0.25; 3]), ("[1 0 0 0.5]", [0., 0.5, 0.5]), ("[]", [0., 0., 1.])] {
+            let doc = pair(&format!("/BS << /S /D /D [9 5] /W 2 /Private 42 >> /Border [1 2 0] /H /Custom /C {colour}"), "null");
+            let bytes = |doc: &Document| {
+                let mut bytes = Vec::new();
+                pdfcraft_cos::serialize(&Object::Dict(list(doc, 0).remove(0)), &mut bytes);
+                bytes
+            };
+            let before = bytes(&doc);
+            let doc = edited(doc, |s| assert_eq!(s.color, rgb));
+            assert_eq!(bytes(&doc), before);
+        }
+    }
+
+    #[test]
+    fn width_and_visibility_keep_shared_dashes_and_corners_private() {
+        for (key, original, changed) in
+            [("Border", "[2 4 3 [9 5]]", "[2 4 1 [9 5]]"), ("BS", "<< /S /D /D [9 5] /W 3 /Private 42 >>", "<< /S /D /D [9 5] /W 1 /Private 42 >>")]
+        {
+            let props = format!("/{key} 6 0 R");
+            let doc = pair(&props, original);
+            let before = list(&doc, 0);
+            let doc = edited(doc, |s| s.width = 1.);
+            let expected = pair(&props, changed);
+            let first = |d: &Document| d.resolve(list(d, 0)[0].get(key.as_bytes()).unwrap());
+            assert_eq!(first(&doc), first(&expected));
+            let doc = edited(doc, |s| s.visible = false);
+            assert!(!links::list(&doc)[0].style.visible);
+            let doc = edited(doc, |s| s.visible = true);
+            assert_eq!(first(&doc), first(&expected));
+            assert_eq!(list(&doc, 0)[1], before[1]);
+            assert_eq!(doc.resolve(before[1].get(key.as_bytes()).unwrap()), first(&pair(&props, original)));
+        }
+    }
+
+    #[test]
+    fn underline_carries_the_legacy_dash_pattern() {
+        let doc = edited(pair("/Border [2 4 3 [9 5]]", "null"), |s| {
+            s.underline = true;
+            s.dashed = false;
+        });
+        let links = list(&doc, 0);
+        let bs = links[0].get(b"BS").unwrap().as_dict().unwrap();
+        assert_eq!(bs.name(b"S"), Some(b"U".as_slice()));
+        assert_eq!(bs.get(b"D"), Some(&Object::Array(vec![Object::Int(9), Object::Int(5)])));
+    }
+}
+
 #[test]
 fn links_are_added_edited_listed_and_removed() {
     use crate::links::{self, Highlight, LinkAction, LinkStyle, LinkZoom};
