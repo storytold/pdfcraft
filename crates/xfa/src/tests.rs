@@ -1663,11 +1663,13 @@ fn a_rule_between_two_pieces_of_a_link_keeps_them_apart() {
 fn links_to_anything_but_web_and_email_addresses_stay_plain_text() {
     let long = format!("https://example.com/{}", "a".repeat(2100));
     let body = format!(
-        r#"<a href="javascript:app.alert(1)">one</a> <a href="file:///etc/passwd">two</a> <a href="data:text/html,x">three</a> <a href="help.html">four</a> <a href="HTTPS:">five</a> <a href="{long}">six</a> <a href="MailTo:a@example.com">seven</a> <a href="https:///path">eight</a> <a href="https://user@:8080/x">nine</a> <a href="https://\example.com/path">nine and a half</a> <a href="https://user@example.com:8443/x">ten</a>"#
+        r#"<a href="javascript:app.alert(1)">one</a> <a href="file:///etc/passwd">two</a> <a href="data:text/html,x">three</a> <a href="help.html">four</a> <a href="HTTPS:">five</a> <a href="{long}">six</a> <a href="MailTo:a@example.com">seven</a> <a href="https:///path">eight</a> <a href="https://user@:8080/x">nine</a> <a href="https://\example.com/path">nine and a half</a> <a href="https://user@example.com:8443/x">ten</a> <a href="https://example.com/ação%20b">eleven</a>"#
     );
     let mut doc = Document::open(Arc::new(shell(&rich_draw_form("7in", &body)))).unwrap();
     let report = render_into(&mut doc).unwrap();
-    assert_eq!(text_links(&doc).into_iter().map(|(u, _)| u).collect::<Vec<_>>(), ["MailTo:a@example.com", "https://user@example.com:8443/x"]);
+    // A letter outside ASCII is percent-encoded, as in every PDF address.
+    let links: Vec<_> = text_links(&doc).into_iter().map(|(u, _)| u).collect();
+    assert_eq!(links, ["MailTo:a@example.com", "https://user@example.com:8443/x", "https://example.com/a%C3%A7%C3%A3o%20b"]);
     let warned: Vec<&String> = report.warnings.iter().filter(|w| w.contains("link")).collect();
     assert_eq!(warned.len(), 1, "one warning for the form: {:?}", report.warnings);
     assert!(warned[0].contains("http, https") && warned[0].contains("mailto"), "{warned:?}");
