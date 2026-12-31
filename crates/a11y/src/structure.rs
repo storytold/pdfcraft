@@ -169,6 +169,15 @@ fn role_target(doc: &Document, v: &Object) -> Option<(Vec<u8>, Option<Arc<Object
 /// the type is one of the PDF 2.0 standard namespace, or `None` for a type that maps to no
 /// standard one, which comes back as the last type reached.
 pub(crate) fn standard_type(doc: &Document, role_map: &Dict, d: &Dict, ty: &[u8]) -> (Vec<u8>, Option<bool>) {
+    let (t, standard, _) = follow_role_maps(doc, role_map, d, ty);
+    (t, standard)
+}
+
+/// [`standard_type`], and whether the walk gave up: after [`MAX_ROLE_STEPS`] mappings the type
+/// reached was not standard and had a mapping of its own still to follow, so what the element is
+/// is not known. A chain that ends within the bound on a type nothing maps did not give up; one
+/// that goes in circles did.
+fn follow_role_maps(doc: &Document, role_map: &Dict, d: &Dict, ty: &[u8]) -> (Vec<u8>, Option<bool>, bool) {
     let mut t = ty.to_vec();
     let mut ns = d.get(b"NS").and_then(|o| namespace(doc, o));
     // The element's own type, then the type each mapping leads to, the last one included.
@@ -182,10 +191,7 @@ pub(crate) fn standard_type(doc: &Document, role_map: &Dict, d: &Dict, ty: &[u8]
             Some(space) => standard_namespace(doc, space).filter(|&pdf2| standard_in(&t, pdf2)),
         };
         if standard.is_some() {
-            return (t, standard);
-        }
-        if step == MAX_ROLE_STEPS {
-            break;
+            return (t, standard, false);
         }
         let next = match space {
             None => role_map.get(&t).and_then(|o| with_resolved(doc, o, |o| o.as_name().map(|n| (n.to_vec(), None)))),
@@ -199,10 +205,13 @@ pub(crate) fn standard_type(doc: &Document, role_map: &Dict, d: &Dict, ty: &[u8]
         // A chain that comes back to where it was (a type mapped to itself, or a cycle) ends at
         // the bound, on a type that is not standard.
         let Some((n, space)) = next else { break };
+        if step == MAX_ROLE_STEPS {
+            return (t, None, true);
+        }
         t = n;
         ns = space;
     }
-    (t, None)
+    (t, None, false)
 }
 
 /// Whether element `d` is a Figure: its type, through the role maps ([`standard_type`]), is the
@@ -211,13 +220,34 @@ pub(crate) fn is_figure(doc: &Document, role_map: &Dict, d: &Dict) -> bool {
     d.name(b"S").is_some_and(|s| matches!(standard_type(doc, role_map, d, s), (t, Some(_)) if t == b"Figure"))
 }
 
-/// The standard type of element `d`: its type through the role maps ([`standard_type`]), with
-/// `role_map` the tree root's /RoleMap. `None` for an element without a type, and for a type that
-/// maps to no standard one. What reads an element as a heading, a table part, code or a figure
+/// What the role maps make of an element's type ([`element_type`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ElementType {
+    /// A standard type.
+    Standard(Vec<u8>),
+    /// No standard type: the element has no type, or its type maps to none.
+    NotStandard,
+    /// Not known: more mappings lead on from its type than are followed.
+    PastLimit,
+}
+
+/// What the role maps ([`standard_type`]) make of the type of element `d`, with `role_map` the
+/// tree root's /RoleMap. What reads an element as a heading, a table part, code or a figure
 /// outside the checker asks this, so all of them follow a namespace's /RoleMapNS alike.
-pub fn standard_element_type(doc: &Document, role_map: &Dict, d: &Dict) -> Option<Vec<u8>> {
-    match standard_type(doc, role_map, d, d.name(b"S")?) {
-        (ty, Some(_)) => Some(ty),
+pub fn element_type(doc: &Document, role_map: &Dict, d: &Dict) -> ElementType {
+    let Some(ty) = d.name(b"S") else { return ElementType::NotStandard };
+    match follow_role_maps(doc, role_map, d, ty) {
+        (ty, Some(_), _) => ElementType::Standard(ty),
+        (_, None, true) => ElementType::PastLimit,
+        (_, None, false) => ElementType::NotStandard,
+    }
+}
+
+/// The standard type of element `d` ([`element_type`]), or `None` when it has none or it is not
+/// known.
+pub(crate) fn standard_element_type(doc: &Document, role_map: &Dict, d: &Dict) -> Option<Vec<u8>> {
+    match element_type(doc, role_map, d) {
+        ElementType::Standard(ty) => Some(ty),
         _ => None,
     }
 }

@@ -26,7 +26,9 @@ visual table/code recognition. Untagged or unsupported structure stays in the co
 reports when structure classification is incomplete. On pages with Form XObjects, structure-tree
 MCID exclusions are conservatively disabled because forms have separate MCID namespaces.
 Explicit Table/Code/Figure marked content still works there. Cyclic and oversized structure
-graphs are bounded and reported as incomplete.
+graphs are bounded and reported as incomplete. So is an element whose role maps lead on past the
+12 mappings that are followed: it may be a table, code or a figure, and its text stays in the
+count.
 
 PDF `/ActualText` replacements are respected. If one replacement spans both included and
 excluded glyphs (or, with no glyphs, included and excluded outlines or pictures), there is no
