@@ -1110,7 +1110,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "location": { "type": "string" },
                     "contact": { "type": "string" },
                     "certify": { "type": "string", "enum": ["no_changes", "form_fill", "comments"] },
-                    "lock_document": { "type": "boolean", "description": "Lock the document after signing: the signature says no later change is permitted. PdfCraft reports it invalid when a form field changes, but doesn't flag later comments or new signatures yet; other applications may. Not with certify (use no_changes there). Default false." },
+                    "lock_document": { "type": "boolean", "description": "Lock the document after signing: the signature says no later change is permitted. PdfCraft reports it invalid when a form field changes, but doesn't flag later comments or new signatures yet; other applications may. Not with certify (use no_changes there), and refused for XFA forms. Default false." },
                     "graphic": {
                         "type": "object",
                         "description": "Exactly one of image, text or strokes.",

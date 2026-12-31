@@ -666,7 +666,7 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
         d.lock_document = true;
     }
     h.run_steps(2);
-    // The postSign script changes the form, which would break a lock: refused, nothing signed.
+    // An XFA form can't be locked: refused, nothing signed.
     support::outside_menus(&h, "Sign").click();
     h.run_steps(3);
     h.get_by_label_contains("so the document can't be locked");

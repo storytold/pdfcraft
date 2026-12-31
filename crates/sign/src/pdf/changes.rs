@@ -809,7 +809,7 @@ fn refs(doc: &Document, o: Option<&Object>) -> Vec<ObjRef> {
 }
 
 /// The interactive form dictionary of a document, resolved.
-fn acroform(doc: &Document) -> Option<Dict> {
+pub(super) fn acroform(doc: &Document) -> Option<Dict> {
     let c = doc.get(doc.root()?).as_dict()?.get(b"AcroForm").cloned()?;
     doc.resolve(&c).as_dict().cloned()
 }

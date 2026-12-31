@@ -273,10 +273,10 @@ impl Automation {
         let scripted = signing.as_deref().is_some_and(|f| {
             self.session.sign_event_scripted(doc_id, f, SignEvent::Before) || self.session.sign_event_scripted(doc_id, f, SignEvent::After)
         });
-        // What a postSign script fills in would break the lock it follows.
-        if lock_document && run_scripts && signing.as_deref().is_some_and(|f| self.session.sign_event_scripted(doc_id, f, SignEvent::After)) {
+        // Signing refuses this too; said here, before a preSign script changes the form.
+        if lock_document && self.session.get(doc_id).is_some_and(|d| d.info.xfa.is_some()) {
             return Err(failed(
-                "this field's postSign script changes the form after signing, which would break the lock; leave out lock_document or run_form_scripts",
+                "this is an XFA form, and PdfCraft can't yet tell when a locked XFA form's data changes, so it can't lock the document; leave out lock_document",
             ));
         }
         // Each field's value and whether it is read-only, to tell what the preSign scripts changed.

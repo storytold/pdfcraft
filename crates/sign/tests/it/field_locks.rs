@@ -342,3 +342,32 @@ fn a_certification_cannot_also_lock_the_document() {
     let refused = pdfcraft_sign::sign(&open(&form("")), &id, &opts).unwrap_err().to_string();
     assert!(refused.contains("can't also lock the document"), "{refused}");
 }
+
+/// An XFA form keeps its values in its XFA data too, which validation doesn't compare with a lock:
+/// locking it is refused, however the form holds its XFA. Signing it without a lock still works.
+#[test]
+fn an_xfa_form_cannot_be_locked() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let sign = |xfa: &str, lock_document| {
+        let mut doc = open(&form(""));
+        let packet = doc.add(Object::Stream(Stream::from_raw(pdfcraft_cos::Dict::new(), b"<xfa:datasets/>".to_vec())));
+        let value = match xfa {
+            "packets" => Object::Array(vec![Object::String(PdfString::text("datasets")), Object::Ref(packet)]),
+            "stream" => Object::Ref(packet),
+            _ => Object::Null,
+        };
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            let Some(Object::Dict(form)) = c.get_mut(b"AcroForm") else { panic!("the form is in the catalog") };
+            form.set(b"XFA".to_vec(), value);
+        })
+        .unwrap();
+        pdfcraft_sign::sign(&doc, &id, &SignOptions { lock_document, ..SignOptions::default() })
+    };
+    for xfa in ["packets", "stream"] {
+        let refused = sign(xfa, true).unwrap_err().to_string();
+        assert!(refused.contains("XFA form"), "{xfa}: {refused}");
+        assert!(sign(xfa, false).is_ok(), "{xfa}");
+    }
+    assert!(sign("null", true).is_ok(), "a null entry is no XFA");
+}

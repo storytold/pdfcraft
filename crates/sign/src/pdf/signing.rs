@@ -84,7 +84,8 @@ pub struct SignOptions {
     /// Refused when the document already holds a signature (see [`has_signatures`]).
     pub certify: Option<u8>,
     /// Lock the document after signing: this approval signature permits no later change (ISO
-    /// 32000-2 §12.8.2.4). Refused together with `certify`, whose level 1 says the same.
+    /// 32000-2 §12.8.2.4). Refused together with `certify`, whose level 1 says the same, and for an
+    /// XFA form: a change to its XFA data isn't checked against the lock.
     pub lock_document: bool,
     pub appearance: Appearance,
     /// The words of the labels the visible signature shows.
@@ -186,6 +187,15 @@ const CERTIFY_SIGNED: &str = "this document is already signed, so it can't be ce
 const CERTIFY_LOCKED: &str =
     "a certification sets the changes it permits itself, so it can't also lock the document (certify it with no changes allowed instead)";
 
+/// Why an XFA form can't be locked. Its values are also in its XFA data, and validation compares
+/// only the PDF fields with a lock, so it would call a changed value permitted.
+const XFA_LOCKED: &str = "this is an XFA form, and PdfCraft can't yet tell when a locked XFA form's data changes, so it can't lock the document (sign it without locking instead)";
+
+/// Whether the form carries XFA data.
+fn has_xfa(doc: &Document) -> bool {
+    super::changes::acroform(doc).is_some_and(|form| form.get(b"XFA").is_some_and(|x| !matches!(&*doc.resolve(x), Object::Null)))
+}
+
 /// A whole-document lock: every form field, and (`/P 1`) no permitted change. As a field's `/Lock`
 /// (`SigFieldLock`, ISO 32000-2 §12.7.5.5) or as FieldMDP transform parameters (§12.8.2.4), where
 /// Acrobat writes `/P` too and readers look for it (#6865).
@@ -273,6 +283,9 @@ fn sign_inner(
     }
     if opts.certify.is_some() && opts.lock_document {
         return Err(SignError::Pdf(CERTIFY_LOCKED.into()));
+    }
+    if opts.lock_document && has_xfa(doc) {
+        return Err(SignError::Pdf(XFA_LOCKED.into()));
     }
     let mut doc = doc.clone();
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
