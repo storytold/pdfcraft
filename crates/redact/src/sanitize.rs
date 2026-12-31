@@ -971,7 +971,10 @@ fn hold_refs(
 /// (a cycle) is read once and counted as it is named, so a cycle the removed values alone hold is removable,
 /// and one something else also names is not. The reading shares the `/RF` step budget (`steps`): past it, or
 /// past a structure nested too deeply, the file is not sole-owned. A file that can't be walked in full is
-/// not sole-owned either.
+/// not sole-owned either. A holder of one of those values (a specification, or a stream or dictionary that
+/// holds a related file) that the removed values reach as well is not sole-owned: its dictionary is read as
+/// removed structure, and it holds the same references the value does, so they would be counted twice. That
+/// overlap refuses, rather than being counted, because each occurrence would need tracking by its path.
 fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)], steps: &mut usize) -> bool {
     if related.is_empty() {
         return true;
@@ -1002,6 +1005,11 @@ fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)], 
         if !hold_refs(&doc.get(r), &mut removed, &mut read, &mut todo, steps) {
             return false;
         }
+    }
+    // A holder that the removed structure reaches is read in full, its own related-file value included, so
+    // that value's references were counted by the seed and again by the reading. Refused before the count.
+    if related.iter().any(|(holder, _, _)| read.contains(holder)) {
+        return false;
     }
     // Every reference the file holds: each object once, and the trailer.
     let mut total: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();

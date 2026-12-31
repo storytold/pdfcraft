@@ -766,3 +766,44 @@ fn an_indirect_related_file_chain_is_removed_only_when_solely_owned() {
         }
     }
 }
+
+/// A related-file chain whose stream (10) is itself a file specification's payload: the stream holds a direct
+/// `/RF` of its own, naming stream 11. The removed values reach stream 10 through the chain, and hold its
+/// direct `/RF` as well, so the reference to 11 is one occurrence that the seed and the reading would each
+/// count. `keep` is written in the catalog; without it, stream 11 is named by that one occurrence alone.
+fn overlapping_related_files(keep: &str) -> Document {
+    pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R {keep} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".to_vec(),
+        b"<< /Title (Launch) /Parent 5 0 R /A << /S /Launch /F 7 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (main.txt) /RF 8 0 R >>".to_vec(),
+        b"<< /F 9 0 R >>".to_vec(),
+        b"[(related.txt) 10 0 R]".to_vec(),
+        stream("/Type /Filespec /F (inner.txt) /RF << /F [(inner.txt) 11 0 R] >>", b"OUTER-SECRET"),
+        stream("", b"INNER-SECRET"),
+    ])
+}
+
+/// A related file's stream that is reached through a holder which holds a related file of its own is not
+/// proven sole-owned: its reference is one occurrence that the removed values would count twice, so a
+/// second reference elsewhere (here a catalog key) balanced the count and the stream survived the removal.
+/// Removal refuses with the document as it was, the stream stays in the saved file, and Sanitize refuses too.
+#[test]
+fn a_related_file_reached_through_a_holder_of_its_own_related_file_refuses_removal() {
+    for keep in ["", "/Keep 11 0 R"] {
+        let mut doc = overlapping_related_files(keep);
+        let before = saved_bytes(&doc);
+        assert!(
+            remove_hidden(&mut doc, &[Hidden::Attachments]).is_err(),
+            "keep {keep:?}: attachments were removed over an overlapping related-file count"
+        );
+        assert_eq!(saved_bytes(&doc), before, "keep {keep:?}: a refused removal changed the document");
+        assert!(holds(&before, "INNER-SECRET"), "keep {keep:?}: the retained stream is missing from the saved file");
+        assert!(sanitize(&mut doc).is_err(), "keep {keep:?}: sanitize removed over an overlapping related-file count");
+        assert_eq!(saved_bytes(&doc), before, "keep {keep:?}: a refused sanitize changed the document");
+        Document::open(Arc::new(before)).expect("the document still reads back");
+    }
+}
