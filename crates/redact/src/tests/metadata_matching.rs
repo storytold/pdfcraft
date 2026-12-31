@@ -59,6 +59,24 @@ fn unicode_forms_of_the_removed_text_match() {
     assert_eq!(n, 3);
 }
 
+/// The signs inside a word of an Indic or Thai script (a virama, a nukta, a tone mark) don't end
+/// it: a title with one of the removed words goes, as it does for "Smith" of "John Smith", and one
+/// that only shares a piece of a word stays.
+#[test]
+fn a_word_with_signs_inside_it_is_one_word() {
+    let left = |removed: &str, title: &str, subject: &str| {
+        let info = format!("<< /Title {} /Subject {} /Producer (Test) >>", utf16be(title), utf16be(subject));
+        let mut doc = with_metadata(b"BT /F1 10 Tf 10 100 Td (x) Tj ET", &info, "");
+        metadata::scrub_within(&mut doc, &[removed.into()], true, 1 << 28).unwrap();
+        info_keys(&doc)
+    };
+    assert_eq!(left("John Smith", "Report on Smith", "Annual report"), ["Subject", "Producer"], "plain letters");
+    assert_eq!(left("राजेश शर्मा", "शर्मा की रिपोर्ट", "वार्षिक रिपोर्ट"), ["Subject", "Producer"], "virama");
+    assert_eq!(left("ตั้ม แก้ว", "รายงานของแก้ว", "รายงานประจำปี"), ["Subject", "Producer"], "tone mark");
+    // "मचारी" is the end of the removed word, not a word of it.
+    assert_eq!(left("कर्मचारी सूची", "कर्मचारी", "मचारी"), ["Subject", "Producer"], "a piece of a word");
+}
+
 /// A value whose normalized form would be far longer than itself (U+FDFA is 18 letters in NFKC)
 /// isn't normalized in full: it counts as holding the removed text (fail-closed).
 #[test]

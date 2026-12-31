@@ -27,7 +27,7 @@
 use std::collections::HashSet;
 
 use pdfcraft_cos::{Document, ObjRef, Object};
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// Terms longer than this are cut (matching still finds the prefix).
 const MAX_TERM_CHARS: usize = 4096;
@@ -68,6 +68,13 @@ fn normalize(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// Does `c` belong to a word: a letter, a digit, or a sign written inside a word? The Devanagari
+/// virama and nukta, the Thai tone marks and the zero-width (non-)joiner are not alphanumeric, but
+/// they don't end a word: "शर्मा" is one word, not "शर" and "मा".
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}')
+}
+
 fn significant(s: &str, min: usize) -> bool {
     s.chars().filter(|c| c.is_alphanumeric()).count() >= min
 }
@@ -82,8 +89,8 @@ fn squeeze(s: &str) -> String {
 struct Run {
     text: String,
     letters: String,
-    /// `edges[i]`: byte `i` of `letters` begins a word (something other than a letter or digit
-    /// comes before it in the run, or nothing does), or `i` is the end. One entry per byte of
+    /// `edges[i]`: byte `i` of `letters` begins a word (something that isn't [`in_word`] comes
+    /// before it in the run, or nothing does), or `i` is the end. One entry per byte of
     /// `letters`, and one for the end.
     edges: Vec<bool>,
 }
@@ -99,7 +106,7 @@ impl Run {
                 edges.push(gap);
                 letters.push(c);
                 gap = false;
-            } else {
+            } else if !in_word(c) {
                 gap = true;
             }
         }
@@ -130,7 +137,7 @@ pub(crate) fn terms(removed: &[String]) -> Option<Vec<String>> {
         if run.chars().nth(MAX_TERM_CHARS).is_some() {
             return None;
         }
-        let words = run.split(|c: char| !c.is_alphanumeric()).filter(|w| significant(w, 3)).map(str::to_string).collect::<Vec<_>>();
+        let words = run.split(|c: char| !in_word(c)).filter(|w| significant(w, 3)).map(str::to_string).collect::<Vec<_>>();
         for t in std::iter::once(run.clone()).filter(|r| significant(r, 2)).chain(words) {
             if seen.insert(t.clone()) {
                 if out.len() >= MAX_TERMS {
@@ -197,13 +204,13 @@ fn within(value: &str, runs: &[Run], work: &Work) -> bool {
     }
     let letters = squeeze(&value);
     let total = runs.iter().map(|r| r.text.len().saturating_add(r.letters.len())).fold(0usize, usize::saturating_add);
-    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let word = |c: Option<char>| c.is_some_and(in_word);
     let whole = |r: &Run| {
         r.holds_letters(&letters)
             || r.text.match_indices(value.as_str()).any(|(at, m)| {
                 let before = r.text.get(..at).and_then(|s| s.chars().next_back());
                 let after = r.text.get(at.saturating_add(m.len())..).and_then(|s| s.chars().next());
-                !(word(before) && value.starts_with(char::is_alphanumeric)) && !(word(after) && value.ends_with(char::is_alphanumeric))
+                !(word(before) && value.starts_with(in_word)) && !(word(after) && value.ends_with(in_word))
             })
     };
     !work.spend(value.len().saturating_mul(total)) || runs.iter().any(whole)
