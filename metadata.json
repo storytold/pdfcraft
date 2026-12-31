@@ -1,0 +1,7 @@
+{
+  "name": "PdfCraft",
+  "description": "Offline-first PDF reader and editor for viewing, annotating, signing, organizing, combining, creating, and exporting PDF documents.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}

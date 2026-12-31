@@ -1,0 +1,159 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-SemiBold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Dancing Script";
+  src: url("/fonts/DancingScript.ttf") format("truetype");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --pc-surface: #ffffff;
+  --pc-surface-raised: #f4f5f7;
+  --pc-surface-container: #eef0f4;
+  --pc-pressed: #e6e9ef;
+  --pc-desk: #e3e6ec;
+  --pc-page-edge: rgba(0, 0, 0, 0.12);
+  --pc-text: #181a1f;
+  --pc-text-secondary: #525866;
+  --pc-text-tertiary: #666d7c;
+  --pc-icon: #22262e;
+  --pc-divider: #dde1e8;
+  --pc-handle: #949ba8;
+  --pc-accent: #0d69dc;
+  --pc-accent-soft: #e6f0ff;
+  --pc-on-accent: #ffffff;
+  --pc-button: #0265dc;
+  --pc-red: #c92f38;
+  --pc-red-soft: #fdecec;
+  --pc-scrim: rgba(12, 16, 24, 0.42);
+  --pc-toast: #242933;
+  --pc-on-toast: #ffffff;
+  --pc-label: #111318;
+  --pc-tool-accent: #0265dc;
+  --pc-home: #f8f9fb;
+  --pc-page-card: #e8ebf0;
+  --pc-menu: #ffffff;
+  --pc-switch-off: #d7dce4;
+  --pc-switch-on: #0d69dc;
+}
+
+[data-theme="dark"] {
+  --pc-surface: #17191d;
+  --pc-surface-raised: #202329;
+  --pc-surface-container: #262a32;
+  --pc-pressed: #2f343e;
+  --pc-desk: #0d0e11;
+  --pc-page-edge: rgba(255, 255, 255, 0.06);
+  --pc-text: #f3f5f8;
+  --pc-text-secondary: #b4bac6;
+  --pc-text-tertiary: #9aa2b1;
+  --pc-icon: #e4e8ee;
+  --pc-divider: #2e333c;
+  --pc-handle: #7a8291;
+  --pc-accent: #6ab2ff;
+  --pc-accent-soft: #1b2d45;
+  --pc-on-accent: #061b33;
+  --pc-button: #2a82ee;
+  --pc-red: #f5686f;
+  --pc-red-soft: #3a181b;
+  --pc-scrim: rgba(0, 0, 0, 0.65);
+  --pc-toast: #2c313b;
+  --pc-on-toast: #f3f5f8;
+  --pc-label: #f6f8fa;
+  --pc-tool-accent: #6ab2ff;
+  --pc-home: #101215;
+  --pc-page-card: #242830;
+  --pc-menu: #1b1e23;
+  --pc-switch-off: #3c424d;
+  --pc-switch-on: #5eaaf7;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--pc-home);
+  color: var(--pc-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-theme="dark"] body {
+  letter-spacing: 0.006em;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="separator"]:focus-visible {
+  outline: 2px solid var(--pc-accent);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.font-signature {
+  font-family: "Dancing Script", cursive;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

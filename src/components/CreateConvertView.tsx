@@ -1,0 +1,228 @@
+import { useMemo } from 'react';
+import {
+  Camera,
+  Combine,
+  FileOutput,
+  FilePlus2,
+  FolderOpen,
+  ImagePlus,
+} from 'lucide-react';
+import { getAllFormatCapabilities } from '../document/capabilities';
+import type { StoredDocMeta } from '../types';
+import { ToolHues, tileTint } from '../theme';
+
+interface CreateConvertViewProps {
+  dark: boolean;
+  docs: StoredDocMeta[];
+  onOpenCreate: () => void;
+  onPhotosToPdf: () => void;
+  onOpenScan: () => void;
+  onOpenCombine: () => void;
+  onBrowse: () => void;
+  onExportDoc: (doc: StoredDocMeta) => void;
+}
+
+function formatSupportLabel(level: string): string {
+  if (level === 'full') return 'Full';
+  if (level === 'partial') return 'Partial';
+  if (level === 'limited') return 'Container only';
+  return 'Not yet';
+}
+
+export function CreateConvertView({
+  dark,
+  docs,
+  onOpenCreate,
+  onPhotosToPdf,
+  onOpenScan,
+  onOpenCombine,
+  onBrowse,
+  onExportDoc,
+}: CreateConvertViewProps) {
+  const capabilities = useMemo(() => getAllFormatCapabilities(), []);
+
+  const creationCards = [
+    {
+      title: 'Blank or text PDF',
+      description: 'Write notes, choose page size, and generate a clean PDF locally.',
+      Icon: FilePlus2,
+      hue: ToolHues.create,
+      action: onOpenCreate,
+      cta: 'Create PDF',
+    },
+    {
+      title: 'Photos to PDF',
+      description: 'Convert JPEG, PNG, or WebP images into a multi-page PDF document.',
+      Icon: ImagePlus,
+      hue: ToolHues.crop,
+      action: onPhotosToPdf,
+      cta: 'Select images',
+    },
+    {
+      title: 'Camera scan',
+      description: 'Capture paper pages using your device camera into a portable PDF.',
+      Icon: Camera,
+      hue: ToolHues.scan,
+      action: onOpenScan,
+      cta: 'Open scanner',
+    },
+    {
+      title: 'Combine PDFs',
+      description: 'Merge two or more PDFs into one ordered file directly offline.',
+      Icon: Combine,
+      hue: ToolHues.combine,
+      action: onOpenCombine,
+      cta: 'Combine files',
+    },
+    {
+      title: 'Import existing PDF',
+      description: 'Open a PDF from local storage to view, annotate, sign, or export.',
+      Icon: FolderOpen,
+      hue: ToolHues.read,
+      action: onBrowse,
+      cta: 'Browse device',
+    },
+    {
+      title: 'Export PDF',
+      description:
+        docs.length > 0
+          ? `Export “${docs[0].name}” to images or text.`
+          : 'Import a PDF first to export pages as PNG, JPEG, or text.',
+      Icon: FileOutput,
+      hue: ToolHues.export,
+      action: () => (docs.length > 0 ? onExportDoc(docs[0]) : onBrowse()),
+      cta: docs.length > 0 ? 'Export latest' : 'Import PDF',
+    },
+  ];
+
+  return (
+    <div className="flex h-full w-full flex-col bg-[var(--pc-home)]">
+      <header className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--pc-divider)] bg-[var(--pc-surface)] px-4 sm:px-6">
+        <h1 className="text-[20px] font-semibold tracking-tight text-[var(--pc-label)]">
+          Create &amp; Convert
+        </h1>
+      </header>
+
+      <div className="flex-1 overflow-y-auto pb-24 md:pb-10">
+        <div className="mx-auto w-full max-w-5xl space-y-8 px-4 py-6 sm:px-6 lg:py-8">
+          <section className="space-y-3">
+            <h2 className="text-[16px] font-semibold text-[var(--pc-label)]">Create a document</h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {creationCards.map(({ title, description, Icon, hue, action, cta }) => (
+                <div
+                  key={title}
+                  className="flex flex-col rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-5"
+                >
+                  <span
+                    className="flex h-11 w-11 items-center justify-center rounded-xl"
+                    style={{ backgroundColor: tileTint(hue, dark) }}
+                  >
+                    <Icon size={22} style={{ color: hue }} strokeWidth={1.9} />
+                  </span>
+                  <h3 className="mt-4 text-[15.5px] font-semibold text-[var(--pc-label)]">
+                    {title}
+                  </h3>
+                  <p className="mt-1 flex-1 text-[13.5px] leading-relaxed text-[var(--pc-text-secondary)]">
+                    {description}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={action}
+                    className="mt-4 flex min-h-[42px] w-full items-center justify-center rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface-raised)] text-[13.5px] font-semibold text-[var(--pc-text)] transition-colors hover:bg-[var(--pc-pressed)]"
+                  >
+                    {cta}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Honest Format Conversion Matrix powered directly by PC-003 capabilities.ts */}
+          <section className="space-y-3">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[var(--pc-label)]">
+                Format capabilities
+              </h2>
+              <p className="mt-1 text-[13.5px] text-[var(--pc-text-secondary)]">
+                Actual engine support reported by the unified document adapter layer. Office
+                editing and Office-to-PDF conversion await the native Office engine.
+              </p>
+            </div>
+
+            <div className="overflow-x-auto rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)]">
+              <table className="w-full min-w-[600px] border-collapse text-left text-[13.5px]">
+                <thead>
+                  <tr className="border-b border-[var(--pc-divider)] text-[12px] font-semibold text-[var(--pc-text-secondary)]">
+                    <th className="px-4 py-3">Format</th>
+                    <th className="px-4 py-3">Preview</th>
+                    <th className="px-4 py-3">Edit</th>
+                    <th className="px-4 py-3">To PDF</th>
+                    <th className="px-4 py-3">Search</th>
+                    <th className="px-4 py-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--pc-divider)]">
+                  {capabilities.map((cap) => {
+                    const isImage = cap.format === 'jpg' || cap.format === 'png' || cap.format === 'webp';
+                    const isText = cap.format === 'txt' || cap.format === 'markdown';
+                    const isPdf = cap.format === 'pdf';
+                    return (
+                      <tr key={cap.format} className="hover:bg-[var(--pc-surface-raised)]/60">
+                        <td className="px-4 py-3 font-semibold uppercase text-[var(--pc-label)]">
+                          {cap.format}
+                        </td>
+                        <td className="px-4 py-3 text-[var(--pc-text-secondary)]">
+                          {formatSupportLabel(cap.preview)}
+                        </td>
+                        <td className="px-4 py-3 text-[var(--pc-text-secondary)]">
+                          {formatSupportLabel(cap.nativeEditing)}
+                        </td>
+                        <td className="px-4 py-3 text-[var(--pc-text)]">
+                          {isPdf ? 'Source' : formatSupportLabel(cap.pdfConversion)}
+                        </td>
+                        <td className="px-4 py-3 text-[var(--pc-text-secondary)]">
+                          {formatSupportLabel(cap.search)}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isImage ? (
+                            <button
+                              type="button"
+                              onClick={onPhotosToPdf}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              Convert image
+                            </button>
+                          ) : isText ? (
+                            <button
+                              type="button"
+                              onClick={onOpenCreate}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              Create from text
+                            </button>
+                          ) : isPdf ? (
+                            <button
+                              type="button"
+                              onClick={onBrowse}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              Open PDF
+                            </button>
+                          ) : (
+                            <span className="text-[12.5px] text-[var(--pc-text-tertiary)]">
+                              Native only
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

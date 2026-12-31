@@ -1,0 +1,98 @@
+# PdfCraft Android — Implementation Backlog
+
+**Task:** PC-001  
+**Baseline:** `android-port` @ `8cd630a77f63afe150b1f53cf07d1d942758f4c6`  
+**Note:** Sequencing prioritizes security, truthfulness, license compliance, and CI verification before new feature expansion.
+
+---
+
+## Top 5 Highest-Priority Implementation Tasks
+
+1. **PC-002 — Security & Lifecycle P0 Fixes (Print Leak, URI Allowlist, `POST_NOTIFICATIONS`)**
+   - Delete `unlockedCopy` temp PDF in `PrintDocumentAdapter.onFinish()` (`MainActivity.kt:172-193`, `AppViewModel.kt:587-600`) and add startup `cacheDir` sweep.
+   - Enforce explicit `ACTION_VIEW` scheme allowlist (`http`, `https`, `mailto`, `tel`) in `AppViewModel.kt:470-489`.
+   - Declare/request `POST_NOTIFICATIONS` and report `ReadAloudService` start failures instead of swallowing (`ReadAloudService.kt:142`).
+   - Fix `DocumentFiles.kt:37` prefix check (`+ File.separator`) and `DigitalIds.kt:60` canonical path confinement check.
+2. **PC-003 — License, Policy & Supply-Chain Baseline (`deny.toml`, `uniffi`, `boa_engine`, Icon)**
+   - Resolve `uniffi` (`MPL-2.0`) exception in `deny.toml` and include MPL-2.0 text in `pdfcraftLicences` / Licences screen.
+   - Correct `boa_engine 0.22.0` license (`Unlicense OR MIT`, not `MIT OR Apache-2.0`) and asset count (`327`, not `323`) in `LICENCE_REPORT.md` / `SBOM.md`.
+   - Verify `ai.storyteller.pdfcraft.png` icon trademark compliance and `aws-lc-rs` (`prebuilt-nasm`) F-Droid source-build compatibility.
+   - Pin Rust `1.95` and immutable Action SHAs in `.github/workflows/android.yml`; re-enable `validateDistributionUrl=true`; expand clippy & `cargo xtask deny` to cover all Android-linked crates.
+3. **PC-004 — Fix Broken Office & OCR Promises (UI Truthfulness + OCR Models)**
+   - Either hide/label unsupported actions or disable **PDF → XLSX** (`ToolScreens.kt:329`) and **Office → PDF** (`MainActivity.kt:197-206`) until implemented so users do not hit guaranteed runtime errors.
+   - Resolve missing OCR models (`assets/models/text-detection.rten`, `text-recognition.rten`): commit SHA-256-verified CC-BY-SA-4.0 models with `ATTRIBUTION.toml` entries + license text (or add explicit manual SAF model import).
+4. **PC-005 — FFI Panic Boundary & Expanded Verification Matrix**
+   - Wrap `MobileSession::execute`, `file_thumbnail`, and `digital_id_info` in `catch_unwind` (`apps/pdfcraft-android/src/lib.rs`).
+   - Add cooperative cancellation tokens for long operations (OCR, export, combine).
+   - Expand CI emulator matrix to cover API 31 (`minSdk`), API 33, API 36 (`targetSdk`), tablet layout, and 16 KB page-size `.so` alignment verification.
+5. **PC-006 — Modularize `AppViewModel.kt` & Content-Hash Identity Foundation**
+   - Extract `PrintShareController`, `LinkRouter`, `DigitalIdRepository`, `CacheCleaner`, and `OcrController` from the 2,834-line `AppViewModel.kt`.
+   - Introduce `SHA-256` document content-hash identity (replacing `SHA-1` thumbnail keys in `LocalFiles.kt:194` and URI-only bookmark keys) to unblock reliable cross-device sync and offline AI indexing.
+
+---
+
+## Phased Backlog
+
+### Phase 1 — Stabilization, Security & Store Readiness (P0–P1)
+| ID | Task | Area | Priority | Depends On | Acceptance Criteria |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PC-002 | Fix decrypted print temp leak, URI allowlist, `POST_NOTIFICATIONS`, path checks | Security / Android | P0 | — | Decrypted file deleted on `onFinish()`; `intent://`/`file://` links blocked; Read Aloud works with permission prompt on API 33+; unit tests pass. |
+| PC-003 | Fix `deny.toml`/MPL-2.0, `boa_engine` license, CI pinning, `validateDistributionUrl` | Policy / CI | P0 | — | `cargo xtask deny` passes including `pdfcraft-android`; accurate `LICENCE_REPORT.md` & `SBOM.md`; CI uses pinned Rust `1.95` & SHAs. |
+| PC-004 | Fix broken Office UI promises & restore/import OCR `.rten` models | OCR / Office | P0 | PC-003 | No UI button triggers guaranteed unsupported error; Scan & OCR runs end-to-end offline on real device. |
+| PC-005 | Add FFI `catch_unwind`, cancellation, API 31/36 & 16 KB page-size CI | Rust / CI | P1 | PC-003 | Forced panic test returns `MobileError`; API 31/33/36 instrumentation suite passes; `readelf` verifies 16 KB load alignment. |
+| PC-006 | Remove `outputs.upToDateWhen { false }` defects; decide `armeabi-v7a` policy | Build / Packaging | P1 | PC-005 | Incremental Gradle builds cache properly; documented ABI release matrix (`arm64-v8a` ± `armeabi-v7a`). |
+| PC-007 | Keystore-wrapped Digital ID / optional biometric gate | Security | P1 | PC-002 | Optional Keystore encryption for imported keys & canonical `ids.json` confinement tests. |
+
+### Phase 2 — Architecture Refactor & Material 3 Expressive / Tablet UI (P1–P2)
+| ID | Task | Area | Priority | Depends On | Acceptance Criteria |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PC-008 | Decompose `AppViewModel.kt` into cohesive controllers & repositories | Architecture | P1 | PC-002 | `AppViewModel` reduced to thin orchestrator; JVM unit tests cover extracted controllers. |
+| PC-009 | Adopt Material 3 Expressive tokens + opt-in Dynamic Color | UI / Design | P2 | PC-008 | Supports brand palette + dynamic color (API 31+), updated typography/motion/components. |
+| PC-010 | Adaptive `WindowSizeClass` layouts for tablets & foldables | UI / Tablets | P2 | PC-009 | Navigation rail, side-by-side outline/comments pane, dual-page spread on expanded screens. |
+| PC-011 | Localization expansion beyond English & Spanish | i18n | P2 | PC-009 | Reuse/port verified translations from desktop `crates/ui-egui/src/i18n/*.tsv` (open license). |
+| PC-012 | Expose engine-only tools (`Compare`, `Redact` UI, `Measure`, `Preflight`, `Audit`) | PDF Features | P2 | PC-008 | Safe permanent redaction UI verified with text/raster inspection tests. |
+
+### Phase 3 — Offline Office Workstation (P2)
+| ID | Task | Area | Priority | Depends On | Acceptance Criteria |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PC-013 | Implement `crates/export/src/as_xlsx.rs` (PDF → XLSX) | Rust / Export | P1 | PC-004 | Table inference writes valid `.xlsx`; verified via round-trip test & Android Export UI. |
+| PC-014 | Create pure-Rust `pdfcraft-office` crate (`calamine`, `rust_xlsxwriter`, `docx-rs`, bounded ZIP) | Rust / Office | P2 | PC-013 | Safe offline read/extract + basic DOCX/XLSX/PPTX viewer & basic Office → PDF conversion with ZIP-bomb/XXE limits. |
+| PC-015 | Evaluate optional LibreOfficeKit companion plugin APK (only if high-fidelity editing required) | Office / Packaging | P3 | PC-014 | Prototype IPC/SAF boundary & confirm core APK remains lightweight and MIT/Apache-2.0. |
+
+### Phase 4 — Offline AI & User-Managed Sync (P2–P3)
+| ID | Task | Area | Priority | Depends On | Acceptance Criteria |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PC-016 | Build `ModelManager` with manual SAF import, SHA-256 verification & license registry | Offline AI | P2 | PC-004, PC-008 | Users import/verify/delete `.rten`/`.gguf`/`.bin` models fully offline with disk-space & magic checks. |
+| PC-017 | Add offline semantic search via `rten` embeddings + local vector index | Offline AI | P2 | PC-016, PC-006 | Works without network; indexes chunks per doc `SHA-256`; incremental updates on edit. |
+| PC-018 | Integrate isolated `:ai` process with `llama.cpp` (MIT, `arm64-v8a` GGUF) | Offline AI | P2 | PC-016 | Summarization & citation-grounded Q&A run offline; OOM kill in `:ai` never crashes viewer; thermal/RAM guards active. |
+| PC-019 | Optional `whisper.cpp` (MIT) offline voice-comment transcription | Offline AI | P3 | PC-016 | Transcribes `VoiceRecorder` WAV clips locally into editable comment text. |
+| PC-020 | Harden SAF external folder sync + content-hash bookmarks/state | Sync | P2 | PC-006 | Works with Syncthing / Nextcloud Android with zero `INTERNET` permission; preserves conflicts cleanly. |
+| PC-021 | Optional opt-in WebDAV `SyncProvider` (`If-Match` conflict handling, Keystore creds) | Sync | P3 | PC-020 | Syncs against self-hosted Nextcloud/WebDAV over HTTPS; never syncs Digital IDs or temp files. |
+
+---
+
+## PC-003 Unified Document Adapter Verification Status (2026-12-30)
+
+- **Verified in this environment (TS contract layer):** `src/document/` (10 files), `tests/documentAdapters.test.ts` (14 pass, 0 fail), `tsc --noEmit` (pass), `vite build` (pass). Details in `docs/audit/PC-003_VERIFICATION_REPORT.md`.
+- **Remaining PC-003 follow-up items (do not start next milestone until resolved/scheduled):**
+  1. Port/mirror `src/document/` contracts into Kotlin (`apps/pdfcraft-android/android/document/*`) backed by Rust `MobileSession` and verify with Gradle + `cargo` on an Android/Rust CI runner.
+  2. Wire `webPdfBridge.ts` into `src/App.tsx` (or keep `pdfEngine.ts` direct until web migration is scheduled) and add browser-backed integration tests for `WebPdfEngineBridge` + canvas WebP→PNG→PDF transcoding.
+  3. Add PDF byte-range/full-stream `/Encrypt` check in the Rust parser (TS bounded 1 MB head/tail scan is a fast pre-filter only).
+
+---
+
+## PC-004 Android Foundation Status (2026-12-31)
+
+- **Delivered drop-in Kotlin/Compose foundation** under `apps/pdfcraft-android/android/` (`core:model`, `core:common`, `core:security`, `core:storage`, `core:database`, `core:designsystem`, `core:bridge`, `app/` DI/navigation/ViewModel/WorkManager shell, 4 JVM unit test suites, and `PC004_GRADLE_INTEGRATION.md`). Documented in `docs/architecture/ANDROID_FOUNDATION_PC004.md`.
+- **Verification gap (`NOT RUNNABLE` here):** Container has no JDK/Gradle/Android SDK/Rust toolchain. Next step is compiling & running `./gradlew testDebugUnitTest :app:assembleDebug :app:lintDebug` on an Android/Rust CI host and wiring `PdfBridgeGateway` to generated UniFFI `MobileSession`.
+
+---
+
+## PC-006 Local Document Library Verification Status (2026-12-31)
+
+- **Verified in this environment (Web companion):** `compile_applet` (pass), `lint_applet` / `tsc --noEmit` (pass), `bun test tests/localLibrary.test.ts tests/documentAdapters.test.ts` (21 pass, 0 fail), `npx --yes tsx --test tests/localLibrary.test.ts` (7 pass, 0 fail), and Playwright mobile verification (`390x844`, 0 console errors/warnings). Seven defects found and fixed; details in `docs/audit/PC-006_VERIFICATION_REPORT.md`.
+- **Remaining PC-006 follow-up items (do not start next milestone until scheduled/verified on CI):**
+  1. Compile and execute `LocalDocumentLibrary.kt` / `LocalDocumentLibraryTest.kt` via Gradle on an Android/Rust CI host (plus real-device SAF revocation/recovery tests on API 31–36).
+  2. Wire `LocalDocumentLibrary` to Room DAOs and an FTS5 virtual table for large Android libraries (10k+ docs).
+  3. Expose full single-item metadata/tag/move/copy/history sheet actions on mobile phones (`<1024px`) to match the `>=1024px` inspector pane.
+  4. Expand Web `handleShareDoc` MIME inference once non-PDF/TXT formats are persisted locally.
