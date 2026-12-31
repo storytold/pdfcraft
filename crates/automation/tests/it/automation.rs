@@ -6889,6 +6889,26 @@ fn creating_from_text_refuses_what_the_font_cannot_draw() {
     refused(a.call("page_add_text", &json!({ "doc": doc, "page": 1, "text": "ABC 제안서 시험", "at": [20, 20] })));
 }
 
+/// #7185: Add Text refuses Hangul (outside supported scope): names the code point, adds nothing,
+/// and leaves the open document unchanged. No Hangul font support is required.
+#[test]
+fn hangul_in_page_add_text_is_refused_without_changing_the_document() {
+    let dir = workdir("hangul-add-text-refused");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    let on_disk_before = std::fs::read(dir.join("a.pdf")).unwrap();
+    let pages_before = page_text(&mut a, doc);
+    assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
+    let hangul = "안녕";
+    let err = a.call("page_add_text", &json!({"doc": doc, "page": 1, "text": hangul, "at": [20, 20], "size": 12})).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("U+C548") && msg.contains("can't draw"), "clear refusal for the first Hangul syllable: {msg}");
+    assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
+    assert_eq!(page_text(&mut a, doc), pages_before);
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc": doc}))["document"]["dirty"], false);
+    assert_eq!(std::fs::read(dir.join("a.pdf")).unwrap(), on_disk_before);
+}
+
 #[test]
 fn creating_from_multiple_files_through_tools() {
     let dir = workdir("create-multiple");
