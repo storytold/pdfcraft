@@ -12,8 +12,7 @@ use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
-use pdfcraft_ui_egui::side_panels::PanelId;
-use pdfcraft_ui_egui::{AppServices, PdfCraftApp, PropsTab};
+use pdfcraft_ui_egui::{AppServices, PdfCraftApp, PropsTab, RightPanel};
 use serde_json::json;
 
 /// Opens Document Properties on `tab`, as the command and the tab strip do.
@@ -1248,11 +1247,18 @@ fn full_screen_navigation_in_properties_is_shown_on_exit() {
     h.run_steps(3);
     let s = h.state();
     let bytes = s.session.save_bytes(s.views[s.active.unwrap()].id).unwrap();
-    let mut app = crate::control::new_app();
-    app.open_bytes(&egui::Context::default(), "again.pdf", None, bytes.to_vec()).unwrap();
-    app.set_full_screen(true);
-    app.set_full_screen(false);
-    assert!(app.dock.layout().contains(&PanelId::Bookmarks));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "again.pdf", None, bytes.to_vec()).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Not now").click();
+    h.run_steps(2);
+    let declined = crate::support::right(h.state());
+    h.state_mut().set_full_screen(true);
+    h.run_steps(2);
+    h.state_mut().set_full_screen(false);
+    h.run_steps(2);
+    assert_eq!(crate::support::right(h.state()), Some(RightPanel::Bookmarks), "after leaving full screen");
+    assert_eq!(declined, Some(RightPanel::Bookmarks), "after declining full screen");
 }
 
 #[test]
@@ -1300,7 +1306,7 @@ fn initial_view_is_edited_and_honoured_on_open() {
     app.open_bytes(&egui::Context::default(), "again.pdf", None, bytes.to_vec()).unwrap();
     let view = &app.views[0];
     assert_eq!((view.current(), view.view.cover), (1, true));
-    assert!(app.dock.layout().contains(&PanelId::Bookmarks), "the Bookmarks panel opens");
+    assert_eq!(crate::support::right(&app), Some(RightPanel::Bookmarks), "the Bookmarks panel opens");
 }
 
 #[test]
@@ -2673,7 +2679,6 @@ fn going_to_a_far_page_scrolls_its_thumbnail_into_view() {
 /// #10791: the Pages panel opened at page 1, or wherever it was last scrolled to, whatever page was shown.
 #[test]
 fn opening_the_pages_panel_shows_the_current_pages_thumbnail() {
-    use pdfcraft_ui_egui::RightPanel;
     let mut h = pages_panel_harness(&[(200, 300); 30]);
     for page in [24, 11] {
         h.state_mut().choose_right_panel(None);
