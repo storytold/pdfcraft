@@ -9,6 +9,8 @@ use super::{DataOp, DataPath, Dict, Document, Encoding, HashMap, ObjRef, Object,
 pub struct DatasetsWrite {
     /// The datasets packet changed (a new revision of it was added to the document).
     pub written: bool,
+    /// Data paths actually removed in the saved rewrite, in operation order.
+    pub removed: Vec<DataPath>,
     /// Values that could not be written, and why.
     pub warnings: Vec<String>,
     /// The datasets stream written, when one was.
@@ -82,6 +84,11 @@ pub fn remove_data_instance(doc: &mut Document, path: &DataPath) -> Result<Datas
 /// pass, which asks for the instances again).
 const MAX_ENSURED: usize = 200_000;
 
+/// Most bytes of path those queued instances hold together: each one owns a copy of its parent
+/// path (segment buffers included, twice while duplicates are dropped) and its name, so a long
+/// ancestor would otherwise be multiplied by the instance count. Ordinary paths are tens of bytes.
+const MAX_ENSURED_BYTES: usize = 128 << 20;
+
 // Instance nodes write_data_ops has queued on this thread, for tests that bound its work.
 #[cfg(test)]
 thread_local! {
@@ -99,7 +106,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
     let mut run: Vec<Want> = Vec::new();
     // Instances queued in this run, by parent and name: asking for more only queues the rest.
     let mut queued: HashMap<(&DataPath, &str), usize> = HashMap::new();
-    let (mut ensured, mut capped) = (0usize, false);
+    let (mut ensured, mut ensured_bytes, mut capped, mut capped_bytes) = (0usize, 0usize, false, false);
     let flush = |run: &mut Vec<Want>, steps: &mut Vec<Vec<Want>>, removes: &mut Vec<Option<DataPath>>| {
         if !run.is_empty() {
             let mut seen = std::collections::HashSet::new();
@@ -117,12 +124,24 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
             }
             DataOp::Instances { parent, name, count } => {
                 let done = queued.entry((parent, name.as_str())).or_insert(0);
+                // The path (its segments' buffers and their text) is held by the queued step, which a
+                // clone then `push` can leave with up to twice the room, and cloned again into
+                // `flush`'s dedup set, beside the label and the step itself.
+                let segment = std::mem::size_of::<(String, usize)>();
+                let path_bytes =
+                    parent.iter().fold(segment.saturating_add(name.len()), |n, (p, _)| n.saturating_add(segment).saturating_add(p.len()));
+                let per_instance = path_bytes.saturating_mul(3).saturating_add(name.len()).saturating_add(16 + std::mem::size_of::<Want>());
                 while *done < (*count).min(MAX_INDEX) {
                     if ensured >= MAX_ENSURED {
                         capped = true;
                         break;
                     }
+                    if ensured_bytes.saturating_add(per_instance) > MAX_ENSURED_BYTES {
+                        capped_bytes = true;
+                        break;
+                    }
                     ensured += 1;
+                    ensured_bytes += per_instance;
                     #[cfg(test)]
                     ENSURED.with(|n| n.set(n.get() + 1));
                     let k = *done;
@@ -153,6 +172,11 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
     let mut written = rewrite(doc, &plan, reuse)?;
     if capped {
         written.warnings.push(format!("XFA data instances not written past {MAX_ENSURED}: the rows were added and removed too often"));
+    }
+    if capped_bytes {
+        written
+            .warnings
+            .push(format!("XFA data instances not written past {MAX_ENSURED_BYTES} bytes of names: the rows were added and removed too often"));
     }
     Ok(written)
 }
@@ -185,6 +209,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     let Some(mut acro) = doc.resolve(&acro_obj).as_dict().cloned() else { return Ok(report) };
     let Some(xfa) = acro.get(b"XFA").cloned() else { return Ok(report) };
     let warnings = &mut report.warnings;
+    let mut removed = Vec::new();
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
             let mut items = items.clone();
@@ -195,7 +220,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -211,7 +236,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings).unwrap_or(fresh);
+                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -226,7 +251,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }
@@ -241,6 +266,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         None => doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro)))?,
     }
     report.written = true;
+    report.removed = removed;
     Ok(report)
 }
 

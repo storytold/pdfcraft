@@ -1,4 +1,4 @@
-//! `pdfcraft-cli mcp --automation-read-root DIR --automation-write-root DIR`, on the real binary:
+//! `pdfcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR`, on the real binary:
 //! both spellings of the flags confine the server, and a malformed flag stops it instead of
 //! leaving it unconfined.
 #![cfg(feature = "mcp")]
@@ -30,9 +30,28 @@ fn folders(tag: &str) -> PathBuf {
     base
 }
 
-/// Run `mcp <flags>`, send `calls` as `tools/call` requests and return the replies.
+/// Run `mcp --headless <flags>`, send `calls` as `tools/call` requests and return the replies.
 fn session(flags: &[String], calls: &[(&str, Value)]) -> (Vec<Value>, String) {
-    let mut child = Command::new(BIN).arg("mcp").args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    session_in_mode(flags, calls, true)
+}
+
+fn session_in_mode(flags: &[String], calls: &[(&str, Value)], standalone: bool) -> (Vec<Value>, String) {
+    let config = std::env::temp_dir().join(format!("pdfcraft-roots-settings-{}", std::process::id()));
+    let mode = if standalone { vec!["mcp", "--headless"] } else { vec!["mcp"] };
+    // Explicit standalone mode, independent of this computer's window consent settings.
+    let mut child = Command::new(BIN)
+        .args(mode)
+        .env("PDFCRAFT_CONFIG_DIR", &config)
+        .env("HOME", &config)
+        .env("USERPROFILE", &config)
+        .env("CRAFT_MCP_DIR", config.join("launcher"))
+        .args(flags)
+        .env("CRAFT_FLAGS", "-AI-MCP")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut input = String::from("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{}}\n");
     for (i, (name, args)) in calls.iter().enumerate() {
         let r = json!({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
@@ -64,7 +83,7 @@ fn text(reply: &Value) -> String {
 
 #[test]
 fn both_spellings_confine_the_server() {
-    for spelling in ["equals", "separate"] {
+    for (spelling, standalone) in [("equals", true), ("separate", true), ("equals", false), ("separate", false)] {
         let base = folders(spelling);
         let calls = [
             ("doc_open", json!({"path": s(&base.join("in/a.pdf"))})),
@@ -72,13 +91,17 @@ fn both_spellings_confine_the_server() {
             ("doc_save", json!({"doc": 1, "path": s(&base.join("out/copy.pdf"))})),
             ("doc_save", json!({"doc": 1, "path": s(&base.join("outside/copy.pdf"))})),
         ];
-        let (replies, stderr) = session(&flags(spelling, &base), &calls);
+        let (replies, stderr) = session_in_mode(&flags(spelling, &base), &calls, standalone);
         assert_eq!(replies[0]["result"]["isError"], false, "{spelling}: {replies:?}");
         assert!(text(&replies[1]).contains("automation path rejected: outside the read root"), "{spelling}: {replies:?}");
         assert_eq!(replies[2]["result"]["isError"], false, "{spelling}: {replies:?}");
         assert!(text(&replies[3]).contains("automation path rejected: outside the write root"), "{spelling}: {replies:?}");
         assert!(base.join("out/copy.pdf").is_file() && !base.join("outside/copy.pdf").exists());
-        assert!(stderr.contains("files confined: read root") && stderr.contains("write root"), "{stderr}");
+        if standalone {
+            assert!(stderr.contains("files confined: read root") && stderr.contains("write root"), "{stderr}");
+        } else {
+            assert!(stderr.contains("the open PdfCraft window while agents may use it"), "{stderr}");
+        }
     }
 }
 
@@ -94,7 +117,7 @@ fn a_root_left_out_grants_none_of_its_access() {
 }
 
 #[test]
-fn no_flags_means_no_confinement() {
+fn explicit_headless_without_root_flags_preserves_legacy_scope() {
     let base = folders("none");
     let (replies, stderr) = session(&[], &[("doc_open", json!({"path": s(&base.join("outside/secret.pdf"))}))]);
     assert_eq!(replies[0]["result"]["isError"], false);

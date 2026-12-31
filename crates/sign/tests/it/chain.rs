@@ -189,7 +189,7 @@ fn verdict(leaf: Party, embedded: Vec<Certificate>, anchor: &Certificate) -> (St
     let doc = Document::open(Arc::new(fixture())).unwrap();
     let opts = SignOptions { page: 0, rect: None, date: "D:20260601120000Z".into(), ..SignOptions::default() };
     let signed = pdfcraft_sign::sign(&doc, &id, &opts).unwrap();
-    let trust = TrustStore { certs: vec![anchor.clone()] };
+    let trust = TrustStore { certs: vec![anchor.clone()], ..TrustStore::default() };
     let s = signatures(&Document::open(Arc::new(signed.clone())).unwrap(), &signed, &trust).into_iter().rfind(|s| s.signed).unwrap();
     // The details as they read in English; what an interface says in another language is checked in
     // `tests/it/pdf.rs`.
@@ -361,4 +361,221 @@ fn an_issuer_with_an_unprocessed_critical_extension_does_not_vouch() {
     let l = end_entity("Leaf", &i);
     let pool = [i.cert.clone(), constrained_root.cert.clone()];
     assert_eq!(names(&build_chain(&l.cert, &pool, None)), ["Leaf", "Under Constrained Root", "Name Constrained Root"]);
+}
+
+// ── delegated OCSP responders (RFC 6960 §4.2.2.2) ──────────────────────────────────────────────
+
+use pdfcraft_sign::keys::DigestAlg;
+use pdfcraft_sign::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
+
+fn day(month: u32) -> Time {
+    Time { year: 2026, month, day: 1, hour: 12, minute: 0, second: 0 }
+}
+
+/// An OCSP response saying `cert` (issued by `issuer`) was revoked in May, current from
+/// `produced` (its producedAt and thisUpdate) through July, signed by the delegated
+/// `responder`, which is named by key hash and embedded.
+fn delegated_ocsp(cert: &Certificate, issuer: &Party, responder: &Party, produced: Time) -> OcspResponse {
+    let cert_id = der::seq(&[
+        &DigestAlg::Sha1.algorithm(),
+        &der::octets(&DigestAlg::Sha1.digest(&[&issuer.cert.subject.raw])),
+        &der::octets(&DigestAlg::Sha1.digest(&[&issuer.cert.public_key.key_bits()])),
+        &der::uint(&cert.serial),
+    ]);
+    let revoked = der::tlv(tag::ctx(1), &day(5).encode());
+    let single = der::seq(&[&cert_id, &revoked, &produced.encode(), &der::tlv(tag::ctx(0), &day(7).encode())]);
+    let by_key = der::tlv(tag::ctx(2), &der::octets(&DigestAlg::Sha1.digest(&[&responder.cert.public_key.key_bits()])));
+    let tbs = der::seq(&[&by_key, &produced.encode(), &der::seq(&[&single])]);
+    let alg = responder.key.signature_algorithm(DigestAlg::Sha256);
+    let sig = responder.key.sign(DigestAlg::Sha256, &tbs).unwrap();
+    let basic = der::seq(&[&tbs, &alg, &der::bit_string(&sig), &der::explicit(0, &der::seq(&[&responder.cert.raw]))]);
+    let resp =
+        der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&der::oid("1.3.6.1.5.5.7.48.1.1"), &der::octets(&basic)]))]);
+    OcspResponse::parse(&resp).unwrap()
+}
+
+/// A CRL from `issuer` revoking `serial` in May, current from June through July.
+fn crl_revoking(issuer: &Party, serial: &[u8]) -> CertificateList {
+    crl_revoking_in(issuer, serial, (day(6), day(7)))
+}
+
+/// A CRL from `issuer` revoking `serial` in May, current through the `window` given.
+fn crl_revoking_in(issuer: &Party, serial: &[u8], window: (Time, Time)) -> CertificateList {
+    let alg = issuer.key.signature_algorithm(DigestAlg::Sha256);
+    let entries = der::seq(&[&der::seq(&[&der::uint(serial), &day(5).encode()])]);
+    let tbs = der::seq(&[&der::int(1), &alg, &issuer.name.raw, &window.0.encode(), &window.1.encode(), &entries]);
+    let sig = issuer.key.sign(DigestAlg::Sha256, &tbs).unwrap();
+    CertificateList::parse(&der::seq(&[&tbs, &alg, &der::bit_string(&sig)])).unwrap()
+}
+
+/// Issue #7927: a delegated responder's word counts only while its own certificate is valid and
+/// not revoked by the CRLs beside it, unless it carries id-pkix-ocsp-nocheck.
+#[test]
+fn a_delegated_responder_must_be_valid_and_unrevoked() {
+    let ocsp_signing = extended_key_usage(&["1.3.6.1.5.5.7.3.9"]);
+    let nocheck = der::seq(&[&der::oid("1.3.6.1.5.5.7.48.1.5"), &der::octets(&der::null())]);
+    let r = root();
+    let signer = end_entity("Signer", &r);
+    let at = day(6);
+    let responder = |cn: &str, valid: (u32, u32), extra: &[Vec<u8>]| {
+        let mut exts = vec![key_usage(DIGITAL_SIGNATURE), ocsp_signing.clone()];
+        exts.extend_from_slice(extra);
+        issue(cn, Some(&r), valid, &exts)
+    };
+    let revoked = RevocationStatus::Revoked { at: day(5) };
+    let check_when = |resp: &Party, produced: Time, crls: &[CertificateList], complete: bool| {
+        delegated_ocsp(&signer.cert, &r, resp, produced).check_with_crls(&signer.cert, &r.cert, at, &ResponderCrls::new(crls, &r.cert, complete))
+    };
+    let check_some = |resp: &Party, crls: &[CertificateList], complete: bool| check_when(resp, at, crls, complete);
+    let check = |resp: &Party, crls: &[CertificateList]| check_some(resp, crls, true);
+
+    // Controls: a current delegate answers; one without the OCSP-signing purpose does not.
+    // (`issue` takes the serial from the name's length: the good and the revoked one differ.)
+    let good = responder("Good Responder", FOREVER, &[]);
+    assert_eq!(check(&good, &[]), revoked);
+    let no_eku = issue("Responder Without EKU", Some(&r), FOREVER, &[key_usage(DIGITAL_SIGNATURE)]);
+    assert_eq!(check(&no_eku, &[]), RevocationStatus::Unknown);
+
+    // Expired, and not yet valid, at the validation time.
+    let expired = responder("Expired Responder", (2020, 2025), &[]);
+    assert_eq!(check(&expired, &[]), RevocationStatus::Unknown);
+    assert_eq!(check(&responder("Future Responder", (2027, 2040), &[]), &[]), RevocationStatus::Unknown);
+    // producedAt is the responder's own claim: a retired key backdating it to when the
+    // certificate was valid still proves nothing.
+    let earlier = Time { year: 2025, month: 1, day: 1, hour: 12, minute: 0, second: 0 };
+    assert_eq!(check_when(&expired, earlier, &[], true), RevocationStatus::Unknown);
+    // Valid at the validation time, but not yet when it says it produced the response.
+    assert_eq!(check_when(&responder("Recent Responder", (2025, 2040), &[]), earlier, &[], true), RevocationStatus::Unknown);
+
+    // Revoked by a CRL from the same evidence: untrusted, unless it says not to check it.
+    let revoked_responder = responder("Revoked Responder", FOREVER, &[]);
+    assert_eq!(check(&revoked_responder, &[crl_revoking(&r, &revoked_responder.cert.serial)]), RevocationStatus::Unknown);
+    let unchecked = responder("Unchecked Responder", FOREVER, &[nocheck]);
+    assert_eq!(check(&unchecked, &[crl_revoking(&r, &unchecked.cert.serial)]), revoked);
+    // A CRL that revokes someone else leaves the responder alone.
+    assert_eq!(check(&good, &[crl_revoking(&r, &revoked_responder.cert.serial)]), revoked);
+    // A CRL issued after the validation time still says the responder was revoked in May.
+    let later = (Time { year: 2026, month: 12, day: 1, hour: 12, minute: 0, second: 0 }, time(2027));
+    assert_eq!(check(&revoked_responder, &[crl_revoking_in(&r, &revoked_responder.cert.serial, later)]), RevocationStatus::Unknown);
+    // Nor can a revoked key escape its revocation by backdating producedAt before it.
+    assert_eq!(check_when(&revoked_responder, earlier, &[crl_revoking(&r, &revoked_responder.cert.serial)], true), RevocationStatus::Unknown);
+
+    // When a cap left CRLs unread, a delegate cannot be shown unrevoked; the issuer answering
+    // for itself, or a delegate that says not to check it, still counts.
+    assert_eq!(check_some(&good, &[crl_revoking(&r, &revoked_responder.cert.serial)], false), RevocationStatus::Unknown);
+    assert_eq!(check_some(&unchecked, &[], false), revoked);
+    assert_eq!(check_some(&r, &[], false), revoked);
+}
+
+/// Like `verdict`, but with a whole `TrustStore`.
+fn verdict_with(leaf: Party, embedded: Vec<Certificate>, trust: &TrustStore) -> (Status, Vec<String>) {
+    let id = DigitalId { key: leaf.key, certificate: leaf.cert, chain: embedded, friendly_name: None };
+    let doc = Document::open(Arc::new(fixture())).unwrap();
+    let opts = SignOptions { page: 0, rect: None, date: "D:20260601120000Z".into(), ..SignOptions::default() };
+    let signed = pdfcraft_sign::sign(&doc, &id, &opts).unwrap();
+    let s = signatures(&Document::open(Arc::new(signed.clone())).unwrap(), &signed, trust).into_iter().rfind(|s| s.signed).unwrap();
+    (s.status, s.details.iter().map(|d| d.message.clone()).collect())
+}
+
+#[test]
+fn a_trust_list_is_off_by_default_and_named_when_it_vouches() {
+    use pdfcraft_sign::trust::TrustList;
+    let r = root();
+    let i = ca("Issuing CA", &r, None);
+    let leaf = |cn: &str| end_entity(cn, &i);
+    let list = TrustList::from_bytes("Test List", &r.cert.raw).unwrap();
+
+    // Nothing is trusted unless asked for.
+    let none = TrustStore::default();
+    assert!(none.lists.is_empty() && none.certs.is_empty());
+    let (status, details) = verdict_with(leaf("Signer A"), vec![i.cert.clone()], &none);
+    assert_eq!(status, Status::Unknown, "{details:?}");
+
+    // With the list loaded, the same signature is valid and says which list vouched.
+    let with_list = TrustStore { lists: vec![list.clone()], ..TrustStore::default() };
+    let (status, details) = verdict_with(leaf("Signer B"), vec![i.cert.clone()], &with_list);
+    assert_eq!(status, Status::Valid, "{details:?}");
+    assert!(details.iter().any(|d| d.contains("Test List")), "{details:?}");
+
+    // The user's own list wins over a loaded one that holds the same certificate.
+    let both = TrustStore { certs: vec![r.cert.clone()], lists: vec![list.clone()] };
+    assert_eq!(both.source_of(&r.cert), Some(pdfcraft_sign::TrustSource::User));
+    assert_eq!(with_list.source_of(&r.cert), Some(pdfcraft_sign::TrustSource::List("Test List".into())));
+    assert_eq!(none.source_of(&r.cert), None);
+
+    // A list does not make a subscriber a CA: the forged identity stays unknown.
+    let subscriber = end_entity("Ordinary Subscriber", &r);
+    let forged = end_entity("Forged Identity", &subscriber);
+    let (status, details) = verdict_with(forged, vec![subscriber.cert.clone()], &with_list);
+    assert_eq!(status, Status::Unknown, "{details:?}");
+}
+
+/// A time-stamp authority that answers in-process, with whatever certificate it is given.
+struct Stamper {
+    key: PrivateKey,
+    cert: Certificate,
+    time: Time,
+}
+
+impl pdfcraft_sign::TimestampAuthority for Stamper {
+    fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, pdfcraft_sign::SignError> {
+        let q = pdfcraft_sign::timestamp::parse_request(request)?;
+        pdfcraft_sign::timestamp::respond(
+            pdfcraft_sign::timestamp::TimestampSigner {
+                key: &self.key,
+                certificate: &self.cert,
+                chain: &[],
+                digest: pdfcraft_sign::DigestAlg::Sha256,
+            },
+            pdfcraft_sign::timestamp::TimestampIssuance { query: &q, policy: "1.2.3.4", generation_time: self.time, serial: 7 },
+        )
+    }
+}
+
+#[test]
+fn a_list_vouches_for_a_signer_whose_file_carries_only_its_leaf_and_never_for_a_time_stamp_authority() {
+    use pdfcraft_sign::trust::TrustList;
+    // The shape of a CAdES signature under a qualified service (#775): the list holds the issuing
+    // CA (not a root), the CMS embeds only the leaf, and the time-stamp authority is not the user's.
+    let r = root();
+    let i = ca("Issuing CA", &r, None);
+    let leaf = end_entity("Signer", &i);
+    // A real time-stamp authority: its certificate is issued for time stamping (RFC 3161 §2.3).
+    let tsa = issue(
+        "Some Stamper",
+        Some(&root()),
+        FOREVER,
+        &[basic_constraints(false, None), key_usage(DIGITAL_SIGNATURE), extended_key_usage(&["1.3.6.1.5.5.7.3.8"])],
+    );
+    let stamped_at = time(2026);
+    let stamper = Stamper { key: tsa.key, cert: tsa.cert.clone(), time: stamped_at };
+    let id = DigitalId { key: leaf.key, certificate: leaf.cert, chain: Vec::new(), friendly_name: None };
+    let doc = Document::open(Arc::new(fixture())).unwrap();
+    let opts = SignOptions { page: 0, rect: None, date: "D:20260601120000Z".into(), ..SignOptions::default() };
+    let signed = pdfcraft_sign::sign_with_timestamp(&doc, &id, &opts, &stamper).unwrap();
+    let check =
+        |trust: &TrustStore| signatures(&Document::open(Arc::new(signed.clone())).unwrap(), &signed, trust).into_iter().rfind(|s| s.signed).unwrap();
+    let said = |s: &pdfcraft_sign::SignatureInfo, what: &str| s.details.iter().any(|d| d.message.contains(what));
+
+    // Nothing loaded: unknown.
+    let s = check(&TrustStore::default());
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+
+    // The list with the issuing CA completes the chain the file leaves out: valid, and named.
+    let list = TrustList::from_bytes("Test List", &i.cert.raw).unwrap();
+    let s = check(&TrustStore { lists: vec![list.clone()], ..TrustStore::default() });
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    assert!(said(&s, "trust list “Test List”"), "{:?}", s.details);
+    assert!(s.timestamp && s.timestamp_time.is_none(), "{:?}", s.details);
+
+    // A list that holds the authority's own certificate does not make its time trusted.
+    let both = TrustList::from_bytes("Both", &[i.cert.raw.clone(), tsa.cert.raw.clone()].concat()).unwrap();
+    let s = check(&TrustStore { lists: vec![both], ..TrustStore::default() });
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    assert_eq!(s.timestamp_time, None, "{:?}", s.details);
+    assert!(said(&s, "unverified timestamp"), "{:?}", s.details);
+
+    // The user's own certificate for the authority is their decision, and it does.
+    let s = check(&TrustStore { certs: vec![tsa.cert.clone()], lists: vec![list] });
+    assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(stamped_at)), "{:?}", s.details);
 }

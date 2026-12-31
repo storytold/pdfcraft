@@ -10,12 +10,12 @@ pub fn need_appearances(doc: &Document) -> bool {
 /// A copy of `doc` in which form fields are drawn the way the file leaves to the viewer, for
 /// displaying the document (`None` when no widget needs it). Text and choice fields are drawn from
 /// their values: every one when the form sets `/NeedAppearances` (ISO 32000-2 Table 224: the
-/// writer left the appearances to the viewer), and otherwise each widget without a normal
-/// appearance (`/AP /N`), as typing the value would draw it (#3470). Check boxes and radio buttons
-/// with no normal appearance for their state (`/AS`) are drawn from their `/MK` background, border
-/// and caption, and with `/NeedAppearances` every one that has an `/MK` is, over its own
-/// appearance; push buttons with none are drawn from their `/MK` and `/BS` (Table 192). `doc` is
-/// not changed: saving writes the file as it was.
+/// writer left the appearances to the viewer), and otherwise each widget whose normal appearance
+/// (`/AP /N`) gives no stream to draw, as typing the value would draw it (#3470). Check boxes and
+/// radio buttons with no normal appearance stream for their state (`/AS`; an Off state may have
+/// none) are drawn from their `/MK` background, border and caption, and with `/NeedAppearances`
+/// every one that has an `/MK` is, over its own appearance; push buttons with none are drawn from
+/// their `/MK` and `/BS` (Table 192). `doc` is not changed: saving writes the file as it was.
 pub fn with_field_appearances(doc: &Document) -> Option<Document> {
     with_field_appearances_cached(doc, &mut FieldAppearanceCache::default())
 }
@@ -48,13 +48,14 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
             // drawn from it (Table 192), its own appearance or not; one without /MK keeps its own.
             let described = || widget.as_dict().and_then(|d| d.get(b"MK")).is_some_and(|mk| doc.resolve(mk).as_dict().is_some());
             let missing = match f.kind {
-                FieldKind::Text | FieldKind::Combo | FieldKind::List => normal.is_none() || all,
-                FieldKind::PushButton => normal.is_none(),
+                FieldKind::Text | FieldKind::Combo | FieldKind::List => all || !shows_stream(doc, normal.as_deref(), w.state.as_deref()),
+                FieldKind::PushButton => !shows_stream(doc, normal.as_deref(), w.state.as_deref()),
                 FieldKind::CheckBox | FieldKind::Radio => match (normal.as_deref(), state.as_deref()) {
                     _ if all && described() => true,
-                    (None, _) => true,
-                    (Some(Object::Dict(states)), Some(s)) => s != "Off" && !states.contains(&name_bytes(s)),
-                    _ => false,
+                    (Some(Object::Stream(_)), _) => false,
+                    // An Off state may go without an appearance; an on state needs a stream.
+                    (Some(Object::Dict(_)), Some("Off")) => false,
+                    (n, s) => !shows_stream(doc, n, s),
                 },
                 FieldKind::Signature => false,
             };
@@ -62,19 +63,22 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
                 continue;
             }
             let inputs = appearance_inputs(doc, w);
-            let stream = match cache.get(w.obj, &inputs) {
-                Some(stream) => stream,
+            let (stream, undrawn) = match cache.get(w.obj, &inputs) {
+                Some(drawn) => drawn,
                 None => {
-                    let stream = match f.kind {
-                        FieldKind::CheckBox | FieldKind::Radio => appearance::button_state_shown(doc, &f, w, state.as_deref() != Some("Off")),
+                    let drawn = match f.kind {
+                        FieldKind::CheckBox | FieldKind::Radio => (appearance::button_state_shown(doc, &f, w, state.as_deref() != Some("Off")), None),
                         FieldKind::PushButton => appearance::push_button_shown(doc, &f, w),
-                        _ => appearance::field_appearance_drawn(doc, &f, w, &f.value, true).0,
+                        _ => appearance::field_appearance_drawn(doc, &f, w, &f.value, true),
                     };
-                    cache.insert(w.obj, inputs, &stream);
-                    stream
+                    cache.insert(w.obj, inputs, &drawn.0, drawn.1);
+                    drawn
                 }
             };
             let target = copy.get_or_insert_with(|| doc.clone());
+            let mut stream = stream;
+            // Thai glyphs are streams of their own.
+            pdfcraft_fonts::shaped_text::store_streams(target, &mut stream.dict);
             let ap = target.add(Object::Stream(stream));
             let mut fresh = Dict::new();
             match &state {
@@ -91,6 +95,9 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
             target
                 .update_dict(w.obj, |d| {
                     d.set(b"AP".to_vec(), Object::Dict(apd));
+                    // The character the field font can't draw, which the appearance shows as `?`,
+                    // is recorded on the widget so what flattens or exports it can say so.
+                    pdfcraft_fonts::set_undrawn_mark(d, undrawn);
                     if let Some(s) = &state {
                         d.set(b"AS".to_vec(), Object::Name(name_bytes(s)));
                     }
@@ -99,6 +106,19 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
         }
     }
     copy
+}
+
+/// Whether a widget's normal appearance `normal` (`/AP /N`, resolved) gives a stream to draw: the
+/// entry itself when it is a stream, or the stream it names for the appearance state `state`
+/// (`/AS`) when it is a subdictionary of states (ISO 32000-2 12.5.5, Table 170), as the renderer
+/// picks it. Anything else (no entry, null, a subdictionary without `/AS` or without a stream for
+/// that state, a dictionary that only looks like a form XObject) draws nothing.
+fn shows_stream(doc: &Document, normal: Option<&Object>, state: Option<&str>) -> bool {
+    match (normal, state) {
+        (Some(Object::Stream(_)), _) => true,
+        (Some(Object::Dict(states)), Some(s)) => states.get(&name_bytes(s)).is_some_and(|a| matches!(doc.resolve(a).as_ref(), Object::Stream(_))),
+        _ => false,
+    }
 }
 
 /// The objects a widget's drawn appearance is built from, as the document holds them: the widget
@@ -158,6 +178,9 @@ fn appearance_inputs(doc: &Document, w: &Widget) -> Vec<std::sync::Arc<Object>> 
     inputs
 }
 
+/// What a widget's appearance was drawn from, the stream, and the character it drew as `?`.
+type Entry = (Vec<std::sync::Arc<Object>>, pdfcraft_cos::Stream, Option<char>);
+
 /// Field appearances drawn for the display copy ([`with_field_appearances_cached`]), so a refresh
 /// redraws only the widgets whose inputs changed: a form that leaves every appearance to the
 /// viewer otherwise redrew all of its fields on each keystroke in any one of them (#3470). An
@@ -166,7 +189,7 @@ fn appearance_inputs(doc: &Document, w: &Widget) -> Vec<std::sync::Arc<Object>> 
 /// miss, never a stale hit.
 #[derive(Clone, Debug, Default)]
 pub struct FieldAppearanceCache {
-    entries: std::collections::HashMap<ObjRef, (Vec<std::sync::Arc<Object>>, pdfcraft_cos::Stream)>,
+    entries: std::collections::HashMap<ObjRef, Entry>,
     bytes: usize,
     hits: u64,
     builds: u64,
@@ -181,22 +204,22 @@ impl FieldAppearanceCache {
         *self = Self::default();
     }
 
-    fn get(&mut self, w: ObjRef, inputs: &[std::sync::Arc<Object>]) -> Option<pdfcraft_cos::Stream> {
-        let (from, stream) = self.entries.get(&w)?;
+    fn get(&mut self, w: ObjRef, inputs: &[std::sync::Arc<Object>]) -> Option<(pdfcraft_cos::Stream, Option<char>)> {
+        let (from, stream, undrawn) = self.entries.get(&w)?;
         if from.len() != inputs.len() || !from.iter().zip(inputs).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)) {
             return None;
         }
         self.hits += 1;
-        Some(stream.clone())
+        Some((stream.clone(), *undrawn))
     }
 
-    fn insert(&mut self, w: ObjRef, inputs: Vec<std::sync::Arc<Object>>, stream: &pdfcraft_cos::Stream) {
+    fn insert(&mut self, w: ObjRef, inputs: Vec<std::sync::Arc<Object>>, stream: &pdfcraft_cos::Stream, undrawn: Option<char>) {
         self.builds += 1;
         if self.bytes.saturating_add(stream.raw.len()) > Self::MAX_BYTES {
             self.clear();
         }
         self.bytes = self.bytes.saturating_add(stream.raw.len());
-        if let Some((_, old)) = self.entries.insert(w, (inputs, stream.clone())) {
+        if let Some((_, old, _)) = self.entries.insert(w, (inputs, stream.clone(), undrawn)) {
             self.bytes = self.bytes.saturating_sub(old.raw.len());
         }
     }
@@ -212,13 +235,24 @@ impl FieldAppearanceCache {
     }
 }
 
-/// Whether the document's XMP metadata declares PDF/A conformance (`pdfaid:part`).
+/// The most each filter stage of the XMP metadata stream may decode for its PDF/A declaration to
+/// be read, the cap preflight's Standards panel reads it with: past it, metadata declares nothing
+/// there either.
+pub(crate) const MAX_XMP_BYTES: usize = 8 << 20;
+
+/// Whether the document's XMP metadata declares PDF/A conformance (the bytes `pdfaid:part`).
+/// Metadata a filter stage of which decodes past [`MAX_XMP_BYTES`] doesn't.
 pub fn declares_pdfa(doc: &Document) -> bool {
     let Some(root) = doc.root() else { return false };
     let Some(m) = doc.get(root).as_dict().and_then(|c| c.get(b"Metadata").cloned()) else { return false };
     let m = doc.resolve(&m);
     match &*m {
-        Object::Stream(s) => s.decoded().is_ok_and(|b| b.windows(11).any(|w| w == b"pdfaid:part")),
+        // Not a `DecodeBudget`, which counts every stage against one allowance: preflight bounds
+        // each stage, and the two must agree on metadata stored through a chain of filters.
+        // `/DecodeParms` is read only when direct, as preflight and organize read metadata too:
+        // PDF/A asks for it unfiltered, so only a file that breaks that reaches parameters here,
+        // and the readers go to `with_direct_parms` together or they disagree.
+        Object::Stream(s) => s.decoded_within(MAX_XMP_BYTES).is_ok_and(|b| b.windows(11).any(|w| w == b"pdfaid:part")),
         _ => false,
     }
 }
