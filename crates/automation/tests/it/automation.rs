@@ -948,6 +948,14 @@ fn err(a: &mut Automation, tool: &str, args: Value) -> ToolError {
     a.call(tool, &args).unwrap_err()
 }
 
+/// `bytes` without the trailer's `/ID` value. A redacted copy gets a random identifier written as hex
+/// digits, which can hold any short run of digits a test looks for.
+fn without_file_id(bytes: &[u8]) -> Vec<u8> {
+    let start = bytes.windows(5).rposition(|w| w == b"/ID [").expect("the file has an identifier");
+    let len = bytes[start..].iter().position(|&b| b == b']').expect("the identifier ends");
+    [&bytes[..start], &bytes[start + len + 1..]].concat()
+}
+
 fn page_text(a: &mut Automation, doc: u64) -> Vec<String> {
     ok(a, "text_extract", json!({ "doc": doc }))["pages"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap().trim().to_string()).collect()
 }
@@ -7436,6 +7444,12 @@ fn redact_mark_respects_single_page_and_rejects_conflicting_selectors() {
 }
 
 #[test]
+fn only_the_file_id_is_left_out_of_a_digit_search() {
+    let file = b"(4567) Tj trailer <</Root 1 0 R/ID [<D104F400189430D6456705AD> <D104F400189430D6456705AD>]/Size 4567>>";
+    assert_eq!(without_file_id(file), b"(4567) Tj trailer <</Root 1 0 R/Size 4567>>");
+}
+
+#[test]
 fn redacting_through_tools() {
     let dir = workdir("redact");
     std::fs::write(dir.join("memo.txt"), "Call 555-123-4567 today\nSSN 123-45-6789 is private\nPublic line").unwrap();
@@ -7453,7 +7467,7 @@ fn redacting_through_tools() {
     assert!(text.contains("Call") && text.contains("today") && text.contains("Public line"), "{text}");
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "memo.pdf" }));
     let bytes = std::fs::read(dir.join("memo.pdf")).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"4567"), "the saved file has no trace of the number");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"4567"), "the saved file has no trace of the number");
     assert!(matches!(a.call("redact_apply", &json!({ "doc": doc })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "find": "nowhere to be found" })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
@@ -7616,7 +7630,7 @@ fn applying_redactions_proposes_the_name_with_redacted() {
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": r["save_as"] }));
     assert_eq!(std::fs::read(dir.join("contract.pdf")).unwrap(), original, "the opened file is left as it was");
     let bytes = std::fs::read(dir.join("contract_Redacted.pdf")).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"4567"), "the copy has no trace of the number");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"4567"), "the copy has no trace of the number");
     // Redacting the redacted copy again proposes the same name, with one suffix.
     let copy = ok(&mut a, "doc_open", json!({ "path": "contract_Redacted.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "redact_mark", json!({ "doc": copy, "find": "today" }));
@@ -13584,6 +13598,48 @@ fn repeated_xfa_print_buttons_work_through_tools_and_after_reopen() {
             assert_eq!(out["requests"], json!([{ "print": true }]), "{out}");
             assert_eq!(out["alerts"], json!([]));
         }
+    };
+    check(&mut a, doc);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+    ok(&mut a, "doc_close", json!({ "doc": doc }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }))["doc"].as_u64().unwrap();
+    check(&mut a, doc);
+}
+
+/// A globally bound field (`<bind match="global"/>`) a master page repeats on every page shows
+/// one value: form_fill into one copy fills them all, on the pages and after saving and
+/// reopening (#5485).
+#[test]
+fn filling_one_copy_of_a_global_xfa_field_fills_every_copy_through_tools() {
+    let dir = workdir("xfa-global-copies");
+    let template = pdfcraft_xfa::fixtures::repeated_print_button_template().replace(
+        "</pageArea>",
+        r#"<field name="client" x="200pt" y="24pt" w="200pt" h="25pt"><ui><textEdit/></ui><bind match="global"/></field></pageArea>"#,
+    );
+    std::fs::write(dir.join("global.pdf"), pdfcraft_xfa::fixtures::shell(&template)).unwrap();
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "global.pdf" }))["doc"].as_u64().unwrap();
+    // The copies: the text fields that aren't a page's own note.
+    let copies = |a: &mut Automation, doc| -> Vec<serde_json::Value> {
+        let fields = ok(a, "form_fields", json!({ "doc": doc }));
+        fields["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "text" && !f["name"].as_str().unwrap().starts_with("note"))
+            .cloned()
+            .collect()
+    };
+    let before = copies(&mut a, doc);
+    assert_eq!(before.iter().map(|f| f["page"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3], "{before:?}");
+    let mut values = serde_json::Map::new();
+    values.insert(before[1]["name"].as_str().unwrap().into(), json!("Ada Lovelace"));
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": values }));
+    let check = |a: &mut Automation, doc| {
+        let after = copies(a, doc);
+        assert!(after.iter().all(|f| f["value"] == "Ada Lovelace"), "{after:?}");
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": "Ada Lovelace" }));
+        assert_eq!(found["count"], 3, "every page shows it: {found}");
     };
     check(&mut a, doc);
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));

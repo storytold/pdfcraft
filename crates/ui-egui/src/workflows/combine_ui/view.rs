@@ -229,7 +229,8 @@ fn add_files(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Entry::new(AddHow::Subfolders, tl!("Add folder and subfolders…")).icon(IconId::new("folder_open")),
     ];
     let out = SplitButton::new(tl!("Add files…"), &entries).arrow_label(tl!("More ways to add files")).icon(IconId::new("plus")).show(ui);
-    if out.response.clicked() {
+    // Not `response.clicked()`, which the arrow's click sets too.
+    if out.activated {
         app.combine_dialog();
     }
     match out.chosen {

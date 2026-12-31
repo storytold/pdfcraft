@@ -1140,7 +1140,7 @@ pub(crate) fn neutral_ink(ui: &egui::Ui) -> craft::ui::style::DataColor {
 
 /// The accent as outline ink, for the selection.
 pub(crate) fn accent_ink(ui: &egui::Ui, share: f32) -> craft::ui::style::DataColor {
-    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.solid.0;
+    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.indicator.0;
     craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share))
 }
 
