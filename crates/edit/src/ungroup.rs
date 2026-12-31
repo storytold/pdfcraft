@@ -725,7 +725,7 @@ fn blends(doc: &Document, gs: &Dict) -> bool {
 /// translucent, blended or soft-masked there, following `q`/`Q` and `gs` (each `gs` changes only
 /// the parameters it sets), which a transparency group composites as a whole; and whether a path
 /// or a text object is open there.
-fn state_at(doc: &Document, resources: &Dict, ops: &[Op], at: usize) -> (bool, bool) {
+pub(crate) fn state_at(doc: &Document, resources: &Dict, ops: &[Op], at: usize) -> (bool, bool) {
     let states = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     // Fill alpha below one, stroke alpha below one, a soft mask, a blend mode other than Normal.
     let mut stack: Vec<[bool; 4]> = Vec::new();

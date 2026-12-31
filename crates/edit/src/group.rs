@@ -21,7 +21,7 @@ use crate::EditError;
 use crate::images::{PageImage, balanced_arrange_span, image_scopes, page_images, page_of};
 use crate::objects::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, editable_objects};
 use crate::text::{content_streams, first_op_after_damage, joined, rewritten_contents};
-use crate::ungroup::MAX_RESOURCES;
+use crate::ungroup::{MAX_RESOURCES, state_at};
 
 /// Room the form's box leaves around its members, in points, so an antialiased edge is not cut.
 const BOX_MARGIN: f64 = 1.0;
@@ -92,6 +92,10 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
     let mut resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xobjects = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     check_no_pattern(doc, &resources, &ops, &members)?;
+    // `ungroup` refuses a form drawn while a path or text object is open, and a `Q` closes neither.
+    if members.first().is_none_or(|m| state_at(doc, &resources, &ops, m.first).1) {
+        return Err(refuse("they are drawn inside an unfinished path or text object"));
+    }
     // The page must stay within the entry limit `ungroup` accepts, or the group could not be split.
     if xobjects.len() >= MAX_RESOURCES {
         return Err(refuse("the page has too many XObject resources to take the group apart again"));

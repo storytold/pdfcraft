@@ -377,6 +377,11 @@ fn a_path_open_before_a_member_refuses_the_group() {
     assert!(why.contains("shared content") || why.contains("path"), "{why}");
     let why = refused("q 100 0 0 100 100 100 cm /Im0 Do Q 0 0 m 10 10 l q 150 0 0 150 300 300 cm /Im0 Do Q f", &[image(0), image(1)]);
     assert!(!why.is_empty());
+    // A `Q` does not close a path, so one left open in an earlier scope is still open at the group.
+    for open in ["q 10 10 50 50 re Q", "q 0 0 m 10 10 l Q"] {
+        let why = refused(&format!("{open} {TWO} f"), &[image(0), image(1)]);
+        assert!(why.contains("path"), "{open}: {why}");
+    }
 }
 
 #[test]
