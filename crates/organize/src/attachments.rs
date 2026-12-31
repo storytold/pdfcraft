@@ -133,7 +133,7 @@ pub(crate) fn entries(doc: &Document) -> Vec<(Vec<u8>, Object)> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    name_tree_entries(doc, &tree, 0, &mut std::collections::HashSet::new(), &mut out);
+    name_tree_entries(doc, &tree, &mut out);
     out
 }
 

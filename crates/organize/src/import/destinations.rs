@@ -160,7 +160,7 @@ fn visit_with_limits(
         // As in the renderer, charge raw key visits including duplicates. Also
         // bound the transient set of unique keys independently of the page index.
         let mut exhausted = false;
-        visit_name_tree(src, tree, 0, &mut HashSet::new(), &mut |key, value| {
+        visit_name_tree(src, tree, &mut |key, value| {
             let (key, valid) = match key {
                 Object::String(s) => (s.bytes.as_slice(), true),
                 // The renderer tolerates a PDF name here. Reserve this binding

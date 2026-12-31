@@ -22,7 +22,9 @@
 //!   `/OCProperties`, keeping their default on/off state.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
@@ -530,68 +532,103 @@ fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> 
     if matches!(src.resolve(tree).as_ref(), Object::Null) {
         return legacy();
     }
-    name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
+    name_tree_lookup(src, tree, name)
 }
 
-/// Name trees are read once per node: a node listed twice (or a cycle) is skipped.
-fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: &mut HashSet<ObjRef>) -> Option<Object> {
-    if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
-        return None;
-    }
-    #[cfg(test)]
-    crate::work(1);
-    let node = src.resolve(node);
-    let d = node.as_dict()?;
-    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n)).and_then(|n| n.as_array().cloned()) {
-        for pair in names.chunks(2) {
-            if let [k, v] = pair {
-                let key_object = src.resolve(k);
-                if key_object.as_string().is_some_and(|s| s.bytes == key) {
-                    return Some(src.resolve(v).as_ref().clone());
-                }
-                // The renderer tolerates a name in a string-keyed tree; do not bind
-                // a later string to that same raw key or publish the malformed key.
-                if key_object.as_name() == Some(key) {
-                    return Some(Object::Null);
-                }
-            }
+fn name_tree_lookup(src: &Document, tree: &Object, key: &[u8]) -> Option<Object> {
+    match walk_name_tree(src, tree, 0, &mut NameTreeSeen::default(), &mut |candidate, value| {
+        if candidate.as_string().is_some_and(|s| s.bytes == key) {
+            return ControlFlow::Break(src.resolve(value).as_ref().clone());
         }
+        // The renderer tolerates a name in a string-keyed tree; do not bind
+        // a later string to that same raw key or publish the malformed key.
+        if candidate.as_name() == Some(key) {
+            return ControlFlow::Break(Object::Null);
+        }
+        ControlFlow::Continue(())
+    }) {
+        ControlFlow::Break(value) => Some(value),
+        ControlFlow::Continue(()) => None,
     }
-    let kids = d.get(b"Kids").map(|k| src.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
-    kids.iter().find_map(|k| name_tree_lookup(src, k, key, depth + 1, seen))
 }
 
 /// All (key, value) pairs of a name tree, in order, each node read once.
-pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, out: &mut Vec<(Vec<u8>, Object)>) {
-    visit_name_tree(src, node, depth, seen, &mut |key, value| {
+pub(crate) fn name_tree_entries(src: &Document, tree: &Object, out: &mut Vec<(Vec<u8>, Object)>) {
+    visit_name_tree(src, tree, &mut |key, value| {
         if let Some(key) = key.as_string() {
             out.push((key.bytes.clone(), value.clone()));
         }
     });
 }
 
-fn visit_name_tree(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, visit: &mut impl FnMut(&Object, &Object)) {
-    if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
-        return;
+fn visit_name_tree(src: &Document, tree: &Object, visit: &mut impl FnMut(&Object, &Object)) {
+    let _: ControlFlow<()> = walk_name_tree(src, tree, 0, &mut NameTreeSeen::default(), &mut |key, value| {
+        visit(key, value);
+        ControlFlow::Continue(())
+    });
+}
+
+#[derive(Default)]
+struct NameTreeSeen {
+    nodes: HashSet<ObjRef>,
+    names: HashSet<ObjRef>,
+    kids: HashSet<ObjRef>,
+}
+
+fn resolve_tree_object<'a>(
+    src: &Document,
+    object: &'a Object,
+    seen: &mut HashSet<ObjRef>,
+    resolved: &'a mut Option<Arc<Object>>,
+) -> Option<&'a Object> {
+    let Some(mut reference) = object.as_ref() else { return Some(object) };
+    // Match Document::resolve's reference depth limit. Track every alias so
+    // different references to the same array cannot expand it repeatedly.
+    let mut aliases = Vec::new();
+    for _ in 0..=32 {
+        if seen.contains(&reference) || aliases.contains(&reference) {
+            return None;
+        }
+        aliases.push(reference);
+        let value = src.get(reference);
+        let Some(next) = value.as_ref().as_ref() else {
+            seen.extend(aliases);
+            return Some(&**resolved.insert(value));
+        };
+        reference = next;
     }
+    None
+}
+
+fn walk_name_tree<B>(
+    src: &Document,
+    node: &Object,
+    depth: u8,
+    seen: &mut NameTreeSeen,
+    visit: &mut impl FnMut(&Object, &Object) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let mut resolved_node = None;
+    let Some(dict) = resolve_tree_object(src, node, &mut seen.nodes, &mut resolved_node).and_then(Object::as_dict) else {
+        return ControlFlow::Continue(());
+    };
     #[cfg(test)]
     crate::work(1);
-    let node = src.resolve(node);
-    let Some(d) = node.as_dict() else { return };
-    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n))
-        && let Some(pairs) = names.as_array()
+    if let Some(names) = dict.get(b"Names")
+        && let Some(pairs) = resolve_tree_object(src, names, &mut seen.names, &mut None).and_then(Object::as_array)
     {
         for [key, value] in pairs.as_chunks::<2>().0 {
-            visit(&src.resolve(key), value);
+            visit(&src.resolve(key), value)?;
         }
     }
-    if let Some(kids) = d.get(b"Kids").map(|k| src.resolve(k))
-        && let Some(kids) = kids.as_array()
+    if depth < 32
+        && let Some(kids) = dict.get(b"Kids")
+        && let Some(kids) = resolve_tree_object(src, kids, &mut seen.kids, &mut None).and_then(Object::as_array)
     {
-        for k in kids {
-            visit_name_tree(src, k, depth + 1, seen, visit);
+        for kid in kids {
+            walk_name_tree(src, kid, depth + 1, seen, visit)?;
         }
     }
+    ControlFlow::Continue(())
 }
 
 /// Register copied optional content groups in the destination's `/OCProperties`, keeping each
@@ -763,4 +800,41 @@ pub fn page_as_form(dst: &mut Document, src: &Document, page: usize) -> Result<(
     let r = dst.add(Object::Stream(Stream::flate(fd, &content)));
     let size = if rotate == 90 || rotate == 270 { (h, w) } else { (w, h) };
     Ok((r, size))
+}
+
+#[cfg(test)]
+mod name_tree_tests {
+    use super::*;
+    use pdfcraft_cos::PdfString;
+
+    #[test]
+    fn shared_children_are_visited_once_through_aliases() {
+        let mut src = Document::new_empty();
+        let leaf = |key| {
+            let mut dict = Dict::new();
+            dict.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::text(key)), Object::Int(1)]));
+            Object::Dict(dict)
+        };
+        let branch = |kids| {
+            let mut dict = Dict::new();
+            dict.set(b"Kids".to_vec(), kids);
+            Object::Dict(dict)
+        };
+        let shared = src.add(Object::Array(vec![leaf("first")]));
+        let alias = src.add(Object::Ref(shared));
+        let tree = branch(Object::Array(vec![branch(Object::Ref(shared)), branch(Object::Ref(alias)), leaf("later")]));
+
+        crate::take_work();
+        let mut entries = Vec::new();
+        name_tree_entries(&src, &tree, &mut entries);
+        let collection_work = crate::take_work();
+        assert_eq!(entries.iter().map(|(key, _)| key.as_slice()).collect::<Vec<_>>(), [b"first", b"later"]);
+        // Root, the two parents, the single shared leaf, and the final leaf.
+        assert_eq!(collection_work, 5);
+
+        assert_eq!(name_tree_lookup(&src, &tree, b"later"), Some(Object::Int(1)));
+        assert_eq!(crate::take_work(), collection_work);
+        assert!(name_tree_lookup(&src, &tree, b"missing").is_none());
+        assert_eq!(crate::take_work(), collection_work);
+    }
 }
