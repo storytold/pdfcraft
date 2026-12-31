@@ -3,10 +3,11 @@
 
 //! Edit a PDF ▸ Group: draw several Image or Form artwork items as one Form XObject.
 //!
-//! Each member's own `q … Q` scope moves into a new form whose `Do` takes the place of the
-//! front-most member, so the group is one selectable item that moves, resizes and deletes as a
-//! whole and can be ungrouped again. A member drawn behind other content is brought forward to the
-//! front-most member's place; nothing between the members changes graphics state, which is checked.
+//! Each member's own `q … Q` scope moves into a new form drawn where the members were, so the group
+//! is one selectable item that moves, resizes and deletes as a whole and can be ungrouped again.
+//! Nothing may be drawn between the members, so no member changes its place in the paint order and
+//! every member keeps the graphics and text state it inherits. Members inside marked content that
+//! belongs to the structure tree are refused, because a form cuts that link.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -23,13 +24,6 @@ use crate::text::{content_streams, first_op_after_damage, joined, rewritten_cont
 const BOX_MARGIN: f64 = 1.0;
 const MAX_NAME_TRIES: usize = 10_000;
 const MAX_COORDINATE: f64 = 1e9;
-
-/// Operators that may sit between members on the page: they paint or build a path or text, and
-/// leave the state a member inherits as it was. A scope opened between members is skipped whole.
-const NEUTRAL: [&[u8]; 32] = [
-    b"m", b"l", b"c", b"v", b"y", b"re", b"h", b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"n", b"sh", b"Do", b"BT", b"ET", b"Tf",
-    b"Td", b"TD", b"Tm", b"T*", b"Tj", b"TJ", b"'", b"\"", b"BI", b"MP",
-];
 
 fn refuse(why: &str) -> EditError {
     EditError::Invalid(format!("cannot group these objects: {why}"))
@@ -82,6 +76,7 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
     }
     let (members, ctm) = member_scopes(&ops, &chosen, hidden)?;
     check_between(&ops, &members)?;
+    check_untagged(doc, &ops, &members, &chosen)?;
 
     let data = pieces.data();
     let mut body = Vec::new();
@@ -106,7 +101,7 @@ fn group_in(doc: &mut Document, page: usize, targets: &[ObjectTarget]) -> Result
 
     let mut edits = Vec::with_capacity(members.len());
     for (i, m) in members.iter().enumerate() {
-        let replacement = if i.saturating_add(1) == members.len() { format!("\n/{name} Do\n").into_bytes() } else { b"\n".to_vec() };
+        let replacement = if i == 0 { format!("\n/{name} Do\n").into_bytes() } else { b"\n".to_vec() };
         edits.push((scope_bytes(&ops, m)?, replacement));
     }
     let changed = pieces.splice(edits);
@@ -149,42 +144,68 @@ fn member_scopes(ops: &[Op], chosen: &[&PageImage], hidden: usize) -> Result<(Ve
     Ok((members, ctm.ok_or_else(|| refuse("nothing to group"))?))
 }
 
-/// Between the first and last member only neutral operators may appear outside a skipped scope:
-/// the members keep the state they inherit, and the group inherits that same state.
+/// Nothing but a marked-content point may lie between the first and last member, so the group
+/// takes the members' place in the paint order and they inherit the state they had.
 fn check_between(ops: &[Op], members: &[Member]) -> Result<(), EditError> {
     let (Some(head), Some(tail)) = (members.first(), members.last()) else { return Ok(()) };
-    let mut at = head.first;
-    while at <= tail.last {
-        if let Some(m) = members.iter().find(|m| m.first == at) {
-            at = m.last.saturating_add(1);
+    let mut next = 0usize;
+    for at in head.first..=tail.last {
+        if let Some(m) = members.get(next).filter(|m| at >= m.first) {
+            if at == m.last {
+                next = next.saturating_add(1);
+            }
             continue;
         }
         let op = ops.get(at).ok_or_else(|| refuse("the content could not be read"))?;
-        if op.is("q") {
-            at = matching_close(ops, at, tail.last)?.saturating_add(1);
-            continue;
+        if !op.is("MP") {
+            return Err(refuse(&format!(
+                "something is drawn between them (`{}`); bring the objects next to each other first, for example with Bring to Front, then group them",
+                String::from_utf8_lossy(&op.op)
+            )));
         }
-        if !NEUTRAL.contains(&op.op.as_slice()) {
-            return Err(refuse(&format!("content between them changes the drawing state (`{}`)", String::from_utf8_lossy(&op.op))));
-        }
-        at = at.saturating_add(1);
     }
     Ok(())
 }
 
-fn matching_close(ops: &[Op], open: usize, limit: usize) -> Result<usize, EditError> {
-    let mut depth = 0usize;
-    for (i, op) in ops.iter().enumerate().take(limit.saturating_add(1)).skip(open) {
-        if op.is("q") {
-            depth = depth.saturating_add(1);
-        } else if op.is("Q") {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return Ok(i);
+/// A marked-content sequence other than layer (`OC`) or `Artifact` content is what the structure
+/// tree points at by MCID; moved into a form it would lose that link.
+fn is_structure_open(op: &Op) -> bool {
+    op.is("BDC") && !matches!(op.operands.first().and_then(Object::as_name), Some(b"OC" | b"Artifact"))
+}
+
+/// Refuse a member that is, or sits inside, tagged content, or is itself a tagged form.
+fn check_untagged(doc: &Document, ops: &[Op], members: &[Member], chosen: &[&PageImage]) -> Result<(), EditError> {
+    let why = || refuse("an object is tagged content (Tags panel); group a copy without tags");
+    let (Some(head), Some(tail)) = (members.first(), members.last()) else { return Ok(()) };
+    let mut open: Vec<bool> = Vec::new();
+    let mut next = 0usize;
+    for (at, op) in ops.iter().enumerate().take(tail.last.saturating_add(1)) {
+        while members.get(next).is_some_and(|m| at > m.last) {
+            next = next.saturating_add(1);
+        }
+        let inside = members.get(next).is_some_and(|m| at >= m.first);
+        if op.is("BDC") || op.is("BMC") {
+            if inside && is_structure_open(op) {
+                return Err(why());
             }
+            open.push(is_structure_open(op));
+        } else if op.is("EMC") {
+            open.pop();
+        }
+        if at >= head.first && members.get(next).is_some_and(|m| at == m.first) && open.iter().any(|tagged| *tagged) {
+            return Err(why());
         }
     }
-    Err(refuse("a graphics state between them is not closed before the last object"))
+    for image in chosen {
+        let tagged = image
+            .object
+            .map(|o| doc.resolve(&Object::Ref(o)))
+            .map(|o| matches!(o.as_ref(), Object::Stream(s) if s.dict.contains(b"StructParent") || s.dict.contains(b"StructParents")));
+        if tagged == Some(true) {
+            return Err(why());
+        }
+    }
+    Ok(())
 }
 
 /// The members' union, with a margin, in the space they are drawn in (`ctm` maps it to the page).
@@ -199,7 +220,11 @@ fn form_box(members: &[Member], ctm: Matrix) -> Result<[f64; 4], EditError> {
             out = [out[0].min(u), out[1].min(v), out[2].max(u), out[3].max(v)];
         }
     }
-    let out = [out[0] - BOX_MARGIN, out[1] - BOX_MARGIN, out[2] + BOX_MARGIN, out[3] + BOX_MARGIN];
+    // The margin is in points; the form's space is scaled by the CTM.
+    let [ca, cb, cc, cd, ..] = ctm.0;
+    let scale = (ca * cd - cb * cc).abs().sqrt();
+    let margin = if scale.is_finite() && scale > 0.0 { BOX_MARGIN / scale } else { BOX_MARGIN };
+    let out = [out[0] - margin, out[1] - margin, out[2] + margin, out[3] + margin];
     if !out.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || out[2] <= out[0] || out[3] <= out[1] {
         return Err(refuse("the objects have no usable area"));
     }

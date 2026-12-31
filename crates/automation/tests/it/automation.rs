@@ -6236,6 +6236,8 @@ fn grouping_page_objects_through_tools() {
     // A stale generation and a single object are refused without a change.
     assert!(a.call("object_group", &json!({"doc": made, "page": 1, "objects": pair, "generation": 9999})).is_err());
     assert!(a.call("object_group", &json!({"doc": made, "page": 1, "objects": [pair[0]]})).is_err());
+    let all = a.call("object_group", &json!({"doc": made, "page": 1, "all": true}));
+    assert!(matches!(&all, Err(ToolError::InvalidArgs(m)) if m.contains("unknown argument")), "`all` is not an argument of this tool: {all:?}");
     assert_eq!(ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["count"].as_u64().unwrap(), before);
 
     let r = ok(&mut a, "object_group", json!({"doc": made, "page": 1, "generation": listed["generation"], "objects": pair}));

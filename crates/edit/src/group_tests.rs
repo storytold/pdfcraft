@@ -14,13 +14,21 @@ fn image(index: usize) -> ObjectTarget {
 
 /// One page drawing `content`, with a 4x2 gray image as /Im0 and Helvetica as /F1.
 fn page(content: &str) -> Document {
+    page_with(content, "")
+}
+
+/// [`page`] with `image_extra` added to the image's dictionary.
+fn page_with(content: &str, image_extra: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> >> >>"
+            .into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream".into(),
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 {image_extra} >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream"
+        ),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -83,15 +91,32 @@ fn ungroup_restores_the_members_where_they_were() {
     }
 }
 
-#[test]
-fn the_group_is_drawn_where_the_front_most_member_was() {
-    let mut doc = page("q 100 0 0 100 100 100 cm /Im0 Do Q BT /F1 12 Tf 72 700 Td (Between) Tj ET q 150 0 0 150 300 300 cm /Im0 Do Q");
+fn group_text(content: &str) -> String {
+    let mut doc = page(content);
     group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap();
-    let text = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
-    let words = text.find("Between").unwrap();
-    let group = text.find("PCGroup1 Do").unwrap();
-    assert!(words < group, "the text that sat between the members is now behind the group: {text}");
-    assert!(crate::text::text_blocks(&doc, 0).unwrap().iter().any(|b| b.editor_text.contains("Between")), "text between members stays editable");
+    String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned()
+}
+
+#[test]
+fn the_group_takes_the_members_place_in_the_paint_order() {
+    let text =
+        group_text("0.5 g 0 0 10 10 re f q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q BT /F1 12 Tf 72 700 Td (After) Tj ET");
+    let (before, group, after) = (text.find("re f").unwrap(), text.find("PCGroup1 Do").unwrap(), text.find("After").unwrap());
+    assert!(before < group && group < after, "content before stays behind and content after stays in front: {text}");
+    assert_eq!(text.matches(" Do").count(), 1, "the members left the page: {text}");
+}
+
+#[test]
+fn text_state_set_before_the_members_is_unchanged() {
+    // A text clip from before the members already applies to them and to the group alike.
+    let text = group_text("7 Tr BT /F1 12 Tf 72 700 Td (x) Tj ET q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q");
+    assert!(text.find("7 Tr").unwrap() < text.find("PCGroup1 Do").unwrap(), "{text}");
+    assert!(text.find("(x)").unwrap() < text.find("PCGroup1 Do").unwrap(), "{text}");
+}
+
+#[test]
+fn a_marked_content_point_between_members_is_allowed() {
+    group_text("q 100 0 0 100 100 100 cm /Im0 Do Q /Pt MP q 150 0 0 150 300 300 cm /Im0 Do Q");
 }
 
 fn refused(content: &str, targets: &[ObjectTarget]) -> String {
@@ -127,4 +152,74 @@ fn bad_selections_are_refused() {
     refused(THREE, &[image(0), image(9)]);
     let with_text = format!("{THREE} BT /F1 12 Tf 72 700 Td (Words) Tj ET");
     refused(&with_text, &[image(1), ObjectTarget { kind: ObjectKind::Text, index: 0 }]);
+}
+
+#[test]
+fn anything_drawn_between_the_members_refuses_the_group_and_says_how_to_fix_it() {
+    let err = refused(
+        "q 100 0 0 100 100 100 cm /Im0 Do Q BT /F1 12 Tf 72 700 Td (Between) Tj ET q 150 0 0 150 300 300 cm /Im0 Do Q",
+        &[image(0), image(1)],
+    );
+    assert!(err.contains("next to each other") && err.contains("Bring to Front"), "{err}");
+}
+
+/// Operators that look harmless but are not: each would change what a member inherits or what
+/// covers it once the group is drawn in one place.
+#[test]
+fn text_state_and_clip_and_cover_between_members_each_refuse_the_group() {
+    for between in [
+        // A text clip: BT..ET under an inherited render mode 4-7 clips what is drawn after it.
+        "7 Tr BT /F1 12 Tf 72 700 Td (x) Tj ET",
+        // Tf sets text state that outlives ET.
+        "BT /F1 12 Tf ET",
+        // The double-quote operator sets word and character spacing.
+        "BT /F1 12 Tf 72 700 Td 5 3 (x) \" ET",
+        "5 Tw",
+        // Artwork covered by a full-page fill must stay covered.
+        "0 0 600 800 re f",
+        "q 0 0 1 rg 0 0 600 800 re f Q",
+    ] {
+        let err = refused(&format!("q 100 0 0 100 100 100 cm /Im0 Do Q {between} q 150 0 0 150 300 300 cm /Im0 Do Q"), &[image(0), image(1)]);
+        assert!(err.contains("drawn between"), "{between}: {err}");
+    }
+}
+
+#[test]
+fn tagged_content_refuses_the_group() {
+    let member = |n: &str| format!("q 100 0 0 100 {n} 100 cm /Im0 Do Q");
+    for content in [
+        // Marked content with an MCID inside a member.
+        format!("q /Figure <</MCID 0>> BDC 100 0 0 100 100 100 cm /Im0 Do EMC Q {}", member("300")),
+        // Both members inside one tagged sequence.
+        format!("/P <</MCID 1>> BDC {} {} EMC", member("100"), member("300")),
+        // A tagged sequence inside the second member.
+        format!("{} q /Span <</MCID 2>> BDC 100 0 0 100 300 100 cm /Im0 Do EMC Q", member("100")),
+    ] {
+        let err = refused(&content, &[image(0), image(1)]);
+        assert!(err.contains("tagged"), "{content}: {err}");
+    }
+}
+
+#[test]
+fn layer_and_artifact_marked_content_does_not_block_the_group() {
+    group_text("/OC /MC0 BDC /Artifact BMC q 100 0 0 100 100 100 cm /Im0 Do Q q 150 0 0 150 300 300 cm /Im0 Do Q EMC EMC");
+}
+
+#[test]
+fn a_form_or_image_that_is_itself_tagged_refuses_the_group() {
+    let mut doc = page_with(THREE, "/StructParent 0");
+    let err = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap_err().to_string();
+    assert!(err.contains("tagged"), "{err}");
+}
+
+#[test]
+fn the_form_box_margin_is_in_points_whatever_the_scale() {
+    // Everything is drawn under a 1/100 scale: a one-point margin is 100 form units.
+    let mut doc = page("0.01 0 0 0.01 0 0 cm q 10000 0 0 10000 10000 10000 cm /Im0 Do Q q 10000 0 0 10000 30000 30000 cm /Im0 Do Q");
+    let group = group_objects(&mut doc, 0, &[image(0), image(1)]).unwrap();
+    let form = images::page_images(&doc, 0).unwrap().get(group.index).and_then(|i| i.object).unwrap();
+    let object = doc.resolve(&pdfcraft_cos::Object::Ref(form));
+    let pdfcraft_cos::Object::Stream(form_stream) = object.as_ref() else { panic!("the group is a form stream") };
+    let bbox: Vec<f64> = form_stream.dict.get(b"BBox").and_then(|b| b.as_array()).unwrap().iter().filter_map(|v| v.as_f64()).collect();
+    assert!(near([bbox[0], bbox[1], bbox[2], bbox[3]], [9900.0, 9900.0, 40100.0, 40100.0], 1.0), "{bbox:?}");
 }
