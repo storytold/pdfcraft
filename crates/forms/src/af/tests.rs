@@ -467,6 +467,7 @@ fn an_amount_that_rounds_to_zero_is_not_negative() {
     assert_eq!(format_value(&Format::Percent { decimals: 2, sep: 0 }, &balance), "0.00%");
     assert_eq!((format_value(&number(0), "-0.01"), format_value(&number(2), "-0.01")), ("-$0.01".into(), "($0.01)".into()));
     assert_eq!(format_value(&Format::Percent { decimals: 2, sep: 0 }, "-0.0001"), "-0.01%");
+    assert!(format_value(&Format::Percent { decimals: 2, sep: 1 }, "-1e307").starts_with('-'), "too large to show, but not zero");
 }
 
 /// Date, time and mask formats show values in their pattern and refuse what doesn't fit.

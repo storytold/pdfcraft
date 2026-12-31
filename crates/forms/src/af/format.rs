@@ -640,7 +640,8 @@ fn apply_mask(mask: &str, text: &str) -> Option<String> {
 /// Whether `v`, shown as the digits `body`, is negative. An amount that rounds to zero is not: a
 /// calculated balance of zero is often a tiny fraction below it.
 fn shows_negative(v: f64, body: &str) -> bool {
-    v < 0.0 && body.contains(|c: char| matches!(c, '1'..='9'))
+    // "inf", from an amount too large to show, is no zero.
+    v < 0.0 && body.contains(|c: char| c.is_alphanumeric() && c != '0')
 }
 
 /// The text shown for a value (the Format event).
