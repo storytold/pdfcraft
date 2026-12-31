@@ -8,7 +8,8 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_model::Page;
 
-use crate::alt::{page_content, standard, tree_root};
+use crate::alt::{page_content, tree_root};
+use crate::structure::standard_element_type;
 
 /// The most headings [`headings`] returns.
 pub const MAX_HEADINGS: usize = 10_000;
@@ -116,7 +117,7 @@ impl Walker<'_> {
         }
         let Some((obj, d)) = self.element_of(k) else { return };
         let pg = d.get(b"Pg").and_then(Object::as_ref).or(pg);
-        let ty = d.name(b"S").map(|s| standard(self.doc, &self.role_map, s)).unwrap_or_default();
+        let ty = standard_element_type(self.doc, &self.role_map, &d).unwrap_or_default();
         let level = match ty.as_slice() {
             [b'H', n @ b'1'..=b'6'] => Some(n - b'0'),
             b"H" => Some(sections.max(1)),

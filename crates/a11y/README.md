@@ -24,6 +24,8 @@ let html = report_html(&report, "file.pdf", "2026-10-02", "en", &in_english);  /
   for a tag without a namespace, and for a tag with one (`/NS`, PDF 2.0) the `/RoleMapNS` of its
   namespace dictionary, whichever namespace that is (XHTML, a custom one), following mappings
   across namespaces to a standard type. Table regularity counts `ColSpan`/`RowSpan` attributes.
+- The heading list, a table's summary and scope and the layout-table edit read a tag's type
+  through the same role maps (`standard_element_type`, which Word Count in the engine calls too).
 - The report is a self-contained HTML page. Fixes that edit the document (language, title, tab
   order) live in the engine (`Document::accessibility_fix`).
 

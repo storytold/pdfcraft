@@ -20,7 +20,8 @@ The three independent exclusions are off by default:
   text can have other uses too. Visible OCR text without Figure tags is not identifiable as OCR.
 
 Tags can be explicit marked-content tags or page-local MCIDs classified through the PDF's
-structure tree, including parent roles and RoleMap aliases. These are semantic exclusions, not
+structure tree, including parent roles, RoleMap aliases and, for an element in a PDF 2.0
+namespace, that namespace's role map (`/RoleMapNS`). These are semantic exclusions, not
 visual table/code recognition. Untagged or unsupported structure stays in the count; the dialog
 reports when structure classification is incomplete. On pages with Form XObjects, structure-tree
 MCID exclusions are conservatively disabled because forms have separate MCID namespaces.

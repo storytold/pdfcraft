@@ -479,7 +479,10 @@ pub fn set_tag_property(doc: &mut Document, object: ObjRef, property: TagPropert
     if let Some(owner) = property.table_attribute_of() {
         let role_map =
             alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-        let ty = tag_type_name(doc, &element.dict).map(|s| alt::standard(doc, &role_map, &s)).unwrap_or_default();
+        let ty = match tag_type_name(doc, &element.dict).map(|s| crate::structure::standard_type(doc, &role_map, &element.dict, &s)) {
+            Some((ty, Some(_))) => ty,
+            _ => Vec::new(),
+        };
         if ty != owner.as_bytes() {
             let name = if property == TagProperty::Summary { "summary" } else { "scope" };
             return Err(TagError::WrongTagType(name, owner));

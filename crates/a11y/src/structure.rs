@@ -82,10 +82,6 @@ const STANDARD: &[&[u8]] = &[
     b"Artifact",
 ];
 
-pub(crate) fn is_standard(t: &[u8]) -> bool {
-    STANDARD.contains(&t)
-}
-
 /// Standard types of the PDF 1.7 namespace that the PDF 2.0 one doesn't have (ISO 32000-2 Annex M).
 const ONLY_PDF_1_7: &[&[u8]] = &[b"Art", b"BlockQuote", b"TOC", b"TOCI", b"Index", b"Private", b"Quote", b"Note", b"Reference", b"BibEntry", b"Code"];
 
@@ -213,6 +209,17 @@ pub(crate) fn standard_type(doc: &Document, role_map: &Dict, d: &Dict, ty: &[u8]
 /// standard Figure. The checker, the figure list and the alternate-text editor all ask this.
 pub(crate) fn is_figure(doc: &Document, role_map: &Dict, d: &Dict) -> bool {
     d.name(b"S").is_some_and(|s| matches!(standard_type(doc, role_map, d, s), (t, Some(_)) if t == b"Figure"))
+}
+
+/// The standard type of element `d`: its type through the role maps ([`standard_type`]), with
+/// `role_map` the tree root's /RoleMap. `None` for an element without a type, and for a type that
+/// maps to no standard one. What reads an element as a heading, a table part, code or a figure
+/// outside the checker asks this, so all of them follow a namespace's /RoleMapNS alike.
+pub fn standard_element_type(doc: &Document, role_map: &Dict, d: &Dict) -> Option<Vec<u8>> {
+    match standard_type(doc, role_map, d, d.name(b"S")?) {
+        (ty, Some(_)) => Some(ty),
+        _ => None,
+    }
 }
 
 /// The tree root's /RoleMap, or an empty one.

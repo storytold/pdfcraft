@@ -724,6 +724,22 @@ fn reachable_tag_properties_round_trip_and_reject_unrelated_objects() {
     assert!(matches!(set_tag_property(&mut doc, pdfcraft_cos::ObjRef::new(4, 1), TagProperty::Title, Some("No")), Err(TagError::NotATag(_))));
 }
 
+#[test]
+fn a_table_of_a_namespace_takes_a_summary() {
+    let mut doc = structure_doc(&[
+        "<< /S /Document /K [4 0 R 5 0 R] >>".into(),
+        "<< /S /grid /NS 6 0 R >>".into(),
+        "<< /S /grid >>".into(),
+        "<< /Type /Namespace /NS (urn:example:sheet) /RoleMapNS << /grid /Table >> >>".into(),
+    ]);
+    let in_namespace = pdfcraft_cos::ObjRef::new(4, 0);
+    set_tag_property(&mut doc, in_namespace, TagProperty::Summary, Some("Sales by month")).unwrap();
+    assert!(tags(&doc).iter().any(|t| t.object == in_namespace && t.summary.as_deref() == Some("Sales by month")));
+    // The same name without the namespace is no table: nothing maps it.
+    let plain = pdfcraft_cos::ObjRef::new(5, 0);
+    assert!(matches!(set_tag_property(&mut doc, plain, TagProperty::Summary, Some("No")), Err(TagError::WrongTagType(..))));
+}
+
 /// A table (object 4) with a header cell (6) and a data cell (7); `th` is the header cell's
 /// dictionary and `extra` more objects from 8 on, of which the Document element (3) lists `kids`
 /// after the table. The role map maps /MyTable to /Table.
@@ -1679,6 +1695,39 @@ fn tag_content_reads_the_text_of_each_marked_content_reference() {
     assert_eq!(items(12), [(Some(0), 0, "Chapter One".to_string())]);
     assert_eq!(items(13), [(Some(0), 2, "Sec A".to_string())]);
     assert_eq!(items(15), [(Some(1), 1, "AB".to_string())]);
+}
+
+#[test]
+fn headings_are_read_through_the_role_map_of_their_namespace() {
+    let elements = [
+        // Mapped to H1 of the PDF 2.0 namespace.
+        "/S /title /NS 8 0 R",
+        // Mapped to a type of a second namespace, which maps it to H2.
+        "/S /section /NS 8 0 R",
+        // Without a namespace the same name is what the tree's /RoleMap says, a paragraph.
+        "/S /title",
+        "/S /H3 /NS 9 0 R",
+        // A namespace that neither is a standard one nor maps H1 has no heading of that name.
+        "/S /H1 /NS 10 0 R",
+    ];
+    let marks: Vec<String> =
+        (0..elements.len()).map(|i| format!("/Span << /MCID {i} >> BDC BT /F1 12 Tf 20 {} Td (Text{i}) Tj ET EMC", 180 - 20 * i)).collect();
+    let kids: Vec<String> = (0..elements.len()).map(|i| format!("{} 0 R", 11 + i)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        stream(&marks.join(" ")),
+        FONT.into(),
+        "<< /Type /StructTreeRoot /K 7 0 R /Namespaces [8 0 R 9 0 R 10 0 R] /RoleMap << /title /P >> >>".into(),
+        format!("<< /S /Document /K [{}] >>", kids.join(" ")),
+        "<< /Type /Namespace /NS (urn:example:story) /RoleMapNS << /title [/H1 9 0 R] /section [/part 10 0 R] >> >>".into(),
+        "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>".into(),
+        "<< /Type /Namespace /NS (urn:example:book) /RoleMapNS << /part /H2 >> >>".into(),
+    ];
+    objects.extend(elements.iter().enumerate().map(|(i, e)| format!("<< {e} /P 7 0 R /Pg 3 0 R /K {i} >>")));
+    let found: Vec<_> = headings(&pdf(&objects, "")).into_iter().map(|h| (h.title, h.level)).collect();
+    assert_eq!(found, [("Text0".to_string(), 1), ("Text1".to_string(), 2), ("Text3".to_string(), 3)]);
 }
 
 /// Helvetica advances (standard 14 metrics, per 1000 em) of the characters the tests below draw.

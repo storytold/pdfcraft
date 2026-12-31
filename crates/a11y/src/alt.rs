@@ -75,21 +75,6 @@ pub(crate) fn tree_root(doc: &Document) -> Option<Dict> {
     cat.get(b"StructTreeRoot").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())
 }
 
-/// The standard type of a structure type through the role map.
-pub(crate) fn standard(doc: &Document, role_map: &Dict, s: &[u8]) -> Vec<u8> {
-    let mut t = s.to_vec();
-    for _ in 0..12 {
-        if crate::structure::is_standard(&t) {
-            break;
-        }
-        match role_map.get(&t).map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec)) {
-            Some(n) if n != t => t = n,
-            _ => break,
-        }
-    }
-    t
-}
-
 /// An indirect structure element and its nearest indirect parent in tree order.
 pub(crate) struct Element {
     pub object: ObjRef,
