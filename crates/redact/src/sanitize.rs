@@ -1736,22 +1736,15 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
     Ok(())
 }
 
-/// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With
-/// `every_page`, every page's annotation list is rewritten even when no chosen category changes
-/// it, as removal did before it skipped that work; tests compare the two.
-pub(crate) fn remove_counted(
-    doc: &mut Document,
-    which: &[Hidden],
-    counts: &[(Hidden, usize)],
-    every_page: bool,
-) -> Result<Vec<(Hidden, usize)>, RedactError> {
-    let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
-    let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+/// The refusals that come before anything changes, in the order they are checked: a malformed name
+/// tree that holds attachments or scripts, and the related files (`/RF`) that removing attachments
+/// can't take apart. Each returns the refusal and leaves the document as it was.
+fn refuse_before_changes(doc: &Document, which: &[Hidden], root_dict: &Dict) -> Result<(), RedactError> {
     // A `/Names`, or the `/EmbeddedFiles` or `/JavaScript` tree in it, that is present but isn't a
     // dictionary (a null included) may hold the embedded files and scripts these categories remove,
     // and can't be taken apart: refused before anything changes.
-    if (which.contains(&Hidden::Attachments) && names_tree_malformed(doc, &root_dict, b"EmbeddedFiles"))
-        || (which.contains(&Hidden::LinksActionsScripts) && names_tree_malformed(doc, &root_dict, b"JavaScript"))
+    if (which.contains(&Hidden::Attachments) && names_tree_malformed(doc, root_dict, b"EmbeddedFiles"))
+        || (which.contains(&Hidden::LinksActionsScripts) && names_tree_malformed(doc, root_dict, b"JavaScript"))
     {
         return Err(RedactError::Refused(
             "the catalog's /Names, or a name tree in it, isn't a dictionary, so its embedded files and scripts can't be removed safely; nothing was changed".into(),
@@ -1776,6 +1769,21 @@ pub(crate) fn remove_counted(
             ));
         }
     }
+    Ok(())
+}
+
+/// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With
+/// `every_page`, every page's annotation list is rewritten even when no chosen category changes
+/// it, as removal did before it skipped that work; tests compare the two.
+pub(crate) fn remove_counted(
+    doc: &mut Document,
+    which: &[Hidden],
+    counts: &[(Hidden, usize)],
+    every_page: bool,
+) -> Result<Vec<(Hidden, usize)>, RedactError> {
+    let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
+    let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+    refuse_before_changes(doc, which, &root_dict)?;
     // The template pages are read in full before anything changes, so a tree that can't be read
     // refuses the removal with the document as it was.
     let template_plan = if which.contains(&Hidden::FormFields) { template_pages_to_blank(doc, &root_dict)? } else { Vec::new() };

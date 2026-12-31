@@ -268,7 +268,11 @@ fn a_template_tree_past_the_walk_budget_refuses_removal() {
 /// empty.
 #[test]
 fn a_malformed_template_node_refuses_removal() {
-    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [42] >> >> >>");
+    // The `/Kids [42]` node names no page, so the template page is kept reachable by a destination
+    // that removal doesn't take. Otherwise the page would be absent from every saved file, and the
+    // check below could not see a change.
+    let mut doc = template_fixture(b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [42] >> >> /Dests << /Hidden [5 0 R /Fit] >> >>");
+    assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "the fixture's template page is not in the saved file");
     assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err());
     assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
 }
