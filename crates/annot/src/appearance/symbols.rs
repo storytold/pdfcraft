@@ -296,7 +296,8 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
         c.push_str("/GS0 gs\n");
     }
     let lw = frame_width(h);
-    let inset = lw / 2.0 + 0.5;
+    // Never past the middle of the box, so a tiny stamp's frame collapses and does not invert.
+    let inset = (lw / 2.0 + 0.5).min((x1 - x0) / 2.0).min(h / 2.0).max(0.0);
     if sign_here {
         // A tag pointing left, filled, with white text.
         let tip = h * 0.45;
@@ -318,9 +319,9 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
         ));
     } else {
         // A rounded frame with a light tint.
-        let r = (h * 0.2).min(8.0);
-        let k = 0.552_284_75 * r;
         let (a0, b0, a1, b1) = (x0 + inset, y0 + inset, x1 - inset, y1 - inset);
+        let r = (h * 0.2).min(8.0).min((a1 - a0) / 2.0).min((b1 - b0) / 2.0);
+        let k = 0.552_284_75 * r;
         let tint = col.map(|v| 1.0 - (1.0 - v) * 0.12);
         c.push_str(&format!(
             "{}{}{} w\n{} {} m {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c h B\n",
@@ -368,8 +369,13 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     let ([left, right], _) = place;
     let mut size = title_h;
     let tw = text_width(label, size) * 1.12;
-    if tw > right - left - 4.0 {
-        size *= (right - left - 4.0) / tw;
+    let room = right - left - 4.0;
+    if tw > room {
+        size *= room / tw;
+    }
+    // No room for readable text: the frame alone, rather than a zero or negative size.
+    if !crate::extent::spans(size, size) {
+        return form(rect, c.as_bytes(), res);
     }
     let tw = text_width(label, size) * 1.12;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };

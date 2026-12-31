@@ -1,4 +1,5 @@
 use super::draw::draw_appearance;
+use super::extent::{boxed, spans_either};
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
 use super::modify::{circle_text_style, free_text_da, min_font_size, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
@@ -77,7 +78,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         | Shape::TypedSignature { rect, .. }
         | Shape::Mark { rect, .. } => {
             let r = normalize(*rect);
-            if !finite(rect) || r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0 {
+            if !finite(rect) || !boxed(r) {
                 return Err(bad("rectangle (too small)"));
             }
             r
@@ -91,7 +92,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
             r
         }
         Shape::Line { from, to, start, end } => {
-            if !finite(from) || !finite(to) || (from[0] - to[0]).hypot(from[1] - to[1]) < 1.0 {
+            if !finite(from) || !finite(to) || !spans_either([from[0], from[1], to[0], to[1]]) {
                 return Err(bad("line (too short)"));
             }
             let pad = half + if ending_draws(*start) || ending_draws(*end) { appearance::arrow_size(style.width) } else { 0.0 };
@@ -106,14 +107,13 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         // A new cloud has intensity 1 (`/BE /I 1`).
         Shape::Polygon { vertices, cloud } => polygon_rect(vertices, style.width, cloud.then_some(1.0))?,
         Shape::PolyLine { vertices, start, end } => {
-            let b = bounds(vertices.iter().copied())
-                .filter(|b| vertices.len() >= 2 && vertices.iter().all(|p| finite(p)) && (b[2] - b[0]).max(b[3] - b[1]) >= 1.0);
+            let b = bounds(vertices.iter().copied()).filter(|b| vertices.len() >= 2 && vertices.iter().all(|p| finite(p)) && spans_either(*b));
             let extra = if ending_draws(*start) || ending_draws(*end) { appearance::arrow_size(style.width) } else { 0.0 };
             grow(b.ok_or_else(|| bad("connected lines (they need two points)"))?, half + 1.0 + extra)
         }
         Shape::Callout { rect, knee, point, .. } => {
             let r = normalize(*rect);
-            if !finite(rect) || !finite(knee) || !finite(point) || r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0 {
+            if !finite(rect) || !finite(knee) || !finite(point) || !boxed(r) {
                 return Err(bad("callout"));
             }
             let pad = half + appearance::arrow_size(style.width) + 1.0;
@@ -122,7 +122,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         }
         Shape::Caret { rect } => {
             let r = normalize(*rect);
-            if !finite(rect) || r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0 {
+            if !finite(rect) || !boxed(r) {
                 return Err(bad("caret"));
             }
             r
@@ -134,8 +134,9 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
 /// Validate a polygon's corners and compute its `/Rect`: room for half the line, and with a
 /// cloud of `cloud` intensity, for the farthest its bumps reach (`appearance::cloud_reach`).
 pub(crate) fn polygon_rect(vertices: &[[f64; 2]], width: f64, cloud: Option<f64>) -> Result<[f64; 4], AnnotError> {
-    let b = bounds(vertices.iter().copied())
-        .filter(|b| vertices.len() >= 3 && vertices.iter().all(|p| finite(p)) && b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0);
+    // A cloud keeps one point: its bumps need a body (`appearance::cloud_inner`).
+    let big = |b: &[f64; 4]| if cloud.is_some() { b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0 } else { boxed(*b) };
+    let b = bounds(vertices.iter().copied()).filter(|b| vertices.len() >= 3 && vertices.iter().all(|p| finite(p)) && big(b));
     let b = b.ok_or_else(|| AnnotError::Invalid("invalid polygon (it needs three points)".into()))?;
     let reach = cloud.map_or(0.0, |intensity| {
         let perimeter: f64 = vertices.iter().zip(vertices.iter().cycle().skip(1)).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])).sum();

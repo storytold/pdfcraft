@@ -1,0 +1,118 @@
+//! A comment shape smaller than a point is drawn, saved and resized like any other: at 1600% or
+//! more of zoom a short drag is a fraction of a point. What stays refused is a box the file
+//! cannot tell from nothing (zero, NaN, infinite, or a span `f32` or three decimals round away).
+
+use crate::support;
+
+use pdfcraft_annot::{FillMark, LineEnding, Meta, NewAnnotation, Shape, StampKind, Style, add_annotation, set_rect};
+use pdfcraft_cos::{Dict, Document, Object};
+
+use support::fixture::{ALL_SAVES, annot_entries, blank, dict_of, nums, save_and_reopen};
+
+fn meta() -> Meta {
+    Meta { date: Some("D:20261001120000Z".into()), id: "tiny".into() }
+}
+
+fn new(shape: Shape, width: f64) -> NewAnnotation {
+    let mut style = Style::default_for(&shape);
+    style.width = width;
+    NewAnnotation { page: 0, shape, style, contents: "x".into(), author: "Ada".into() }
+}
+
+/// A square `side` points wide with its lower left at (100, 100).
+fn square(side: f64) -> [f64; 4] {
+    [100.0, 100.0, 100.0 + side, 100.0 + side]
+}
+
+/// One of every shape that is drawn in a box or between points, all `side` across.
+fn shapes(side: f64) -> Vec<(&'static str, Shape)> {
+    let r = square(side);
+    let (a, b) = ([100.0, 100.0], [100.0 + side, 100.0 + side]);
+    vec![
+        ("rectangle", Shape::Rectangle { rect: r }),
+        ("oval", Shape::Oval { rect: r }),
+        ("text box", Shape::TextBox { rect: r, font_size: 12.0 }),
+        ("typewriter", Shape::Typewriter { rect: r, font_size: 12.0 }),
+        ("stamp", Shape::Stamp { rect: r, stamp: StampKind::Approved, by: None }),
+        ("mark", Shape::Mark { rect: r, mark: FillMark::Check }),
+        ("caret", Shape::Caret { rect: r }),
+        ("callout", Shape::Callout { rect: r, knee: [90.0, 90.0], point: [80.0, 80.0], font_size: 12.0, ending: LineEnding::OpenArrow }),
+        ("line", Shape::Line { from: a, to: b, start: LineEnding::None, end: LineEnding::None }),
+        ("connected lines", Shape::PolyLine { vertices: vec![a, [a[0] + side, a[1]], b], start: LineEnding::None, end: LineEnding::None }),
+        ("polygon", Shape::Polygon { vertices: vec![a, [a[0] + side, a[1]], b], cloud: false }),
+    ]
+}
+
+/// The `/AP /N` content of `d`.
+fn appearance(doc: &Document, d: &Dict) -> String {
+    let n = d.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().and_then(|a| a.reference(b"N"))).expect("has /AP /N");
+    let Object::Stream(s) = &*doc.get(n) else { panic!("/AP /N is not a stream") };
+    String::from_utf8_lossy(&s.decoded().expect("decodes")).into_owned()
+}
+
+/// Every `re` in `content` has a width and height of zero or more: none is inverted.
+fn assert_no_inverted_rectangle(label: &str, content: &str) {
+    let tokens: Vec<&str> = content.split_whitespace().collect();
+    for (i, t) in tokens.iter().enumerate() {
+        if *t == "re" {
+            for v in &tokens[i - 2..i] {
+                assert!(v.parse::<f64>().expect("a number") >= 0.0, "{label}: inverted `re` in {content}");
+            }
+        }
+    }
+    assert!(!content.contains("NaN") && !content.contains("inf"), "{label}: {content}");
+}
+
+/// The first comment on page 0 of `doc`.
+fn first(doc: &Document) -> Dict {
+    dict_of(doc, &annot_entries(doc, 0)[0]).expect("a dictionary")
+}
+
+#[test]
+fn every_shape_is_kept_at_a_hundredth_of_a_point_with_a_border_wider_than_it() {
+    for (width, side) in [(2.0, 0.01), (0.0, 0.01), (1.0, 0.002)] {
+        for (label, shape) in shapes(side) {
+            let mut doc = blank(1);
+            add_annotation(&mut doc, &new(shape, width), &meta()).unwrap_or_else(|e| panic!("{label} at {side}: {e}"));
+            for path in ALL_SAVES {
+                let (_, back) = save_and_reopen(&doc, path);
+                let d = first(&back);
+                let rect = nums(&back, &d, b"Rect").expect("a /Rect");
+                assert!(rect[2] > rect[0] && rect[3] > rect[1], "{label}: /Rect {rect:?} keeps its size");
+                assert_no_inverted_rectangle(label, &appearance(&back, &d));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_box_the_file_cannot_tell_from_nothing_is_refused() {
+    let flat = [100.0, 100.0, 100.0, 120.0];
+    let rounded_away = square(0.0004);
+    let lost_to_f32 = [1_000_000.0, 100.0, 1_000_000.001, 100.001];
+    for r in [flat, rounded_away, lost_to_f32, [f64::NAN, 0.0, 5.0, 5.0], [0.0, 0.0, f64::INFINITY, 5.0]] {
+        for shape in [Shape::Rectangle { rect: r }, Shape::TextBox { rect: r, font_size: 12.0 }, Shape::Oval { rect: r }] {
+            let mut doc = blank(1);
+            assert!(add_annotation(&mut doc, &new(shape, 2.0), &meta()).is_err(), "{r:?} is refused");
+            assert!(annot_entries(&doc, 0).is_empty(), "{r:?}: nothing is added");
+        }
+    }
+    let mut doc = blank(1);
+    let same = Shape::Line { from: [5.0, 5.0], to: [5.0, 5.0], start: LineEnding::None, end: LineEnding::None };
+    assert!(add_annotation(&mut doc, &new(same, 2.0), &meta()).is_err(), "a line with no length is refused");
+}
+
+#[test]
+fn resizing_to_a_tiny_box_works_and_to_nothing_is_refused() {
+    for (label, shape) in shapes(40.0).into_iter().filter(|(l, _)| ["rectangle", "oval", "text box", "stamp"].contains(l)) {
+        let mut doc = blank(1);
+        add_annotation(&mut doc, &new(shape, 2.0), &meta()).expect("adds");
+        set_rect(&mut doc, 0, 0, square(0.01), &meta()).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let (_, back) = save_and_reopen(&doc, ALL_SAVES[0]);
+        let d = first(&back);
+        let rect = nums(&back, &d, b"Rect").expect("a /Rect");
+        assert!(rect[2] > rect[0] && rect[3] > rect[1], "{label}: {rect:?}");
+        assert!(set_rect(&mut doc, 0, 0, square(0.0), &meta()).is_err(), "{label}: no size is refused");
+        assert_no_inverted_rectangle(label, &appearance(&back, &d));
+    }
+}
