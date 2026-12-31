@@ -591,6 +591,28 @@ fn a_related_file_of_a_specification_is_removed_with_attachments() {
     Document::open(Arc::new(bytes)).expect("the saved file reads back");
 }
 
+/// Each related-file pair is a name then its stream: two well-formed pairs are both removed with attachments.
+#[test]
+fn every_related_file_pair_is_removed_with_attachments() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".to_vec(),
+        b"<< /Title (Launch) /Parent 5 0 R /A << /S /Launch /F 7 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (main.txt) /RF << /F [(first.txt) 8 0 R (second.txt) 9 0 R] >> >>".to_vec(),
+        stream("", b"FIRST-SECRET"),
+        stream("", b"SECOND-SECRET"),
+    ]);
+    assert_eq!(scan_only(&doc, &[Hidden::Attachments]), [(Hidden::Attachments, 1)], "the related files are counted");
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "FIRST-SECRET"), "the first related file survived attachments removal");
+    assert!(!holds(&bytes, "SECOND-SECRET"), "the second related file survived attachments removal");
+    Document::open(Arc::new(bytes)).expect("the saved file reads back");
+}
+
 /// A related file's stream that something else also names (here a catalog key, or an array in one) is not
 /// the specification's alone: removing the `/RF` key would leave the stream in the saved file. Attachments
 /// removal refuses with the document as it was, and so does Sanitize.
@@ -653,10 +675,18 @@ fn a_null_name_tree_carrier_is_unknown_and_refuses_removal() {
 /// A file specification whose related files (`/RF`) are malformed is unknown: the scan counts it, and
 /// removing attachments is refused with the document as it was, since the streams it names can't be
 /// taken apart. The values are a group of names with no stream, a group with a name left without its
-/// stream at the end, and a null (a broken indirect value).
+/// stream at the end, a stream with no name before it (alone, or after another stream), and a null (a
+/// broken indirect value).
 #[test]
 fn a_malformed_related_file_value_refuses_attachment_removal() {
-    for rf in ["<< /DOS [(x.txt)] >>", "<< /DOS [(x.txt) 9 0 R (y.txt)] >>", "<< /F [(rel.txt) (broken)] >>", "8 0 R"] {
+    for rf in [
+        "<< /DOS [(x.txt)] >>",
+        "<< /DOS [(x.txt) 9 0 R (y.txt)] >>",
+        "<< /F [(rel.txt) (broken)] >>",
+        "<< /F [9 0 R] >>",
+        "<< /F [(rel.txt) 9 0 R 9 0 R] >>",
+        "8 0 R",
+    ] {
         let objs = || -> Vec<Vec<u8>> {
             vec![
                 b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),

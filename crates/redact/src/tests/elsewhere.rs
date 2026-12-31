@@ -386,13 +386,13 @@ fn a_string_in_a_related_file_stream_position_is_unknown() {
     assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
 }
 
-/// A file specification whose related files name one array of 1,000 streams from each of 200 groups: the
-/// product is past the walk's `/RF` budget, so the value counts as one unknown place. Without the budget the
-/// walk reads all 200,000 items, and the stream they name (which holds no text) counts for nothing.
+/// A file specification whose related files name one array of 500 name-and-stream pairs (1,000 items) from each
+/// of 200 groups: the product is past the walk's `/RF` budget, so the value counts as one unknown place. Without
+/// the budget the walk reads all 100,000 streams, and the stream they name (which holds no text) counts for nothing.
 #[test]
 fn related_files_past_the_walk_budget_are_one_unknown_place() {
     let groups: String = (0..200).map(|i| format!("/G{i} 7 0 R ")).collect();
-    let items = "8 0 R ".repeat(1000);
+    let items = "(rel.txt) 8 0 R ".repeat(500);
     let doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -419,5 +419,72 @@ fn a_malformed_catalog_names_entry_counts_as_unknown() {
             b"null".to_vec(),
         ]);
         assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1, "/Names {names}");
+    }
+}
+
+/// The related files (`/RF`) of a specification alternate a file name (a string) with its stream: each stream
+/// follows its name. A stream with no name before it, two streams in a row, and a name left without its stream
+/// are malformed, so the search counts one unknown place. Two well-formed pairs are read, and their streams
+/// hold no text here, so they count nothing.
+#[test]
+fn related_file_pairs_must_alternate_a_name_and_its_stream() {
+    let with_rf = |rf: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Names [(main.txt) 6 0 R] >>".to_vec(),
+            format!("<< /Type /Filespec /F (main.txt) /EF << /F 7 0 R >> /RF << /F {rf} >> >>").into_bytes(),
+            stream("", b"Nothing to see"),
+            stream("", b"Nothing to see"),
+            stream("", b"Nothing to see"),
+        ])
+    };
+    for rf in ["[8 0 R]", "[(rel.txt) 8 0 R 9 0 R]", "[(rel.txt) 8 0 R (rel2.txt)]"] {
+        assert_eq!(crate::elsewhere::find(&with_rf(rf), &zephyrus(), true).attachments, 1, "{rf} counted as well formed");
+    }
+    assert_eq!(
+        crate::elsewhere::find(&with_rf("[(rel.txt) 8 0 R (rel2.txt) 9 0 R]"), &zephyrus(), true).attachments,
+        0,
+        "a well-formed pair of related files counted as unknown"
+    );
+}
+
+/// A file name (`/F`, `/UF`) must be a text string, directly or through an indirect reference. Any other type
+/// (a name, a number, a dictionary, an array, a stream, a null) is malformed, so the specification is one unknown
+/// place rather than a name that is ignored. An absent name stays absent, and a valid string still counts its hit.
+#[test]
+fn a_file_name_that_is_not_a_string_is_unknown() {
+    let with_spec = |names: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Names [(main.txt) 6 0 R] >>".to_vec(),
+            format!("<< /Type /Filespec {names} /EF << /F 7 0 R >> >>").into_bytes(),
+            stream("", b"Nothing to see"),
+            stream("", b"Nothing to see"),
+            b"null".to_vec(),
+            b"(Zephyrus name)".to_vec(),
+        ])
+    };
+    let cases: [(&str, usize); 12] = [
+        ("", 0),
+        ("/F (main.txt)", 0),
+        ("/F (main.txt) /UF 10 0 R", 1),
+        ("/F 10 0 R", 1),
+        ("/F /main.txt", 1),
+        ("/F 42", 1),
+        ("/F << /S (main.txt) >>", 1),
+        ("/F [(main.txt)]", 1),
+        ("/F 8 0 R", 1),
+        ("/F 9 0 R", 1),
+        ("/F (main.txt) /UF 42", 1),
+        ("/F (main.txt) /UF /main.txt", 1),
+    ];
+    for (names, expected) in cases {
+        assert_eq!(crate::elsewhere::find(&with_spec(names), &zephyrus(), true).attachments, expected, "{names:?}");
     }
 }

@@ -40,9 +40,9 @@ pub struct Elsewhere {
     /// full (damaged, larger than the search reads, or past the bytes the search reads for all of
     /// them) counts, as a place that can't be read does; so does a reference that is malformed or
     /// unreadable (a file specification that isn't a dictionary, an `/EF` that isn't a dictionary or
-    /// names no stream, a catalog `/Names` that isn't a dictionary, a null included, or a related-file
-    /// value `/RF` that is malformed or past the search's `/RF` budget): unknown is counted, never taken
-    /// for absent.
+    /// names no stream, a file name `/F` or `/UF` that isn't a text string, a catalog `/Names` that isn't
+    /// a dictionary, a null included, or a related-file value `/RF` that is malformed or past the search's
+    /// `/RF` budget): unknown is counted, never taken for absent.
     pub attachments: usize,
     /// Annotations left on the pages (not form field widgets or pop-ups) whose text
     /// (`/Contents`, rich text `/RC`, subject `/Subj`) or author (`/T`) holds it.
@@ -249,10 +249,15 @@ fn rf_step(steps: &mut usize) -> Option<()> {
 
 /// The stream items of a file specification's related files (`/RF`), in order, or `None` when the value
 /// is malformed or the walk's budget `steps` (shared by every value of one walk, see [`MAX_RF_STEPS`])
-/// runs out before it is read. The value is a dictionary of groups, each an array that alternates a file
-/// name (a string) with its stream. It is malformed when it isn't a dictionary, is empty, has a group that
-/// isn't an array, has a name with no stream after it, or has an item that is neither a name nor a stream.
-/// A group with no items names no file, and is not malformed.
+/// runs out before it is read. The value is a dictionary of groups, each an array of strictly alternating
+/// file names (strings) and their streams: every stream follows its name, and every name is followed by
+/// its stream. It is malformed when it isn't a dictionary, is empty, has a group that isn't an array, has
+/// a stream with no name before it (an orphan, or one after another stream), has a name with no stream
+/// after it, or has an item that is neither a name nor a stream. A group with no items names no file, and
+/// is not malformed.
+///
+/// Each item is counted against the budget before it is cloned, so the vector holds at most `MAX_RF_STEPS`
+/// items for the whole walk, however many groups name the same array.
 ///
 /// A malformed or over-budget value is never read as holding no related files: removal refuses it, and the
 /// still-holding search counts it as one unknown place.
@@ -271,10 +276,9 @@ pub(crate) fn rf_items(doc: &Document, rf: &Object, steps: &mut usize) -> Option
         for item in group.as_array()? {
             rf_step(steps)?;
             let value = doc.resolve(item);
-            match &*value {
-                Object::String(_) if named => return None,
-                Object::String(_) => named = true,
-                Object::Stream(_) => {
+            match (&*value, named) {
+                (Object::String(_), false) => named = true,
+                (Object::Stream(_), true) => {
                     named = false;
                     out.push(item.clone());
                 }
@@ -296,7 +300,9 @@ fn is_file_spec(d: &Dict) -> bool {
 
 /// Whether a file specification holds the text: its name, file name or description does, or one of
 /// its embedded streams does. An absent specification, or one that isn't a dictionary, is unknown
-/// and counts.
+/// and counts. So is one whose `/F` or `/UF` is present but isn't a text string (directly or through
+/// an indirect reference): a name, number, dictionary, array, stream or null is malformed, never read
+/// as absent. An absent `/F` or `/UF` counts nothing.
 fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
     let Some(spec) = spec else { return true };
     if let Some(r) = spec.as_ref() {
@@ -309,7 +315,8 @@ fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
         let rf = rf.clone();
         c.rf_streams(&rf).iter().any(|s| s.0)
     });
-    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d) || related
+    let malformed_name = [b"F".as_slice(), b"UF"].iter().any(|k| d.get(k).is_some_and(|o| doc.resolve(o).as_string().is_none()));
+    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d) || related || malformed_name
 }
 
 /// Embedded files in the `/EmbeddedFiles` name tree whose name, file name, description or contents
