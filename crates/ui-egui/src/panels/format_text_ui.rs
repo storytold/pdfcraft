@@ -125,6 +125,7 @@ fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, which: Reco
                     pdfcraft_engine::Edit::UpdateContent { page, index, content: pdfcraft_engine::AddedContent::Text(style.clone()) },
                 ) {
                     app.text_font_page = style.font_resource.as_ref().map(|_| (app.views[view].id, page));
+                    app.text_alignment_explicit = true;
                     app.text_style = AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
                 }
             }
@@ -725,6 +726,7 @@ impl AddedFontAction {
 /// Only this pass's own edits are applied, so a second pass in a frame applies nothing again.
 pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, target: Target, edits: &[EditEvent<FormatTextChange>]) {
     let changes = committed(edits);
+    let chose_alignment = changes.iter().any(|c| matches!(c, FormatTextChange::Paragraph(ParagraphChange::Align(_))));
     if changes.is_empty() {
         return;
     }
@@ -758,10 +760,9 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
             {
                 slot.session.content.draft = Some(next);
             }
-            if changes.iter().any(|c| matches!(c, FormatTextChange::Paragraph(ParagraphChange::Align(_))))
-                && let Some(d) = app.views.get_mut(view).and_then(|v| v.session.content.draft.as_mut())
-            {
+            if chose_alignment && let Some(d) = app.views.get_mut(view).and_then(|v| v.session.content.draft.as_mut()) {
                 d.alignment_explicit = true;
+                app.text_alignment_explicit = true;
             }
             if style != draft.style {
                 app.restyle_draft(ctx, view, style);
@@ -782,12 +783,14 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
                     ctx,
                     pdfcraft_engine::Edit::UpdateContent { page, index, content: pdfcraft_engine::AddedContent::Text(style.clone()) },
                 ) {
+                    app.text_alignment_explicit = true;
                     app.text_style = AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
                 }
             }
             actions.finish(ctx, app, Some(page));
         }
         Target::Armed(text) => {
+            app.text_alignment_explicit |= chose_alignment;
             let page = app.views.get(view).map(|v| v.current());
             let mut style = text.clone();
             let mut actions = AddedFontAction::default();

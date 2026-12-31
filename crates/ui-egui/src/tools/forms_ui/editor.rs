@@ -76,13 +76,16 @@ impl FieldLayout {
             LayoutJob::simple_singleline(shown.clone(), font_id, Color32::BLACK)
         };
         job.keep_trailing_whitespace = true;
-        let (align, factor) = match super::field_alignment(f.quadding, &shown) {
+        let (align, factor) = match w.text_alignment(f, &shown) {
             1 => (Align::Center, 0.5),
             2 => (Align::Max, 1.0),
             _ => (Align::Min, 0.0),
         };
         if multiline {
             job.halign = align;
+            if align == Align::Min && pdfcraft_fonts::has_thaana(&shown) {
+                job.halign_min_is_start = false;
+            }
         }
         let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
 
@@ -498,6 +501,7 @@ mod tests {
             quadding: 0,
             tooltip: None,
             widgets: vec![FormWidget {
+                quadding: None,
                 mouse_up_script: None,
                 mouse_down: false,
                 obj,

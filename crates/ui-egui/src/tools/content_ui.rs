@@ -533,6 +533,13 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
     }
 }
 
+/// Keep the alignment choice with the style between arming Add Text and clicking the page.
+#[derive(Clone, Copy)]
+pub(crate) struct ArmedTextStyle<'a> {
+    pub(crate) look: &'a AddedText,
+    pub(crate) alignment_explicit: bool,
+}
+
 /// Add text: a press on a page that nothing else holds starts a new box there, keeping the box being
 /// typed. It is the tool's, not a part's: the press is the canvas's background (M-8). The tool value
 /// is built again each pass, so the box starts on the press itself and no gesture state is kept.
@@ -540,7 +547,7 @@ pub(crate) struct AddTextTool<'a> {
     session: &'a mut PageSession,
     doc: &'a Document,
     pages: &'a [PlacedPage],
-    style: &'a AddedText,
+    style: ArmedTextStyle<'a>,
     font_page: Option<(pdfcraft_engine::DocId, usize)>,
 }
 
@@ -551,7 +558,7 @@ impl<'a> AddTextTool<'a> {
         session: &'a mut PageSession,
         doc: &'a Document,
         pages: &'a [PlacedPage],
-        style: &'a AddedText,
+        style: ArmedTextStyle<'a>,
         font_page: Option<(pdfcraft_engine::DocId, usize)>,
     ) -> Self {
         AddTextTool { session, doc, pages, style, font_page }
@@ -572,7 +579,7 @@ impl<'a> AddTextTool<'a> {
         // The Format panel styles the new text, not the box just kept.
         (cv.selected, cv.select_added) = (None, None);
         let at = frame.display(at);
-        let mut style = self.style.clone();
+        let mut style = self.style.look.clone();
         if self.font_page != Some((self.doc.id, page)) {
             style.font_resource = None;
         }
@@ -581,6 +588,7 @@ impl<'a> AddTextTool<'a> {
         let rect = [at[0], at[1] - style.size * 1.2, (at[0] + NEW_BOX_WIDTH).min(page_width), at[1]];
         style.rect = rect;
         let mut draft = TextDraft::new(page, None, rect, String::new(), style);
+        draft.alignment_explicit = self.style.alignment_explicit;
         draft.focus = true;
         cv.draft = Some(draft);
         if typed.is_some() {
@@ -1199,6 +1207,10 @@ fn aligned_galley(
     let job = |text: &str, align: TextAlign| {
         let mut job = spaced_job(text, font, color, letter_spacing, wrap, egui::Align::Min);
         job.justify = align == TextAlign::Justify;
+        // Left is a physical edge, even for short RTL rows. Justify still follows the reading direction.
+        if align == TextAlign::Left && pdfcraft_fonts::has_thaana(text) {
+            job.halign_min_is_start = false;
+        }
         job
     };
     let uniform = text.split('\n').enumerate().all(|(i, _)| style.paragraph_align(i) == style.align);

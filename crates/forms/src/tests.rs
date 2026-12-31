@@ -1870,6 +1870,82 @@ fn errors_are_specific_and_change_nothing() {
 }
 
 #[test]
+fn dhivehi_lock_only_edits_leave_a_malformed_comb_alone() {
+    let mut doc = fixture();
+    let zip = field(&fields(&doc), "zip").obj;
+    doc.update_dict(zip, |d| {
+        d.remove(b"MaxLen");
+    })
+    .unwrap();
+    for locked in [true, false] {
+        let props = author::FieldProps { locked: Some(locked), ..Default::default() };
+        author::set_props(&mut doc, "zip", &props).unwrap();
+        assert_eq!(field(&fields(&doc), "zip").locked(), locked);
+    }
+    let props = author::FieldProps { locked: Some(true), quadding: Some(1), ..Default::default() };
+    assert!(author::set_props(&mut doc, "zip", &props).is_err());
+    assert!(!field(&fields(&doc), "zip").locked());
+}
+
+#[test]
+fn dhivehi_alignment_respects_explicit_and_inherited_left() {
+    let mut doc = fixture();
+    let text = "ދި 123";
+    let props = author::FieldProps { quadding: Some(0), ..Default::default() };
+    let all = fields(&doc);
+    let name = field(&all, "name");
+    assert_eq!(name.widgets[0].text_alignment(name, text), 2);
+    author::set_props(&mut doc, "name", &props).unwrap();
+    doc.update_dict(ObjRef::new(15, 0), |d| d.set(b"Q".to_vec(), Object::Int(0))).unwrap();
+    doc.update_dict(ObjRef::new(16, 0), |d| {
+        d.remove(b"Q");
+    })
+    .unwrap();
+    for name in ["name", "address.city"] {
+        let all = fields(&doc);
+        let f = field(&all, name);
+        assert_eq!(f.widgets[0].text_alignment(f, text), 0);
+        if pdfcraft_fonts::thaana_available() {
+            set_value(&mut doc, name, &FieldValue::Text(text.into())).unwrap();
+            let ops = pdfcraft_content::parse(ap(&doc, &f.widgets[0]).as_bytes()).ops;
+            let x = ops.iter().find(|op| op.is("Tm")).unwrap().operands[4].as_f64().unwrap();
+            assert!(x < 10.0, "the digits should start at the left margin: {x}");
+        }
+    }
+}
+
+#[test]
+fn dhivehi_layout_draws_unpainted_widgets_without_destroying_existing_artwork() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) >>".into(),
+        "<< /FT /Tx /T (f) /V <FEFF078B07A8> /Kids [6 0 R 7 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 5 0 R /Rect [50 760 150 780] /P 3 0 R /AP << /N 8 0 R >> >>".into(),
+        "<< /Subtype /Widget /Parent 5 0 R /Rect [50 700 150 720] /P 3 0 R >>".into(),
+        "<< /Length 3 >>\nstream\nq Q\nendstream".into(),
+    ]);
+    let before = doc.get(ObjRef::new(6, 0));
+    for _ in 0..2 {
+        author::redraw_fields(&mut doc, |_, _| true).unwrap();
+        let all = fields(&doc);
+        let f = field(&all, "f");
+        assert_eq!(f.value, ["ދި"]);
+        let new = ap(&doc, &f.widgets[1]);
+        if pdfcraft_fonts::thaana_available() {
+            assert!(new.contains("/ActualText"));
+            assert!(undrawn_fields(&doc).is_empty());
+        } else {
+            assert_eq!(doc.get(f.widgets[0].obj), before);
+            assert!(new.contains('?'), "{new}");
+            assert!(need_appearances(&doc));
+            assert_eq!(undrawn_fields(&doc), [("f".into(), 'ދ')]);
+        }
+    }
+}
+
+#[test]
 fn dhivehi_refusal_leaves_other_defaults_and_existing_artwork_untouched() {
     let mut doc = fixture();
     set_value(&mut doc, "name", &FieldValue::Text("Grace".into())).unwrap();

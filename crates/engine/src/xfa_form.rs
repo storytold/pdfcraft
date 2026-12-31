@@ -335,3 +335,52 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
     let Ok(results) = pdfcraft_forms::set_values(doc, &updates) else { return Ok(Vec::new()) };
     Ok(updates.into_iter().zip(results).filter(|(_, r)| r.is_ok()).map(|((name, _), _)| name).collect())
 }
+
+#[test]
+fn dhivehi_xfa_layout_and_reflow_keep_values_without_a_local_face() {
+    use crate::{Edit, Session};
+    use std::sync::Arc;
+
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false)
+        .replace("<ACTIVIDADES>Short", "<name>ދި 123</name><ACTIVIDADES>Short")
+        .replace(r#"<field name="ACTIVIDADES""#, r#"<field name="name" w="200pt" h="20pt"><ui><textEdit/></ui></field><field name="ACTIVIDADES""#);
+    let mut session = Session::new();
+    let id = session.open("layout.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let check = |session: &Session| {
+        let doc = session.get(id).unwrap();
+        let f = doc.form.iter().find(|f| f.name == "name").expect("the generated page and field survive layout");
+        assert_eq!(f.value, ["ދި 123"]);
+        let warnings = undrawn_field_warnings(&doc.editor.as_ref().unwrap().cos);
+        assert_eq!(warnings.iter().any(|s| s.contains("U+078B")), !pdfcraft_fonts::thaana_available());
+        doc.info.pages.len()
+    };
+    let initial = check(&session);
+    let value = FieldValue::Text("another row\n".repeat(160));
+    session.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value }).unwrap();
+    assert!(check(&session) > initial);
+}
+
+#[test]
+fn dhivehi_sanitize_never_bakes_in_missing_glyphs() {
+    use pdfcraft_redact::sanitize::{Hidden, remove_hidden};
+    use std::sync::Arc;
+
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false).replace(">Short<", ">ދި 123<");
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&template))).unwrap();
+    pdfcraft_xfa::render_into(&mut doc).unwrap();
+    let field = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "ACTIVIDADES").unwrap();
+    assert_eq!(field.value, ["ދި 123"]);
+    for widget in field.widgets {
+        doc.update_dict(widget.obj, |d| {
+            d.remove(b"AP");
+        })
+        .unwrap();
+    }
+    let result = remove_hidden(&mut doc, &[Hidden::FormFields]);
+    if pdfcraft_fonts::thaana_available() {
+        result.unwrap();
+        assert!(pdfcraft_forms::fields(&doc).is_empty());
+    } else {
+        assert!(result.unwrap_err().to_string().contains("can't flatten"));
+    }
+}

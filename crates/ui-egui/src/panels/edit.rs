@@ -380,11 +380,12 @@ impl PdfCraftApp {
         d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
         // A new box has no page edit to restart history below. Undoing the next
         // keystroke must return to this style, including the chosen alignment.
-        if d.index.is_none() && d.style != committed {
+        if d.index.is_none() && (d.style.align != committed.align || d.style.aligns != committed.aligns) {
             let now = d.typed();
             d.history.restart(now);
         }
         d.focus = true;
+        self.text_alignment_explicit = d.alignment_explicit || d.index.is_some();
         self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
         self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());

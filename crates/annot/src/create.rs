@@ -482,7 +482,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             }
             let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 };
             d.set(b"DA".to_vec(), free_text_da(style.color, style.border_color, size));
-            d.set(b"Q".to_vec(), Object::Int(super::modify::default_quadding(&new.contents)));
+            super::modify::set_auto_quadding(&mut d, &new.contents);
             if let Some(f) = style.fill {
                 d.set(b"C".to_vec(), rgb(f));
             }

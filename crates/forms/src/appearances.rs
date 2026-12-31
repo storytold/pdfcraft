@@ -110,7 +110,7 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
 /// (`/AS`) when it is a subdictionary of states (ISO 32000-2 12.5.5, Table 170), as the renderer
 /// picks it. Anything else (no entry, null, a subdictionary without `/AS` or without a stream for
 /// that state, a dictionary that only looks like a form XObject) draws nothing.
-fn shows_stream(doc: &Document, normal: Option<&Object>, state: Option<&str>) -> bool {
+pub(crate) fn shows_stream(doc: &Document, normal: Option<&Object>, state: Option<&str>) -> bool {
     match (normal, state) {
         (Some(Object::Stream(_)), _) => true,
         (Some(Object::Dict(states)), Some(s)) => states.get(&name_bytes(s)).is_some_and(|a| matches!(doc.resolve(a).as_ref(), Object::Stream(_))),

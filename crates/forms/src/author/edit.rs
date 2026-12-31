@@ -166,10 +166,7 @@ fn checked_flags(doc: &Document, f: &Field, props: &FieldProps) -> Result<u32, F
         ff &= !(flags::MULTILINE | flags::PASSWORD | flags::FILE_SELECT);
     }
     // Validate the proposed appearance before writing any field or widget keys.
-    // Lock-only edits never redraw the appearance.
-    if matches!(f.kind, FieldKind::Text | FieldKind::Combo)
-        && !(props.locked.is_some() && *props == (FieldProps { locked: props.locked, ..FieldProps::default() }))
-    {
+    if matches!(f.kind, FieldKind::Text | FieldKind::Combo) {
         let mut proposed = f.clone();
         proposed.flags = ff;
         proposed.max_len = props.max_len.unwrap_or(f.max_len);
@@ -229,7 +226,9 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     if f.locked() && props.locked != Some(false) && *props != (FieldProps { locked: props.locked, ..FieldProps::default() }) {
         return invalid(format!("{name} is locked: unlock it first"));
     }
-    let ff = checked_flags(doc, &f, props)?;
+    // Lock-only edits touch no field flags or appearances. Even a malformed comb can be unlocked.
+    let lock_only = props.locked.is_some() && *props == (FieldProps { locked: props.locked, ..FieldProps::default() });
+    let ff = if lock_only { f.flags } else { checked_flags(doc, &f, props)? };
     if let Some(options) = export_options.as_ref()
         && *props == (FieldProps { export_value: props.export_value.clone(), ..FieldProps::default() })
     {
@@ -242,7 +241,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             let v = if lock { flags | 128 } else { flags & !128 };
             doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(v)))?;
         }
-        if *props == (FieldProps { locked: props.locked, ..FieldProps::default() }) {
+        if lock_only {
             return Ok(name.to_string());
         }
     }

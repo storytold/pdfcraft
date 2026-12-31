@@ -921,8 +921,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     let (mut c, bw) = frame(doc, &wd, width, height);
     let pad = 2.0 + bw;
     let inner_w = (width - 2.0 * pad).max(1.0);
-    let q = wd.get(b"Q").and_then(|o| doc.resolve(o).as_int()).unwrap_or(f.quadding);
-    let rtl = pdfcraft_fonts::thaana_rtl(&text);
+    let q = w.text_alignment(f, &text);
     // The lines to draw (where, and what), drawn once all are known: their Thai shares fonts.
     let mut shown: Vec<(f64, f64, String)> = Vec::new();
     let mut show = |x: f64, y: f64, text: &str| {
@@ -933,7 +932,6 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         match q {
             1 => pad + (inner_w - tw) / 2.0,
             2 => width - pad - tw,
-            _ if rtl => width - pad - tw,
             _ => pad,
         }
     };

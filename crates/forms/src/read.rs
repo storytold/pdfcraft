@@ -784,6 +784,7 @@ fn walk(
                         value.as_string().map(|s| s.to_text())
                     })
                     .flatten(),
+                quadding: wd.get(b"Q").and_then(|o| doc.resolve(o).as_int()).or(inh.q),
                 mouse_up_script: if kind == FieldKind::Text {
                     let aa = wd.get(b"AA").map(|a| doc.resolve(a));
                     let action = aa.as_deref().and_then(Object::as_dict).and_then(|aa| aa.get(b"U")).or_else(|| wd.get(b"A"));

@@ -1938,6 +1938,39 @@ fn dhivehi_undo_restores_the_new_box_alignment() {
 }
 
 #[test]
+fn dhivehi_alignment_selected_before_a_box_and_bold_undo() {
+    let mut h = harness();
+    if !pdfcraft_fonts::thaana_available() {
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    for label in ["Alignment", "Center text", "Alignment", "Left align text"] {
+        let point = h.get_by_label(label).rect().center();
+        click(&mut h, point);
+        h.run_steps(2);
+    }
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    for s in ["A", "B"] {
+        h.event(egui::Event::Paste(s.into()));
+        h.run_steps(2);
+    }
+    h.get_by_label("Bold").click();
+    h.run_steps(2);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().text, "A");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Paste("ދި 123".into()));
+    h.run_steps(2);
+    let draft = h.state().views[0].session.content.draft.as_ref().unwrap();
+    assert_eq!(draft.text, "ދި 123");
+    assert_eq!(draft.style.align, pdfcraft_engine::TextAlign::Left);
+}
+
+#[test]
 fn dhivehi_manual_alignment_survives_undo_and_replacing_latin_text() {
     use pdfcraft_engine::TextAlign::{Center, Left};
     let mut h = harness();

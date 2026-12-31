@@ -85,7 +85,7 @@ pub(crate) struct PageToolCx<'a> {
     /// then leaves Delete to the panel.
     pub(crate) over_pages_panel: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
-    pub(crate) text_style: &'a pdfcraft_engine::AddedText,
+    pub(crate) text_style: crate::content_ui::ArmedTextStyle<'a>,
     pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
     /// The document allows comments.
     pub(crate) allowed: bool,

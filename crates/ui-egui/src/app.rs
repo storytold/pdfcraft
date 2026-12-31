@@ -557,6 +557,7 @@ impl PdfCraftApp {
             hidden_draft: None,
             print_draft: PrintDraft::default(),
             text_style: content_ui::default_style(),
+            text_alignment_explicit: false,
             text_font_page: None,
             edit_more: false,
             replace_source: None,

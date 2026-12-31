@@ -6048,6 +6048,27 @@ fn baselines(content: &str) -> Vec<f64> {
 /// Fill & Sign and an edited text box retain the logical value and align Dhivehi on the right.
 /// A missing local face must leave the old text and appearance intact.
 #[test]
+fn dhivehi_imported_boxes_keep_explicit_left_and_right() {
+    if !pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut doc = fixture();
+    for (q, old, new_text) in [(0, "Hello", "ދި"), (2, "ދި", "Hello")] {
+        let mut item = new(0, Shape::TextBox { rect: [100.0, 400.0, 350.0, 440.0], font_size: 18.0 });
+        item.contents = old.into();
+        let index = add_annotation(&mut doc, &item, &meta("box")).unwrap();
+        let (_, r) = crate::lookup::annot_ref(&mut doc, 0, index).unwrap();
+        doc.update_dict(r, |d| {
+            d.remove(b"PCAutoQ");
+            d.set(b"Q".to_vec(), Object::Int(q));
+        })
+        .unwrap();
+        set_contents(&mut doc, 0, index, new_text, &meta("")).unwrap();
+        assert_eq!(list(&reopen(&doc), 0)[index].int(b"Q"), Some(q));
+    }
+}
+
+#[test]
 fn dhivehi_fill_sign_and_text_box_edits_survive_saving() {
     let mut doc = fixture();
     let mut typed = new(0, Shape::Typewriter { rect: [100.0, 600.0, 350.0, 610.0], font_size: 18.0 });

@@ -888,11 +888,6 @@ pub fn field_screen_font(painter: &egui::Painter, f: &FormField, w: &FormWidget,
     if font.is_nan() { 3.0 } else { font.clamp(3.0, MAX_SCREEN_FONT) }
 }
 
-/// Match the saved appearance. Keep an explicit centre, otherwise start Dhivehi at the right edge.
-fn field_alignment(quadding: i64, shown: &str) -> i64 {
-    if quadding != 1 && pdfcraft_fonts::thaana_rtl(shown) { 2 } else { quadding }
-}
-
 /// Place each row at the same edge as the editor. Right-aligned rows extend left of the galley origin.
 fn preview_galley(
     painter: &egui::Painter,
@@ -904,8 +899,11 @@ fn preview_galley(
 ) -> (Pos2, std::sync::Arc<egui::Galley>) {
     let mut job = egui::text::LayoutJob::simple(display_text, egui::FontId::proportional(font_size), Color32::BLACK, wrap);
     // Align each row, including shorter continuations, to the field's right edge.
-    if align == egui::Align2::RIGHT_TOP && wrap.is_finite() {
-        job.halign = egui::Align::Max;
+    if wrap.is_finite() {
+        job.halign = align.x();
+        if align == egui::Align2::LEFT_TOP && pdfcraft_fonts::has_thaana(&job.text) {
+            job.halign_min_is_start = false;
+        }
     }
     let galley = painter.layout_job(job);
     let mut origin = align.anchor_size(pos, galley.size()).min - galley.rect.min.to_vec2();
@@ -936,7 +934,7 @@ fn paint_unbaked_widget(
                 let p = painter.with_clip_rect(r);
                 // Laid out upright in the frame's box, then turned onto the field (#4296).
                 let b = frame.upright;
-                let (align, pos) = match field_alignment(f.quadding, &display_text) {
+                let (align, pos) = match w.text_alignment(f, &display_text) {
                     1 => (egui::Align2::CENTER_TOP, egui::pos2(b.center().x, b.min.y + 1.0)),
                     2 => (egui::Align2::RIGHT_TOP, egui::pos2(b.max.x - 3.0, b.min.y + 1.0)),
                     _ => (egui::Align2::LEFT_TOP, egui::pos2(b.min.x + 3.0, b.min.y + 1.0)),
@@ -1159,6 +1157,7 @@ mod tests {
             quadding: 0,
             tooltip: None,
             widgets: vec![pdfcraft_engine::FormWidget {
+                quadding: None,
                 mouse_up_script: None,
                 mouse_down: false,
                 obj,
@@ -1219,7 +1218,13 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let anchor = pos2(300.0, 5.0);
             let text = "ދިވެހި 1234567\nABC";
-            assert_eq!(field_alignment(0, text), 2);
+            let mut field = multiline(text);
+            assert_eq!(field.widgets[0].text_alignment(&field, text), 2);
+            field.widgets[0].quadding = Some(0);
+            assert_eq!(field.widgets[0].text_alignment(&field, text), 0);
+            let (_, left) = preview_galley(ui.painter(), "ދި\nދި 1234567".into(), 14.0, 280.0, egui::Align2::LEFT_TOP, anchor);
+            assert_eq!(left.rows.len(), 2);
+            assert!((left.rows[0].pos.x - left.rows[1].pos.x).abs() < 1.0);
             let (origin, galley) = preview_galley(ui.painter(), text.into(), 14.0, 280.0, egui::Align2::RIGHT_TOP, anchor);
             assert_eq!(galley.rows.len(), 2);
             // The first letter can overhang its advance. Its ink must fit and both rows
@@ -1230,7 +1235,8 @@ mod tests {
                 let right = origin.x + row.pos.x + row.size.x;
                 assert!((right - edge).abs() < 1.0, "{right} vs {edge}");
             }
-            assert_eq!(field_alignment(1, text), 1);
+            field.widgets[0].quadding = Some(1);
+            assert_eq!(field.widgets[0].text_alignment(&field, text), 1);
             for align in [egui::Align2::RIGHT_TOP, egui::Align2::CENTER_TOP] {
                 let (origin, galley) = preview_galley(ui.painter(), "ABC".into(), 14.0, f32::INFINITY, align, anchor);
                 assert!(near(origin, align.anchor_size(anchor, galley.size()).min));

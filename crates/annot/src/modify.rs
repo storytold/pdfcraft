@@ -48,8 +48,11 @@ pub(crate) fn refuse_undrawable_thaana(free_text: bool, text: &str) -> Result<()
 }
 
 /// Start a Dhivehi paragraph at the right edge of its text box.
-pub(crate) fn default_quadding(text: &str) -> i64 {
-    if pdfcraft_fonts::thaana_rtl(text) { 2 } else { 0 }
+pub(crate) fn set_auto_quadding(d: &mut Dict, text: &str) {
+    let q = if pdfcraft_fonts::thaana_rtl(text) { 2 } else { 0 };
+    // Remember the value we wrote. A different /Q supplied by another editor takes precedence.
+    d.set(b"Q".to_vec(), Object::Int(q));
+    d.set(b"PCAutoQ".to_vec(), Object::Int(q));
 }
 
 /// Format a number for content streams and DA strings.
@@ -361,12 +364,10 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         }
         // The rich-text version follows the new plain text (text boxes), or would contradict it.
         if free_text {
-            // Follow a switch to or from Dhivehi when the box used the previous default.
-            // Keep an explicit centre alignment or an edge opposite to the old default.
-            let old = before.get(b"Contents").and_then(Object::as_string).map_or(0, |s| default_quadding(&s.to_text()));
-            let new = default_quadding(text);
-            if old != new && d.int(b"Q").unwrap_or(0) == old {
-                d.set(b"Q".to_vec(), Object::Int(new));
+            if !d.contains(b"Q") || d.int(b"PCAutoQ").is_some_and(|q| d.int(b"Q") == Some(q)) {
+                set_auto_quadding(d, text);
+            } else {
+                d.remove(b"PCAutoQ");
             }
             rich_text_in(d, style);
         } else {
