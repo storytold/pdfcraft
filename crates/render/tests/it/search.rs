@@ -525,6 +525,23 @@ fn copied_cjk_cells_and_wrapped_lines_have_distinct_queries() {
     }
 }
 
+/// An ActualText replacement can be one glyph with real whitespace, not a geometric wrap.
+#[test]
+fn the_query_of_a_multiline_glyph_preserves_the_internal_word_gap() {
+    for selector in ["", "\u{FE00}", "\u{E0100}"] {
+        for gap in ["\n", "\r\n", "\n\t "] {
+            let raw = format!("葛{selector}{gap}飾区");
+            let expected = format!("葛{selector} 飾区");
+            let text = page(&[&raw]);
+            assert_eq!(text.text_of(0..1), raw, "copy must keep the original replacement text");
+            assert_eq!(text.find(&expected), Vec::from_iter([0..1]));
+            let query = text.query_of_glyphs(&[0]);
+            assert_eq!(query, expected, "one glyph with internal whitespace is not a wrap");
+            assert_eq!(text.find(&query), Vec::from_iter([0..1]));
+        }
+    }
+}
+
 /// Explicit word gaps take precedence even when the lines have wrap geometry.
 #[test]
 fn the_query_of_glyphs_preserves_explicit_spaces() {

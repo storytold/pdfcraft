@@ -3706,6 +3706,54 @@ fn find_shortcut_searches_a_selection_over_three_lines() {
     assert_eq!(f.matches.len(), 1, "and the page's search finds them where they were selected");
 }
 
+/// A real marked-content replacement with a line break is one extracted glyph, not a wrap.
+#[test]
+fn find_shortcut_preserves_an_actualtext_internal_word_gap() {
+    use pdfcraft_testkit::Pdf;
+    use std::fmt::Write as _;
+
+    for selector in ["", "\u{FE00}", "\u{E0100}"] {
+        let first = format!("葛{selector}");
+        let copied = format!("{first}\n飾区");
+        let mut utf16 = String::from("FEFF");
+        for unit in copied.encode_utf16() {
+            write!(&mut utf16, "{unit:04X}").unwrap();
+        }
+        let body = format!("/Span << /ActualText <{utf16}> >> BDC BT /F1 18 Tf 20 200 Td (X) Tj ET EMC");
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", body)
+            .build();
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "actualtext.pdf", None, pdf.clone()).unwrap();
+            app
+        });
+        crate::support::settle(&mut h);
+        h.state_mut().views[0].view.continuous = false;
+        for _ in 0..3000 {
+            h.run_steps(2);
+            if h.state_mut().views[0].select_all() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.state_mut().views[0].select_text(0, 0, 0);
+        assert_eq!(h.state().views[0].selected_text().as_deref(), Some(copied.as_str()), "the complete replacement occupies one glyph");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(2);
+        let f = h.state().views[0].find.as_ref().expect("the find bar opened");
+        assert_eq!(f.query, format!("{first} 飾区"));
+        assert_eq!(f.case_query, f.query);
+        assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((0, 0..1)));
+    }
+}
+
 /// #5141: Select All over the whole document is no search: the bar opens with what it had.
 #[test]
 fn find_shortcut_ignores_a_select_all_of_the_document() {

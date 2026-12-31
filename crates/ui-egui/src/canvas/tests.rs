@@ -175,6 +175,32 @@ fn find_for_a_cjk_selection_distinguishes_wraps_and_cells() {
     }
 }
 
+/// Ctrl+F on a multiline ActualText replacement must keep its internal whitespace as a word gap.
+#[test]
+fn find_for_a_multiline_actualtext_glyph_keeps_its_word_gap() {
+    for selector in ["", "\u{FE00}", "\u{E0100}"] {
+        let copied = format!("葛{selector}\n飾区");
+        let glyph = pdfcraft_render::TextGlyph {
+            text: copied.clone(),
+            rect: [10.0, 10.0, 40.0, 20.0],
+            quad: [[10.0, 20.0], [40.0, 20.0], [40.0, 10.0], [10.0, 10.0]],
+            direction: [1.0, 0.0],
+        };
+        let text = PageText { glyphs: vec![glyph], line_of: vec![0], space_before: vec![false], truncated: false };
+        let mut v = text_view("");
+        v.session.texts.insert(1, std::sync::Arc::new(text));
+        v.select_text(1, 0, 0);
+        // Verify that this exercises the page-geometry route, not the copied-text fallback.
+        assert_eq!(v.selected_glyphs().map(|(page, _, glyphs)| (page, glyphs)), Some((1, vec![0])));
+        assert_eq!(v.selected_text().as_deref(), Some(copied.as_str()));
+        v.open_find_for_selection();
+        let f = v.find.as_ref().unwrap();
+        assert_eq!(f.query, format!("葛{selector} 飾区"));
+        assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((1, 0..1)));
+        assert_eq!(v.selected_text().as_deref(), Some(copied.as_str()), "search does not modify Copy");
+    }
+}
+
 #[test]
 fn typed_zoom_percentages_parse() {
     for (typed, zoom) in [("150", 1.5), ("150%", 1.5), (" 62.5 % ", 0.625), ("6400%", 64.0)] {

@@ -151,7 +151,9 @@ pub(super) fn query_of_glyphs(page: &PageText, glyphs: &[usize]) -> String {
                 text.push(' ');
             }
         }
-        text.push_str(&g.text);
+        // A replacement may contain whitespace within one glyph. The matcher reads that as
+        // a space; only a newline introduced above is eligible for geometric line joining.
+        text.extend(g.text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }));
         previous = Some((i, line));
     }
     normalize_query(&text, true)
