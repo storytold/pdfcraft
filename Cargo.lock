@@ -11775,4 +11775,3 @@ source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993
 name = "egui_system_font_provider"
 version = "0.37.0"
 source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
-
