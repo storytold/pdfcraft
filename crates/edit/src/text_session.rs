@@ -3,7 +3,10 @@
 //! another one's output; the commit writes into the document it was opened on, and refuses if
 //! that document has changed since.
 
-use super::*;
+use super::{
+    BlockStyle, Document, EditError, LineEdit, MAX_TYPE3_GLYPHS, TextBlock, TextEditLayout, TextLine, group_blocks, layout_draft, rewrite_block_from,
+    text_lines,
+};
 
 /// One paragraph being edited: the document as it was opened, and the page's lines then.
 pub struct TextSession {
@@ -64,6 +67,11 @@ impl TextSession {
         if !self.is_current(doc) {
             return Err(EditError::Invalid("the paragraph changed while it was being edited".into()));
         }
-        rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)
+        // A rewrite can be refused after it has embedded a font for an earlier span: it runs on a
+        // copy (which shares unchanged objects), and only a complete one reaches the document.
+        let mut staged = doc.clone();
+        let edit = rewrite_block_from(&mut staged, self.page, self.lines.clone(), self.block, text, style, max_glyphs)?;
+        *doc = staged;
+        Ok(edit)
     }
 }

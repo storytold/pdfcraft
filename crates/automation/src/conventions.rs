@@ -1,7 +1,7 @@
 //! Shared command/inspection/preview entry points, using the existing confined tool path.
 use serde_json::{Value, json};
 
-use crate::{Args, Automation, Content, Result, ToolError, encode_png, failed, info, tools};
+use crate::{Args, Automation, Content, Result, ToolError, failed, info, rendered_content, tools};
 use pdfcraft_engine::commands;
 use pdfcraft_render::{RenderRequest, RequestKind};
 
@@ -33,6 +33,12 @@ impl Automation {
             Some(Value::Object(params)) => params.clone(),
             Some(_) => return Err(ToolError::InvalidArgs("params must be an object".into())),
         };
+        // Without it the tool would do something else: add a header and footer, not update one.
+        if let Some(arg) = tools::command_needs(id)
+            && params.get(arg).is_none_or(Value::is_null)
+        {
+            return Err(ToolError::InvalidArgs(format!("{id} needs params.{arg} (see {tool})")));
+        }
         let props = def.input_schema.get("properties").and_then(Value::as_object).ok_or_else(|| failed("tool has no parameter schema"))?;
         let accepted = props.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
         let mut warnings = Vec::new();
@@ -101,14 +107,20 @@ impl Automation {
         Ok(json!({"completed":completed,"failed":failed,"results":results}))
     }
 
-    pub(crate) fn doc_inspect(&self, args: &Args) -> Result<Value> {
-        if args.opt_int("doc")?.is_some() {
-            return Ok(info(self.doc(args)?));
+    pub(crate) fn doc_inspect(&mut self, args: &Args) -> Result<Value> {
+        let one = args.opt_int("doc")?.map(|_| self.doc(args).map(|d| d.id)).transpose()?;
+        // As `doc_info`: the font lists are read on demand.
+        for id in self.session.docs().iter().map(|d| d.id).filter(|id| one.is_none_or(|o| o == *id)).collect::<Vec<_>>() {
+            self.session.refresh_fonts(id);
         }
-        Ok(json!({"documents":self.session.docs().iter().map(info).collect::<Vec<_>>()}))
+        if one.is_some() {
+            return Ok(info(self.doc(args)?, &Default::default()));
+        }
+        Ok(json!({"documents":self.session.docs().iter().map(|d| info(d, &Default::default())).collect::<Vec<_>>()}))
     }
 
-    pub(crate) fn render_preview(&mut self, args: &Args) -> Result<Content> {
+    /// A bounded PNG of the page, with its render warnings after it as `page_render` gives them.
+    pub(crate) fn render_preview(&mut self, args: &Args) -> Result<Vec<Content>> {
         let id = if args.opt_int("doc")?.is_some() {
             self.doc(args)?.id
         } else {
@@ -134,7 +146,6 @@ impl Automation {
         if let Some(error) = out.error {
             return Err(failed(error));
         }
-        let data = encode_png(out.width, out.height, &out.rgba)?;
-        Ok(Content::Png { data, width: out.width, height: out.height })
+        rendered_content(&out, page)
     }
 }

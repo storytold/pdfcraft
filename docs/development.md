@@ -3,6 +3,52 @@
 Working instructions for agents and contributors are in `AGENTS.md` and `CLAUDE.md`. This page
 collects what the desktop app reads from its environment and where it writes its diagnostics.
 
+## Development profile
+
+Ordinary `cargo build`, `cargo run` and `cargo test` compile PdfCraft's own crates at
+`opt-level = 0`, so they build faster, and dependencies at `opt-level = 2`. The release profile is
+separate and unaffected.
+
+The cost is run time: page rendering, layout and text editing are in PdfCraft's own crates, so a
+debug build of the desktop app and the tests run slower than at `opt-level = 1`. To use the app, or
+to judge its speed, run `cargo run --release -p pdfcraft`. To build all of PdfCraft's crates at
+`opt-level = 1` without editing `Cargo.toml`, set `CARGO_PROFILE_DEV_OPT_LEVEL=1`.
+
+Four crates stay at `opt-level = 1`, each through its own `[profile.dev.package.<crate>]` entry:
+
+| Crate | Why |
+|---|---|
+| `pdfcraft-js` | Scripts run on threads with a fixed stack, which unoptimised code overflows |
+| `pdfcraft-organize` | Its deep-recursion import tests run on a 512 KiB stack, which unoptimised code overflows |
+| `pdfcraft-fonts` | Two hostile-input tests of `pdfcraft-edit` exceed their 30 s limit without it |
+| `pdfcraft-edit` | One of those two tests can still exceed the limit with `pdfcraft-fonts` alone; a borderline case |
+
+The last two were measured in December 2026 on a shared Linux machine (Xeon Gold 6152, 11 build jobs,
+11 test threads, Rust 1.100) with `cargo test -p pdfcraft-fonts -p pdfcraft-edit`. Each of three rounds
+built every arm with dependencies already compiled and PdfCraft's crates cleaned. Times are medians:
+
+| Crates at `opt-level = 1` | Test build, wall | Test build, CPU | Test run, wall | Rounds that passed |
+|---|---|---|---|---|
+| Neither | 46 s | 124 s | 47 s | 0 of 3 |
+| `pdfcraft-fonts` | 43 s | 191 s | 35 s | 2 of 3 |
+| Both | 88 s | 421 s | 40 s | 3 of 3 |
+
+The tests that failed are `form_xobjects_that_fan_out_stop_at_the_visit_budget` and
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so`. The machine was busy with other work, which
+moves the wall times, so the two tests were also run with all the arms started together, six times:
+without the `pdfcraft-fonts` entry the first took 3.9 to 4.9 times the CPU time, and without the
+`pdfcraft-edit` entry 1.2 to 1.35 times. The second test is close to its limit even with both
+entries: under that load it failed five of the six runs.
+
+To repeat the comparison, override an entry on the command line; `0` is the level without it:
+
+```sh
+cargo clean --workspace
+cargo test -p pdfcraft-fonts -p pdfcraft-edit --no-fail-fast \
+  --config 'profile.dev.package.pdfcraft-fonts.opt-level=0' \
+  --config 'profile.dev.package.pdfcraft-edit.opt-level=0'
+```
+
 ## Low-disk Cargo profile
 
 When local build storage is constrained, select the opt-in `low-disk` profile explicitly:
@@ -12,11 +58,14 @@ cargo build --profile low-disk -p pdfcraft-cli
 cargo test --profile low-disk -p pdfcraft-cos --lib
 ```
 
-The profile inherits the normal development settings, including debug assertions and overflow
-checks. It uses line-table-only debug information for workspace code, which keeps file and line
-numbers in backtraces but omits local-variable and parameter details, and it disables incremental
-compilation for this profile only. Ordinary `cargo build`, `cargo test`, and release builds keep
-their existing profiles.
+The profile inherits the normal development settings, including debug assertions, overflow
+checks and line-table-only debug information, and disables incremental compilation for this
+profile only. Ordinary `cargo build` and `cargo test` keep incremental compilation.
+
+The development profile itself keeps only line tables for workspace code and no debug information
+for dependencies. Backtraces show file and line numbers but no local variables or parameters; for
+full debug information in workspace code (for a debugger), build with
+`CARGO_PROFILE_DEV_DEBUG=true`.
 
 Cargo stores custom-profile artifacts separately under `target/low-disk`. Switching between the
 normal and low-disk profiles can therefore leave both sets of artifacts on disk. To remove only
@@ -24,6 +73,24 @@ the low-disk artifacts, run `cargo clean --profile low-disk`.
 
 Building PdfCraft requires Rust 1.95 or later: the UI crate and its `egui` and `craft-ui`
 dependencies need it, and the workspace `rust-version` states the same minimum.
+
+## Annotation tool pin
+
+The annotation quick bar's **Keep tool selected** pin is a shared preference, stored as the
+boolean `comment_tool_pinned`. It survives application restarts, including when switched off.
+Startup uses Select; the remembered pin applies when an annotation tool is picked. Older settings
+without the key keep the default one-shot behavior. Non-boolean values are ignored, preserving
+the current choice and the other valid settings.
+
+The existing opt-in UI control channel uses the same preference:
+
+```sh
+pdfcraft-cli ui --control 4242 --control-token-file /path/to/token set key=comment-tool-pinned value=true
+pdfcraft-cli ui --control 4242 --control-token-file /path/to/token state
+```
+
+`ui.state.comment_tool_pinned` reports the boolean. `ui.set` accepts `true` or `false` and refuses
+other values before changing the preference. This changes interface settings only.
 
 ## Interface appearance
 
@@ -66,7 +133,7 @@ By default PdfCraft's own crates (`pdfcraft*`) log at `info` and everything else
 `RUST_LOG` replaces that with env_logger-style directives, for example `RUST_LOG=debug`,
 `RUST_LOG=warn,pdfcraft_render=trace` or `RUST_LOG=info,wgpu_core=warn`; a directive ending in `*`
 covers every target starting with it (`pdfcraft*=debug`). The logger is
-`apps/pdfcraft/src/logging.rs`. It never records the control-channel token or document passwords.
+`craft_platform::logs`. It never records the control-channel token or document passwords.
 
 ## GPU surface limits
 
@@ -85,6 +152,56 @@ startup `renderer:` line, which records the wgpu adapter, device type, backend a
 limit, or the OpenGL renderer. Also look for the `drawing it at … and scaling it up` warning: it
 means PdfCraft hit the surface-size safety fallback and rendered below the physical window size, so
 softness is expected.
+
+## macOS warns about a downloaded PDF
+
+First check which item the alert names. If it names **PdfCraft.app**, check where you
+obtained the app and whether it opens on its own. If it names **the PDF**, macOS can
+stop the Finder request before PdfCraft receives an open-documents event. In that case
+there may be no corresponding entry in `pdfcraft.log`.
+
+For a reproducible report, use a harmless PDF you created yourself. Keep the local
+original and download a copy through the same browser or mail app that showed the problem.
+Leave the default viewer and security settings unchanged.
+
+1. Before opening the download, check it in Terminal if you want to record whether it
+   has a quarantine attribute. Paste this function into Terminal once. It takes the
+   file as an argument, so the path is never part of the shell code. This prints only
+   the result, without the download source or file name.
+
+   ```sh
+   check_quarantine() {
+       if attributes=$(xattr "$1" 2>/dev/null); then
+           if printf '%s\n' "$attributes" | grep -Fxq com.apple.quarantine; then
+               echo "Quarantine attribute present"
+           else
+               echo "No quarantine attribute listed"
+           fi
+       else
+           echo "Could not read attributes"
+       fi
+   }
+   ```
+
+   Then type `check_quarantine` followed by a space, and drag the PDF from Finder onto
+   the Terminal window. Terminal inserts the path already escaped for the shell, so it
+   reaches the function as one argument. Check that the line shows the path you expect
+   before pressing Return. Do not type or paste the path yourself, and skip this check
+   for a file whose name you did not choose.
+
+2. Compare double-clicking the local original and the download in Finder. Record the
+   app that opens each file (**Get Info → Open with** shows it; one file can differ from
+   another), whether PdfCraft was already running, and whether a tab appeared. If that
+   app is not PdfCraft, also try **Open With → PdfCraft** from the file’s context menu,
+   without changing its default.
+3. If the warning affected the download, cancel it. For the known test document, try a
+   fresh download through **File → Open** in PdfCraft. Opening a file can change its
+   quarantine state, so record the order of the checks.
+
+Include the macOS and PdfCraft versions, download method, attribute result and the outcome
+of each step in the report. Leave out personal documents, file paths and download URLs.
+The presence of the attribute alone does not establish why macOS showed the warning.
+If you are unsure about a document’s origin, leave it closed.
 
 ## Renderer fallback
 
@@ -105,6 +222,12 @@ reach this retry instead of the uncaptured-error panic handler. This does not fi
 driver's shader compilation, and explicit `PDFCRAFT_RENDERER=wgpu` still disables the retry.
 `PDFCRAFT_RENDERER` skips it or chooses OpenGL from the start.
 
+## Back up or recover preferences on Windows
+
+Close PdfCraft before copying its settings. For an installed copy, paste `%APPDATA%\PdfCraft` into File Explorer and back up `config.toml`. For a portable copy, back up `PdfCraftData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen PdfCraft. Settings may contain recent paths, comment authors and other personal information.
+
+To recover a 0.22 setup after preferences reset in 0.23.0, first close the app and make a backup of the current `config.toml`. In an installed copy, check for the old `%APPDATA%\PdfCraft\data\app.ron`. In a portable copy, check `PdfCraftData\app.ron`. Keep a backup of this file too. Move the current `config.toml` to a backup name and open PdfCraft 0.23.1. It imports the older profile if its PdfCraft settings are still present. To return to settings you already changed in 0.23, close PdfCraft and restore your backed-up `config.toml`.
+
 ## Preferences
 
 Linux and FreeBSD store `app.ron` in `$XDG_CONFIG_HOME/pdfcraft/`, or
@@ -116,6 +239,19 @@ logs, crash recovery and digital IDs stay in their data locations. If migration 
 the app logs the failure and continues using the original preferences folder.
 The existing PrintCraft-to-PdfCraft migration runs first. macOS, Windows and portable
 copies retain their current preferences locations.
+
+Preferences ▸ Documents and view ▸ **Show form field reminder** controls the ordinary
+"This document contains … interactive form fields" notice. Closing that notice turns the
+preference off for all open and future documents, including after a restart. Turn the checkbox
+back on to restore it immediately. Older settings default to showing the reminder; malformed
+values are ignored. This does not change field highlighting or hide security, repair, signature
+or XFA notices, and it does not modify the PDF.
+Secured forms retain their combined form/security notice and field-highlighting controls with
+either reminder preference. Closing that security notice dismisses it only for the current view.
+
+The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|off`; the same
+option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
+reports the persistent choice even with no document open.
 
 ## Environment variables
 
@@ -132,8 +268,11 @@ copies retain their current preferences locations.
 | `PDFCRAFT_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start (see [Renderer fallback](#renderer-fallback)) |
 | `PDFCRAFT_TITLEBAR` | Linux: `app` draws PdfCraft's own title bar (window buttons in the tab strip, in the order of GNOME's `button-layout`, and resize edges); `system` keeps the frame winit or the desktop draws; unset, PdfCraft draws its own when the Wayland compositor draws no frames (GNOME), and leaves it to the desktop otherwise (KDE, Sway, Hyprland, X11). Where PdfCraft draws it, Preferences ▸ Use system title bar switches back to winit's frame without a restart; `system` also hides that option |
 | `PDFCRAFT_BUILD_LABEL` | Build time: a label for a local or patched build (letters, digits, inner dots), shown after the version in `--version`, About and the log (`0.7.1 (titlebar)`). `packaging/linux/package.sh` also puts it in the file names and the .rpm/.deb release (`1.titlebar`), which upgrades over the release of the same version |
+| `PDFCRAFT_BUILD_SHA` | Build time: the commit the build was made from. The app crates read it (`option_env!`, so the engine isn't rebuilt per commit); it is shown, cut to 8 characters, in About ▸ Copy version info. The macOS Info.plist records it as `PdfCraftBuildCommit`: `packaging/macos/package.sh` writes it (`unknown` when the variable is empty, for example in a source tarball where `git rev-parse` fails), and nightly bundles get it from `packaging/macos/nightly.sh` through `nightly_plist.py`. Session health and the nightly source checks use it for nightly builds only. Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows) |
+| `PDFCRAFT_BUILD_DATE` | Build time: the UTC build date (`YYYY-MM-DD`), read by the app crates (`option_env!`) and shown as `built <date>` in About ▸ Copy version info. It also goes into the Linux and FreeBSD package metadata (`@DATE@` in `packaging/linux/package.sh` and `packaging/freebsd/package.sh`), and nightlies require it to match the version (`packaging/nightly-common.sh`, `packaging/windows/nightly.ps1`). Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows). The release Flatpak (`packaging/linux/flatpak-bundle.sh`, `flatpak-oci.sh`) repackages the `package.sh` tarball, so it carries both values. The from-source manifest (`packaging/linux/flatpak/ai.storyteller.pdfcraft.yml`) is an exception: it sets neither variable (its metainfo date comes from its own `date -u`), so a Flatpak built from it shows no commit or date in About |
 | `CRAFT_FONTS_DIR` | Build time: a [craft-fonts](https://github.com/storytold/craft-fonts) checkout to embed (Japanese fonts) |
-| `PDFCRAFT_SYSTEM_FONTS` | `0` stops the desktop app from using an installed font for characters its embedded fonts lack (`cargo xtask screenshots` sets it) |
+| `CRAFT_I18N_DIR` | Build time: a [craft-i18n](https://github.com/storytold/craft-i18n) checkout, at the commit in `craft-i18n.rev`, whose catalogs the build embeds. Unset, the build is English only; `CRAFT_I18N_REQUIRED=1` makes that an error (see [localization](localization.md)) |
+| `PDFCRAFT_SYSTEM_FONTS` | `0` disables installed-font fallback for both interface text and non-embedded CJK page text in the desktop viewer, Combine thumbnails and accessibility figure previews (`cargo xtask screenshots` sets it). Document fallback is display-only: exports, printing, OCR and automation retain the bundled-font path. |
 | `FONTCONFIG_FILE` | On Linux/Unix, the Fontconfig configuration file used to discover installed UI fallback fonts (default: `/etc/fonts/fonts.conf`); relative filenames are resolved under `FONTCONFIG_PATH` |
 | `FONTCONFIG_PATH` | Directory for a relative `FONTCONFIG_FILE` (default: `/etc/fonts`; the first entry of a search path is used) |
 
@@ -148,3 +287,25 @@ Relative includes resolve beside the config that contains them. Included directo
 digit-prefixed `*.conf` files, in lexical order; backups and disabled files are ignored. The scan
 limits each config to 1 MiB, visits at most 256 config files/directories, and bounds include depth
 to 16 and directory entries to 32,768. Cyclic includes are skipped.
+
+## Fonts and attribution
+
+- `CRAFT_FONTS_DIR=<craft-fonts checkout> cargo build` makes `crates/fonts/build.rs` embed the
+  craft-fonts faces as `pdfcraft_fonts::CRAFT_FONTS`. Without it PdfCraft builds, tests and runs, but
+  has no Japanese face: Japanese UI text shows replacement boxes and writing Japanese into a PDF
+  returns an error. Release builds set it (`.github/workflows/release.yml`), and `ATTRIBUTION.toml`
+  lists it as a `[[build_input]]`. Code that uses `CRAFT_FONTS` works when it is empty.
+- The desktop app reads one font already installed on the machine at run time, as the last interface
+  fallback (`OnDemandFonts` with `SystemCandidates`, the craft font catalog). The page viewer can draw a CID font of an Adobe CJK
+  collection that a PDF does not embed with an installed face, on screen only
+  (`crates/render/src/system_font.rs`; `RenderConfig::system_fonts` is off by default and set by
+  `RenderConfig::on_screen`). Neither font is embedded, shipped, committed or copied, and nothing drawn
+  with them is saved or printed. `PDFCRAFT_SYSTEM_FONTS=0` turns both off; `cargo xtask screenshots`
+  sets it.
+- `cargo xtask assets` fails when an asset file has no `ATTRIBUTION.toml` entry, an entry's hash is
+  missing or wrong, a licence is not on the allowlist or its file is missing, or an image, icon or font
+  names Adobe as author, except a font under OFL-1.1 alone. The Adobe non-visual data allowed is the
+  closed list in `xtask/src/assets.rs` (`adobe_data = true`). `cargo xtask demo-pdf` fails if the PDF
+  embeds a font that is not an `ATTRIBUTION.toml` entry.
+- The ArtCraft name, wordmark and logos in `docs/brand/` are trademarks of the ArtCraft Team, not open
+  source (terms in `docs/brand/LICENSE-brand.txt`); they stay in PdfCraft, unmodified.
