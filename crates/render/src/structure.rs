@@ -127,7 +127,11 @@ pub(crate) trait Structure {
 
 fn legacy_destination_dictionary(doc: &(impl Structure + ?Sized)) -> Result<Option<&Dictionary>> {
     let Some(table) = doc.catalog()?.get(b"Dests").ok() else { return Ok(None) };
-    Ok(Some(doc.dereference(table)?.1.as_dict()?))
+    let resolved = doc.dereference(table)?.1;
+    if matches!(resolved, Object::Null) {
+        return Ok(None);
+    }
+    Ok(Some(resolved.as_dict()?))
 }
 
 /// This dictionary's keys are caller-defined destination names, not PDF metadata fields.

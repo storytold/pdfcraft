@@ -2104,6 +2104,90 @@ fn legacy_only_local_strings_are_resolved_without_substituting_a_modern_target()
     assert!(!annots(&out, 0)[0].contains(b"Dest"));
 }
 
+#[test]
+fn null_modern_tables_keep_local_legacy_string_destinations() {
+    let mut source = doc_c();
+    let target_page = pages(&source).unwrap()[1].obj;
+    let root = source.root().unwrap();
+    let null_ref = source.add(Object::Null);
+    let mut dests = Dict::new();
+    dests.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")]));
+    source.update_dict(root, |catalog| catalog.set(b"Dests".to_vec(), Object::Dict(dests))).unwrap();
+    let names = |dests: Object| {
+        let mut names = Dict::new();
+        names.set(b"Dests".to_vec(), dests);
+        Object::Dict(names)
+    };
+    for value in [Object::Null, Object::Ref(null_ref), names(Object::Null), names(Object::Ref(null_ref))] {
+        source.update_dict(root, |catalog| catalog.set(b"Names".to_vec(), value)).unwrap();
+        let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+        assert_eq!(annots(&out, 0)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(pages(&out).unwrap()[1].obj));
+        assert!(crate::bookmarks(&out).iter().any(|b| b.title == "Section" && b.page == Some(1)));
+    }
+}
+
+#[test]
+fn local_links_and_bookmarks_keep_tolerated_views_without_carrying_source_operands() {
+    let mut source = doc_c();
+    let ps = pages(&source).unwrap();
+    let bookmark = crate::bookmarks(&source).into_iter().find(|b| b.title == "Section").unwrap().obj;
+    let non_number = source.add(Object::Bool(true));
+    for (view, expected) in [
+        (vec![], vec![]),
+        (vec![Object::name("Unknown")], vec![]),
+        (
+            vec![Object::name("XYZ"), Object::Int(100), Object::Ref(non_number), Object::Int(2), Object::Null, Object::Ref(non_number)],
+            vec![Object::name("XYZ"), Object::Int(100), Object::Null, Object::Int(2), Object::Null],
+        ),
+    ] {
+        let dest = Object::Array(std::iter::once(Object::Ref(ps[1].obj)).chain(view).collect());
+        let mut links = annots(&source, 0);
+        links[0].set(b"Dest".to_vec(), dest.clone());
+        source.update_dict(ps[0].obj, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+        source
+            .update_dict(bookmark, |b| {
+                b.remove(b"A");
+                b.set(b"Dest".to_vec(), dest);
+            })
+            .unwrap();
+        let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+        let want = Object::Array(std::iter::once(Object::Ref(pages(&out).unwrap()[1].obj)).chain(expected).collect());
+        assert_eq!(annots(&out, 0)[0].get(b"Dest"), Some(&want));
+        assert!(crate::bookmarks(&out).iter().any(|b| b.title == "Section" && b.page == Some(1)));
+        let alone = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+        assert!(!annots(&alone, 0)[0].contains(b"Dest"));
+        assert!(!crate::bookmarks(&alone).iter().any(|b| b.title == "Section"));
+    }
+}
+
+/// The ordinary page destination is preserved, without carrying a structure destination
+/// or any of an omitted page's synthetic contents into a new document.
+#[test]
+fn copied_goto_does_not_carry_unmapped_structure_destinations() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /A << /S /GoTo /D [3 0 R /Fit] /SD 7 0 R >> >>] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".into(),
+            raw("0 0 m"),
+            raw("99 99 m"),
+            "<< /Type /StructElem /S /P /Pg 4 0 R >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let out = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+    let links = annots(&out, 0);
+    let action = out.resolve(links[0].get(b"A").unwrap());
+    let action = action.as_dict().unwrap();
+    assert_eq!(action.get(b"D").unwrap().as_array().unwrap()[0].as_ref(), Some(pages(&out).unwrap()[0].obj));
+    assert!(!action.contains(b"SD"));
+    assert_eq!(out.scan_objects().filter(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page"))).count(), 1);
+    assert!(!out.scan_objects().any(
+        |(_, o)| matches!(o.as_ref(), Object::Stream(s) if s.decoded().is_ok_and(|bytes| bytes.windows(b"99 99 m".len()).any(|w| w == b"99 99 m")))
+    ));
+}
+
 /// A named parent-page selector refers to the source catalog. Until the attachment
 /// can be bound to the copied page and annotation, do not publish an active selector
 /// built against a different catalog. Ordinary links and the source stay unchanged.

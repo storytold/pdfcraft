@@ -158,7 +158,8 @@ impl<'a> Inspector<'a> {
             return Some(target);
         }
         if let Ok(names) = self.doc.catalog().ok()?.get(b"Names")
-            && self.dict(names)?.has(b"Dests")
+            && !matches!(self.resolve(names), Object::Null)
+            && self.dict(names)?.get(b"Dests").ok().is_some_and(|tree| !matches!(self.resolve(tree), Object::Null))
         {
             return None;
         }
@@ -768,6 +769,30 @@ mod open_dest_tests {
         let bytes = Arc::new(pdf(alias, &[]));
         assert_eq!(super::lookup_destination(bytes, None, &super::DestinationName::PdfName(b"outer".to_vec())), None);
         assert_eq!(named(alias, &[], "outer"), None);
+    }
+
+    #[test]
+    fn null_destination_tables_are_absent_but_malformed_tables_are_not() {
+        let legacy = "/Dests << /there [4 0 R /Fit] >>";
+        let indirect = ["null".into()];
+        for (names, extra) in [
+            ("/Names null", &[][..]),
+            ("/Names 6 0 R", indirect.as_slice()),
+            ("/Names << /Dests null >>", &[][..]),
+            ("/Names << /Dests 6 0 R >>", indirect.as_slice()),
+        ] {
+            assert_eq!(named(&format!("{names} {legacy}"), extra, "there"), Some((1, DestView::Fit)));
+            assert_eq!(open_dest(&format!("/OpenAction (there) {names} {legacy}"), extra), Some((1, DestView::Fit)));
+        }
+        let modern = "/Names << /Dests << /Names [(there) [5 0 R /Fit]] >> >>";
+        for (dests, extra) in [("/Dests null", &[][..]), ("/Dests 6 0 R", indirect.as_slice())] {
+            assert_eq!(named(&format!("{dests} {modern}"), extra, "there"), Some((2, DestView::Fit)));
+        }
+        for names in ["/Names 17", "/Names << /Dests 17 >>"] {
+            assert_eq!(named(&format!("{names} {legacy}"), &[], "there"), None);
+            assert_eq!(open_dest(&format!("/OpenAction (there) {names} {legacy}"), &[]), None);
+        }
+        assert_eq!(named(&format!("/Dests 17 {modern}"), &[], "there"), None);
     }
 
     #[test]

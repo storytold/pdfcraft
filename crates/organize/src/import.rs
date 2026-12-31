@@ -523,7 +523,13 @@ fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> 
     // is absent; the other table might name an independent target.
     let Some(names) = catalog.get(b"Names") else { return legacy() };
     let names = src.resolve(names);
+    if matches!(names.as_ref(), Object::Null) {
+        return legacy();
+    }
     let Some(tree) = names.as_dict()?.get(b"Dests") else { return legacy() };
+    if matches!(src.resolve(tree).as_ref(), Object::Null) {
+        return legacy();
+    }
     name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
 }
 

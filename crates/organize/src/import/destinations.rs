@@ -242,11 +242,27 @@ impl Target {
     }
 }
 
-/// Remap a local destination using the same scalar view operands as catalog entries.
+/// Remap an established local destination with the reader's tolerant view fallback.
+/// Unlike a new catalog binding, a copied link or bookmark already accepts a bare page,
+/// unknown mode, or incomplete view. Never carry source objects as view operands.
 pub(super) fn copied_view(src: &Document, value: &Object, pages: &HashMap<ObjRef, ObjRef>, staying: &HashSet<ObjRef>) -> Option<Object> {
-    let target = Target::parse(src, value, |page| pages.contains_key(&page) || staying.contains(&page))?;
-    let page = pages.get(&target.page).copied().or_else(|| staying.contains(&target.page).then_some(target.page))?;
-    Some(target.copied(page))
+    let value = src.resolve(value);
+    let array = value.as_array()?;
+    let page = array.first()?.as_ref()?;
+    let page = pages.get(&page).copied().or_else(|| staying.contains(&page).then_some(page))?;
+    let mut copied = vec![Object::Ref(page)];
+    // Unknown or absent mode means the top of the selected page, as in the reader.
+    if let Some(mode) = array.get(1).map(|mode| src.resolve(mode))
+        && matches!(mode.as_name(), Some(b"XYZ" | b"Fit" | b"FitH" | b"FitV" | b"FitR" | b"FitB" | b"FitBH" | b"FitBV"))
+    {
+        copied.push(mode.as_ref().clone());
+        // Only four operands can affect the reader. A non-numeric operand is absent.
+        copied.extend(array.iter().skip(2).take(4).map(|operand| match src.resolve(operand).as_ref() {
+            value @ (Object::Int(_) | Object::Real(_)) => value.clone(),
+            _ => Object::Null,
+        }));
+    }
+    Some(Object::Array(copied))
 }
 
 /// Split (including its size pass) indexes the source once and retrieves only candidates

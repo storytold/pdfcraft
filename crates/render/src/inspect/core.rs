@@ -248,13 +248,16 @@ impl<'a> Inspector<'a> {
             link_work_limit_hit: Cell::new(false),
         };
         let mut named = HashMap::new();
-        if let Some(names) = doc.catalog().ok().and_then(|catalog| catalog.get(b"Names").ok()) {
+        if let Some(names) = doc.catalog().ok().and_then(|catalog| catalog.get(b"Names").ok())
+            && !matches!(me.resolve(names), Object::Null)
+        {
             me.named_complete = me.dict(names).is_some_and(|names| {
                 names.get(b"Dests").ok().is_none_or(|tree| {
-                    me.dict(tree).is_some_and(|tree| {
-                        let mut key_budget = pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES;
-                        me.name_tree_raw(tree, &mut HashSet::new(), 0, &mut named, &mut key_budget)
-                    })
+                    matches!(me.resolve(tree), Object::Null)
+                        || me.dict(tree).is_some_and(|tree| {
+                            let mut key_budget = pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES;
+                            me.name_tree_raw(tree, &mut HashSet::new(), 0, &mut named, &mut key_budget)
+                        })
                 })
             });
         }

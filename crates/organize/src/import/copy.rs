@@ -160,6 +160,9 @@ impl<'a> Copier<'a> {
         let mut entries = action.clone();
         entries.remove(b"D");
         entries.remove(b"S");
+        // Structure destinations are not remapped by the page importer. Retaining
+        // their source object graph would defeat the copied-page boundary.
+        entries.remove(b"SD");
         let mut copied = self.copy_dict(dst, &entries, None)?;
         copied.set(b"S".to_vec(), Object::name("GoTo"));
         copied.set(b"D".to_vec(), dest);
