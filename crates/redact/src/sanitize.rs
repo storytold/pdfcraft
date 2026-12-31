@@ -1333,6 +1333,15 @@ pub(crate) fn remove_counted(
             done.push((h, n));
         }
     }
+    // Hidden template pages (the pages a form's template spawns pages from) belong to no category
+    // of their own, so they go only with full removal (Sanitize Document, every category chosen).
+    let mut templates_removed = false;
+    if HIDDEN.iter().all(|h| which.contains(h))
+        && let Some(n) = names.as_mut()
+        && n.remove(b"Templates").is_some()
+    {
+        templates_removed = true;
+    }
     if let Some(n) = names {
         cat.set(b"Names".to_vec(), Object::Dict(n));
     }
@@ -1360,7 +1369,7 @@ pub(crate) fn remove_counted(
     // Images taken off their page (Delete Image, Replace Image) are still listed in its
     // resources: the full rewrite would keep them. Unlinking them is a removal of its own.
     let unlinked = crate::interp::unlink_undrawn(doc)?;
-    if done.is_empty() && unlinked == 0 {
+    if done.is_empty() && unlinked == 0 && !templates_removed {
         return Err(RedactError::NothingToApply);
     }
     // Images stored again without a dictionary, and the dictionaries read to know copies, are
