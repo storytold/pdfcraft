@@ -210,7 +210,7 @@ impl PrintDraft {
             let settings = job
                 .driver_settings
                 .filter(|s| s.printer() == printer)
-                .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
+                .ok_or_else(|| tl!("The printer did not return settings for the selected printer.").to_string())?;
             self.driver_settings = Some(PrivateDriverSettings(settings));
             return Ok(true);
         }

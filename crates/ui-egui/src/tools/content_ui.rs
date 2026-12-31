@@ -1411,7 +1411,7 @@ impl crate::PdfCraftApp {
     /// Keep the clicked document and field identity through the asynchronous image picker.
     pub fn choose_field_image_target(&mut self, id: pdfcraft_engine::DocId, name: &str, identity: Option<u64>) {
         if identity.is_some_and(|key| key >= 1u64 << 48) {
-            self.notify("The selected image field identity is invalid");
+            self.notify_tr("The selected image field identity is invalid");
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1420,7 +1420,7 @@ impl crate::PdfCraftApp {
             let Some(generation) = self.session.get(id).map(|d| d.edit_generation()) else { return };
             self.pick_image(tl!("Select Icon"), move |app, ctx, _, bytes| {
                 if app.session.get(id).is_none_or(|d| d.edit_generation() != generation) {
-                    app.notify("The document changed while choosing the image; the picture was not applied");
+                    app.notify_tr("The document changed while choosing the image; the picture was not applied");
                     return;
                 }
                 let image = std::sync::Arc::new(bytes);

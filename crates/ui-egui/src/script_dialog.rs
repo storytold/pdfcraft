@@ -343,7 +343,7 @@ impl PdfCraftApp {
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,
     ) {
         if self.script_pending.is_some() {
-            self.notify("Another form script is active; this click was not run");
+            self.notify_tr("Another form script is active; this click was not run");
             return;
         }
         let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
@@ -411,7 +411,7 @@ impl PdfCraftApp {
             self.session.discard_javascript(&pending.run);
             // The user clicked an XFA button and saw nothing happen: say why.
             if xfa {
-                self.notify("The document changed while the form's script ran; what it did was not kept");
+                self.notify_tr("The document changed while the form's script ran; what it did was not kept");
             }
             self.release_link_chain(ctx, pending.chain.take());
             return;
@@ -425,7 +425,7 @@ impl PdfCraftApp {
         {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
-            self.notify("The form script timed out; its result was discarded");
+            self.notify_tr("The form script timed out; its result was discarded");
             self.release_link_chain(ctx, pending.chain.take());
             return;
         }
@@ -472,7 +472,7 @@ impl PdfCraftApp {
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.session.discard_javascript(&pending.run);
-                    self.notify("The form script stopped unexpectedly");
+                    self.notify_tr("The form script stopped unexpectedly");
                     self.release_link_chain(ctx, pending.chain.take());
                     return;
                 }

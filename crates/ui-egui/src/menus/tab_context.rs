@@ -53,7 +53,7 @@ pub(crate) fn reveal_on_jobs(app: &mut crate::PdfCraftApp, path: PathBuf) {
 /// The browser has no file manager to show a file in: the web says so instead.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn reveal_on_jobs(app: &mut crate::PdfCraftApp, _path: PathBuf) {
-    app.notify_error("The browser can't show files in a folder.".to_string());
+    app.notify_tr("The browser can't show files in a folder.");
 }
 
 impl crate::PdfCraftApp {

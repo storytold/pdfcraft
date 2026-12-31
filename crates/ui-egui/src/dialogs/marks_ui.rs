@@ -888,7 +888,7 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
                             .id_salt("text")
                             .lines(2)
                             .max_lines(2)
-                            .placeholder("CONFIDENTIAL")
+                            .placeholder(tl!("CONFIDENTIAL"))
                             .show(ui)
                     });
                     if let Some(text) = field.inner.as_ref().and_then(|shown| shown.value()) {
