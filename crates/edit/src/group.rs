@@ -238,7 +238,9 @@ fn check_no_pattern(doc: &Document, resources: &Dict, ops: &[Op], members: &[Mem
             stroke = false;
         }
         if (fill || stroke) && at >= head.first && members.iter().any(|m| at >= m.first && at <= m.last) {
-            return Err(refuse("an object is painted with a pattern, which would change scale or place in a group; group copies without the pattern"));
+            return Err(refuse(
+                "an object is painted with a pattern, which would change scale or place in a group; group copies without the pattern",
+            ));
         }
     }
     Ok(())
