@@ -6107,3 +6107,25 @@ fn standalone_text_with_state_model_and_no_irt_has_no_state() {
     let next = set_review_state(&mut doc, 0, 0, ReviewState::Accepted, "Bob", &meta("next")).unwrap();
     assert_eq!(list(&doc, 0)[next].reference(b"IRT"), Some(reply_ref));
 }
+
+#[test]
+fn inline_deletion_membership_requires_a_relationship_for_the_subtype() {
+    let doc = fixture();
+    let comment = ObjRef::new(6, 0); // The fixture's stamp.
+    let going = HashSet::from([comment]);
+    let follows = |subtype: &str, key: &[u8]| {
+        let mut d = Dict::new();
+        d.set(b"Subtype".to_vec(), Object::name(subtype));
+        d.set(key.to_vec(), Object::Ref(comment));
+        goes_with(&doc, &Object::Dict(d), &going)
+    };
+
+    assert!(follows("Text", b"IRT"));
+    assert!(follows("Popup", b"Parent"));
+    assert!(!follows("Text", b"Parent"));
+    assert!(!follows("Popup", b"IRT"));
+    for subtype in ["Link", "Widget"] {
+        assert!(!follows(subtype, b"IRT"));
+        assert!(!follows(subtype, b"Parent"));
+    }
+}

@@ -4,7 +4,7 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_comment_dict, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -114,7 +114,7 @@ pub(crate) fn touch(d: &mut Dict, meta: &Meta) {
 /// rest of its group, although ISO 32000-2 §12.5.6.2 lists deletion among the operations that act
 /// on the entire group; a subordinate left without its primary is a comment of its own and
 /// loses its `/IRT` ([`release_members`]). Replace Text's strikeout and caret are one comment and
-/// go together from either ([`own_deletion`]).
+/// go together from either ([`replacement_primary`]).
 pub fn delete_annotation(doc: &mut Document, page: usize, index: usize) -> Result<(), AnnotError> {
     let index = deleted_index(doc, page, index)?;
     lift_annotation(doc, page, index)?;
@@ -131,13 +131,13 @@ pub fn deletable(doc: &Document, page: usize, index: usize) -> Result<(), AnnotE
 }
 
 /// [`deletable`], returning the index [`delete_annotation`] deletes from: the caret for Replace
-/// Text's strikeout, else `index`.
+/// Text's strikeout (or the strikeout for a legacy pair), else `index`.
 fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, AnnotError> {
     let list = annots(doc, page_ref(doc, page)?);
     let mut target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let mut index = index;
     let target_obj = target.as_ref().map_or_else(|| doc.resolve(target), |r| doc.get(super::info::final_ref(doc, r)));
-    if !target_obj.as_dict().is_some_and(super::lookup::is_comment_dict) {
+    if !target_obj.as_dict().is_some_and(is_comment_dict) {
         return Err(AnnotError::NoSuchAnnotation { page, index });
     }
     if let Some(r) = target.as_ref() {
@@ -145,25 +145,24 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
     }
     // Replace Text is one comment: its strikeout goes with its caret, the group's primary, and
     // the caret with it, as Acrobat deletes the pair from either.
-    let caret = doc
+    let primary = doc
         .resolve(target)
         .as_dict()
-        .filter(|d| is_group_subordinate(d) && !own_deletion(doc, d))
-        .and_then(|d| d.reference(b"IRT"))
+        .and_then(|d| replacement_primary(doc, d))
         .and_then(|irt| list.iter().enumerate().find(|(_, e)| e.as_ref() == Some(irt)));
-    if let Some((i, e)) = caret {
+    if let Some((i, e)) = primary {
         (target, index) = (e, i);
     }
     let doomed = with_replies_and_popups(doc, &list, seed(doc, target));
     // A locked reply can't be deleted on its own, so it doesn't go with the comment or reply it
     // answers either (ISO 32000-2 §12.5.3, Table 167: Locked); nor does the other half of Replace
     // Text. Pop-ups follow their comment.
-    for (i, e) in list.iter().enumerate().filter(|(i, e)| (*i != index || caret.is_some()) && goes_with(doc, e, &doomed)) {
+    for (i, e) in list.iter().enumerate().filter(|(i, e)| (*i != index || primary.is_some()) && goes_with(doc, e, &doomed)) {
         let obj = doc.resolve(e);
         if let Some(d) = obj.as_dict().filter(|d| d.name(b"Subtype") != Some(b"Popup".as_slice()))
             && annotation_flags(doc, d) & FLAG_LOCKED != 0
         {
-            let grouped = is_group_subordinate(d) || caret.is_some_and(|(c, _)| c == i);
+            let grouped = is_group_subordinate(d) || primary.is_some_and(|(c, _)| c == i);
             let what = if grouped { "a comment in its group is locked" } else { "a reply to it is locked" };
             return Err(AnnotError::Invalid(what.into()));
         }
@@ -184,14 +183,12 @@ pub fn lift_annotation(doc: &mut Document, page: usize, index: usize) -> Result<
     Ok(set_annots(doc, p, kept)?)
 }
 
-/// The `/Annots` entries `kept` after deleting `going`, with every group subordinate that stays
-/// ([`own_deletion`]) but whose `/IRT` names an annotation going made a comment of its own: its
-/// `/IRT` is removed and its `/RT /Group` kept, as Acrobat does when a group's primary is deleted.
-/// A deleted primary then stays reachable from nothing, so a full save leaves its text out. An
-/// inline entry is rewritten in the list; a referenced one is updated in place. Each entry is
-/// read once, following no chain.
+/// The `/Annots` entries `kept` after deleting `going`. A comment that stays but whose group
+/// primary is going becomes a comment of its own: its `/IRT` is removed and its `/RT /Group` kept,
+/// as Acrobat does. The member no longer keeps the deleted primary reachable on full save.
+/// An inline entry is rewritten in the list; a referenced one is updated in place.
 pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<ObjRef>) -> Result<Vec<Object>, pdfcraft_cos::CosError> {
-    let orphaned = |d: &Dict| is_group_subordinate(d) && d.reference(b"IRT").is_some_and(|r| going.contains(&r));
+    let orphaned = |d: &Dict| is_comment_dict(d) && is_group_subordinate(d) && d.reference(b"IRT").is_some_and(|r| going.contains(&r));
     let mut out = Vec::with_capacity(kept.len());
     for e in kept {
         match e.as_ref() {
@@ -220,7 +217,7 @@ pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<Ob
 /// Replace Text proposal also takes the caret it is grouped under, so the two go together
 /// whichever is deleted.
 fn seed(doc: &Document, target: &Object) -> Vec<ObjRef> {
-    let own = target.as_ref().or_else(|| target.as_dict().and_then(|d| d.reference(b"Popup")));
+    let own = target.as_ref().or_else(|| target.as_dict().and_then(|d| deletion_popup(doc, None, d)));
     own.into_iter().chain(replaced_by(doc, target)).collect()
 }
 
@@ -234,6 +231,20 @@ fn replaced_by(doc: &Document, strike: &Object) -> Option<ObjRef> {
     (annot_dict(doc, caret).name(b"Subtype") == Some(b"Caret")).then_some(caret)
 }
 
+/// The other half of a Replace Text proposal when this is its group subordinate. Earlier
+/// PdfCraft builds wrote the pair in reverse, with the caret grouped under the strikeout.
+fn replacement_primary(doc: &Document, d: &Dict) -> Option<ObjRef> {
+    let primary = d.reference(b"IRT").filter(|_| is_group_subordinate(d))?;
+    let obj = doc.get(primary);
+    let parent = obj.as_dict()?;
+    let is_strike = |d: &Dict| d.name(b"Subtype") == Some(b"StrikeOut") && d.name(b"IT") == Some(b"StrikeOutTextEdit");
+    ((is_strike(d) && parent.name(b"Subtype") == Some(b"Caret")) || (d.name(b"Subtype") == Some(b"Caret") && is_strike(parent))).then_some(primary)
+}
+
+fn deletion_popup(doc: &Document, owner: Option<ObjRef>, d: &Dict) -> Option<ObjRef> {
+    if is_comment_dict(d) { own_popup(doc, owner, d) } else { None }
+}
+
 /// Whether the `/Annots` entry `entry` goes with `going` (from [`with_replies_and_popups`]): it is
 /// one of them, or it is written inline (a file can, though the standard asks for references) and
 /// replies to (`/IRT`) or pops up for (`/Parent`) one of them. An inline entry has no reference
@@ -241,35 +252,33 @@ fn replaced_by(doc: &Document, strike: &Object) -> Option<ObjRef> {
 pub fn goes_with(doc: &Document, entry: &Object, going: &HashSet<ObjRef>) -> bool {
     match entry.as_ref() {
         Some(r) => going.contains(&r),
-        None => entry.as_dict().is_some_and(|d| hangs_off(doc, d).into_iter().flatten().any(|r| going.contains(&r))),
+        None => entry.as_dict().is_some_and(|d| hangs_off(doc, d).is_some_and(|r| going.contains(&r))),
     }
 }
 
-/// What the annotation `d` goes with when it is deleted: what it replies to (`/IRT`) and what it
-/// pops up for (`/Parent`). A group subordinate (`/RT /Group`) is deleted on its own
-/// ([`own_deletion`]), so its `/IRT` doesn't count.
-fn hangs_off(doc: &Document, d: &Dict) -> [Option<ObjRef>; 2] {
-    [d.reference(b"IRT").filter(|_| !own_deletion(doc, d)), d.reference(b"Parent")]
-}
-
-/// Whether the annotation `d` stays when its group's primary is deleted: a group subordinate
-/// (`/RT /Group`) does, as Acrobat deletes only the member clicked, unless it is half of Replace
-/// Text, which Acrobat deletes as one comment: the strikeout (`/IT /StrikeOutTextEdit`) under its
-/// caret, or a caret under such a strikeout, as earlier PdfCraft builds wrote the pair.
-fn own_deletion(doc: &Document, d: &Dict) -> bool {
-    let edit = |d: &Dict| d.name(b"IT") == Some(b"StrikeOutTextEdit".as_slice());
-    let under_edit =
-        || d.name(b"Subtype") == Some(b"Caret".as_slice()) && d.reference(b"IRT").is_some_and(|r| doc.get(r).as_dict().is_some_and(edit));
-    is_group_subordinate(d) && !edit(d) && !under_edit()
+/// A popup follows its parent. A comment can follow another comment as a reply or as the other
+/// half of a Replace Text pair. Ordinary group members stay.
+fn hangs_off(doc: &Document, d: &Dict) -> Option<ObjRef> {
+    if d.name(b"Subtype") == Some(b"Popup") {
+        return d.reference(b"Parent");
+    }
+    if !is_comment_dict(d) {
+        return None;
+    }
+    let parent = d.reference(b"IRT")?;
+    if is_group_subordinate(d) {
+        replacement_primary(doc, d)
+    } else {
+        doc.resolve(&Object::Ref(parent)).as_dict().is_some_and(is_comment_dict).then_some(parent)
+    }
 }
 
 /// `doomed` and what goes with it, as Acrobat deletes a comment: the entries of `list` (one or
 /// more pages' `/Annots`) that reply to (`/IRT`) or pop up for (`/Parent`) anything going, their
 /// own replies, and the pop-ups going annotations name (`/Popup`). A group subordinate stays
-/// ([`own_deletion`]). An inline reply has no
-/// reference to collect, but the pop-up it names is. Each annotation is visited once, so a long or
-/// cyclic chain costs no more than its length. Filter a list with [`goes_with`], which also
-/// matches inline entries.
+/// unless it is part of Replace Text. An inline reply has no reference to collect, but its own
+/// pop-up can be collected. Each annotation is visited once, even in a long or cyclic chain.
+/// Filter a list with [`goes_with`], which also matches inline entries.
 pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
     let mut hanging: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     for e in list {
@@ -277,8 +286,9 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
         let Some(d) = obj.as_dict() else { continue };
         // What goes with the annotation this entry hangs off: the entry, or for an inline one the
         // pop-up it names.
-        let Some(goes) = e.as_ref().or_else(|| d.reference(b"Popup")) else { continue };
-        for on in hangs_off(doc, d).into_iter().flatten() {
+        if let Some(on) = hangs_off(doc, d)
+            && let Some(goes) = e.as_ref().or_else(|| deletion_popup(doc, None, d))
+        {
             hanging.entry(on).or_default().push(goes);
         }
     }
@@ -289,7 +299,7 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
             continue;
         }
         todo.extend(hanging.get(&r).into_iter().flatten());
-        todo.extend(doc.get(r).as_dict().and_then(|d| d.reference(b"Popup")));
+        todo.extend(doc.get(r).as_dict().and_then(|d| deletion_popup(doc, Some(r), d)));
     }
     going
 }
