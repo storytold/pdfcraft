@@ -145,6 +145,31 @@ impl Drop for TempDir {
 }
 
 #[test]
+fn a_text_export_into_a_folder_with_its_name_taken_writes_nothing() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["/out".into()])]).with_file("/out/doc.txt", b"keep".to_vec()));
+    let jobs = Arc::new(ManualJobs::new());
+    let host = crate::support::host_with(jobs.clone(), files.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::support::test_app(host);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("export.text"));
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(files.file(Path::new("/out/doc.txt")).as_deref(), Some(&b"keep"[..]), "the existing file is unchanged");
+    h.get_by_label_contains("Nothing was written");
+}
+
+#[test]
 fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_session() {
     let root = TempDir::new("propose-folder");
     let doc_a_dir = root.subdir("doc_a");
