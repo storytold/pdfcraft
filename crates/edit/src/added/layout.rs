@@ -57,20 +57,25 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // Widths add up (the standard-14 widths have no kerning), so each word is measured once
         // and appended in place: a line that never fills (negative character spacing) stays
         // linear instead of being copied and measured again for every word.
-        for word in para.split(' ') {
+        // The spaces that open a paragraph are drawn, but are no row of their own: the first word
+        // stays beside them. The space where a row ends is dropped.
+        let mut opening = true;
+        for (i, word) in para.split(' ').enumerate() {
             let word_w = measure(word);
-            let candidate_w = if line.is_empty() { word_w } else { line_w + space + word_w };
-            if !line.is_empty() && candidate_w > width {
+            let joins = !line.is_empty() || (opening && i > 0);
+            let candidate_w = if joins { line_w + space + word_w } else { word_w };
+            if joins && !opening && candidate_w > width {
                 out.push((std::mem::take(&mut line), rtl, index));
                 line.push_str(word);
                 line_w = word_w;
             } else {
-                if !line.is_empty() {
+                if joins {
                     line.push(' ');
                 }
                 line.push_str(word);
                 line_w = candidate_w;
             }
+            opening &= word.is_empty();
         }
         out.push((line, rtl, index));
     }

@@ -15415,6 +15415,17 @@ fn added_text_that_never_fills_its_line_wraps_in_linear_time() {
     assert_eq!(added::lines(&plain), ["one two", "three four"]);
 }
 
+/// Spaces typed at the start of a line indent it, as in Thai text and in a font from the page. The
+/// space where a row ends is still dropped, and an indent is no row of its own.
+#[test]
+fn added_text_keeps_the_spaces_that_open_a_line() {
+    let rows =
+        |text: &str, width: f64| added::lines(&AddedText { rect: [0.0, 0.0, width, 100.0], text: text.into(), size: 10.0, ..AddedText::default() });
+    assert_eq!(rows("Items:\n    first\n  second one", 200.0), ["Items:", "    first", "  second one"]);
+    assert_eq!(rows("  one two three four", 60.0), ["  one two", "three four"]);
+    assert_eq!(rows("      wide", 20.0), ["      wide"]);
+}
+
 /// Character spacing on added text (#4245) is the PDF's `Tc`, kept in `/PCAdded` so the item
 /// reopens with it; an item written without it reads 0.
 #[test]
