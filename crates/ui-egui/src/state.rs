@@ -1,4 +1,6 @@
-use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use super::open_worker;
+use super::{DocId, DocView, comments, fill_sign, measure_ui, prepare};
 
 /// Top-level workspace modes (Acrobat's mode bar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -52,6 +54,8 @@ pub enum RightPanel {
     Search,
     /// Compare files: the differences.
     Compare,
+    /// Properties of the selected object.
+    Properties,
 }
 
 /// Quick-action bar tools (the vertical floating strip).
@@ -95,150 +99,78 @@ pub enum QuickTool {
     ColumnSelect,
 }
 
-/// A file dropped on a page grid: its name, and its bytes or, for a file on disk, the path they are
-/// read from when the file's turn to be inserted comes (so a long drop holds one file at a time).
-pub(crate) type GridFile = (String, Result<Vec<u8>, std::path::PathBuf>);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dialog {
-    WordCount,
-    CreateImages,
-    Properties(PropsTab),
-    About,
-    Shortcuts,
-    Split,
-    /// Pages ▸ Number pages… (page labels).
-    NumberPages,
-    /// Organize pages ▸ Page properties (the tab order of the selected pages).
-    PageProps,
-    /// Protect Using Password.
-    Protect,
-    /// Bookmarks ▸ New bookmarks from text styles (#1693).
-    BookmarksFromTextStyles,
-    /// Set Page Boxes (crop, trim, bleed, art, media).
-    PageBoxes,
-    /// Add / Update Header and Footer, Watermark, Background.
-    Marks(pdfcraft_engine::MarkKind),
-    /// Export a PDF ▸ Image / Text.
-    Export(export_ui::ExportKind),
-    /// Fill & Sign ▸ Create signature (the drawing pad).
-    Signature,
-    /// Comment Properties.
-    CommentProps,
-    /// Replace Pages (after choosing the file).
-    ReplacePages,
-    /// Prepare a form ▸ Field Properties.
-    FieldProps,
-    /// Shared properties of several selected form fields.
-    BulkFieldProps,
-    /// Redact a PDF ▸ Redact pages, Find text and redact, Set properties, apply confirmation.
-    RedactPages,
-    RedactSearch,
-    RedactProps,
-    RedactApply,
-    /// File ▸ Print.
-    Print,
-    /// File ▸ Revert confirmation.
-    Revert,
-    /// Save over a file that changed on disk since the document came from it (#2166).
-    OverwriteChanged,
-    /// Link Properties.
-    LinkProps,
-    /// Organize ▸ Extract (options), Rotate Pages.
-    Extract,
-    RotatePages,
-    /// Remove Hidden Information and Sanitize Document.
-    RemoveHidden,
-    Sanitize,
-    /// Documents from a session that ended unexpectedly.
-    Recovery,
-    /// Comments ▸ Summarize comments (options).
-    SummarizeComments,
-    /// Sign with a Digital ID ▸ Configure ▸ Sign as.
-    Sign,
-    /// Optimize PDF ▸ Advanced optimization.
-    Optimize,
-    /// Prepare a form ▸ right-click a field ▸ Duplicate.
-    DuplicateField,
-    /// Prepare a form ▸ Text field table: a movable window rather than a modal (`field_table_ui`).
-    FieldTable,
-    /// Check for accessibility ▸ Accessibility Checker Options.
-    AccessibilityOptions,
-    /// Scan & OCR ▸ Recognize text.
-    RecognizeText,
-    /// The JavaScript console (⌘J).
-    JsConsole,
-    /// Document JavaScripts.
-    DocumentJs,
-    /// Preferences.
-    Preferences,
-    /// Compare files: choose the older version.
-    CompareFiles,
-    /// Action Wizard.
-    ActionWizard,
-    /// Standards ▸ PDF/A.
-    PdfA,
-    /// Custom stamps ▸ Create.
-    CreateStamp,
-    /// Prepare for accessibility ▸ Add alternate text.
-    AltText,
-    /// PDF Optimizer ▸ Audit space usage (then back to the optimizer).
-    AuditSpace,
-    /// Signatures ▸ Show certificate.
-    CertificateViewer,
-    /// Pin tools to Home: selection modal.
-    PinTool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PropsTab {
-    Description,
-    InitialView,
-    Security,
-    Fonts,
-    Custom,
-    Advanced,
-    SpaceAudit,
-}
-
-/// Document Properties ▸ Custom being edited: the properties as they will be after OK, in order,
-/// and the Name and Value fields.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CustomDraft {
-    pub props: Vec<(String, String)>,
-    pub name: String,
-    pub value: String,
-}
-
-/// Duplicate Field: the field and the pages (all, or a range, 1-based).
+/// Delete pages: the document and pages (0-based) the confirmation would delete, and the
+/// document's edit generation when the dialog opened.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DuplicateDraft {
-    pub name: String,
-    pub all: bool,
-    pub from: usize,
-    pub to: usize,
+pub struct DeletePagesDraft {
+    pub doc: DocId,
+    pub generation: u64,
+    pub pages: Vec<usize>,
 }
 
 /// Page Properties: the document and pages it applies to (0-based), the document's edit
 /// generation when the dialog opened, and the pages' tab order as they have it (`None` when they
-/// differ) and as chosen (`None` until one is chosen).
+/// differ). The order chosen is the hosted dialog's value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PagePropsDraft {
     pub doc: DocId,
     pub generation: u64,
     pub pages: Vec<usize>,
     pub before: Option<pdfcraft_engine::TabOrder>,
-    pub tab_order: Option<pdfcraft_engine::TabOrder>,
+}
+
+/// Copied comments: their XFDF (each with its replies), for `Edit::PasteComments`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentClip {
+    pub xfdf: String,
+    /// How many comments (replies not counted) were copied.
+    pub count: usize,
 }
 
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PageClip {
     /// The document the pages were copied from: pasting back into it keeps field names.
     pub from: DocId,
     pub name: String,
     pub bytes: std::sync::Arc<Vec<u8>>,
+    /// The password the bytes are read with. The clip outlives its tab, so the password is
+    /// overwritten when the clip is dropped, and `Debug` leaves it out.
+    pub password: Option<zeroize::Zeroizing<String>>,
     pub pages: Vec<usize>,
+    /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
+    /// detect when newer text, image content or files were copied afterwards.
+    pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
+    /// System-clipboard marker line naming the copied pages (e.g. `"1 page from b.pdf"`), so
+    /// Create ▸ Clipboard treats a page-copy marker on the system clipboard as the page copy
+    /// rather than newer text.
+    pub(crate) clipboard_marker: String,
+    /// Newer text, image or picture file copied inside PdfCraft since these pages were copied.
+    pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
+}
+
+impl std::fmt::Debug for PageClip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageClip")
+            .field("from", &self.from)
+            .field("name", &self.name)
+            .field("bytes", &self.bytes.len())
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("pages", &self.pages)
+            .field("system_clip_at_copy", &self.system_clip_at_copy)
+            .field("clipboard_marker", &self.clipboard_marker)
+            .field("superseded_by_clip", &self.superseded_by_clip)
+            .finish()
+    }
+}
+
+impl PageClip {
+    /// Whether `clip` matches the system-clipboard state from when these pages were copied
+    /// (the clipboard as the page copy left it, an empty or unreadable clipboard read, or the
+    /// page-copy marker line).
+    pub(crate) fn matches_system_clip(&self, clip: &Option<crate::create_ui::Clip>) -> bool {
+        clip.is_none() || clip == &self.system_clip_at_copy || matches!(clip, Some(crate::create_ui::Clip::Text(t)) if t == &self.clipboard_marker)
+    }
 }
 
 /// One page of a whole-document copy: its text as read for display, to read, or not to try
@@ -250,45 +182,127 @@ pub(crate) enum CopyPage {
 }
 
 /// What a whole-document copy needs, taken from the view on the UI thread: each page's text
-/// layer as far as it was read, and the document to read the others from.
+/// layer as far as it was read, and the document to read the others from. A copy of a text
+/// selection across pages whose pages are not all read yet is one too, limited to its `span`.
 pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
+    span: Option<crate::canvas::TextSpan>,
+    bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
+    /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
+    /// text taken so far, and the renderer the pages so far were read with.
+    next: usize,
+    out: String,
+    renderer: Option<pdfcraft_render::PageRenderer>,
+}
+
+/// Maximum number of UTF-8 bytes in a paged clipboard copy.
+pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
+
+/// Append the selected text of one page. Return true at the first text that does not fit.
+pub(crate) fn append_copy_page(out: &mut String, t: &pdfcraft_render::PageText, range: std::ops::Range<usize>, bottom: f32, max: usize) -> bool {
+    let mut new_page = !out.is_empty();
+    let mut prev_line = None;
+    for i in range {
+        let Some(g) = t.glyphs.get(i) else { break };
+        if !g.above(bottom) {
+            continue;
+        }
+        let line = t.line_of[i];
+        let gap = match prev_line {
+            Some(prev) if prev != line => "\n",
+            Some(_) if t.space_before[i] => " ",
+            _ => "",
+        };
+        prev_line = Some(line);
+        for text in [gap, g.text.as_str()] {
+            if text.is_empty() {
+                continue;
+            }
+            // Add the page break only if some text from this page fits after it.
+            let room = max.saturating_sub(out.len()).saturating_sub(usize::from(new_page));
+            let end = text.floor_char_boundary(room.min(text.len()));
+            if end > 0 {
+                if new_page {
+                    out.push('\n');
+                    new_page = false;
+                }
+                out.push_str(&text[..end]);
+            }
+            if end < text.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
+pub(crate) enum CopyStep {
+    Done { text: String, cut: bool },
+    More(Box<DocumentCopyJob>),
 }
 
 impl DocumentCopyJob {
     pub(crate) fn of(v: &DocView, doc: &pdfcraft_engine::Document) -> DocumentCopyJob {
         let pages = (0..v.page_count())
-            .map(|p| match v.texts.get(&p) {
+            .map(|p| match v.session.texts.get(&p) {
                 Some(t) => CopyPage::Read(t.clone()),
-                None if v.text_failed.contains(&p) => CopyPage::Skip,
+                None if v.session.text_failed.contains(&p) => CopyPage::Skip,
                 None => CopyPage::ToRead,
             })
             .collect();
-        DocumentCopyJob { pages, bytes: doc.bytes.clone(), password: doc.password.as_deref().map(std::sync::Arc::from) }
+        let bottoms = doc.info.pages.iter().map(|p| crate::canvas::selection_bottom(p.height, v.session.selection_footer_percent)).collect();
+        DocumentCopyJob {
+            pages,
+            span: None,
+            bottoms,
+            bytes: doc.bytes.clone(),
+            password: doc.password.as_deref().map(std::sync::Arc::from),
+            next: 0,
+            out: String::new(),
+            renderer: None,
+        }
     }
 
-    /// The document's text in page order, a page per line run. Each page read here is let go
-    /// once its text is taken, so a large document never holds every page's text layer at once.
-    /// `None` when `cancel` was set; otherwise the text and whether it was cut at the size limit.
-    pub(crate) fn text(self, cancel: &std::sync::atomic::AtomicBool) -> Option<(String, bool)> {
-        /// Most text one copy of a whole document puts on the clipboard: pages sharing one long
-        /// `/ActualText` would otherwise multiply it without bound.
-        const MAX_COPY_BYTES: usize = 256 << 20;
-        let mut renderer: Option<pdfcraft_render::PageRenderer> = None;
-        let mut out = String::new();
-        let mut cut = false;
-        for (page, p) in self.pages.into_iter().enumerate() {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+    /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
+    /// other page skipped.
+    pub(crate) fn of_selection(v: &DocView, doc: &pdfcraft_engine::Document, span: crate::canvas::TextSpan) -> DocumentCopyJob {
+        let mut job = DocumentCopyJob::of(v, doc);
+        for (page, p) in job.pages.iter_mut().enumerate() {
+            if page < span.start.0 || page > span.end.0 {
+                *p = CopyPage::Skip;
+            }
+        }
+        job.span = Some(span);
+        job
+    }
+
+    /// The document's text in page order, a page per line run, taking the pages in order until
+    /// `reads` of them had to be read from the document: the text once every page is taken, else
+    /// the job to run again for the rest (the web runs a copy on the UI thread, a page read per
+    /// pass). Each page read here is let go once its text is taken, so a large document never
+    /// holds every page's text layer at once. `None` when `cancel` was set.
+    pub(crate) fn run(mut self, cancel: &craft::host::queue::Cancel, reads: usize) -> Option<CopyStep> {
+        let mut read = 0;
+        while self.next < self.pages.len() {
+            if cancel.is_cancelled() {
                 return None;
             }
-            let left_out = match p {
-                CopyPage::Read(t) => push_page_bounded(&mut out, &t, MAX_COPY_BYTES),
+            if read == reads && matches!(self.pages[self.next], CopyPage::ToRead) {
+                return Some(CopyStep::More(Box::new(self)));
+            }
+            let page = self.next;
+            self.next += 1;
+            let cut = match std::mem::replace(&mut self.pages[page], CopyPage::Skip) {
+                CopyPage::Read(t) => self.append_part(page, &t),
                 CopyPage::ToRead => {
-                    let r = renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: self.password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(self.bytes.clone(), config)
+                    read += 1;
+                    let (bytes, password) = (&self.bytes, &self.password);
+                    let r = self.renderer.get_or_insert_with(|| {
+                        let config = pdfcraft_render::RenderConfig { password: password.clone(), ..Default::default() };
+                        pdfcraft_render::PageRenderer::new(bytes.clone(), config)
                     });
                     let req = pdfcraft_render::RenderRequest {
                         page,
@@ -298,104 +312,33 @@ impl DocumentCopyJob {
                         tag: 0,
                         preview: false,
                     };
-                    r.render(req).text.is_some_and(|t| push_page_bounded(&mut out, &t, MAX_COPY_BYTES))
+                    r.render(req).text.is_some_and(|t| self.append_part(page, &t))
                 }
                 CopyPage::Skip => false,
             };
-            if left_out {
-                // What fits is copied; the rest of the document is left unread.
-                cut = true;
-                break;
+            if cut {
+                return Some(CopyStep::Done { text: self.out, cut: true });
             }
         }
-        Some((out, cut))
-    }
-}
-
-/// Append a page's text glyph by glyph (a word or line break between them as `text_of` puts one),
-/// as a new line, cut so `out` stays within `max` bytes. No copy of the page's text is built first,
-/// so a glyph with a very long `/ActualText` is cut as it is appended. Whether anything was left out.
-fn push_page_bounded(out: &mut String, t: &pdfcraft_render::PageText, max: usize) -> bool {
-    let mut started = false;
-    for (i, g) in t.glyphs.iter().enumerate() {
-        if started {
-            let sep = match (t.line_of.get(i - 1) != t.line_of.get(i), t.space_before.get(i)) {
-                (true, _) => "\n",
-                (false, Some(true)) => " ",
-                _ => "",
-            };
-            if push_bounded_sep(out, sep, max, false) {
-                return true;
-            }
-        }
-        let before = out.len();
-        if push_bounded_sep(out, &g.text, max, !started) {
-            return true;
-        }
-        started |= out.len() > before;
-    }
-    false
-}
-
-/// Append text up to `max` bytes without splitting a character. Return true if text was omitted.
-fn push_bounded_sep(out: &mut String, text: &str, max: usize, new_line: bool) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let sep = usize::from(new_line && !out.is_empty());
-    let room = max.saturating_sub(out.len()).saturating_sub(sep);
-    if room == 0 {
-        return true;
-    }
-    let mut end = text.len().min(room);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end > 0 {
-        if sep == 1 {
-            out.push('\n');
-        }
-        out.push_str(&text[..end]);
-    }
-    end < text.len()
-}
-
-#[cfg(test)]
-mod copy_bound_tests {
-    use super::{push_bounded_sep, push_page_bounded};
-
-    #[test]
-    fn a_page_past_the_limit_is_cut_at_a_character_boundary() {
-        let mut out = String::from("ab");
-        // 2 + newline leaves 3 bytes: "é" is two, so only one fits before the cut
-        assert!(push_bounded_sep(&mut out, "éé", 6, true));
-        assert_eq!(out, "ab\né");
-        assert!(out.len() <= 6);
-        assert!(push_bounded_sep(&mut out, "x", 6, true));
-        assert_eq!(out, "ab\né");
-        let mut fits = String::new();
-        assert!(!push_bounded_sep(&mut fits, "abc", 3, true));
-        assert_eq!(fits, "abc");
+        Some(CopyStep::Done { text: self.out, cut: false })
     }
 
-    #[test]
-    fn a_page_keeps_its_word_and_line_breaks_and_stays_within_the_limit() {
-        let g = |t: &str| pdfcraft_render::TextGlyph { text: t.into(), rect: [0.0; 4], quad: [[0.0; 2]; 4], direction: [1.0, 0.0] };
-        let page = pdfcraft_render::PageText {
-            glyphs: vec![g("a"), g("b"), g("c"), g("d")],
-            line_of: vec![0, 0, 0, 1],
-            space_before: vec![false, false, true, false],
+    /// The glyphs taken from `page`: all of them, or the part a selection covers.
+    fn append_part(&mut self, page: usize, t: &pdfcraft_render::PageText) -> bool {
+        let range = match self.span {
+            Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
+            None => 0..t.glyphs.len(),
         };
-        let mut out = String::from("x");
-        assert!(!push_page_bounded(&mut out, &page, 100));
-        assert_eq!(out, "x\nab c\nd");
-        assert_eq!(out, format!("x\n{}", page.plain_text()));
-        // A single glyph far past the limit is cut as it is appended.
-        let long = pdfcraft_render::PageText { glyphs: vec![g(&"é".repeat(1 << 16))], line_of: vec![0], space_before: vec![false] };
-        let mut out = String::new();
-        assert!(push_page_bounded(&mut out, &long, 11));
-        assert_eq!(out.len(), 10);
+        append_copy_page(&mut self.out, t, range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY), MAX_COPY_BYTES)
     }
+}
+
+/// One command-line file's view overrides, kept with it through preparation and password retries.
+#[derive(Clone, Copy)]
+pub(crate) struct LaunchView {
+    pub display: Option<(craft::pages::PageDisplay, bool)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub zoom: Option<f32>,
 }
 
 pub struct PasswordPrompt {
@@ -403,50 +346,60 @@ pub struct PasswordPrompt {
     pub path: Option<String>,
     pub bytes: std::sync::Arc<Vec<u8>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) stamp: Option<file_watch::Stamp>,
-    pub input: String,
+    pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
     pub error: Option<String>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
     /// The bytes are a recovery snapshot: once the document is open it takes the snapshot's
     /// path and recovery entry. Cancelling the prompt drops the association with it (#813).
-    pub(crate) recovered: Option<RecoveryMeta>,
+    pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
     /// The tool that asked for this file (a tool chosen with no document open): it runs once
     /// the document is unlocked.
     pub(crate) then: Option<&'static str>,
     /// A link destination to apply after the linked PDF is unlocked.
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     /// A launch-time display override, applied only after this PDF is unlocked.
-    pub(crate) display_override: Option<(canvas::PageLayout, bool)>,
+    pub(crate) display_override: Option<LaunchView>,
+    /// Optional tab group and originating pane to join once unlocked ("New tab in group").
+    pub(crate) target_group: Option<crate::last_session::OpenGroup>,
+    /// The bytes are a PDF attachment: once unlocked, its tab is recorded as one.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) attachment: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OpenRequest {
     pub(crate) name: String,
     pub(crate) path: Option<String>,
-    pub(crate) stamp: Option<file_watch::Stamp>,
+    pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
     pub(crate) input: open_worker::Input,
-    pub(crate) password: Option<String>,
+    pub(crate) password: Option<zeroize::Zeroizing<String>>,
     pub(crate) activate: bool,
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
-    pub(crate) recovered: Option<RecoveryMeta>,
+    pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
     pub(crate) then: Option<&'static str>,
+    /// Where the open waits in the worker's queue: a file the user named goes before files
+    /// reopened from the last session.
+    pub(crate) priority: craft::host::queue::Priority,
+    /// Optional tab group and originating pane to join once opened ("New tab in group").
+    pub(crate) target_group: Option<crate::last_session::OpenGroup>,
 }
 
 /// Asks for the permissions password of an open document whose security restricts it, which
 /// lifts the restrictions (#995). Acrobat asks for it when such a document's security is changed.
+/// The typed password stays in the prompt's own field, never here.
 pub struct UnlockPrompt {
     pub doc: DocId,
     pub name: String,
-    pub input: String,
     pub error: Option<String>,
     /// The command to run once unlocked (Protect using password, Remove security), if any.
     pub then: Option<&'static str>,
 }
 
 impl UnlockPrompt {
+    /// Ask for document `doc`'s permissions password, then run command `then`, if any.
     pub(crate) fn new(doc: &pdfcraft_engine::Document, then: Option<&'static str>) -> Self {
-        Self { doc: doc.id, name: doc.name.clone(), input: String::new(), error: None, then }
+        Self { doc: doc.id, name: doc.name.clone(), error: None, then }
     }
 }
 
@@ -499,21 +452,11 @@ pub struct PendingRemoteLink {
     pub destination: pdfcraft_render::RemoteDestination,
 }
 
-/// Settings for the Number pages dialog.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NumberDraft {
-    pub from: usize,
-    pub to: usize,
-    pub style: pdfcraft_engine::LabelStyle,
-    pub prefix: String,
-    pub start: u32,
-}
-
 /// What [`PdfCraftApp::open_path`] did: opened the file in a new tab, focused the tab already
 /// showing it, handed it to the background open worker, or failed. Failures tell the user
-/// through a toast; this is the programmatic contract for callers that must know (the control
+/// through a notice; this is the programmatic contract for callers that must know (the control
 /// channel, tools that wait for a file) (#1620).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenOutcome {
     /// The file opened in a new tab (or raised its password prompt).
     Opened,
@@ -522,6 +465,7 @@ pub enum OpenOutcome {
     /// The file was accepted for opening in the background; its tab appears when the open
     /// completes (`ui.state.pending_opens` lists the files on the way).
     Pending,
-    /// The file could not be read or opened; the user was told.
-    Failed,
+    /// The file could not be read or opened; the user was told this text, which the control
+    /// reply carries too.
+    Failed(String),
 }

@@ -1,14 +1,14 @@
 //! Template XML → [`model`](crate::model). Only what the layout engine uses is read; everything
 //! else in the template is ignored, never rejected.
 
+use crate::xml::Node as XmlNode;
 use base64::Engine;
-use roxmltree::Node as XmlNode;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout, Margin, Node,
-    Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Rect, RichText, Run, Script, Stroke, Subform, Template, Ui, VAlign,
-    Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
+    Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -21,10 +21,14 @@ const MAX_IMAGE: usize = 32 << 20;
 const MAX_ITEMS: usize = 1000;
 /// Longest text run kept.
 const MAX_TEXT: usize = 1 << 20;
+/// Most content areas kept on one page area. A master page has a handful (the most in the
+/// 500-form corpus is nine); laying a splittable subform out across tens of thousands of them,
+/// which `next_area` walks before starting a new page, costs time quadratic in the paragraphs.
+const MAX_CONTENT_AREAS: usize = 128;
 
-/// Parse a measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points. Bare numbers are
-/// points. `None` for anything else (including `em`).
-pub fn measure(s: &str) -> Option<f64> {
+/// Parse a measurement `s` such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points, scaling a
+/// bare number (no unit) by `bare_scale`. `None` for anything else (including `em` and `%`).
+fn parse_measure(s: &str, bare_scale: f64) -> Option<f64> {
     let s = s.trim();
     let split = s.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
@@ -33,7 +37,8 @@ pub fn measure(s: &str) -> Option<f64> {
         return None;
     }
     let k = match unit.trim() {
-        "" | "pt" => 1.0,
+        "" => bare_scale,
+        "pt" => 1.0,
         "mm" => 72.0 / 25.4,
         "cm" => 72.0 / 2.54,
         "in" => 72.0,
@@ -42,6 +47,20 @@ pub fn measure(s: &str) -> Option<f64> {
         _ => return None,
     };
     Some((v * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// Parse an XFA template measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points.
+/// Per XFA 3.3 §Measurements (p. 36–38), a bare number with no unit means inches (`72pt`).
+/// `None` for anything else (including `em` and `%`).
+pub fn measure(s: &str) -> Option<f64> {
+    parse_measure(s, 72.0)
+}
+
+/// Parse a rich-text XHTML/CSS measurement (such as `font-size`) into points. Unlike XFA
+/// template attributes, a bare number with no unit is treated as points (`1pt`). `None` for
+/// anything else (including `em` and `%`).
+pub(crate) fn measure_css(s: &str) -> Option<f64> {
+    parse_measure(s, 1.0)
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -58,11 +77,11 @@ fn scale(v: &str) -> Option<f64> {
 }
 
 /// The first child element of `n` named `name` (by local name, in any namespace).
-fn child<'a, 'd>(n: XmlNode<'a, 'd>, name: &str) -> Option<XmlNode<'a, 'd>> {
+fn child<'a>(n: XmlNode<'a>, name: &str) -> Option<XmlNode<'a>> {
     n.children().find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
-fn children<'a, 'd>(n: XmlNode<'a, 'd>, name: &'a str) -> impl Iterator<Item = XmlNode<'a, 'd>> + 'a {
+fn children<'a>(n: XmlNode<'a>, name: &'a str) -> impl Iterator<Item = XmlNode<'a>> + 'a {
     n.children().filter(move |c| c.is_element() && c.tag_name().name() == name)
 }
 
@@ -84,7 +103,13 @@ fn image_text_of(n: XmlNode) -> Option<Vec<u8>> {
 }
 
 fn text_of(n: XmlNode) -> String {
+    text_of_checked(n).0
+}
+
+/// The text of `n` as [`text_of`] reads it, and whether it was cut at [`MAX_TEXT`].
+fn text_of_checked(n: XmlNode) -> (String, bool) {
     let mut s = String::new();
+    let mut cut = false;
     for d in n.descendants() {
         if d.is_text()
             && let Some(t) = d.text()
@@ -92,11 +117,12 @@ fn text_of(n: XmlNode) -> String {
             s.push_str(t);
             if s.len() > MAX_TEXT {
                 s.truncate(s.char_indices().take_while(|(i, _)| *i < MAX_TEXT).last().map_or(0, |(i, c)| i + c.len_utf8()));
+                cut = true;
                 break;
             }
         }
     }
-    s
+    (s, cut)
 }
 
 fn parse_margin(n: Option<XmlNode>) -> Margin {
@@ -136,26 +162,36 @@ fn parse_fill(n: Option<XmlNode>) -> Option<Color> {
     Some(parse_color(child(n, "color")).unwrap_or(Color::WHITE))
 }
 
-/// `<border>`: edges in XFA order. One edge applies to all four; two: top/bottom then
-/// left/right; three: top, left/right, bottom; four: top, right, bottom, left.
+/// `<border>`: edges top, right, bottom, left (XFA 3.3 p. 38), the sides not listed drawn as
+/// readers draw them ([`drawn_side`]), not as p. 38's text says.
 fn parse_border(n: Option<XmlNode>) -> Option<Border> {
     let n = n?;
-    let edges: Vec<Edge> = children(n, "edge").map(parse_edge).collect();
-    let d = Edge::default();
-    let e = |i: usize| edges.get(i).copied().unwrap_or(d);
-    let four = match edges.len() {
-        0 => [d; 4],
-        1 => [e(0); 4],
-        2 => [e(0), e(1), e(0), e(1)],
-        3 => [e(0), e(1), e(2), e(1)],
-        _ => [e(0), e(1), e(2), e(3)],
-    };
+    let edges: Vec<Edge> = children(n, "edge").take(4).map(parse_edge).collect();
+    let four = std::array::from_fn(|i| drawn_side(edges.len(), i).and_then(|k| edges.get(k).copied()).unwrap_or_default());
     Some(Border { presence: Presence::parse(n.attribute("presence")), edges: four, corners: parse_corners(n), fill: parse_fill(child(n, "fill")) })
 }
 
+/// Which of the `listed` edges (or corners) of a border is drawn on side `index`: edges go
+/// top, right, bottom, left and corners top-left, top-right, bottom-right, bottom-left (XFA 3.3
+/// p. 38). For a border that lists fewer than four, p. 38 says the last one listed is reused
+/// for the rest; readers draw a side not listed from the edge or corner on the same side
+/// instead, and so does this: one serves every side, two alternate (0, 1, 0, 1), three reuse
+/// the second for the fourth (0, 1, 2, 1). Edges already followed the readers; corners now do
+/// too. The scripting host's reads mirror the same pattern so a script reads what is drawn.
+/// `None` when none is listed.
+pub(crate) fn drawn_side(listed: usize, index: usize) -> Option<usize> {
+    match listed {
+        0 => None,
+        _ if index < listed => Some(index),
+        1 => Some(0),
+        2 => Some(index % 2),
+        _ => Some(1),
+    }
+}
+
 /// The `<corner>` children of a border or rectangle, top-left, top-right, bottom-right then
-/// bottom-left: one applies to all four, and a corner not given is the last one given. Without
-/// any, the corners are square.
+/// bottom-left, the ones not listed drawn as [`drawn_side`] picks, as edges are. Without any,
+/// the corners are square.
 fn parse_corners(n: XmlNode) -> [Corner; 4] {
     let given: Vec<Corner> = children(n, "corner")
         .take(4)
@@ -165,8 +201,7 @@ fn parse_corners(n: XmlNode) -> [Corner; 4] {
             inverted: c.attribute("inverted") == Some("1"),
         })
         .collect();
-    let Some(last) = given.last().copied() else { return [Corner::default(); 4] };
-    std::array::from_fn(|i| given.get(i).copied().unwrap_or(last))
+    std::array::from_fn(|i| drawn_side(given.len(), i).and_then(|k| given.get(k).copied()).unwrap_or_default())
 }
 
 /// `<font>`: typeface, size, weight, posture, underline, fill color and horizontal scale.
@@ -198,6 +233,25 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
     }
 }
 
+/// `relevant`: a space-separated list of views, each `+name` (or `name`) or `-name`. What it says
+/// about printing (`Some(true)` for `+print`, `Some(false)` for `-print`; the last one counts), and
+/// the first token about any other view, which is left aside.
+fn parse_relevant(s: Option<&str>) -> (Option<bool>, Option<String>) {
+    let (mut print, mut other) = (None, None);
+    for token in s.unwrap_or_default().split_whitespace().take(64) {
+        match token {
+            "+print" | "print" => print = Some(true),
+            "-print" => print = Some(false),
+            _ => {
+                if other.is_none() {
+                    other = Some(token.chars().take(64).collect());
+                }
+            }
+        }
+    }
+    (print, other)
+}
+
 /// `rotate` as quarter turns (XFA 3.3: degrees counter-clockwise, a multiple of 90, `deg` optional):
 /// anything else leaves the object as it stands.
 fn quarter_turns(rotate: Option<&str>) -> u8 {
@@ -208,8 +262,11 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
     turns.filter(|t| t.fract() == 0.0).map_or(0, |t| t as u8 % 4)
 }
 
-fn parse_common(n: XmlNode) -> Common {
+/// What element `n` shares with every container and leaf ([`Common`]).
+fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
+    let (relevant, relevant_other) = parse_relevant(n.attribute("relevant"));
     Common {
+        props: std::sync::Arc::new(parse_props(n, warnings)),
         name: n.attribute("name").map(str::to_string).filter(|s| !s.is_empty()),
         id: n.attribute("id").map(str::to_string),
         x: attr_measure(n, "x"),
@@ -223,17 +280,298 @@ fn parse_common(n: XmlNode) -> Common {
         min_h: attr_measure(n, "minH"),
         max_h: attr_measure(n, "maxH"),
         presence: Presence::parse(n.attribute("presence")),
+        relevant,
+        relevant_other,
         margin: parse_margin(child(n, "margin")),
         border: parse_border(child(n, "border")),
         font: parse_font(child(n, "font")),
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
+        traversal: parse_traversal(child(n, "traversal")),
     }
+}
+
+/// Longest traversal reference kept (a SOM path); longer ones are ignored.
+const MAX_TRAVERSE_REF: usize = 1024;
+
+/// `<traversal><traverse operation="first|next" ref="…"/>`: the first of each kept. A
+/// `<traverse>` that computes its target with a script, or names none, is ignored.
+fn parse_traversal(n: Option<XmlNode>) -> Traversal {
+    let mut out = Traversal::default();
+    for t in n.into_iter().flat_map(|n| children(n, "traverse")) {
+        let Some(r) = t.attribute("ref").map(str::trim).filter(|r| !r.is_empty() && r.len() <= MAX_TRAVERSE_REF) else { continue };
+        let slot = match t.attribute("operation").map(str::trim).unwrap_or("next") {
+            "first" => &mut out.first,
+            "next" => &mut out.next,
+            _ => continue,
+        };
+        slot.get_or_insert_with(|| r.to_string());
+    }
+    out
+}
+
+/// The property elements of an object that scripts read through the object model (XFA 3.3
+/// ch. 17: border p. 629, font p. 741, para p. 800, margin p. 776, ui p. 877, validate p. 880,
+/// occur p. 786, break p. 632, breakBefore p. 637, breakAfter p. 635, assist p. 609, format
+/// p. 745, value p. 882, bind p. 623, desc p. 674, extras p. 724, keep p. 762, caption p. 643,
+/// items p. 758, calculate p. 641).
+const PROP_TAGS: &[&str] = &[
+    "border",
+    "font",
+    "para",
+    "margin",
+    "ui",
+    "validate",
+    "occur",
+    "break",
+    "breakBefore",
+    "breakAfter",
+    "assist",
+    "format",
+    "value",
+    "bind",
+    "desc",
+    "extras",
+    "keep",
+    "caption",
+    "items",
+    "calculate",
+];
+/// Most property elements kept for one object, all levels together. A field written by a form
+/// designer holds about 40 (four edges and corners with their colours, a fill, a font, a widget
+/// with its own border); past this the rest are left out and a warning says so.
+pub const MAX_OBJECT_PROPS: usize = 256;
+/// Most bytes of tags, attribute names, values and text kept for one object's properties: a
+/// designer's field holds well under 2 KiB.
+pub const MAX_OBJECT_PROP_BYTES: usize = 16 << 10;
+/// Deepest property element kept below an object (`ui > textEdit > border > edge > color` is 5).
+const MAX_PROP_DEPTH: usize = 8;
+/// Most attributes kept on one element.
+const MAX_PROP_ATTRS: usize = 64;
+/// Longest validation or calculation script kept for scripts to read, in bytes: the script
+/// engine's own limit on a script (`pdfcraft_js`'s `MAX_SCRIPT_BYTES`), past which it would not run anyway.
+const MAX_VALIDATE_SCRIPT_BYTES: usize = 256 * 1024;
+/// The warning when an object's properties passed a limit.
+pub const PROPS_CUT_WARNING: &str = "an object has more property elements, attributes or text than scripts are given; the rest are left out";
+
+/// What is left of one object's property budget.
+struct PropBudget {
+    elements: usize,
+    bytes: usize,
+    cut: bool,
+}
+
+impl PropBudget {
+    /// `s` when the bytes are left for it (charged), else `None` and the cut noted.
+    fn text(&mut self, s: &str) -> Option<String> {
+        match self.bytes.checked_sub(s.len()) {
+            Some(left) => {
+                self.bytes = left;
+                Some(s.to_string())
+            }
+            None => {
+                self.cut = true;
+                None
+            }
+        }
+    }
+
+    /// The attributes of `n`, to [`MAX_PROP_ATTRS`] and while the bytes last.
+    fn attrs(&mut self, n: XmlNode) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for a in n.attributes() {
+            if out.len() >= MAX_PROP_ATTRS {
+                self.cut = true;
+                break;
+            }
+            let Some(name) = self.text(a.name()) else { break };
+            let Some(value) = self.text(a.value()) else { break };
+            out.push((name, value));
+        }
+        out
+    }
+}
+
+/// Most `<items>` of one object kept as lists ([`items_prop`]): a field has two at most, the
+/// shown list and the saved values (XFA 3.3 p. 726, `<items/> [0..2]`), the two the field's own
+/// lists are read from. Forms do carry more (one public form has a third, empty, saved list);
+/// any further one is kept as an ordinary property, every entry charged to the object's budget.
+const MAX_ITEM_LISTS: usize = 2;
+
+/// An `<items>` element (XFA 3.3 p. 758) as scripts read it: its attributes and its entries,
+/// each with its tag and text, as the choice list or check button shows them ([`parse_items`]:
+/// the same [`MAX_ITEMS`] and the same text), so a script reads what the list holds. The
+/// element and its attributes are charged to the object's budget like any property; its
+/// entries are not (a list of a few hundred countries would otherwise crowd out every other
+/// property), so they are bounded by the list's own limits instead: [`MAX_ITEMS`] entries of
+/// at most [`MAX_TEXT`] each, in at most [`MAX_ITEM_LISTS`] lists, no more than the field's
+/// own lists hold. An entry's attributes are not kept: scripts read an entry's value.
+fn items_prop(n: XmlNode, b: &mut PropBudget) -> Option<Prop> {
+    if b.elements == 0 {
+        b.cut = true;
+        return None;
+    }
+    b.elements -= 1;
+    let tag = b.text(n.tag_name().name())?;
+    let attrs = b.attrs(n);
+    let children = n
+        .children()
+        .filter(|c| c.is_element())
+        .take(MAX_ITEMS)
+        .map(|c| Prop { tag: c.tag_name().name().to_string(), attrs: Vec::new(), text: Some(std::sync::Arc::from(text_of(c))), children: Vec::new() })
+        .collect();
+    Some(Prop { tag, attrs, text: None, children })
+}
+
+/// The property elements of `n` scripts read: its own attributes and the [`PROP_TAGS`]
+/// elements with what they hold, within [`MAX_OBJECT_PROPS`] elements,
+/// [`MAX_OBJECT_PROP_BYTES`] of text, [`MAX_PROP_DEPTH`] levels and [`MAX_PROP_ATTRS`]
+/// attributes an element; past them the rest is left out and [`PROPS_CUT_WARNING`] is added
+/// once. Only elements in the object's namespace are properties (XFA 3.3 p. 598); a `script` is
+/// read only in a `validate` or a `calculate`, and only its first (forms read its text, which
+/// is not charged to the budget but kept within [`MAX_VALIDATE_SCRIPT_BYTES`]), the first
+/// [`MAX_ITEM_LISTS`] `items` as lists (see [`items_prop`]), `extras` only as the object's own, the XHTML
+/// of `exData` not at all, and of `value` only its content element's tag and attributes (the
+/// data is the object's value, read elsewhere).
+fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
+    /// The property elements under `n`, whose tag is `within` (empty for the object itself):
+    /// `extras` in the object and inside one (forms keep named values there), `script` in a
+    /// `validate` or a `calculate` (XFA 3.3 p. 880, p. 641, p. 827).
+    fn elements<'a>(n: XmlNode<'a>, within: &str) -> impl Iterator<Item = XmlNode<'a>> + use<'a> {
+        let (extras, script) = (within.is_empty() || within == "extras", matches!(within, "validate" | "calculate"));
+        let ns = n.tag_name().namespace();
+        n.children().filter(move |c| {
+            c.is_element()
+                && c.tag_name().namespace() == ns
+                && match c.tag_name().name() {
+                    "script" => script,
+                    "extras" => extras,
+                    _ => true,
+                }
+        })
+    }
+    /// `n` as a property, `depth` below the object; `bare`: its tag and attributes only.
+    fn prop(n: XmlNode, depth: usize, bare: bool, b: &mut PropBudget) -> Option<Prop> {
+        if depth > MAX_PROP_DEPTH || b.elements == 0 {
+            b.cut = true;
+            return None;
+        }
+        b.elements -= 1;
+        let tag = b.text(n.tag_name().name())?;
+        let mut p = Prop { attrs: b.attrs(n), tag, text: None, children: Vec::new() };
+        if bare {
+            return Some(p);
+        }
+        if p.tag == "exData" {
+            // Rich text: its words, as scripts read a caption's rich text (`exData.value`), not
+            // its XHTML elements.
+            let t = text_of(n);
+            let t = t.trim();
+            if !t.is_empty() {
+                p.text = b.text(t).map(std::sync::Arc::from);
+            }
+            return Some(p);
+        }
+        if p.tag == "script" {
+            // A validation's or calculation's script: its text is not charged to the budget, so a long script
+            // leaves the other properties their room, but it is kept only within the script
+            // engine's own limit on a script, past which it would not run anyway.
+            let t = text_of(n);
+            let t = t.trim();
+            if t.len() > MAX_VALIDATE_SCRIPT_BYTES {
+                b.cut = true;
+            } else if !t.is_empty() {
+                p.text = Some(std::sync::Arc::from(t));
+            }
+            return Some(p);
+        }
+        let mut kids = elements(n, p.tag.as_str()).peekable();
+        if kids.peek().is_none() {
+            // The element's own text only: not that of children left out (an `extras`, a
+            // `script`), and no more than the budget holds.
+            let mut own = String::new();
+            for t in n.children().filter(|c| c.is_text()).filter_map(|c| c.text()) {
+                if own.len().saturating_add(t.len()) > b.bytes {
+                    b.cut = true;
+                    own.clear();
+                    break;
+                }
+                own.push_str(t);
+            }
+            let t = own.trim();
+            if !t.is_empty() {
+                p.text = b.text(t).map(std::sync::Arc::from);
+            }
+            return Some(p);
+        }
+        // The object's own value holds its data, read elsewhere: of it only the content
+        // element's tag. A caption's value is its label, and is read whole.
+        let content_only = p.tag == "value" && depth == 1;
+        // A validation or a calculation has one script (XFA 3.3 p. 880, p. 641: [0..1]); any
+        // more are not read.
+        let mut scripts = 0usize;
+        for k in kids {
+            if k.tag_name().name() == "script" {
+                scripts = scripts.saturating_add(1);
+                if scripts > 1 {
+                    continue;
+                }
+            }
+            match prop(k, depth + 1, content_only, b) {
+                Some(c) => p.children.push(c),
+                None => break,
+            }
+        }
+        Some(p)
+    }
+    let mut b = PropBudget { elements: MAX_OBJECT_PROPS, bytes: MAX_OBJECT_PROP_BYTES, cut: false };
+    let attrs = b.attrs(n);
+    let mut out = Vec::new();
+    // `desc` and `extras` last: they can hold the most (forms keep data there), so a cut falls
+    // on them before the appearance and validation properties (their order means nothing,
+    // XFA 3.3 p. 78).
+    let bulky = |c: &XmlNode| matches!(c.tag_name().name(), "desc" | "extras");
+    let first = elements(n, "").filter(|c| PROP_TAGS.contains(&c.tag_name().name()) && !bulky(c));
+    let mut lists = 0usize;
+    for c in first.chain(elements(n, "").filter(bulky)) {
+        let p = if c.tag_name().name() == "items" && lists < MAX_ITEM_LISTS {
+            lists += 1;
+            items_prop(c, &mut b)
+        } else {
+            prop(c, 1, false, &mut b)
+        };
+        match p {
+            Some(p) => out.push(p),
+            None => break,
+        }
+    }
+    if b.cut && !warnings.iter().any(|w| w == PROPS_CUT_WARNING) {
+        warnings.push(PROPS_CUT_WARNING.into());
+    }
+    Props { attrs, elements: out }
+}
+
+/// An explicit URI embed (XFA 3.3 p. 1222) can name a document, even when it
+/// looks like a bare field id. Only follow local fragments. Accept the older
+/// dot document marker as for template prototypes (p. 227).
+fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
+    let attr = node.attributes().find(|a| a.name() == "embed")?;
+    let kind = node.attributes().find(|a| a.name() == "embedType" && a.namespace() == attr.namespace());
+    if !kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("uri")) {
+        return Some(attr.value().trim_start_matches('#').to_string());
+    }
+    let id = attr.value().trim().split_once('#').and_then(|(doc, id)| {
+        (matches!(doc, "" | ".") && !id.is_empty() && !id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
+    });
+    if id.is_none() {
+        *skipped_uri = true;
+    }
+    id.map(str::to_string)
 }
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
-fn parse_rich(body: XmlNode) -> RichText {
+fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -241,11 +579,13 @@ fn parse_rich(body: XmlNode) -> RichText {
         underline: Option<bool>,
         size: Option<f64>,
         h_scale: Option<f64>,
+        /// In a space run each non-breaking space represents one ordinary, breakable space.
+        space_run: bool,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
-    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size and
-    /// `xfa-font-horizontal-scale`. Anything else is ignored.
+    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
+    /// horizontal scale and space runs. Anything else is ignored.
     fn styled(base: &Style, css: Option<&str>) -> Style {
         let mut s = base.clone();
         for decl in css.unwrap_or("").split(';') {
@@ -255,8 +595,9 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
+                "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
+                "xfa-spacerun" if matches!(v, "yes" | "no") => s.space_run = v == "yes",
                 _ => {}
             }
         }
@@ -267,7 +608,7 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
     /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, skipped_uri: &mut bool, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -280,7 +621,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                         out,
                         explicit,
                         Run {
-                            text: t.to_string(),
+                            text: if style.space_run { t.replace('\u{a0}', " ") } else { t.to_string() },
                             bold: style.bold,
                             italic: style.italic,
                             underline: style.underline,
@@ -304,7 +645,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -328,8 +669,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                         }
                         _ => {}
                     }
-                    let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
+                    if let Some(e) = embedded_id(c, skipped_uri) {
                         push_run(
                             out,
                             explicit,
@@ -345,9 +685,9 @@ fn parse_rich(body: XmlNode) -> RichText {
                             },
                         );
                     }
-                    walk(c, &st, out, explicit, depth + 1);
+                    walk(c, &st, out, explicit, skipped_uri, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                _ => walk(c, style, out, explicit, skipped_uri, depth + 1),
             }
         }
     }
@@ -362,7 +702,11 @@ fn parse_rich(body: XmlNode) -> RichText {
     }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut skipped_uri = false;
+    walk(body, &Style::default(), &mut out, &mut explicit, &mut skipped_uri, 0);
+    if skipped_uri {
+        warnings.push("a rich text URI does not point to a local field id and was left out".into());
+    }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
@@ -388,7 +732,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                 let html = c.attribute("contentType").is_some_and(|t| t.contains("html")) || child(c, "body").is_some();
                 if html {
                     let body = child(c, "body").unwrap_or(c);
-                    return Value::Rich(parse_rich(body));
+                    return Value::Rich(parse_rich(body, warnings));
                 }
                 return Value::Text(text_of(c));
             }
@@ -412,7 +756,8 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                     warnings.push("an image is larger than 32 MB; it is left out".into());
                     return Value::Empty;
                 }
-                return Value::Image { content_type: c.attribute("contentType").unwrap_or("").to_string(), data };
+                let href = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()).map(str::to_string);
+                return Value::Image { content_type: c.attribute("contentType").unwrap_or("").to_string(), data, href };
             }
             "line" => {
                 return Value::Line { slope_up: c.attribute("slope") == Some("/"), edge: child(c, "edge").map(parse_edge).unwrap_or_default() };
@@ -444,9 +789,24 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         reserve: attr_measure(n, "reserve").filter(|r| *r > 0.0),
         presence: Presence::parse(n.attribute("presence")),
         value: parse_value(child(n, "value"), warnings),
-        font: parse_font(child(n, "font")),
+        font: parse_caption_font(child(n, "font")),
         para: parse_para(child(n, "para")),
     })
+}
+
+/// A caption's `<font>`. A caption without one is drawn in its field's font, colour included
+/// (see `draw_field`). A `<font>` of its own that names no colour draws the caption's text
+/// black, not in the field's colour: "In the absence of a fill element the object is drawn
+/// without any fill, except for text which is drawn with a solid black fill" (XFA 3.3, the fill
+/// element). A `<fill>` with no `<color value>` (`<fill><linear/></fill>`, `<fill><color/></fill>`)
+/// names none either. What else that font leaves out (typeface, size, weight, …) is still the
+/// field's.
+fn parse_caption_font(n: Option<XmlNode>) -> FontSpec {
+    let mut spec = parse_font(n);
+    if n.is_some() && spec.color.is_none() {
+        spec.color = Some(Color::BLACK);
+    }
+    spec
 }
 
 /// The field's item lists: what is shown (the first `<items>` that is not the saved values,
@@ -510,6 +870,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let scripts = parse_events(n);
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
+    let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
     let (items, item_values) = parse_items(n, warnings);
     let choice = match (kind == Ui::ChoiceList, ui_el) {
         (true, Some(e)) => {
@@ -531,7 +892,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
     Field {
-        common: parse_common(n),
+        common: parse_common(n, warnings),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
@@ -554,13 +915,26 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         },
         picture: ui.and_then(|u| child(u, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        data_shared: child(n, "bind")
+            .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
+        data_ref: child(n, "bind").and_then(|b| b.attribute("ref")).map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
+        data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
+        required: must_be_filled(validate_el),
         numeric,
+        time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
+}
+
+/// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
+/// (`warning` only recommends it, and `disabled`, the default, leaves it optional).
+fn must_be_filled(validate: Option<XmlNode>) -> bool {
+    validate.is_some_and(|v| v.attribute("nullTest").is_some_and(|t| t.trim() == "error"))
 }
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
@@ -574,6 +948,9 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
     for ev in children(n, "event").take(64) {
         if let Some(s) = child(ev, "script") {
             let activity = ev.attribute("activity").unwrap_or("click");
+            // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form
+            // is laid out) and form:ready (`$form`).
+            let activity = if activity == "ready" && ev.attribute("ref").is_some_and(|r| r.trim() == "$layout") { "layoutReady" } else { activity };
             scripts.push(parse_script(s, activity));
         }
     }
@@ -609,16 +986,42 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
                     attr_measure(c, "h").unwrap_or(height).clamp(1.0, height),
                 )
             })
+            .take(MAX_CONTENT_AREAS + 1)
             .collect();
+        let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
+            .take(MAX_CONTENT_AREAS)
+            .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
+            .collect();
+        if content.len() > MAX_CONTENT_AREAS {
+            content.truncate(MAX_CONTENT_AREAS);
+            // Said once however many warnings came before: other warnings fill the shared cap of
+            // 100 without limit of their own, and this one must not go silent behind them. It is
+            // kept first, so whether it was said is one comparison, not a scan of every warning
+            // for every page area (nothing else is put first).
+            let said = format!("a page area has more than {MAX_CONTENT_AREAS} content areas; the rest are left out");
+            if warnings.first() != Some(&said) {
+                warnings.insert(0, said);
+            }
+        }
         if content.is_empty() {
             content.push(Rect::new(0.0, 0.0, width, height));
         }
-        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1)).collect();
+        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
         // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
         let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
-        areas.push(PageArea { name: pa.attribute("name").map(str::to_string), width, height, content, items, occur_max, occur_min });
+        areas.push(PageArea {
+            name: pa.attribute("name").map(str::to_string),
+            id: pa.attribute("id").map(str::to_string),
+            width,
+            height,
+            content,
+            content_names,
+            items,
+            occur_max,
+            occur_min,
+        });
     }
     // Nested page sets: take their areas too.
     for ps in children(n, "pageSet") {
@@ -629,15 +1032,56 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
     PageSet { areas }
 }
 
-fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Subform {
-    let common = parse_common(n);
+/// A constant break condition is the same for every instance (XFA 3.3 pp. 269–270).
+/// Only recognize whole expressions. Keep the existing break for other scripts
+/// and tell the caller that the condition could not be evaluated.
+fn break_applies(b: XmlNode, warnings: &mut Vec<String>) -> bool {
+    let Some(script) = child(b, "script") else { return true };
+    let (source, cut) = text_of_checked(script);
+    let code = source.trim();
+    if code.is_empty() && !cut {
+        return true;
+    }
+    let kind = script.attribute("contentType").unwrap_or("application/x-formcalc").trim();
+    // A script cut short is not the whole expression, so it is not read as a constant.
+    if !cut && script.attribute("runAt") != Some("server") {
+        if kind.eq_ignore_ascii_case("application/x-javascript")
+            || kind.eq_ignore_ascii_case("text/javascript")
+            || kind.eq_ignore_ascii_case("application/javascript")
+        {
+            match code.strip_suffix(';').unwrap_or(code).trim_end() {
+                "false" | "0" => return false,
+                "true" | "1" => return true,
+                _ => {}
+            }
+        } else if kind.eq_ignore_ascii_case("application/x-formcalc") {
+            match code {
+                "0" => return false,
+                "1" => return true,
+                _ => {}
+            }
+        }
+    }
+    const WARNING: &str = "a break condition could not be evaluated, so the break is applied unconditionally";
+    if !warnings.iter().any(|w| w == WARNING) {
+        warnings.push(WARNING.into());
+    }
+    true
+}
+
+/// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
+/// `depth` levels down (for the nesting limit). `set_layout` is the layout a `subformSet` takes
+/// on from its container, in place of its own.
+fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>) -> Subform {
+    let common = parse_common(n, warnings);
+    let layout = set_layout.unwrap_or_else(|| Layout::parse(n.attribute("layout")));
     let mut children_out = Vec::new();
     let mut page_set = None;
     for c in n.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
             "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
             _ => {
-                if let Some(node) = parse_node(c, warnings, depth + 1) {
+                if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
                     children_out.push(node);
                 }
             }
@@ -645,61 +1089,298 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Subfor
     }
     let column_widths: Vec<f64> =
         n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
-    let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_none_or(|t| t == "pageArea" || t == "contentArea"));
+    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
+    // A break to a page or content area. With no targetType, the default is `auto`: "layout
+    // continues using the current layout container" (XFA 3.3 p. 638), so no break.
+    let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    // The break element of kind `name` that applies: the first to a page or content area. Its
+    // target and its mode are read from it together, so neither comes from another element.
+    let mut break_el = |name: &'static str| {
+        children(n, name).find(|b| {
+            let targeted = match b.attribute("targetType") {
+                Some(t) => t == "pageArea" || t == "contentArea",
+                None => non_empty(b.attribute("target")).is_some(),
+            };
+            targeted && break_applies(*b, warnings)
+        })
+    };
+    let before = break_el("breakBefore");
+    let after = break_el("breakAfter");
+    let break_target = |element: Option<XmlNode>, break_attr: &str, target_attr: &str| -> Option<String> {
+        match element {
+            Some(b) => non_empty(b.attribute("target")),
+            None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+        }
+    };
+    // How the break element the flags above read moves on.
+    let break_mode = |element: Option<XmlNode>, legacy: &str| -> BreakMode {
+        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
+        match element {
+            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
+            None => child(n, "break")
+                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
+        }
+    };
+    let break_before_target = break_target(before, "before", "beforeTarget");
+    let break_after_target = break_target(after, "after", "afterTarget");
+    let overflow_target = child(n, "overflow")
+        .and_then(|o| non_empty(o.attribute("target")))
+        .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
     Subform {
         common,
-        layout: Layout::parse(n.attribute("layout")),
+        layout,
         children: children_out,
         scripts: parse_events(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
-        break_before_page: break_to_page("breakBefore")
+        break_before_page: before.is_some()
+            || break_before_target.is_some()
             || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
-        break_after_page: break_to_page("breakAfter"),
+        break_after_page: after.is_some()
+            || break_after_target.is_some()
+            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+        break_before_target,
+        break_after_target,
+        overflow_target,
+        set: false,
         column_widths,
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
+        break_before_mode: break_mode(before, "before"),
+        break_after_mode: break_mode(after, "after"),
     }
 }
 
-fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Option<Node> {
+/// The template object element `c` stands for (a subform, area, field, draw or exclusion group,
+/// with what it holds), or `None` for anything else and past [`MAX_DEPTH`] levels. What can't be
+/// read faithfully is noted in `warnings`. `parent`: the layout of the container `c` is in, which
+/// a `subformSet` takes on.
+fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layout) -> Option<Node> {
     if depth > MAX_DEPTH {
         return None;
     }
     Some(match c.tag_name().name() {
-        "subform" => Node::Subform(Box::new(parse_subform(c, warnings, depth))),
+        "subform" => Node::Subform(Box::new(parse_subform(c, warnings, depth, None))),
+        // A set of related subforms is transparent to layout (XFA 3.3 p. 357): its members are laid out
+        // as its container lays out its own children, at their own positions in a positioned one. In a
+        // table or a row they go one under another.
         "subformSet" => {
-            // A set of alternative subforms: lay out its members in order.
-            let mut sf = parse_subform(c, warnings, depth);
-            sf.layout = Layout::Tb;
-            Node::Subform(Box::new(sf))
+            let layout = if matches!(parent, Layout::Table | Layout::Row) { Layout::Tb } else { parent };
+            let mut set = parse_subform(c, warnings, depth, Some(layout));
+            set.set = true;
+            Node::Subform(Box::new(set))
         }
         "area" => Node::Area(Box::new(Area {
-            common: parse_common(c),
-            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1)).collect(),
+            common: parse_common(c, warnings),
+            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect(),
         })),
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
-        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c), value: parse_value(child(c, "value"), warnings) })),
+        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {
-            common: parse_common(c),
+            common: parse_common(c, warnings),
             layout: Layout::parse(c.attribute("layout")),
             fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
             scripts: parse_events(c),
+            required: must_be_filled(child(c, "validate")),
         })),
         _ => return None,
     })
 }
 
-/// Which page-number role a field with a layout:ready script plays, if any.
-fn page_role(f: &Field) -> Option<PageRole> {
-    let script = f.scripts.iter().find(|s| s.activity == "ready" || s.activity == "layoutReady")?;
-    if script.text.contains("pageCount") {
+/// Whether a `layout:ready` script numbers its own field: assigns it (`this.rawValue = …`, and in
+/// FormCalc `$ = …` or `$.rawValue = …`) an expression that calls `xfa.layout.page(…)`,
+/// `absPage(…)` or `pageCount()`. Such a field is one the layout numbers itself, page by page.
+/// Its code is read (JavaScript, or FormCalc when `formcalc`), not its comments and strings, and
+/// the calls are matched as whole names, with or without spaces before the parenthesis.
+pub fn numbers_pages(script: &str, formcalc: bool) -> bool {
+    own_page_role(script, formcalc).is_some()
+}
+
+/// The page-number role a `layout:ready` script gives its own field ([`numbers_pages`]): the page
+/// count when what it assigns calls `pageCount()`, else the page number.
+fn own_page_role(script: &str, formcalc: bool) -> Option<PageRole> {
+    let code = code_of(script, formcalc);
+    // FormCalc names methods case-insensitively; JavaScript does not.
+    let own: Vec<String> =
+        own_assignments(&code, formcalc).into_iter().map(|rhs| if formcalc { rhs.to_ascii_lowercase() } else { rhs.to_string() }).collect();
+    let name = |n: &str| if formcalc { n.to_ascii_lowercase() } else { n.to_string() };
+    // On screen every page is a sheet of its own, so the sheet count is the page count, and the
+    // sheet number a form shows (`sheet(this) + 1`, the sheet counted from 0) is the page number.
+    let sheet_number = |rhs: &str| {
+        let compact: String = rhs.chars().filter(|c| !c.is_whitespace()).collect();
+        compact.contains("layout.sheet(this)+1") || compact.contains("layout.sheet($)+1")
+    };
+    if own.iter().any(|rhs| calls_layout(rhs, &name("pageCount")) || calls_layout(rhs, &name("sheetCount"))) {
         Some(PageRole::Count)
-    } else if script.text.contains("layout.page(") || script.text.contains("layout.absPage(") {
+    } else if own.iter().any(|rhs| calls_layout(rhs, &name("page")) || calls_layout(rhs, &name("absPage")) || sheet_number(rhs)) {
         Some(PageRole::Number)
     } else {
         None
     }
+}
+
+/// The ids rich text in `nodes` embeds (draws' values, fields' values and captions), down to
+/// [`MAX_DEPTH`].
+fn collect_embedded(nodes: &[Node], out: &mut std::collections::BTreeSet<String>, depth: usize) {
+    fn of(value: &Value, out: &mut std::collections::BTreeSet<String>) {
+        if let Value::Rich(r) = value {
+            out.extend(r.paragraphs.iter().flat_map(|p| p.runs.iter()).filter_map(|r| r.embed.clone()));
+        }
+    }
+    fn field(f: &Field, out: &mut std::collections::BTreeSet<String>) {
+        of(&f.value, out);
+        if let Some(c) = &f.caption {
+            of(&c.value, out);
+        }
+    }
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for n in nodes {
+        match n {
+            Node::Draw(d) => of(&d.value, out),
+            Node::Field(f) => field(f, out),
+            Node::ExclGroup(g) => g.fields.iter().for_each(|f| field(f, out)),
+            Node::Subform(s) => {
+                collect_embedded(&s.children, out, depth + 1);
+                if let Some(ps) = &s.page_set {
+                    for a in &ps.areas {
+                        collect_embedded(&a.items, out, depth + 1);
+                    }
+                }
+            }
+            Node::Area(a) => collect_embedded(&a.children, out, depth + 1),
+        }
+    }
+}
+
+/// Most places a name is looked at as an assignment to the script's own field ([`own_assignments`]).
+const MAX_ASSIGNMENTS: usize = 256;
+/// Most bytes of an assignment's expression read ([`expression`]); a page-number expression is short.
+const MAX_EXPRESSION: usize = 4096;
+
+/// What the statements of `code` assign to the script's own field: the expression after `=` of
+/// each `this.rawValue = …` (in FormCalc also `$.rawValue = …` and `$ = …`) that starts a
+/// statement. The expression runs to a `;` (JavaScript) or to the end of a line that completes it:
+/// brackets closed and not ending in an operator, so `this.rawValue =` with its value on the next
+/// line, or a sum broken over lines, is read whole.
+fn own_assignments(code: &str, formcalc: bool) -> Vec<&str> {
+    let targets: &[&str] = if formcalc { &["this.rawValue", "$.rawValue", "$"] } else { &["this.rawValue"] };
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || c == '.';
+    let mut out = Vec::new();
+    for t in targets {
+        // At most MAX_ASSIGNMENTS places looked at per name, each expression read at most
+        // MAX_EXPRESSION bytes: a hostile script can't make this scan quadratic.
+        for (i, _) in code.match_indices(t).take(MAX_ASSIGNMENTS) {
+            // A statement's start: nothing before it on its line but spaces, or a `;`, `{` or `}`.
+            let before = code.get(..i).unwrap_or_default().trim_end_matches([' ', '\t']);
+            if !(before.is_empty() || before.ends_with(['\n', '\r', ';', '{', '}'])) {
+                continue;
+            }
+            let Some(rest) = code.get(i + t.len()..) else { continue };
+            // `$` is the whole name (not `$record`, not `$.rawValue`, a target of its own).
+            if rest.chars().next().is_some_and(ident) {
+                continue;
+            }
+            let Some(rhs) = rest.trim_start().strip_prefix('=').filter(|r| !r.starts_with('=')) else { continue };
+            out.push(expression(rhs, formcalc));
+        }
+    }
+    out
+}
+
+/// The expression at the start of `rhs` (what follows an `=`): to a `;` outside brackets in
+/// JavaScript, or to a line break once something is written, the brackets are closed and the
+/// line doesn't end in an operator that continues it.
+fn expression(rhs: &str, formcalc: bool) -> &str {
+    // Read no further than MAX_EXPRESSION bytes (cut at a character boundary).
+    let cap = (0..=MAX_EXPRESSION.min(rhs.len())).rev().find(|&n| rhs.is_char_boundary(n)).unwrap_or(0);
+    let rhs = rhs.get(..cap).unwrap_or_default();
+    let mut depth = 0i32;
+    let mut last: Option<char> = None;
+    for (j, c) in rhs.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth = depth.saturating_add(1),
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if !formcalc && depth <= 0 => return rhs.get(..j).unwrap_or(rhs),
+            '\n' if depth <= 0 && last.is_some_and(|l| !"+-*/%=,(&|?:.<>!".contains(l)) => return rhs.get(..j).unwrap_or(rhs),
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+    }
+    rhs
+}
+
+/// Whether `code` calls `layout.<method>(…)`: the method's whole name after `layout.` (spaces
+/// allowed around the dot), then `(` after any spaces.
+fn calls_layout(code: &str, method: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    code.match_indices(method).any(|(i, _)| {
+        let before = code.get(..i).unwrap_or_default().trim_end();
+        let after = code.get(i + method.len()..).unwrap_or_default();
+        !after.chars().next().is_some_and(ident)
+            && after.trim_start().starts_with('(')
+            && before
+                .strip_suffix('.')
+                .map(str::trim_end)
+                .and_then(|b| b.strip_suffix("layout"))
+                .is_some_and(|rest| !rest.chars().next_back().is_some_and(ident))
+    })
+}
+
+/// `script` with its comments blanked out and each string literal left as a bare `"`: `//` and
+/// `/* */` comments and `'…'`, `"…"` and `` `…` `` strings (with `\` escapes) in JavaScript; `;`
+/// and `//` comments and `"…"` strings (a doubled `""` inside) in FormCalc. Line breaks stay. An
+/// unclosed comment or string runs to the end.
+fn code_of(script: &str, formcalc: bool) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        let line_comment = (c == '/' && chars.peek() == Some(&'/')) || (formcalc && c == ';');
+        if line_comment {
+            for n in chars.by_ref() {
+                if n == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else if !formcalc && c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut star = false;
+            for n in chars.by_ref() {
+                if star && n == '/' {
+                    break;
+                }
+                star = n == '*';
+            }
+            out.push(' ');
+        } else if c == '"' || (!formcalc && (c == '\'' || c == '`')) {
+            while let Some(n) = chars.next() {
+                if !formcalc && n == '\\' {
+                    chars.next();
+                } else if n == c {
+                    if formcalc && chars.peek() == Some(&c) {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            // A mark where the string was: the expression it ends is still seen to end there.
+            out.push('"');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Which page-number role a field with a layout:ready script plays, if any.
+fn page_role(f: &Field) -> Option<PageRole> {
+    // Any of its layout:ready scripts, past a form:ready one.
+    f.scripts.iter().filter(|s| s.activity == "layoutReady").find_map(|s| own_page_role(&s.text, s.formcalc))
 }
 
 fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: usize) {
@@ -729,6 +1410,13 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
 
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
+    // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
+    // what parsing keeps of it (item lists are held by the field and its properties) stays within
+    // a few times that, whoever calls it.
+    let limit = crate::packets::MAX_TEMPLATE_TEXT;
+    if xml.len() > limit {
+        return Err(XfaError::TooLarge(format!("the template is {} bytes, past the {limit} bytes the reader accepts", xml.len())));
+    }
     let depth = crate::xml_nesting_depth(xml);
     if depth > crate::MAX_XML_DEPTH {
         return Err(XfaError::Malformed(format!(
@@ -736,8 +1424,8 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             crate::MAX_XML_DEPTH
         )));
     }
-    let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(xml, opts).map_err(|e| XfaError::Malformed(format!("template XML: {e}")))?;
+    let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let doc = crate::xml::Document::parse_with_options(xml, opts()).map_err(|e| XfaError::Malformed(format!("template XML: {e}")))?;
     let root = doc.root_element();
     // The XDP's config packet has a <template> element too: the one we want is in the
     // xfa-template namespace, or at least has a subform in it.
@@ -746,31 +1434,76 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             && n.tag_name().name() == "template"
             && (n.tag_name().namespace().is_some_and(|ns| ns.contains("xfa-template")) || children(*n, "subform").next().is_some())
     };
+    // The template is a packet of the XDP itself, a child of its root: one nested deeper is
+    // data (an imported dataset, say), which must not supply the form's scripts.
     let template = if is_template(&root) {
         root
     } else {
-        root.descendants().find(is_template).ok_or_else(|| XfaError::Malformed("no <template> element".into()))?
+        root.children().find(is_template).ok_or_else(|| XfaError::Malformed("no <template> element".into()))?
     };
-    let mut warnings = Vec::new();
+    // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
+    // written again with them merged in. The saved state below still comes from `doc`.
+    let (expanded, mut warnings) = crate::proto::expand(template);
+    let expanded_doc;
+    let template = match expanded.as_deref().map(|x| crate::xml::Document::parse_with_options(x, opts())) {
+        Some(Ok(d)) => {
+            expanded_doc = d;
+            expanded_doc.root_element()
+        }
+        Some(Err(e)) => {
+            warnings.push(format!("the template with its prototypes resolved could not be read again ({e}); it is read without them"));
+            template
+        }
+        None => template,
+    };
     let sf = children(template, "subform").next().ok_or_else(|| XfaError::Malformed("the template has no root subform".into()))?;
-    let mut root_sf = parse_subform(sf, &mut warnings, 0);
+    let mut root_sf = parse_subform(sf, &mut warnings, 0, None);
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root
-        .descendants()
+        .children()
         .find(|n| n.is_element() && n.tag_name().name() == "form" && n.tag_name().namespace().is_some_and(|ns| ns.contains("xfa-form")));
     if let Some(saved_root) = saved.and_then(|f| children(f, "subform").next()) {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
-        apply_saved_state(&mut root_sf.children, saved_root, 0);
+        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
     }
     let mut page_roles = Vec::new();
-    collect_page_roles(&[Node::Subform(Box::new(root_sf.clone()))], &mut page_roles, 0);
-    Ok((Template { root: root_sf, page_roles }, warnings))
+    let root_node = [Node::Subform(Box::new(root_sf.clone()))];
+    collect_page_roles(&root_node, &mut page_roles, 0);
+    let mut embedded = std::collections::BTreeSet::new();
+    collect_embedded(&root_node, &mut embedded, 0);
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        drawn_paths: Default::default(),
+        cache: Default::default(),
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    let mut drawn = std::collections::BTreeSet::new();
+    // Every field, not only those with an `id`: a field drawn as text needs none.
+    for (som, f) in crate::data::fields_with_som(&tpl) {
+        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
+        if !embedded && !f.draws_data_as_text() {
+            continue;
+        }
+        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        if embedded {
+            paths.insert(path.clone());
+        }
+        if f.draws_data_as_text() {
+            drawn.insert(path);
+        }
+    }
+    tpl.embedded_paths = paths;
+    tpl.drawn_paths = drawn;
+    Ok((tpl, warnings))
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {
@@ -783,12 +1516,95 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
     })
 }
 
+/// The elements and bytes of `props` that count against [`MAX_OBJECT_PROPS`] and
+/// [`MAX_OBJECT_PROP_BYTES`], as [`parse_props`] charges them: not the entries of the first
+/// [`MAX_ITEM_LISTS`] item lists, nor the text of a script.
+fn props_cost(props: &Props) -> (usize, usize) {
+    fn attr_bytes(attrs: &[(String, String)]) -> usize {
+        attrs.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+    fn cost(p: &Prop, list: bool) -> (usize, usize) {
+        let text = if p.tag == "script" { 0 } else { p.text.as_deref().map_or(0, str::len) };
+        let own = (1, p.tag.len() + attr_bytes(&p.attrs) + text);
+        let children: &[Prop] = if list { &[] } else { &p.children };
+        children.iter().map(|c| cost(c, false)).fold(own, |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+    let mut lists = 0usize;
+    let mut total = (0, attr_bytes(&props.attrs));
+    for p in &props.elements {
+        let list = p.tag == "items" && lists < MAX_ITEM_LISTS;
+        lists += usize::from(list);
+        let (elements, bytes) = cost(p, list);
+        total = (total.0 + elements, total.1 + bytes);
+    }
+    total
+}
+
+/// A saved plain tooltip replaces the template text for the widget and for
+/// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
+/// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
+/// their limits, leaves the template's.
+fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<String>) {
+    let Some(node) = child(saved, "assist").and_then(|a| child(a, "toolTip")) else { return };
+    if node.children().any(|c| c.is_element()) {
+        return;
+    }
+    // Measured as saved, before trimming: cut text could pass for an empty tooltip.
+    let mut text = String::new();
+    for t in node.children().filter(|c| c.is_text()).filter_map(|c| c.text()) {
+        if text.len().saturating_add(t.len()) > MAX_OBJECT_PROP_BYTES {
+            return;
+        }
+        text.push_str(t);
+    }
+    let text = text.trim();
+    let present = common.props.elements.iter().find(|p| p.tag == "assist").is_some_and(|a| a.children.iter().any(|p| p.tag == "toolTip"));
+    // Without a toolTip property there is none to clear for scripts.
+    if text.is_empty() && !present {
+        *tooltip = None;
+        return;
+    }
+    fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
+        let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
+            list.push(Prop { tag: tag.into(), ..Default::default() });
+            list.len() - 1
+        });
+        &mut list[i]
+    }
+    let text = (!text.is_empty()).then(|| text.to_string());
+    let mut props = (*common.props).clone();
+    let assist = property(&mut props.elements, "assist");
+    property(&mut assist.children, "toolTip").text = text.as_deref().map(std::sync::Arc::from);
+    let (elements, bytes) = props_cost(&props);
+    if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    *tooltip = text;
+    common.props = std::sync::Arc::new(props);
+}
+
+/// The saved tooltips of an exclusion group's fields (`saved`: the group's element), matched by
+/// name and position among the same-named.
+fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
+    let mut by_name: std::collections::HashMap<&str, std::collections::VecDeque<XmlNode>> = std::collections::HashMap::new();
+    for c in children(saved, "field") {
+        if let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) {
+            by_name.entry(name).or_default().push_back(c);
+        }
+    }
+    for f in fields {
+        if let Some(c) = f.common.name.as_deref().and_then(|n| by_name.get_mut(n)).and_then(|same| same.pop_front()) {
+            saved_tooltip(c, &mut f.common, &mut f.tooltip);
+        }
+    }
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
 /// before the form was saved, which is restored on opening. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -812,13 +1628,13 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1);
+                apply_saved_state(&mut s.children, c, depth + 1, auto);
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1);
+                apply_saved_state(&mut a.children, c, depth + 1, auto);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -826,6 +1642,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
                 if let Some(a) = parse_access(c.attribute("access")) {
                     f.access = a;
+                }
+                if auto && c.tag_name().name() == "field" {
+                    saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
@@ -839,6 +1658,10 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
             }
             Node::ExclGroup(g) => {
+                if auto && c.tag_name().name() == "exclGroup" {
+                    saved_tooltip(c, &mut g.common, &mut g.tooltip);
+                    saved_member_tooltips(c, &mut g.fields);
+                }
                 if let Some(p) = presence {
                     g.common.presence = p;
                 }
@@ -846,3 +1669,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "props_tests.rs"]
+mod props_tests;

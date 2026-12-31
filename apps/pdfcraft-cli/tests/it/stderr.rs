@@ -99,13 +99,27 @@ fn failing_diagnostics_preserve_render_success_and_real_text_or_file_errors() {
 #[cfg(feature = "mcp")]
 #[test]
 fn failing_startup_diagnostics_preserve_mcp_replies_and_protocol_output_errors() {
+    let dir = Scratch::new();
+    // Keep ordinary routed entry, with no saved window connection or consent from the host.
+    let mcp = || {
+        let mut command = Command::new(BIN);
+        command
+            .arg("mcp")
+            .env("HOME", &dir.0)
+            .env("USERPROFILE", &dir.0)
+            .env("XDG_CONFIG_HOME", dir.0.join("config"))
+            .env("PDFCRAFT_CONFIG_DIR", dir.0.join("settings"))
+            .env("CRAFT_MCP_DIR", dir.0.join("launcher"))
+            .env("CRAFT_FLAGS", "-AI-MCP");
+        command
+    };
     let requests = [
         serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
         serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
         serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "ordinary-unknown-method" }),
     ];
     let input = requests.iter().map(|request| format!("{request}\n")).collect::<String>();
-    let output = run(Command::new(BIN).arg("mcp").stdout(Stdio::piped()).stderr(full()), Some(&input));
+    let output = run(mcp().stdout(Stdio::piped()).stderr(full()), Some(&input));
     assert!(output.status.success(), "failed startup diagnostics must not stop stdio: {}", output.status);
     let replies: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(replies.len(), 3);
@@ -118,15 +132,18 @@ fn failing_startup_diagnostics_preserve_mcp_replies_and_protocol_output_errors()
     // Upstream's compact mode still reaches stdio even when its expanded diagnostic fails.
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n";
     for (stderr, diagnostic_expected) in [(full(), false), (Stdio::piped(), true)] {
-        let output = run(Command::new(BIN).args(["mcp", "--compact"]).stdout(Stdio::piped()).stderr(stderr), Some(ping));
+        let output = run(mcp().arg("--compact").stdout(Stdio::piped()).stderr(stderr), Some(ping));
         assert!(output.status.success());
         let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["id"], 4);
         assert_eq!(reply["result"], serde_json::json!({}));
         if diagnostic_expected {
-            assert!(String::from_utf8_lossy(&output.stderr).contains(", compact tool list); close stdin to stop"));
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(diagnostic.contains("pdfcraft-cli: MCP server on stdio (protocol "), "{diagnostic}");
+            assert!(diagnostic.contains(", compact tool list)"), "{diagnostic}");
+            assert!(diagnostic.contains("; close stdin to stop"), "{diagnostic}");
         }
     }
-    let output = run(Command::new(BIN).arg("mcp").stdout(full()).stderr(full()), Some("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n"));
+    let output = run(mcp().stdout(full()).stderr(full()), Some("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n"));
     assert_eq!(output.status.code(), Some(1), "actual protocol output failure must still fail");
 }
