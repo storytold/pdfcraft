@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use pdfcraft_render::{OpenError, PageText, RenderConfig, RenderPool, RenderRequest, RequestKind, Retiring, Xfa, inspect};
+use pdfcraft_render::{OpenError, PageText, RenderConfig, RenderPool, RenderRequest, RenderedPage, RequestKind, Retiring, Xfa, inspect};
 
 /// Files and folders looked at, at most, as in a batch job.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -115,6 +115,11 @@ pub enum Skip {
     TooSlow,
     /// These many pages could not be read.
     PagesUnread(usize),
+    /// Text extraction reached a renderer limit on these pages; unread pages are counted separately.
+    PagesTruncated {
+        truncated: usize,
+        unread: usize,
+    },
 }
 
 impl Skip {
@@ -129,6 +134,7 @@ impl Skip {
             Self::DynamicXfa => "dynamic_xfa",
             Self::TooSlow => "too_slow",
             Self::PagesUnread(_) => "pages_unread",
+            Self::PagesTruncated { .. } => "pages_truncated",
         }
     }
 }
@@ -471,7 +477,7 @@ fn read_pages(
     // No replacement: its retry would run beside the stuck thread, with a time limit of its own.
     let mut pool = RenderPool::new(bytes, 1, RenderConfig::default()).without_replacements();
     pool.set_stuck_after(options.page_limit);
-    let read = read_queued(&mut pool, pages, options, room, cancel, deadline);
+    let read = read_queued(&mut pool, pages, options, room, cancel, deadline, RenderPool::try_recv);
     // With every page answered its worker is idle; otherwise it may be on a page that never ends.
     if read.cancelled || read.at_limit || read.skip == Some(Skip::TooSlow) {
         let_go(left, pool.retire());
@@ -486,11 +492,13 @@ fn read_queued(
     room: usize,
     cancel: &AtomicBool,
     search_deadline: Option<Instant>,
+    mut receive: impl FnMut(&RenderPool) -> Option<RenderedPage>,
 ) -> FileRead {
     let mut read = FileRead::default();
     // The validated, trimmed query is already stored in the search options.
     let query = options.query.trim();
     let mut unread = 0usize;
+    let mut truncated = 0usize;
     let mut first = 0;
     let deadline = Instant::now().checked_add(options.file_limit);
     'pages: while first < pages {
@@ -517,7 +525,7 @@ fn read_queued(
                     read.skip = Some(Skip::TooSlow);
                     return read;
                 }
-                if let Some(page) = pool.try_recv() {
+                if let Some(page) = receive(pool) {
                     break page;
                 }
                 std::thread::sleep(Duration::from_millis(1));
@@ -527,19 +535,20 @@ fn read_queued(
                     read.skip = Some(Skip::TooSlow);
                     return read;
                 }
-                (Some(_), _) => unread = unread.saturating_add(1),
+                // A successful text request still may be partial, or fail to supply text at all.
+                (Some(_), _) | (None, None) => unread = unread.saturating_add(1),
                 (None, Some(text)) => {
+                    truncated = truncated.saturating_add(usize::from(text.truncated));
                     if collect(&text, page.request.page, query, options, room, &mut read.matches) {
                         read.at_limit = true;
                         break 'pages;
                     }
                 }
-                (None, None) => {}
             }
         }
         first = end;
     }
-    read.skip = (unread > 0).then_some(Skip::PagesUnread(unread));
+    read.skip = if truncated > 0 { Some(Skip::PagesTruncated { truncated, unread }) } else { (unread > 0).then_some(Skip::PagesUnread(unread)) };
     read
 }
 

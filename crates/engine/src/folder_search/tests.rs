@@ -732,6 +732,42 @@ fn a_file_with_a_page_unread_does_not_count_as_searched() {
 }
 
 #[test]
+fn a_truncated_text_response_retains_hits_but_is_not_a_complete_file() {
+    let options = Options::new("unused", "needle");
+    // Asking for a fourth page produces the renderer's actual unread-page response.
+    for (pages, unread) in [(3, 0), (4, 1)] {
+        let mut pool = pdfcraft_render::RenderPool::new(Arc::new(pdf(&["needle", "", "needle"])), 1, Default::default()).without_replacements();
+        let result = super::read_queued(&mut pool, pages, &options, 10, &AtomicBool::new(false), None, |pool| {
+            let mut page = pool.try_recv()?;
+            if page.request.page == 0 {
+                let text = Arc::make_mut(page.text.as_mut().expect("successful text response"));
+                text.truncated = true;
+            }
+            Some(page)
+        });
+        assert_eq!(result.matches.iter().map(|m| m.page).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(result.skip, Some(Skip::PagesTruncated { truncated: 1, unread }), "partial text must not certify the whole file as searched");
+    }
+}
+#[test]
+fn a_successful_empty_page_is_complete_but_a_missing_text_response_is_not() {
+    let options = Options::new("unused", "needle");
+    let mut pool = pdfcraft_render::RenderPool::new(Arc::new(pdf(&[""])), 1, Default::default()).without_replacements();
+    let complete = super::read_queued(&mut pool, 1, &options, 10, &AtomicBool::new(false), None, pdfcraft_render::RenderPool::try_recv);
+    assert!(complete.matches.is_empty());
+    assert_eq!(complete.skip, None, "a genuinely empty page was searched");
+
+    let mut pool = pdfcraft_render::RenderPool::new(Arc::new(pdf(&[""])), 1, Default::default()).without_replacements();
+    let missing = super::read_queued(&mut pool, 1, &options, 10, &AtomicBool::new(false), None, |pool| {
+        let mut page = pool.try_recv()?;
+        assert!(page.error.is_none());
+        page.text = None;
+        Some(page)
+    });
+    assert_eq!(missing.skip, Some(Skip::PagesUnread(1)), "an absent text response cannot certify a search");
+}
+
+#[test]
 fn a_folder_that_can_not_be_listed_all_the_way_says_so() {
     let wide = Folder::new();
     for n in 0..=MAX_ENTRIES {

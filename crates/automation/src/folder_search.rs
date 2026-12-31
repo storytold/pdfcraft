@@ -14,6 +14,7 @@ fn detail(reason: &Skip) -> Option<String> {
     match reason {
         Skip::Unreadable(detail) | Skip::Damaged(detail) => Some(detail.clone()),
         Skip::PagesUnread(pages) => Some(format!("{pages} pages could not be read")),
+        Skip::PagesTruncated { truncated, unread } => Some(format!("{truncated} pages had incomplete text; {unread} pages could not be read")),
         _ => None,
     }
 }

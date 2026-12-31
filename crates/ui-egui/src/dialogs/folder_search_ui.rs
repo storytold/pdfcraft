@@ -293,6 +293,10 @@ fn reason(skip: &Skip) -> String {
         Skip::DynamicXfa => tl!("A dynamic XFA form, read only when opened").to_string(),
         Skip::TooSlow => tl!("Took too long to read").to_string(),
         Skip::PagesUnread(pages) => fmt(tl!("Pages that couldn't be read: {n}"), &[("n", &pages.to_string())]),
+        Skip::PagesTruncated { truncated, unread } => {
+            let partial = fmt(tl!("Pages only partly read: {n}"), &[("n", &truncated.to_string())]);
+            if *unread == 0 { partial } else { format!("{partial}. {}", fmt(tl!("Pages that couldn't be read: {n}"), &[("n", &unread.to_string())])) }
+        }
     }
 }
 
