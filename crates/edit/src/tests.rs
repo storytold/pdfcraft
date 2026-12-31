@@ -17075,6 +17075,33 @@ fn hostile_page_with_many_gs_and_nested_q_does_not_hang_or_oom() {
     assert!(start.elapsed().as_secs() < 5, "page_images on hostile 10k gs must finish in under 5s, took {:?}", start.elapsed());
 }
 
+/// A move preview reads pages without the restack limits, so the saved states are bounded by size.
+#[test]
+fn hostile_deep_q_under_many_gs_fails_the_item_preview() {
+    let mut doc = fixture();
+    add_content(
+        &mut doc,
+        0,
+        &Content::Text(AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Item".into(), size: 14.0, ..AddedText::default() }),
+    )
+    .unwrap();
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let entry = page.dict.get(b"Contents").map(|c| doc.resolve(c)).and_then(|c| c.as_array().and_then(|a| a.last().cloned())).unwrap();
+    let Object::Ref(item) = entry else { panic!("{entry:?}") };
+
+    let mut content: String = (0..256).map(|i| format!("/G{i} gs ")).collect();
+    content.push_str(&"q ".repeat(8_000));
+    let hostile = Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::default(), content.as_bytes()))));
+    let mut wrap = Dict::default();
+    wrap.set(b"PCWrap".to_vec(), Object::Bool(true));
+    wrap.set(b"PCOwner".to_vec(), Object::Ref(item));
+    let wrap = Object::Ref(doc.add(Object::Stream(Stream::flate(wrap, b""))));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(vec![hostile, wrap, entry]))).unwrap();
+
+    let error = isolate_content(&mut doc, 0, 0).unwrap_err().to_string();
+    assert!(error.contains("saves too many graphics states"), "{error}");
+}
+
 #[test]
 fn crop_image_with_leading_cm_in_scope_places_clip_before_internal_cm() {
     let content = "q 10 0 0 10 50 50 cm /Im0 Do Q";
