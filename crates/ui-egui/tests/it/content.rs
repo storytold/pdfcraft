@@ -1622,6 +1622,12 @@ fn redo_does_not_reopen_a_discarded_box_after_a_document_edit() {
     h.run_steps(2);
     assert!(!h.execute("edit.redo"), "there is nothing to redo");
     assert!(h.state().views[0].session.content.draft.is_none());
+    for command in ["edit.undo", "edit.redo"] {
+        assert!(h.execute(command));
+        h.run_steps(3);
+    }
+    assert!(h.state().views[0].session.content.draft.is_none(), "Redo is the document's after its edit is undone");
+    assert_eq!(texts(&h), ["Other"]);
 }
 
 /// Redo from the menu after Undo in an added text box, with nothing for the document to redo: the
