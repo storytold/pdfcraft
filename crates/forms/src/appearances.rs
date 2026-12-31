@@ -62,6 +62,12 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
             if !missing {
                 continue;
             }
+            if all
+                && matches!(f.kind, FieldKind::Text | FieldKind::Combo)
+                && widget.as_dict().is_some_and(|wd| appearance::keep_thaana(doc, &f, wd, normal.as_deref()))
+            {
+                continue;
+            }
             let inputs = appearance_inputs(doc, w);
             let stream = match cache.get(w.obj, &inputs) {
                 Some(stream) => stream,

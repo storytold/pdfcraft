@@ -148,7 +148,7 @@ impl TextBox {
         };
         let latin = !self.font.as_ref().is_some_and(|enc| can_show(enc, false));
         let font = self.font.as_ref().filter(|enc| can_show(enc, latin)).unwrap_or(&FontText::WinAnsi);
-        let width_of = |t: &str, size: f64| shaped_text::fallback_width(t, size, false, latin, |s, size| font.width(s, size));
+        let row_width = |t: &str, size: f64, dhivehi: bool| shaped_text::row_width(t, size, false, latin, dhivehi, |s, size| font.width(s, size));
         // The smallest an automatic size goes ([`auto_text_size_by`]).
         let size = self.size.unwrap_or(4.0);
         if self.multiline {
@@ -157,14 +157,15 @@ impl TextBox {
             // padding below the last line is not needed: `inner_h` plus 2 pt.
             // Long words break by character, so a line is wider than the box only when it is a
             // single character wider than the box, which the appearance still cuts at the sides.
-            let lines = wrap_with(&shown, size, self.inner_w, width_of);
+            let (lines, rows) = shaped_text::wrap_appearance(&shown, size, self.inner_w, row_width);
             let above = lines.len().saturating_sub(1) as f64;
             let [ascent, descent, leading] = multiline_metrics(thaana_ink(&shown));
-            (above * leading + ascent + descent) * size <= self.inner_h + 2.0 + 0.01 && lines.iter().all(|l| width_of(l, size) <= self.inner_w + 0.01)
+            (above * leading + ascent + descent) * size <= self.inner_h + 2.0 + 0.01
+                && lines.iter().enumerate().all(|(i, l)| row_width(l, size, rows.uses_thaana(i)) <= self.inner_w + 0.01)
         } else {
             // A line break in a single-line value is drawn as a space.
             let line: String = shown.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
-            width_of(&line, size) <= self.inner_w + 1e-6
+            row_width(&line, size, false) <= self.inner_w + 1e-6
         }
     }
 
@@ -852,23 +853,8 @@ pub(crate) fn combo_text(f: &Field, values: &[String]) -> String {
 fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String], format: bool) -> (Stream, Option<char>, Option<Overflow>) {
     let wobj = doc.get(w.obj);
     let wd = wobj.as_dict().cloned().unwrap_or_default();
-    // The Format event: what is shown, not what is stored.
-    let formatted: Vec<String>;
-    let values = if format
-        && matches!(f.kind, crate::FieldKind::Text | crate::FieldKind::Combo)
-        && values.len() == 1
-        && f.actions.format != crate::af::Format::None
-    {
-        let shown = f.actions.format_value(&values[0]);
-        // Month and weekday names in the date language that no font here can draw ("окт." in
-        // Helvetica) are drawn in English rather than as `?` (#5303).
-        let english = || f.actions.format_value_in(&values[0], &crate::af::ENGLISH_DATE_NAMES);
-        let dated = matches!(f.actions.format, crate::af::Format::Date(_) | crate::af::Format::Time(_));
-        formatted = vec![if !dated || draws(doc, f, &wd, &shown) { shown } else { english() }];
-        &formatted[..]
-    } else {
-        values
-    };
+    let formatted = formatted_value(doc, f, &wd, values, format);
+    let values = formatted.as_ref().map_or(values, std::slice::from_ref);
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
@@ -1040,7 +1026,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
             }
         }
     }
-    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, (thai, latin), &thaana_rows);
+    let (body, fonts, unencodable, outlines) = draw_lines(&shown, size, &font_name, font_obj, &enc, (thai, latin), &thaana_rows);
     // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
     // changes), discarding what came before it (issues #1613, #633). The background and border
     // therefore go inside the marked-content block too, so a redraw keeps them with the text.
@@ -1066,7 +1052,51 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     d.set(b"Resources".to_vec(), Object::Dict(res));
     // Nothing drawn is nothing cut, however small the box.
     let overflow = overflow.filter(|_| !text.is_empty());
-    (Stream::flate(d, &content), unencodable, overflow)
+    let mut stream = Stream::flate(d, &content);
+    if outlines && matches!(f.kind, FieldKind::Text | FieldKind::Combo) {
+        let stamp = thaana_stamp(&text, &stream);
+        stream.dict.set(b"PCThaana".to_vec(), crate::PdfString { bytes: stamp.to_vec(), hex: true });
+    }
+    (stream, unencodable, overflow)
+}
+
+fn formatted_value(doc: &Document, f: &Field, wd: &Dict, values: &[String], format: bool) -> Option<String> {
+    // The Format event: what is shown, not what is stored.
+    if format
+        && matches!(f.kind, crate::FieldKind::Text | crate::FieldKind::Combo)
+        && values.len() == 1
+        && f.actions.format != crate::af::Format::None
+    {
+        let shown = f.actions.format_value(&values[0]);
+        // Month and weekday names in the date language that no font here can draw ("окт." in
+        // Helvetica) are drawn in English rather than as `?` (#5303).
+        let english = || f.actions.format_value_in(&values[0], &crate::af::ENGLISH_DATE_NAMES);
+        let dated = matches!(f.actions.format, crate::af::Format::Date(_) | crate::af::Format::Time(_));
+        Some(if !dated || draws(doc, f, wd, &shown) { shown } else { english() })
+    } else {
+        None
+    }
+}
+
+/// Bind the rendered text to the actual stream, without storing another copy of a field value.
+/// Replacing either one invalidates the match, including after a save and reopen.
+pub(super) fn thaana_stamp(text: &str, stream: &Stream) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new().chain_update((text.len() as u64).to_be_bytes()).chain_update(text).chain_update(&stream.raw).finalize().into()
+}
+
+/// A form-wide redraw must still refresh stale appearances. Only reuse matching Thaana
+/// outlines when this host cannot draw the text itself.
+pub(super) fn keep_thaana(doc: &Document, f: &Field, wd: &Dict, normal: Option<&Object>) -> bool {
+    let Some(Object::Stream(stream)) = normal else { return false };
+    let Some(stamp) = stream.dict.get(b"PCThaana").and_then(Object::as_string) else { return false };
+    if f.has(flags::PASSWORD) {
+        return false;
+    }
+    let formatted = formatted_value(doc, f, wd, &f.value, true);
+    let values = formatted.as_ref().map_or(f.value.as_slice(), std::slice::from_ref);
+    let text = if f.kind == FieldKind::Combo { combo_text(f, values) } else { values.first().cloned().unwrap_or_default() };
+    has_thaana(&text) && stamp.bytes == thaana_stamp(&text, stream) && shaped_text::thaana_refusal(&text).is_some()
 }
 
 /// The text operators for the `shown` lines (where each starts, and what it says) at `size`, in
@@ -1082,7 +1112,7 @@ fn draw_lines(
     enc: &FontText,
     (thai, latin): (bool, bool),
     rows: &shaped_text::ThaanaRows,
-) -> (Vec<u8>, Dict, Option<char>) {
+) -> (Vec<u8>, Dict, Option<char>, bool) {
     let mut fonts = Dict::new();
     fonts.set(font_name.as_bytes().to_vec(), font);
     let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
@@ -1100,7 +1130,11 @@ fn draw_lines(
         Piece::Latin(s) => enc.first_unencodable(s),
         Piece::Shaped(_) => None,
     });
-    (body, fonts, unencodable)
+    let outlines = pieces
+        .iter()
+        .flat_map(|line| &line.pieces)
+        .any(|p| matches!(p, Piece::Shaped(cs) if cs.iter().any(|c| c.script == pdfcraft_fonts::ShapedScript::Thaana)));
+    (body, fonts, unencodable, outlines)
 }
 
 /// On/Off appearances for a check box or radio button that has none (a check mark or a dot,

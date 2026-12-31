@@ -365,7 +365,10 @@ fn has_artwork(doc: &Document, w: &Widget) -> bool {
     let widget = doc.get(w.obj);
     let Some(d) = widget.as_dict() else { return false };
     let normal = d.get(b"AP").and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
-    pdfcraft_fonts::undrawn_mark(d).is_none() && crate::appearances::shows_stream(doc, normal.as_deref(), w.state.as_deref())
+    // The mark records only the first missing character. A missing glyph from another
+    // script can coexist with valid Thaana outlines in the same stream.
+    let thaana_fallback = pdfcraft_fonts::undrawn_mark(d).is_some_and(pdfcraft_fonts::is_thaana);
+    !thaana_fallback && crate::appearances::shows_stream(doc, normal.as_deref(), w.state.as_deref())
 }
 
 /// Bulk layout can retain existing artwork and generate missing appearances independently.

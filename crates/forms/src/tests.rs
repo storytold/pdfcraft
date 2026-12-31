@@ -1946,6 +1946,94 @@ fn dhivehi_layout_draws_unpainted_widgets_without_destroying_existing_artwork() 
 }
 
 #[test]
+fn dhivehi_mixed_artwork_survives_an_unrelated_missing_glyph() {
+    if pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut doc = fixture();
+    let w = field(&fields(&doc), "name").widgets[0].clone();
+    set_value(&mut doc, "name", &FieldValue::Text("existing".into())).unwrap();
+    doc.update_dict(w.obj, |d| {
+        d.set(b"V".to_vec(), PdfString::text("ދި 中"));
+        pdfcraft_fonts::set_undrawn_mark(d, Some('中'));
+    })
+    .unwrap();
+    let before = doc.get(w.obj);
+    assert!(matches!(author::redraw_field(&mut doc, "name"), Err(FormError::Invalid(_))));
+    author::redraw_fields(&mut doc, |_, f| f.name == "name").unwrap();
+    assert_eq!(doc.get(w.obj), before);
+    doc.update_dict(w.obj, |d| pdfcraft_fonts::set_undrawn_mark(d, Some('ދ'))).unwrap();
+    author::redraw_field(&mut doc, "name").unwrap();
+    assert!(ap(&doc, &w).contains('?'));
+}
+
+#[test]
+fn dhivehi_display_keeps_only_matching_outlines_when_a_sibling_needs_redrawing() {
+    let mut doc = fixture();
+    let all = fields(&doc);
+    let w = &field(&all, "name").widgets[0];
+    let other = &field(&all, "notes").widgets[0];
+    let text = "ދި 123";
+    if pdfcraft_fonts::thaana_available() {
+        set_value(&mut doc, "name", &FieldValue::Text(text.into())).unwrap();
+        let doc = reopen(&doc);
+        let widget = doc.get(w.obj);
+        let ap = widget.as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap();
+        let Object::Stream(stream) = &*doc.resolve(ap.get(b"N").unwrap()) else { panic!() };
+        let stamp = stream.dict.get(b"PCThaana").unwrap().as_string().unwrap();
+        assert_eq!(stamp.bytes, appearance::thaana_stamp(text, stream));
+        return;
+    }
+
+    // Stand in for artwork saved by a host with fonts. The other field has no artwork.
+    let mut stream = pdfcraft_cos::Stream::flate(Dict::new(), b"1 1 5 5 re f");
+    let stamp = appearance::thaana_stamp(text, &stream);
+    stream.dict.set(b"PCThaana".to_vec(), PdfString::literal(stamp));
+    let r = doc.add(Object::Stream(stream));
+    let mut normal = Dict::new();
+    normal.set(b"N".to_vec(), Object::Ref(r));
+    doc.update_dict(w.obj, |d| {
+        d.set(b"V".to_vec(), PdfString::text(text));
+        d.set(b"AP".to_vec(), Object::Dict(normal));
+    })
+    .unwrap();
+    doc.update_dict(other.obj, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
+    author::redraw_fields(&mut doc, |_, f| matches!(f.name.as_str(), "name" | "notes")).unwrap();
+    let mut doc = reopen(&doc);
+    assert!(need_appearances(&doc));
+    let mut cache = FieldAppearanceCache::default();
+    let shown = with_field_appearances_cached(&doc, &mut cache).unwrap();
+    assert_eq!(ap(&shown, w), "1 1 5 5 re f");
+    assert!(ap(&shown, other).contains('?'));
+
+    // A later edit from another viewer may leave the old appearance in place.
+    doc.update_dict(w.obj, |d| d.set(b"V".to_vec(), PdfString::text("ދި 456"))).unwrap();
+    let changed = with_field_appearances_cached(&doc, &mut cache).unwrap();
+    assert!(ap(&changed, w).contains("456"));
+    assert_eq!(ap(&doc, w), "1 1 5 5 re f");
+}
+
+#[test]
+fn dhivehi_soft_wrap_fit_agrees_with_the_saved_appearance() {
+    if !pdfcraft_fonts::thaana_has('؟') {
+        return;
+    }
+    let doc = fixture();
+    let mut f = field(&fields(&doc), "notes").clone();
+    f.flags |= flags::DO_NOT_SCROLL;
+    for value in ["ދި ؟؟؟؟؟؟؟؟", "ދި\n؟؟؟؟؟؟؟؟", "ABC ????????"] {
+        f.value = vec![value.into()];
+        for width in 22..64 {
+            let w = &mut f.widgets[0];
+            w.rect = [0.0, 0.0, f64::from(width), 31.0];
+            let w = &f.widgets[0];
+            let fits = appearance::text_box(&doc, &f, w).fits(value);
+            assert_eq!(fits, appearance::value_overflow(&doc, &f, w).is_none(), "{value} at {width} pt");
+        }
+    }
+}
+
+#[test]
 fn dhivehi_refusal_leaves_other_defaults_and_existing_artwork_untouched() {
     let mut doc = fixture();
     set_value(&mut doc, "name", &FieldValue::Text("Grace".into())).unwrap();

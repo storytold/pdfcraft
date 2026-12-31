@@ -1971,6 +1971,35 @@ fn dhivehi_alignment_selected_before_a_box_and_bold_undo() {
 }
 
 #[test]
+fn dhivehi_bold_keeps_automatic_alignment_local_to_the_box() {
+    use pdfcraft_engine::TextAlign::{Left, Right};
+    if !pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("ދި 123".into()));
+    h.run_steps(3);
+    h.get_by_label("Bold").click();
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().unwrap().style.align, Right);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 100.0, 350.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("ABC".into()));
+    h.run_steps(3);
+    let second = h.state().views[0].session.content.draft.as_ref().unwrap();
+    assert_eq!(second.text, "ABC");
+    assert_eq!(second.style.align, Left);
+}
+
+#[test]
 fn dhivehi_manual_alignment_survives_undo_and_replacing_latin_text() {
     use pdfcraft_engine::TextAlign::{Center, Left};
     let mut h = harness();

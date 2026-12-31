@@ -387,7 +387,10 @@ impl PdfCraftApp {
         d.focus = true;
         self.text_alignment_explicit = d.alignment_explicit || d.index.is_some();
         self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
-        self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
+        // Automatic direction belongs to this box. A weight or colour change should
+        // carry over to the next box without making its Latin text right-aligned.
+        let align = if self.text_alignment_explicit { d.style.align } else { self.text_style.align };
+        self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], align, aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
         let blocked = view.session.content.blocked().is_some();
