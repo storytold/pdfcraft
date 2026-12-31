@@ -273,10 +273,15 @@ fn catalog(doc: &Document) -> Dict {
 
 /// The XMP metadata stream of the catalog, as text.
 fn metadata(doc: &Document) -> Option<String> {
+    metadata_bytes(doc).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The catalog's metadata stream, decoded.
+fn metadata_bytes(doc: &Document) -> Option<Vec<u8>> {
     let cat = catalog(doc);
     let m = doc.resolve(cat.get(b"Metadata")?);
     match &*m {
-        Object::Stream(s) => s.decoded_within(xmp::MAX_XMP_BYTES).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Object::Stream(s) => s.decoded_within(xmp::MAX_XMP_BYTES).ok(),
         _ => None,
     }
 }

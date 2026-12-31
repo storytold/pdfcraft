@@ -254,11 +254,22 @@ const DC: &str = "http://purl.org/dc/elements/1.1/";
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 
+/// The text of a property or array item: of its `rdf:value` when it has qualifiers (ISO 16684-1
+/// 7.9.2.5), which may stand in an `rdf:Description`.
+fn text_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> String {
+    let described = el.elements().map(|d| (d, scope.child(d))).find(|(d, s)| s.is(d, RDF, "Description"));
+    let (node, scope) = described.as_ref().map_or((el, scope), |(d, s)| (*d, s));
+    let text = match scope.attr(node, RDF, "value") {
+        Some(v) => v.into(),
+        None => node.elements().find(|v| scope.child(v).is(v, RDF, "value")).unwrap_or(node).text(),
+    };
+    text.trim().to_owned()
+}
+
 /// The values the document's own packet gives a property, by its expanded name: each item of an
 /// array, and of a language alternative the default one. Only the document's properties are read,
 /// not those of a structure in them (a file it was made from has a title too).
 fn stated(root: &craft_xml::El, ns: &str, local: &str) -> Vec<String> {
-    let item = |li: &craft_xml::El| li.text().trim().to_owned();
     let top = NsScope::root().child(root);
     let rdf = if top.is(root, RDF, "RDF") {
         Some((root, top))
@@ -273,8 +284,16 @@ fn stated(root: &craft_xml::El, ns: &str, local: &str) -> Vec<String> {
         }
         let Some(property) = description.elements().find(|p| scope.child(p).is(p, ns, local)) else { continue };
         let scope = scope.child(property);
-        let Some(array) = property.elements().find(|a| scope.child(a).el_ns(a) == Some(RDF)) else { return vec![item(property)] };
-        let mut items = array.elements().filter(|li| li.local() == "li");
+        let array = property.elements().find(|a| {
+            let scope = scope.child(a);
+            ["Alt", "Seq", "Bag"].iter().any(|kind| scope.is(a, RDF, kind))
+        });
+        let Some(array) = array else {
+            return vec![text_of(property, &scope)];
+        };
+        let scope = scope.child(array);
+        let item = |li| text_of(li, &scope.child(li));
+        let mut items = array.elements().filter(|li| scope.child(li).is(li, RDF, "li"));
         if array.local() != "Alt" {
             return items.map(item).collect();
         }
@@ -288,7 +307,7 @@ fn stated(root: &craft_xml::El, ns: &str, local: &str) -> Vec<String> {
 /// The XMP packet for `doc` declaring `level`, from its document information. What only the packet
 /// `doc` has states (PDF 2.0 files keep their title there) is carried over, so it isn't lost.
 pub fn packet(doc: &Document, level: crate::Level) -> String {
-    let earlier = crate::metadata(doc).and_then(|x| parse(&x));
+    let earlier = crate::metadata_bytes(doc).and_then(|b| parse(&crate::xmp_types::unicode(&b)));
     let said = |ns, local| earlier.as_ref().map(|root| stated(root, ns, local)).unwrap_or_default();
     let texts = |key, ns, local| match info(doc, key) {
         Some(v) => vec![esc(&v)],

@@ -616,7 +616,7 @@ pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: 
 
 /// A packet's text in the Unicode encoding its byte order mark gives: UTF-16 big- or
 /// little-endian, or UTF-8 (ISO 16684-1 7.3).
-fn unicode(bytes: &[u8]) -> String {
+pub(crate) fn unicode(bytes: &[u8]) -> String {
     let utf16 = |data: &[u8], big: bool| -> String {
         let (units, _) = data.as_chunks::<2>();
         let units = units.iter().map(|&[a, b]| if big { u16::from_be_bytes([a, b]) } else { u16::from_le_bytes([a, b]) });

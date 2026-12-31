@@ -2643,9 +2643,12 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
 <m:Ingredients><r:Bag><r:li r:parseType="Resource"><d:title>Placed drawing</d:title></r:li></r:Bag></m:Ingredients></r:Description>
 <r:Description r:about="" xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:x="http://ns.adobe.com/xap/1.0/" x:CreateDate="2024-01-05T09:30:00Z" x:ModifyDate="last week" x:CreatorTool="Writer">
 <d:title><r:Alt><r:li xml:lang="de">Bericht</r:li><r:li xml:lang="x-default">Profit &amp; loss</r:li></r:Alt></d:title>
-<d:creator><r:Seq><r:li>Ada</r:li><r:li>Grace</r:li></r:Seq></d:creator></r:Description></r:RDF></x:xmpmeta>"#;
-    let with_packet = |packet: &str| {
-        let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+<d:creator><r:Seq><r:li>Ada</r:li><r:li r:parseType="Resource"><r:value>Grace</r:value><q:role xmlns:q="http://example.org/">editor</q:role></r:li></r:Seq></d:creator>
+<p:Keywords xmlns:p="http://ns.adobe.com/pdf/1.3/"><r:Description r:value="money"/></p:Keywords></r:Description></r:RDF></x:xmpmeta>"#;
+    let with_packet = |packet: &[u8]| {
+        let hex: String = packet.iter().map(|b| format!("{b:02X}")).collect();
+        let metadata_obj =
+            format!("<< /Type /Metadata /Subtype /XML /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1);
         build(
             &[
                 "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
@@ -2657,13 +2660,18 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
         )
     };
     // What isn't a date would end the file's conformance, so it isn't carried over.
-    assert_eq!(xmp::value(&xmp::packet(&with_packet(packet), Level::A2b), "xmp:ModifyDate"), None);
-    let mut doc = with_packet(&packet.replace("last week", "2024-02"));
+    let written = xmp::packet(&with_packet(packet.as_bytes()), Level::A2b);
+    assert_eq!(xmp::value(&written, "xmp:ModifyDate"), None);
+    // A UTF-16 packet states the same.
+    let utf16: Vec<u8> = format!("\u{feff}{packet}").encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert_eq!(xmp::packet(&with_packet(&utf16), Level::A2b), written);
+    let mut doc = with_packet(packet.replace("last week", "2024-02").as_bytes());
     let r = convert(&mut doc, Level::A2b).unwrap();
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
     let x = metadata(&doc).unwrap();
     assert_eq!(xmp::value(&x, "dc:title").as_deref(), Some("Profit & loss"));
     assert!(x.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{x}");
+    assert_eq!(xmp::value(&x, "pdf:Keywords").as_deref(), Some("money"));
     assert_eq!(xmp::value(&x, "xmp:CreateDate").as_deref(), Some("2024-01-05T09:30:00Z"));
     assert_eq!(xmp::value(&x, "xmp:CreatorTool").as_deref(), Some("Editor"));
     assert_eq!(xmp::value(&x, "xmp:ModifyDate").as_deref(), Some("2024-02"));
