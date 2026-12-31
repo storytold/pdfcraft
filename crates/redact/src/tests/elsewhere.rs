@@ -137,3 +137,27 @@ fn attachments_are_searched_by_their_contents() {
     let r = apply(&mut doc, None).unwrap();
     assert_eq!(r.still_holding, Elsewhere { attachments: 2, ..Default::default() }, "{r:?}");
 }
+
+/// An attachment whose contents are UTF-16 (marked by its byte order) and hold a non-ASCII run
+/// is found by that run, in either byte order: read as UTF-8 the characters would never match.
+#[test]
+fn utf16_attachments_with_non_ascii_text_are_found_in_either_byte_order() {
+    let utf16 = |mark: [u8; 2], be: bool| -> Vec<u8> {
+        let mut out = mark.to_vec();
+        for u in "Plan du Projet Ünïcode".encode_utf16() {
+            out.extend(if be { u.to_be_bytes() } else { u.to_le_bytes() });
+        }
+        out
+    };
+    for (contents, label) in [(utf16([0xFE, 0xFF], true), "big-endian"), (utf16([0xFF, 0xFE], false), "little-endian")] {
+        let doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            b"<< /Names [(notes.txt) 4 0 R] >>".to_vec(),
+            b"<< /Type /Filespec /F (notes.txt) /EF << /F 5 0 R >> >>".to_vec(),
+            stream("", &contents),
+        ]);
+        let found = crate::elsewhere::find(&doc, &["Projet Ünïcode".to_string()], true);
+        assert_eq!(found.attachments, 1, "{label}: {found:?}");
+    }
+}

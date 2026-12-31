@@ -171,11 +171,27 @@ fn embedded_holds(doc: &Document, search: &Search, budget: &mut DecodeBudget, sp
     let Some(ef) = spec.get(b"EF").and_then(|e| doc.resolve(e).as_dict().cloned()) else { return false };
     ef.iter().any(|(_, v)| match &*doc.resolve(v) {
         Object::Stream(s) => match budget.decode_with_damage(doc, s, MAX_EMBEDDED_BYTES) {
-            Ok((bytes, false)) => !bytes.is_empty() && search.text(&String::from_utf8_lossy(&bytes)),
+            Ok((bytes, false)) => !bytes.is_empty() && search.text(&embedded_text(&bytes)),
             _ => true,
         },
         _ => false,
     })
+}
+
+/// The text of an embedded file's bytes, lossily: UTF-16 told by its byte-order mark (`FE FF`
+/// big-endian, `FF FE` little-endian) is decoded as such, since read as UTF-8 its non-ASCII
+/// characters would never match; anything else is read as UTF-8. An odd last byte is left out,
+/// and a lone surrogate becomes U+FFFD, so nothing that is there is dropped from the search.
+fn embedded_text(bytes: &[u8]) -> String {
+    let utf16 = |body: &[u8], be: bool| -> String {
+        let units = body.as_chunks::<2>().0.iter().map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
+        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    };
+    match bytes {
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, true),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, false),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 /// Annotations on the pages, other than form field widgets and pop-ups (which show their
