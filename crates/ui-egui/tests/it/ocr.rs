@@ -362,6 +362,11 @@ fn editing_a_scan_with_an_earlier_recognition_asks_before_reading_it_again() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Recognize text"));
     let after = text(&h);
     assert!(!after.contains("earlier words") && after.contains("scanned"), "the new words replaced the old layer: {after:?}");
+    // Undo brings the earlier layer back, and the notice says only what it undid.
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert_eq!(notice(&h), "Undid Recognize text");
+    assert!(text(&h).contains("earlier words"));
 }
 
 /// The Edit tab (its tool panel) turns Edit on without picking Edit text & images, and Acrobat's
