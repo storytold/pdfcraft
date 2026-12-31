@@ -79,6 +79,7 @@ use pages::{DEFAULT_DPI, MAX_DPI, encode_png, rendered_content};
 use pages::{FIND_FIRST_BATCH, FIND_MAX_WARNING_BYTES, FIND_MAX_WARNINGS, extract_parallel};
 #[cfg(test)]
 pub(crate) use paths::MAX_INPUT;
+pub use paths::json_file;
 use paths::{child, lexical, write_atomic};
 pub(crate) use paths::{read_input, read_input_bytes};
 

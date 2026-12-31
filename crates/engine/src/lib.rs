@@ -127,6 +127,8 @@ pub use pdfcraft_a11y as a11y;
 pub use pdfcraft_edit::{Backdrop, BlockKey, BlockStyle, PageImage, RangeStyle, TextBlock, TextLine, block_overlapping, first_undrawable};
 pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;
+/// The text of a file in UTF-8, or in UTF-16 with a byte-order mark, without the mark.
+pub use pdfcraft_xfa::packets::decode as decode_text_file;
 
 pub use object_clip::{ObjectClip, ObjectClipboard};
 pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};

@@ -40,7 +40,7 @@ impl Automation {
             (Some(list), None) => (nodes_of(list)?, false),
             (None, Some(file)) => {
                 let path = self.resolve(file, false)?;
-                let value: Value = serde_json::from_slice(&crate::read_input(&path)?).map_err(|e| failed(format!("not a bookmark file: {e}")))?;
+                let value: Value = crate::json_file(&crate::read_input(&path)?).map_err(|e| failed(format!("not a bookmark file: {e}")))?;
                 let list = value.get("bookmarks").ok_or_else(|| failed("not a bookmark file: it has no \"bookmarks\" list"))?;
                 (nodes_of(list)?, value.get("truncated") == Some(&Value::Bool(true)))
             }
