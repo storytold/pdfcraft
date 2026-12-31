@@ -382,7 +382,10 @@ fn folder_search_shows_partial_results_and_the_skipped_file_reason() {
     h.get_by_label("readable.pdf");
     h.get_by_label_contains("Not searched: 1");
     let row = h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with("broken.pdf")));
-    assert!(row.label().is_some_and(|s| s.contains("Couldn't be read:")), "the unreadable-file reason is available to assistive technology");
+    assert!(
+        row.accesskit_node().label().is_some_and(|s| s.contains("Couldn't be read:")),
+        "the unreadable-file reason is available to assistive technology"
+    );
     assert!(h.query_by_label("No results found.").is_none());
 }
 
