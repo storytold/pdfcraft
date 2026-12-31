@@ -5050,13 +5050,17 @@ fn detected_names_keep_the_marks_inside_words() {
     use crate::detect::*;
     let shapes = Shapes { boxes: vec![[160.0, 400.0, 300.0, 415.0]], rules: Vec::new() };
     let named = |label: &str| -> Vec<String> {
-        let words = [Word { text: format!("{label}:"), rect: [100.0, 402.0, 150.0, 412.0] }];
+        let words = [
+            Word { text: format!("{label}:"), rect: [100.0, 402.0, 150.0, 412.0] },
+            Word { text: "Above".into(), rect: [160.0, 418.0, 200.0, 428.0] },
+        ];
         detect(&words, &shapes, &[], &[]).into_iter().map(|c| c.name).collect()
     };
     for label in ["हस्ताक्षर", "ที่อยู่", "Pre\u{301}nom"] {
         assert_eq!(named(label), [label]);
     }
-    assert_eq!(named("\u{200D}\u{301}"), named(""));
+    assert_eq!(named("\u{1F469}\u{200D}\u{1F4BB}"), ["Above"], "an emoji leaves its joiner");
+    assert_eq!(named("\u{301}"), ["Above"]);
 }
 
 #[test]
