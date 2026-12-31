@@ -122,3 +122,52 @@ fn form_fields_removal_takes_the_template_pages_and_the_scan_counts_them() {
     let saved = Document::open(Arc::new(bytes)).unwrap();
     assert!(saved.get(saved.root().unwrap()).as_dict().is_some_and(|c| c.get(b"AcroForm").is_none()), "the AcroForm is gone");
 }
+
+/// A multimedia annotation's `/Subtype` may be an indirect reference (ISO 32000-2 §7.3.10). It is
+/// classed as the annotation it names, in the scan and in removal alike: a 3D model written in a
+/// page's list and a movie written as an object are both found and their embedded data removed.
+#[test]
+fn multimedia_with_an_indirect_subtype_is_found_and_stripped() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R << /Type /Annot /Subtype 6 0 R /Rect [60 0 110 50] /3DD 8 0 R >>] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype 7 0 R /Rect [0 0 50 50] /Movie << /F 9 0 R >> >>".to_vec(),
+        b"/3D".to_vec(),
+        b"/Movie".to_vec(),
+        stream("", b"MODEL-SECRET"),
+        b"<< /Type /Filespec /F (clip.mp4) /EF << /F 10 0 R >> >>".to_vec(),
+        stream("", b"MOVIE-SECRET"),
+    ];
+    let mut doc = pdf(objs);
+    assert_eq!(scan_only(&doc, &[Hidden::Attachments]), [(Hidden::Attachments, 2)], "the movie's file and the 3D model count");
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "MOVIE-SECRET"), "the movie's embedded file survived");
+    assert!(!holds(&bytes, "MODEL-SECRET"), "the 3D model survived");
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(annots_of(&saved, &pdfcraft_model::pages(&saved)[0].dict).len(), 2, "both annotations stay");
+}
+
+/// An annotation's `/P` names its page, whose `/Annots` list holds the annotations written in
+/// place. Following it would count those again, so the count stays at what the document holds.
+#[test]
+fn multimedia_counts_do_not_follow_the_page_back_reference() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R << /Type /Annot /Subtype /3D /Rect [60 0 110 50] /3DD 8 0 R /P 3 0 R >>] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Movie /Rect [0 0 50 50] /Movie << /F 6 0 R >> /P 3 0 R >>".to_vec(),
+        b"<< /Type /Filespec /F (clip.mp4) /EF << /F 7 0 R >> >>".to_vec(),
+        stream("", b"MOVIE-SECRET"),
+        stream("", b"MODEL-SECRET"),
+    ];
+    let mut doc = pdf(objs);
+    assert_eq!(scan_only(&doc, &[Hidden::Attachments]), [(Hidden::Attachments, 2)], "the movie's file and the 3D model are each counted once");
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "MOVIE-SECRET") && !holds(&bytes, "MODEL-SECRET"), "embedded data survived");
+}
+

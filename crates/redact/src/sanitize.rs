@@ -431,21 +431,28 @@ const MEDIA_SUBTYPES: [&[u8]; 4] = [b"Movie", b"RichMedia", b"3D", b"Screen"];
 /// annotation's model (`/3DD`, a stream or a file specification).
 const MEDIA_DATA: [&[u8]; 2] = [b"EF", b"3DD"];
 
-/// Whether `o`, a reference or an annotation written in place, is one of [`MEDIA_SUBTYPES`].
+/// Whether `o`, a reference or an annotation written in place, is one of [`MEDIA_SUBTYPES`]. The
+/// `/Subtype` may be indirect, as the other annotation readers take it ([`crate::subtype`]).
 fn media_annotation(doc: &Document, o: &Object) -> bool {
-    doc.resolve(o).as_dict().is_some_and(|d| d.name(b"Subtype").is_some_and(|s| MEDIA_SUBTYPES.contains(&s)))
+    doc.resolve(o).as_dict().is_some_and(|d| crate::subtype(doc, d).is_some_and(|s| MEDIA_SUBTYPES.contains(&s.as_slice())))
 }
 
 /// The holders of [`MEDIA_DATA`] within the multimedia annotations on the pages, as [`owners`] finds
 /// them for the whole document, and how many dictionaries hold each key. Only those annotations and
 /// what they hold or name are read, not every object of the file, so a document without multimedia
 /// costs one walk of its page annotations.
+///
+/// The walk never enters a page: an annotation's `/P` names its page, whose `/Annots` list holds
+/// the annotation again, so following it would count the annotations written in that list twice.
+/// Every page is marked seen before the walk, so `/P` (and any other reference to a page) is
+/// skipped, and only the branches the multimedia annotations own are read.
 fn media_owners(doc: &Document) -> Result<(Vec<usize>, Holders), RedactError> {
     let mut held = vec![0; MEDIA_DATA.len()];
     let mut holders = Vec::new();
     let mut next: Vec<(ObjRef, Held)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for page in pdfcraft_model::pages(doc) {
+    let pages = pdfcraft_model::pages(doc);
+    let mut seen: std::collections::HashSet<(ObjRef, Held)> = pages.iter().map(|p| (p.obj, Held::Owner)).collect();
+    for page in pages {
         for a in crate::annots_of(doc, &page.dict) {
             if !media_annotation(doc, &a) {
                 continue;
