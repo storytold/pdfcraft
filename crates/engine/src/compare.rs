@@ -554,7 +554,6 @@ impl crate::Document {
                 let mut pictures = Vec::new();
                 let mut over_budget = false;
                 if images {
-                    let refused_before = image_work.refused();
                     let result = pdfcraft_edit::images::visit_reading_images(cos, i, true, image_work, |im, inline, image_work| {
                         if inline.is_some() && image_bytes == 0 {
                             over_budget = true;
@@ -597,7 +596,9 @@ impl crate::Document {
                             rotation: im.matrix[1].atan2(im.matrix[0]).to_degrees() - f64::from(info.rotation),
                         });
                     });
-                    over_budget |= result.unwrap_or(false) || image_work.refused() > refused_before;
+                    // Selecting a palette need not paint a picture. A stencil that
+                    // runs out of work reports its own limit at the placement.
+                    over_budget |= result.unwrap_or(false);
                 }
                 let images = pictures;
                 if forms_unread || over_budget {

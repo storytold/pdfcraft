@@ -13,7 +13,9 @@ fn with_page(body: &str, form: &str, check: impl FnOnce(&crate::Document)) {
     let bytes = pdf_of(&[
         "<</Type/Catalog/Pages 2 0 R>>".into(),
         "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 300 300]>>".into(),
-        format!("<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ColorSpace<<{spaces}>>/XObject<</Fm 5 0 R/Im 6 0 R>>>>>>"),
+        format!(
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/ColorSpace<<{spaces}>>/XObject<</Fm 5 0 R/Im 6 0 R>>>>>>"
+        ),
         stream("", body),
         stream(
             "/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</Alias/DeviceGray/Local[/Indexed/DeviceRGB 1 <FF000000FF00>]>>>>",
@@ -213,4 +215,33 @@ fn inline_indexed_placements_pay_only_for_the_palette_they_can_address() {
         assert_eq!(check(indirect, 65536, cost), (32, cost));
         assert_eq!(check(indirect, 65536, cost - 1).0, 31);
     }
+}
+
+const TEXT: &str = "/Palette cs 0 sc BT /F1 12 Tf 30 40 Td (Slide) Tj ET";
+
+#[test]
+fn unused_stencil_palette_does_not_flag_a_text_page() {
+    with_page(TEXT, "", |doc| {
+        let mut work = pdfcraft_cos::ImageBudget::with_work(0);
+        let (pages, missing) = doc.export_pages_within(true, 1 << 20, &mut work);
+        assert!(work.refused() > 0);
+        assert!(pages[0].blocks.iter().any(|block| block.text == "Slide"));
+        assert!(pages[0].images.is_empty());
+        assert!(missing.is_empty());
+    });
+}
+
+#[test]
+fn refused_palette_leaves_no_work_for_a_painted_stencil() {
+    with_page(&format!("{TEXT} {STENCIL}"), "", |doc| {
+        assert_eq!(doc.export_pages()[0].images.len(), 1);
+        for allowance in 0..6 {
+            let mut work = pdfcraft_cos::ImageBudget::with_work(allowance);
+            let (pages, missing) = doc.export_pages_within(true, 1 << 20, &mut work);
+            assert!(work.refused() > 0);
+            assert_eq!(work.work_left(), 0);
+            assert!(pages[0].images.is_empty());
+            assert_eq!(missing, [0]);
+        }
+    });
 }
