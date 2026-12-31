@@ -730,15 +730,14 @@ impl PdfCraftApp {
                 return;
             }
         };
-        let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
         let mut used = std::collections::HashSet::new();
         let named: Vec<(String, Arc<Vec<u8>>)> = parts
             .into_iter()
             .map(|(a, b, bytes)| {
                 // Bookmark splits are named after the bookmark that starts the part.
-                let title = titles.iter().find(|(p, _)| *p + 1 == a).map(|(_, t)| safe(t));
+                let title = titles.iter().find(|(p, _)| *p + 1 == a);
                 let name = match title {
-                    Some(t) => format!("{stem} - {t}.pdf"),
+                    Some((_, t)) => format!("{}.pdf", safe_file_stem(&format!("{stem} - {t}"), "pdf")),
                     None if a == b => format!("{stem} (page {a}).pdf"),
                     None => format!("{stem} (pages {a}-{b}).pdf"),
                 };

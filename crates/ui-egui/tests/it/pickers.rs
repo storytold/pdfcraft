@@ -503,6 +503,26 @@ fn split_extract_and_office_export_include_the_text_box_still_being_typed() {
     assert!(String::from_utf8_lossy(&html).contains("Typed"), "HTML");
 }
 
+/// Parts split at bookmarks are named after them: a title too long for a file name is cut, equal
+/// names stay apart, and letters of every script keep their marks.
+#[test]
+fn split_by_bookmarks_makes_file_names_the_system_takes() {
+    let mut h = harness(&[3]);
+    let ctx = h.ctx.clone();
+    let long = "Глава ".repeat(60);
+    for (page, title) in [long.as_str(), &long, "R&D: हिन्दी"].into_iter().enumerate() {
+        let add = pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: page, title: title.into(), page, left: None, top: None };
+        h.state_mut().apply_edit(&ctx, add);
+    }
+    h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::Bookmarks);
+    h.answer(Picked::Paths(vec!["/out".into()]));
+    let names: Vec<String> = h.files.written().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names.iter().all(|n| n.len() <= 255 && n.ends_with(".pdf")), "{names:?}");
+    assert!(names[0].starts_with("doc0 - Глава") && names[1].starts_with("doc0 - Глава") && names[0] != names[1], "{names:?}");
+    assert_eq!(names[2], "doc0 - R&D_ हिन्दी.pdf");
+}
+
 /// Text the document refuses stops Split before it asks for a folder, and stays in its box.
 #[test]
 fn split_stops_over_refused_text_and_keeps_it() {
