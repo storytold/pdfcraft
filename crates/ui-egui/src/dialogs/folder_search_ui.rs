@@ -340,8 +340,8 @@ impl FolderSearch {
         self.progress.poll();
         let Self { fields, folder, progress, queue, wake, serial, selected } = self;
         Text::new(folder.display().to_string()).show(ui);
-        let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut fields.query)).placeholder(tl!("Search")).show(ui);
-        let enter = field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut fields.query)).placeholder(tl!("Search")).submits().show(ui);
+        let enter = field.submitted;
         Row::new().wrap(true).show(ui, |ui, _| {
             Checkbox::new(Bind::bound(&mut fields.whole_words)).label(tl!("Whole words only").to_string()).show(ui);
             Checkbox::new(Bind::bound(&mut fields.case_sensitive)).label(tl!("Case-sensitive").to_string()).show(ui);
@@ -488,6 +488,7 @@ impl StackDialog for FolderSearchDialog {
         let mut dummy = false;
         let close = FooterButton::new(tl!("Close").to_string(), DialogRole::Cancel);
         let form = FormDialog::new(tl!("Search a folder").to_string(), Bind::bound(&mut dummy))
+            .enter_confirms(false)
             .shaped(|d| d.roomy(true).least_width(LeastWidth::WideDialog).buttons([close]));
         let out = form.show(ui, |ui, _, _| {
             selected = search.draw(ui, true);

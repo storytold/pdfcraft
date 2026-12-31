@@ -306,6 +306,30 @@ fn cancelling_the_folder_search_picker_does_not_open_any_document() {
     h.answer(Picked::Cancelled);
 }
 
+/// Enter belongs to the search field, not the dialog's default close action.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_search_enter_submits_without_closing_the_dialog() {
+    use egui::accesskit::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.pdf"), fixture(1)).unwrap();
+    let mut h = harness(&[]);
+    assert!(h.execute("edit.search_folder"));
+    h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
+    assert!(h.get_by_role_and_label(Role::Button, "Search").accesskit_node().is_disabled());
+    type_into(&mut h, "Search", "   ");
+    h.key_press(egui::Key::Enter);
+    h.steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, "Search").accesskit_node().is_disabled(), "an empty request does not dismiss the dialog");
+    assert!(h.query_by_label_contains("Matches:").is_none());
+    type_into(&mut h, "Search", "page");
+    h.key_press(egui::Key::Enter);
+    h.steps(6);
+    h.get_by_label_contains("Matches: 1.");
+    h.get_by_label("a.pdf");
+    assert!(h.state().views.is_empty(), "submitting a search does not open a document");
+}
 /// Restores the old dialog's behavioral checks on the new native picker and search session.
 /// A new search must use the current options, discard earlier results, and distinguish zero hits.
 #[cfg(not(target_arch = "wasm32"))]
@@ -321,12 +345,8 @@ fn folder_search_restarts_with_the_current_options_and_clears_previous_results()
     let mut h = harness(&[]);
     assert!(h.execute("edit.search_folder"));
     h.answer(Picked::Paths(vec![dir.path().to_path_buf()]));
-    assert!(h.get_by_role_and_label(Role::Button, "Search").accesskit_node().is_disabled());
-    type_into(&mut h, "Search", "   ");
-    assert!(h.get_by_role_and_label(Role::Button, "Search").accesskit_node().is_disabled());
-
     type_into(&mut h, "Search", "page");
-    h.key_press(egui::Key::Enter);
+    press(&mut h, "Search");
     h.steps(6);
     h.get_by_label_contains("Matches: 2.");
     h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|s| s.starts_with("child.pdf")));
