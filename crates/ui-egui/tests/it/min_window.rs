@@ -30,9 +30,14 @@ fn the_all_tools_header_aligns_with_its_list_and_fits_its_title_on_home() {
     assert!(action.left() > group.rect().left(), "the header touches the panel edge: {action:?}, {:?}", group.rect());
     assert!((action.left() - list.left()).abs() <= 1.0, "the header and list have different insets: {action:?}, {list:?}");
     assert!(action.right() <= title.left() && title.right() <= close.left(), "action, title, Close: {action:?} {title:?} {close:?}");
-    let whole = h.output().shapes.iter().any(
-        |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "All tools" && title.contains(text.visual_bounding_rect().center())),
-    );
+    // All of the text is painted: not shortened, inside its tab and not clipped.
+    let whole = h.output().shapes.iter().any(|paint| match &paint.shape {
+        egui::Shape::Text(text) if text.galley.text() == "All tools" => {
+            let rect = text.visual_bounding_rect();
+            !text.galley.elided && title.expand(1.0).contains_rect(rect) && paint.clip_rect.expand(1.0).contains_rect(rect)
+        }
+        _ => false,
+    });
     assert!(whole, "the panel cuts its own title short: {title:?}");
 }
 
