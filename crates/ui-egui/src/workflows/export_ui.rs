@@ -208,8 +208,14 @@ struct ExportTask<'a> {
 }
 
 /// Run one export, handing each file it makes to `sink` by name, and return the message that
-/// says how it went. The status shows how many pages are done while it runs.
-fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), String>) -> String {
+/// says how it went. The status shows how many pages are done while it runs. Before the first
+/// file, `check` is given every name the export will write: a refusal it gives is the `Err`
+/// result, and nothing is written.
+fn run(
+    task: ExportTask<'_>,
+    check: impl FnOnce(&[String]) -> Option<String>,
+    mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), String>,
+) -> Result<String, String> {
     let ExportTask { src, kind, dpi, format, min_side, pages, stem, status, lang } = task;
     // Runs on a worker thread: messages are drawn in the UI's language.
     crate::i18n::set_current(lang);
@@ -219,11 +225,20 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
         set(0);
         let out = match pdfcraft_engine::export::extract_images(&src, &pages, min_side) {
             Ok(o) => o,
-            Err(e) => return crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]),
+            Err(e) => return Ok(crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())])),
         };
-        for (k, img) in out.images.iter().enumerate() {
-            if let Err(e) = sink(&pdfcraft_engine::export::image_file_name(&stem, img, k + 1, src.pages, out.images.len()), img.data.clone()) {
-                return crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]);
+        let names: Vec<String> = out
+            .images
+            .iter()
+            .enumerate()
+            .map(|(k, img)| pdfcraft_engine::export::image_file_name(&stem, img, k + 1, src.pages, out.images.len()))
+            .collect();
+        if let Some(refusal) = check(&names) {
+            return Err(refusal);
+        }
+        for (name, img) in names.iter().zip(&out.images) {
+            if let Err(e) = sink(name, img.data.clone()) {
+                return Ok(crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]));
             }
         }
         let n = out.images.len();
@@ -238,14 +253,18 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
                 &[("s", &out.skipped.len().to_string()), ("first", &out.skipped[0].2)],
             ));
         }
-        return msg;
+        return Ok(msg);
     }
     let mut ex = Exporter::from_source(src);
-    match kind {
+    Ok(match kind {
         // Handled above.
         ExportKind::AllImages => String::new(),
         ExportKind::Image => {
             set(0);
+            let names: Vec<String> = pages.iter().map(|p| format!("{stem}_page_{}.{}", p + 1, format.extension())).collect();
+            if let Some(refusal) = check(&names) {
+                return Err(refusal);
+            }
             // Pages are drawn several at once and handed over in order: the progress counts the
             // pages written so far.
             let mut done = 0;
@@ -256,7 +275,7 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
                 Ok(())
             });
             if let Err(e) = result {
-                return crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]);
+                return Ok(crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]));
             }
             let mut msg = if total == 1 {
                 crate::i18n::fmt(tl!("Exported 1 image"), &[])
@@ -276,7 +295,11 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
         }
         ExportKind::Text => {
             set(0);
-            match ex.text_of(&pages).and_then(|text| sink(&format!("{stem}.txt"), text.into_bytes())) {
+            let name = format!("{stem}.txt");
+            if let Some(refusal) = check(std::slice::from_ref(&name)) {
+                return Err(refusal);
+            }
+            match ex.text_of(&pages).and_then(|text| sink(&name, text.into_bytes())) {
                 Ok(()) => {
                     if total == 1 {
                         crate::i18n::fmt(tl!("Exported the text of 1 page"), &[])
@@ -287,7 +310,7 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
                 Err(e) => crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]),
             }
         }
-    }
+    })
 }
 
 /// Choose the starting folder for an export picker (#9214):
@@ -403,11 +426,19 @@ impl PdfCraftApp {
 
         let lang = crate::i18n::current();
         let shown = dir.display().to_string();
+        // The files of an export into a folder must not replace what is there, or an open document.
+        let open: Vec<String> = self.session.docs().iter().filter_map(|doc| doc.path.clone()).collect();
         self.export_jobs.submit(id, Priority::VISIBLE, move |_| {
             let sink = |name: &str, bytes: Vec<u8>| {
                 host.files().write(&dir.join(name), &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{name}: {e}"))
             };
-            let msg = run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, lang }, sink);
+            let check = |names: &[String]| {
+                if dir.as_os_str().is_empty() { None } else { super::files::names_taken(host.files(), &dir, names, &open) }
+            };
+            let msg = match run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, lang }, check, sink) {
+                Ok(msg) => msg,
+                Err(refusal) => return refusal,
+            };
 
             if shown.is_empty() { msg } else { crate::i18n::fmt(tl!("{msg} to {dir}"), &[("msg", &msg), ("dir", &shown)]) }
         });
