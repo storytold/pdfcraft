@@ -382,7 +382,10 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     let chosen = dir.join("contract copy.pdf");
     let bytes = one_page_pdf();
     std::fs::write(&source, &bytes).unwrap();
-    let (service, mut panels) = FileService::scripted(Wake::none(), Vec::<Answer>::new());
+    let (service, mut panels) = FileService::scripted(
+        Wake::none(),
+        [Answer::Saved { path: source.clone(), filter: None }, Answer::Saved { path: chosen.clone(), filter: None }],
+    );
     // What the macOS panel does: it gets the folder with the suggested name appended.
     let files = crate::confined_files::ConfinedFiles::with_save_panel(Arc::new(service), true);
     let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
@@ -403,6 +406,12 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
     app.placed_signatures.insert(id);
 
+    let original = std::fs::read(&source).unwrap();
+    let guard: crate::agent_scope::Guard = Arc::new(|_, _| Ok(()));
+    assert!(!crate::agent_scope::confine(Some(&guard), || app.save_active(&ctx, SaveTarget::As)));
+    assert!(app.pending_lock.is_none() && app.prompts.lock_signatures.is_none(), "agents cannot start save questions");
+    assert_eq!(std::fs::read(&source).unwrap(), original, "the refused save changes no file");
+
     // File › Save As asks to lock first; Lock and save is the default answer.
     assert!(!app.save_active(&ctx, SaveTarget::As), "the lock question holds the save");
     let lock = app.prompts.lock_signatures.expect("the lock question is open");
@@ -419,7 +428,6 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     // The same name first: the panel answers the document's own file, which is written and
     // stays clean.
     let before = std::fs::read(&source).unwrap();
-    app.host.files().answer_next(Picked::Saved { path: source.clone(), file_type: None }).unwrap();
     panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
     app.save_flow_pass(&ctx);
     assert_ne!(std::fs::read(&source).unwrap(), before, "the Save As wrote the document's own file");
@@ -435,7 +443,6 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     assert!(!app.save_active(&ctx, SaveTarget::As), "the picker holds the second Save As");
 
     // The panel answers the chosen path: the save writes it and the document takes it.
-    app.host.files().answer_next(Picked::Saved { path: chosen.clone(), file_type: None }).unwrap();
     panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
     app.save_flow_pass(&ctx);
     assert!(chosen.is_file(), "the Save As wrote the chosen file");
@@ -642,4 +649,67 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
     assert!(files.requests().is_empty(), "the queued Save does not run behind the refusal: {:?}", files.requests());
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert_eq!(doc.form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()), Some(vec!["4".to_string()]), "qty keeps its value");
+}
+
+/// An XFA form whose check box `more` opens the attached `Guide.pdf` when it is clicked.
+const OPENS_GUIDE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="more" w="0.3in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items><value><integer>0</integer></value>
+  <event activity="click"><script contentType="application/x-javascript">event.target.exportDataObject({cName: "Guide.pdf", nLaunch: 2});</script></event></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+
+/// #10970: committing the form can run a script that opens an attached PDF in front. The text
+/// open in the form's tab stays in its box, and never lands in the attachment.
+#[test]
+fn a_text_box_is_not_applied_to_an_attachment_the_form_commit_opened() {
+    use pdfcraft_engine::{Edit, FieldValue};
+    for fill_sign in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(OPENS_GUIDE)).unwrap();
+        let source = app.views[0].id;
+        let mime = Some("application/pdf".to_string());
+        assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "Guide.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+        let more = app.session.get(source).unwrap().form.iter().find(|f| f.name.contains("more")).unwrap().name.clone();
+
+        let session = &mut app.views[0].session;
+        session.pending_edit = Some(Edit::SetFieldValue { name: more, value: FieldValue::Check(true) });
+        if fill_sign {
+            session.fill_text = Some(crate::fill_sign::TypeBox {
+                page: 0,
+                at: [30.0, 100.0],
+                text: "Typed text".into(),
+                size: 10.0,
+                color: [0.0; 3],
+                border: crate::fill_sign::TextBorder::NONE,
+                focus: false,
+            });
+        } else {
+            let rect = [20.0, 20.0, 120.0, 40.0];
+            session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, rect, "Typed text".into(), crate::content_ui::default_style()));
+        }
+        let (draft, fill_text) = (session.content.draft.clone(), session.fill_text.clone());
+
+        assert!(!app.commit_typing_in(&ctx, source), "the caller stops: the text is not in the document");
+        assert_eq!(app.views.len(), 2, "the click opened the attachment");
+        let guide = app.session.get(app.views[1].id).unwrap();
+        assert!(!guide.dirty && guide.added().is_empty() && guide.info.annotations.is_empty(), "the attachment is left alone");
+        assert_eq!((&app.views[0].session.content.draft, &app.views[0].session.fill_text), (&draft, &fill_text), "the text stays in its box");
+        assert_eq!(app.active_ids(), Some((0, source)), "the box is shown again");
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+
+        // Nothing switches documents the second time: the text goes in its own document.
+        assert!(app.commit_typing_in(&ctx, source));
+        let doc = app.session.get(source).unwrap();
+        let marks = doc.info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Typed text")).count();
+        assert_eq!((marks, doc.added().len()), if fill_sign { (1, 0) } else { (0, 1) }, "the text is in its own document");
+        assert!(!app.session.get(app.views[1].id).unwrap().dirty);
+    }
 }
