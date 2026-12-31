@@ -580,6 +580,26 @@ fn a_separate_extraction_that_fails_on_a_later_page_keeps_the_pages_before_it() 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// With `delete`, a page whose name is taken gets a number. When that numbered name cannot be
+/// written, the failure names the numbered candidate, not the taken name, and the taken file keeps
+/// its bytes. The stem makes the base name exactly 255 bytes, so the numbered one is too long.
+#[cfg(unix)]
+#[test]
+fn a_numbered_extraction_name_that_cannot_be_written_is_the_one_reported() {
+    let dir = staging_dir("extract-numbered-failure");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let stem = "a".repeat(245);
+    let id = a.session.open(format!("{stem}.pdf").as_str(), None, Arc::new(numbered_pages(2)), None).unwrap();
+    std::fs::create_dir(dir.join("out")).unwrap();
+    std::fs::write(dir.join("out").join(format!("{stem}-page1.pdf")), b"keep me").unwrap();
+    let args = json!({"doc": id.0, "pages": [1], "separate": true, "out_dir": "out", "delete": true});
+    let error = a.call("page_extract", &args).unwrap_err().to_string();
+    assert!(error.contains(&format!("{stem}-page1 (2).pdf")), "{error}");
+    assert!(!error.contains(&format!("{stem}-page1.pdf")), "the taken name is not the one that failed: {error}");
+    assert_eq!(std::fs::read(dir.join("out").join(format!("{stem}-page1.pdf"))).unwrap(), b"keep me");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A single-file extract to an `out` name that is already there is refused before anything is
 /// extracted, and the file keeps its bytes.
 #[test]
@@ -650,6 +670,22 @@ fn a_save_refuses_a_file_changed_on_disk_and_leaves_that_version_intact() {
     json(&mut a, "doc_save", json!({ "doc": doc, "path": "copy.pdf" }));
     assert_eq!(std::fs::read(dir.join("in.pdf")).unwrap(), b"another version");
     assert!(dir.join("copy.pdf").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A save onto a named pipe is refused without opening it: opening a pipe with no writer waits, so a
+/// save that read the target first would never return. The pipe is left as it was.
+#[cfg(unix)]
+#[test]
+fn a_save_onto_a_named_pipe_is_refused_without_opening_it() {
+    let dir = staging_dir("save-onto-fifo");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    let pipe = dir.join("pipe.pdf");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().is_ok_and(|s| s.success()), "mkfifo makes the pipe");
+    let error = a.call("doc_save", &json!({ "doc": id.0, "path": pipe.to_string_lossy() })).unwrap_err().to_string();
+    assert!(error.contains("not overwritten"), "{error}");
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&std::fs::symlink_metadata(&pipe).unwrap().file_type()), "the pipe is not replaced");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

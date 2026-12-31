@@ -434,13 +434,20 @@ impl Automation {
                 };
                 let name = format!("{stem}-page{}", p.saturating_add(1));
                 let path = if keep_existing {
-                    match crate::batch::write_new_first(&dir, output_names(&dir, &name), &bytes) {
+                    // The candidate the allocator last offered is the one that failed: a numbered name
+                    // when the base name was taken, and none when the failure came before any candidate.
+                    let offered = std::cell::RefCell::new(None::<PathBuf>);
+                    let candidates = output_names(&dir, &name).inspect(|c| *offered.borrow_mut() = Some(c.clone()));
+                    match crate::batch::write_new_first(&dir, candidates, &bytes) {
                         Ok(Some(path)) => path,
                         Ok(None) => {
                             let taken = no_unused_name(&dir, &name).to_string();
-                            return Err(stopped_after(&files, Some((Some(planned[k].as_path()), taken.as_str())), rest));
+                            return Err(stopped_after(&files, Some((None, taken.as_str())), rest));
                         }
-                        Err(e) => return Err(stopped_after(&files, Some((Some(planned[k].as_path()), e.to_string().as_str())), rest)),
+                        Err(e) => {
+                            let failed_path = offered.borrow().clone();
+                            return Err(stopped_after(&files, Some((failed_path.as_deref(), e.to_string().as_str())), rest));
+                        }
                     }
                 } else {
                     match publish_new_output(&planned[k], &bytes) {

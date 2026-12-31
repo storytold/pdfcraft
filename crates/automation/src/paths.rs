@@ -323,9 +323,12 @@ pub(crate) fn publish_replacing(path: &Path, bytes: &[u8], check: &dyn Fn(&Path)
     craft::atomic::atomic_write_checked(path, |f| std::io::Write::write_all(f, bytes), check).map_err(|e| failed(format!("{}: {e}", path.display())))
 }
 
+/// The check a replacement runs before its rename (see [`publish_replacing`]).
+pub(crate) type PublishCheck<'a> = Option<&'a dyn Fn(&Path) -> std::io::Result<()>>;
+
 /// The publish step of a save: replaces the file under `check` when the target existed at the
 /// check, and writes a new file otherwise.
-pub(crate) fn publish_output(path: &Path, bytes: &[u8], check: Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Result<()> {
+pub(crate) fn publish_output(path: &Path, bytes: &[u8], check: PublishCheck<'_>) -> Result<()> {
     match check {
         Some(check) => publish_replacing(path, bytes, check),
         None => publish_new_output(path, bytes),
@@ -412,30 +415,18 @@ mod publish_tests {
     /// absolute spelling of the same name is the same place, so a save to it is refused.
     #[test]
     fn a_removed_file_keeps_its_identity_under_a_relative_spelling() {
-        let dir = tempfile::tempdir().unwrap();
+        // Under the working folder, so the relative spelling is a plain prefix strip: a folder on
+        // another Windows drive has no relative spelling at all.
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
         let path = dir.path().join("open.pdf");
         std::fs::write(&path, b"x").unwrap();
-        let relative = relative_from_cwd(&path);
+        let relative = path.strip_prefix(&cwd).unwrap().to_path_buf();
         std::fs::remove_file(&path).unwrap();
         assert!(relative.is_relative());
         assert!(same_identity(&relative, &path));
         assert!(same_identity(&path, &relative));
         assert!(!same_identity(&relative, &dir.path().join("other.pdf")), "another name is another file");
-    }
-
-    /// `target` spelled relative to the current folder, with `..` where the two part ways.
-    fn relative_from_cwd(target: &Path) -> PathBuf {
-        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let target = target.canonicalize().unwrap();
-        let common = cwd.components().zip(target.components()).take_while(|(a, b)| a == b).count();
-        let mut out = PathBuf::new();
-        for _ in common..cwd.components().count() {
-            out.push("..");
-        }
-        for part in target.components().skip(common) {
-            out.push(part);
-        }
-        out
     }
 
     /// A Windows hard link is the same file (volume serial and file index), though its name

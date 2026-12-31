@@ -183,8 +183,9 @@ fn guarded(a: &mut Automation, tool: &str, args: &Value) -> std::result::Result<
     let result = catch_unwind(AssertUnwindSafe(|| a.call(tool, args)));
     match result {
         Ok(Ok(_)) => Ok(()),
-        // Any ToolError is a good outcome: the agent is told what was wrong.
-        Ok(Err(ToolError::UnknownTool(_) | ToolError::InvalidArgs(_) | ToolError::Failed(_))) => Ok(()),
+        // Any ToolError is a good outcome: the agent is told what was wrong, and a partial write
+        // still says which files it kept.
+        Ok(Err(ToolError::UnknownTool(_) | ToolError::InvalidArgs(_) | ToolError::Failed(_) | ToolError::Partial { .. })) => Ok(()),
         Err(panic) => {
             let what = panic
                 .downcast_ref::<&str>()

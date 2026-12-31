@@ -1,8 +1,8 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{
-    child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, read_input, read_input_bytes, same_identity, stopped_after,
-    write_atomic,
+    PublishCheck, child, file_key, hard_link_alias, link_count, publish_new_output, publish_output, read_input, read_input_bytes, same_identity,
+    stopped_after, write_atomic,
 };
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
@@ -328,11 +328,7 @@ impl Automation {
     /// `write` publishes the bytes: `check` is `Some` when the target existed at the preflight and
     /// the write replaces it (the check re-verifies the file right before the rename), and `None`
     /// when it did not and the write must not replace anything that appears since.
-    pub(crate) fn doc_save_with(
-        &mut self,
-        a: &Args,
-        write: impl FnOnce(&Path, &[u8], Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Result<()>,
-    ) -> Result<Value> {
+    pub(crate) fn doc_save_with(&mut self, a: &Args, write: impl FnOnce(&Path, &[u8], PublishCheck<'_>) -> Result<()>) -> Result<Value> {
         let doc = self.doc(a)?;
         let id = doc.id;
         let explicit = a.opt_str("path")?;
@@ -424,7 +420,10 @@ impl Automation {
         }
         let doc = self.session.get(id).ok_or_else(|| failed("the document is no longer open"))?;
         let baseline = doc.file_bytes();
-        if read_input_bytes(target).is_ok_and(|bytes| bytes == *baseline) {
+        // Only a regular file is read: opening a named pipe or a device waits for a writer, so the
+        // check is made on the name first and anything else is refused as a file that is not this one.
+        let regular = std::fs::metadata(target).is_ok_and(|m| m.is_file());
+        if regular && read_input_bytes(target).is_ok_and(|bytes| bytes == *baseline) {
             return Ok(true);
         }
         if is_own {
@@ -1136,8 +1135,11 @@ impl Automation {
             return Err(stopped_after(&written, Some((Some(path.as_path()), message.as_str())), &not_attempted));
         }
         if let Err(message) = exported {
-            let not_attempted: Vec<PathBuf> = planned.iter().filter(|q| !written.contains(*q)).cloned().collect();
-            return Err(stopped_after(&written, Some((None, message.as_str())), &not_attempted));
+            // The pages are handed over in order and the render stops at the first that fails, so the
+            // page after the last one written is the one that failed; the pages after it were not tried.
+            let failed_path = planned.get(written.len()).cloned();
+            let not_attempted: Vec<PathBuf> = planned.iter().skip(written.len() + 1).cloned().collect();
+            return Err(stopped_after(&written, Some((failed_path.as_deref(), message.as_str())), &not_attempted));
         }
         for &p in &pages {
             // A page too large for the renderer at `dpi` is drawn at the most it allows.
@@ -1165,7 +1167,7 @@ impl Automation {
             .iter()
             .filter(|p| {
                 // Every planned name is recorded, so a repeat is the later one of the pair.
-                let repeated = !planned.insert(name_of(*p).to_lowercase());
+                let repeated = !planned.insert(name_of(p).to_lowercase());
                 repeated
                     || p.symlink_metadata().is_ok()
                     || self.session.docs().iter().any(|d| d.path.as_deref().is_some_and(|open| same_identity(Path::new(open), p.as_path())))

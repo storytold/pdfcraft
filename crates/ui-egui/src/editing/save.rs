@@ -579,11 +579,8 @@ impl PdfCraftApp {
         let dest_text = dest.to_string_lossy().into_owned();
         // Another open document's file is no destination: writing there would replace the file
         // under that document, and what it shows would no longer match what it holds.
-        let open_elsewhere = self
-            .session
-            .docs()
-            .iter()
-            .any(|d| d.id != id && d.path.as_deref().is_some_and(|p| crate::workflows::files::names_open_file(p, dest)));
+        let open_elsewhere =
+            self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| crate::workflows::files::names_open_file(p, dest)));
         if open_elsewhere {
             self.notify_fmt("Couldn't save {name}: another open document is that file.", &[("name", &dest_text)]);
             return false;

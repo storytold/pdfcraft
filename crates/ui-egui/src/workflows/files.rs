@@ -641,9 +641,13 @@ impl PdfCraftApp {
                         return;
                     }
                 }
+                // The names written so far, as they were written (numbered where the requested name was taken).
+                let mut kept: Vec<String> = Vec::new();
                 for (index, (name, bytes)) in named.iter().enumerate() {
                     let files = app.host.files();
                     let target = if keep_existing { crate::actions_ui::free_name(files, &dir, name) } else { Ok(name.clone()) };
+                    // The name the write is tried under: none when no free name was found, so nothing was tried.
+                    let attempted = target.clone().ok();
                     let written = target.and_then(|target| {
                         let path = dir.join(target);
                         files.write(&path, bytes, WriteIntent::SaveAs).map(|taken_by_host| (path, taken_by_host)).map_err(|e| e.to_string())
@@ -653,17 +657,29 @@ impl PdfCraftApp {
                             if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
                                 Self::mark_written(&path, zone);
                             }
+                            kept.push(attempted.unwrap_or_else(|| name.clone()));
                         }
                         Err(e) => {
-                            // The files already written stay; the notice says how many, and which were not tried.
+                            // The files already written stay; the notice says how many, which were kept,
+                            // the name that failed, and which were not tried.
                             let done = index.to_string();
                             let total = named.len().to_string();
+                            let kept = if kept.is_empty() { "none".to_string() } else { kept.join(", ") };
                             let rest: Vec<&str> = named[index + 1..].iter().map(|(n, _)| n.as_str()).collect();
                             let rest = if rest.is_empty() { "none".to_string() } else { rest.join(", ") };
                             let shown = dir.display().to_string();
+                            let failed = attempted.unwrap_or_else(|| name.clone());
                             app.notify_fmt(
-                                "Wrote {done} of {total} files to {dir}; couldn't write {name}: {e}. The files already written are kept. Not attempted: {rest}",
-                                &[("done", &done), ("total", &total), ("dir", &shown), ("name", name), ("e", &e), ("rest", &rest)],
+                                "Wrote {done} of {total} files to {dir}; couldn't write {name}: {e}. Kept: {kept}. Not attempted: {rest}",
+                                &[
+                                    ("done", &done),
+                                    ("total", &total),
+                                    ("dir", &shown),
+                                    ("name", &failed),
+                                    ("e", &e),
+                                    ("kept", &kept),
+                                    ("rest", &rest),
+                                ],
                             );
                             return;
                         }
