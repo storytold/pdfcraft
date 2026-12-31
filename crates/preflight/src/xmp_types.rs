@@ -925,7 +925,7 @@ fn real(v: &str) -> bool {
 
 /// ISO 16684-1 8.2.1.2: YYYY, YYYY-MM, YYYY-MM-DD, or a date with hh:mm, hh:mm:ss or hh:mm:ss.s
 /// and an optional time zone (Z, +hh:mm, -hh:mm).
-fn date(v: &str) -> bool {
+pub(crate) fn date(v: &str) -> bool {
     let num = |s: &str, len: usize, max: u32| s.len() == len && digits(s) && s.parse::<u32>().is_ok_and(|n| n <= max);
     let in_range = |s: &str, min: u32, max: u32| num(s, 2, max) && s.parse::<u32>().is_ok_and(|n| n >= min);
     let (day, time) = match v.split_once('T') {

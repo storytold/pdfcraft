@@ -2633,6 +2633,42 @@ fn xmp_packet_drops_xml_illegal_characters_from_info() {
     assert_eq!(xmp::value(&packet, "dc:title").as_deref(), Some("AB"));
 }
 
+/// A file that states its title, authors and dates only in its XMP packet, as PDF 2.0 files do, keeps
+/// them; what the document information says still comes first, and the title of another file that the
+/// packet describes isn't taken for the document's.
+#[test]
+fn convert_keeps_what_only_the_earlier_packet_states() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<r:Description r:about="" xmlns:m="http://ns.adobe.com/xap/1.0/mm/" xmlns:d="http://purl.org/dc/elements/1.1/">
+<m:Ingredients><r:Bag><r:li r:parseType="Resource"><d:title>Placed drawing</d:title></r:li></r:Bag></m:Ingredients></r:Description>
+<r:Description r:about="" xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:x="http://ns.adobe.com/xap/1.0/" x:CreateDate="2024-01-05T09:30:00Z" x:ModifyDate="last week" x:CreatorTool="Writer">
+<d:title><r:Alt><r:li xml:lang="de">Bericht</r:li><r:li xml:lang="x-default">Profit &amp; loss</r:li></r:Alt></d:title>
+<d:creator><r:Seq><r:li>Ada</r:li><r:li>Grace</r:li></r:Seq></d:creator></r:Description></r:RDF></x:xmpmeta>"#;
+    let with_packet = |packet: &str| {
+        let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+        build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                metadata_obj.as_str(),
+            ],
+            "/Info << /Creator (Editor) >>",
+        )
+    };
+    // What isn't a date would end the file's conformance, so it isn't carried over.
+    assert_eq!(xmp::value(&xmp::packet(&with_packet(packet), Level::A2b), "xmp:ModifyDate"), None);
+    let mut doc = with_packet(&packet.replace("last week", "2024-02"));
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    let x = metadata(&doc).unwrap();
+    assert_eq!(xmp::value(&x, "dc:title").as_deref(), Some("Profit & loss"));
+    assert!(x.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{x}");
+    assert_eq!(xmp::value(&x, "xmp:CreateDate").as_deref(), Some("2024-01-05T09:30:00Z"));
+    assert_eq!(xmp::value(&x, "xmp:CreatorTool").as_deref(), Some("Editor"));
+    assert_eq!(xmp::value(&x, "xmp:ModifyDate").as_deref(), Some("2024-02"));
+}
+
 /// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
 /// read in time that grows with its length, not its square, and what follows the run is still
 /// read: here, a fill in DeviceRGB, found as device colour and not as content left unread.
