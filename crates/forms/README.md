@@ -82,7 +82,7 @@ let cells: Vec<table::Cell> = grid.cells_for(names)?;      // "Table1_1", "Table
   their state are drawn from `/MK` (border, background, and when on the `/MK /CA` ZapfDingbats
   symbol in the `/DA` colour), and with `/NeedAppearances` so is every one that has an `/MK`,
   over the appearance the file carries; push buttons with none are drawn from `/MK`, `/BS` and
-  their caption.
+  their caption. A widget whose text or caption the font can't draw is marked here as above.
 - Check boxes and radio buttons switch `/V` and each widget's `/AS`. Widgets with no appearances
   get PdfCraft's own (a drawn check mark or dot; no symbol font needed).
 - Imported `/MaxLen 0` is treated as unlimited (also clearing an inherited limit), while the
