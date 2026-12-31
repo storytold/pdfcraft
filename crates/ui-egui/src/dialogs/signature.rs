@@ -60,19 +60,25 @@ fn open_pad(app: &mut PdfCraftApp, initials: bool, changes: Option<LabelledSigna
 
 /// The pad's answer: Apply changes the entry the pad opened on, or adds a new one (also when that entry was removed or
 /// changed meanwhile, through automation), makes it active and selects its Fill & Sign tool; Cancel changes nothing.
+/// A signature that the settings have no room for is refused with a note.
 pub(crate) fn finish(app: &mut PdfCraftApp, result: DialogResult<SignaturePadResult>) {
-    let changes = app.signature_pad_changes.take();
+    // A pad that another replaces answers Cancel once the new one is open, whose entry must then stay.
     let DialogResult::Ok(done) = result else { return };
-    let library = if done.initials { &mut app.initials } else { &mut app.signatures };
+    let changes = app.signature_pad_changes.take();
+    let (library, other) = if done.initials { (&mut app.initials, &app.signatures) } else { (&mut app.signatures, &app.initials) };
     let place = changes.and_then(|opened| library.entries().iter().position(|e| *e == opened));
-    let kept = match place {
-        Some(i) => library.replace(i, done.signature),
-        None => library.add("", done.signature),
-    };
-    if !kept {
+    if place.is_none() && library.is_full() {
         notify_full(app, done.initials);
         return;
     }
+    if !library.has_room(other, place, &done.signature) {
+        app.notify(tl!("There isn't enough room to save this. Use a smaller image, or remove a saved signature or initials."));
+        return;
+    }
+    match place {
+        Some(i) => library.replace(i, done.signature),
+        None => library.add("", done.signature),
+    };
     let tool = if done.initials { FillTool::Initials } else { FillTool::Signature };
     app.fill_tool = tool;
     app.quick_tool = crate::QuickTool::Fill(tool);

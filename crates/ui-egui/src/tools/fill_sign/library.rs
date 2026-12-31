@@ -7,12 +7,25 @@ use craft::review::SavedSignature;
 pub const MAX_SAVED_SIGNATURES: usize = 20;
 /// The longest signature or initials label, in characters.
 pub const MAX_SIGNATURE_LABEL_CHARS: usize = 60;
+/// How much of the settings both lists may take, in bytes. The settings file holds 16 MiB (4 MiB on the web), and one
+/// that would be larger is not written at all: every preference would stop being saved. Off the web, one signature and
+/// one set of initials always fit, each the largest image the settings read back.
+pub const MAX_STORED_BYTES: usize = if cfg!(target_arch = "wasm32") { 3 << 20 } else { 11 << 20 };
 
 /// A saved signature and the label it is listed under ("Signature 2", "Work").
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LabelledSignature {
     pub label: String,
     pub signature: SavedSignature,
+}
+
+/// An entry as the settings list it. The active entry has no `signature` here: it is in the framework's single slot,
+/// where versions without the lists read and change it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StoredSignature {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SavedSignature>,
 }
 
 /// The saved signatures (or, in a second library, initials), at most [`MAX_SAVED_SIGNATURES`],
@@ -40,15 +53,25 @@ impl SignatureLibrary {
     /// The usable entries of `entries`, up to [`MAX_SAVED_SIGNATURES`], labels cleaned. One
     /// damaged entry (`None`: it did not read) is left out, not the whole list, and the `active` one stays active, or the
     /// nearest kept one before it when it was left out.
-    pub fn restored(initials: bool, entries: Vec<Option<LabelledSignature>>, active: usize) -> Self {
+    ///
+    /// `slot` is the active entry's signature, or the first entry when the list is empty: settings from a version
+    /// without the lists have only the slot.
+    pub fn restored(initials: bool, mut entries: Vec<Option<StoredSignature>>, active: usize, mut slot: Option<SavedSignature>) -> Self {
         let mut library = Self { initials, ..Self::default() };
+        let mut active = active;
+        if entries.is_empty() {
+            entries.push(Some(StoredSignature { label: String::new(), signature: None }));
+            active = 0;
+        }
         let mut kept_active = 0;
         for (i, e) in entries.into_iter().enumerate() {
             if library.is_full() {
                 break;
             }
-            if let Some(e) = e.filter(|e| usable(&e.signature)) {
-                library.add(&e.label, e.signature);
+            let Some(StoredSignature { label, signature }) = e else { continue };
+            let signature = signature.or_else(|| if i == active { slot.take() } else { None });
+            if let Some(signature) = signature.filter(usable) {
+                library.add(&label, signature);
                 if i <= active {
                     kept_active = library.len() - 1;
                 }
@@ -56,6 +79,32 @@ impl SignatureLibrary {
         }
         library.active = kept_active;
         library
+    }
+
+    /// The entries as the settings list them; [`Self::active`] goes to the single slot beside them.
+    pub fn stored(&self) -> Vec<Option<StoredSignature>> {
+        let active = self.active_index();
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| Some(StoredSignature { label: e.label.clone(), signature: (Some(i) != active).then(|| e.signature.clone()) }))
+            .collect()
+    }
+
+    /// `signature` can be saved here, in place of entry `place` or as a new one, without both lists (`other` is the
+    /// second one) taking more than [`MAX_STORED_BYTES`]. The only entry of a list always can, as the single slot
+    /// always could, and so can one that takes no more than the entry it replaces.
+    pub fn has_room(&self, other: &Self, place: Option<usize>, signature: &SavedSignature) -> bool {
+        let kept: Vec<&SavedSignature> = self.entries.iter().enumerate().filter(|(i, _)| Some(*i) != place).map(|(_, e)| &e.signature).collect();
+        if kept.is_empty() {
+            return true;
+        }
+        let new = stored_len(signature);
+        if place.and_then(|i| self.entries.get(i)).is_some_and(|e| new <= stored_len(&e.signature)) {
+            return true;
+        }
+        let others = other.entries.iter().map(|e| &e.signature);
+        kept.into_iter().chain(others).map(stored_len).fold(new, usize::saturating_add) <= MAX_STORED_BYTES
     }
 
     /// This library holds initials.
@@ -207,6 +256,11 @@ impl SignatureLibrary {
     }
 }
 
+/// About how many bytes `signature` takes in the settings: an image is stored as the text of a PNG.
+fn stored_len(signature: &SavedSignature) -> usize {
+    serde_json::to_string(signature).map_or(usize::MAX, |text| text.len())
+}
+
 /// A restored signature the pad would have saved: typed text that is not blank, or a drawing
 /// with a stroke long enough to show (two points) and every point a finite number.
 fn usable(signature: &SavedSignature) -> bool {
@@ -231,12 +285,12 @@ fn clean_label(label: &str) -> String {
 /// Reads a stored list, each entry that does not read (an oversize or corrupt image) as `None` in
 /// its place, so the others and the active index hold: a list that failed whole would be reset,
 /// and every entry lost with it.
-pub fn lenient_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Option<LabelledSignature>>>, D::Error> {
+pub fn lenient_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Option<StoredSignature>>>, D::Error> {
     /// A stored entry as read: a labelled signature, or anything else.
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum Entry {
-        Good(LabelledSignature),
+        Good(StoredSignature),
         Bad(serde::de::IgnoredAny),
     }
     let list = <Option<Vec<Entry>> as serde::Deserialize>::deserialize(deserializer)?;
@@ -265,9 +319,9 @@ mod tests {
 
     #[test]
     fn restored_labels_are_one_line_capped_and_each_names_one_entry() {
-        let entry = |label: &str| Some(LabelledSignature { label: label.into(), signature: typed("Ada") });
+        let entry = |label: &str| Some(StoredSignature { label: label.into(), signature: Some(typed("Ada")) });
         let long = "é".repeat(MAX_SIGNATURE_LABEL_CHARS + 5);
-        let library = SignatureLibrary::restored(false, vec![entry(" Work\n"), entry("work"), entry("  "), entry(&long), entry(&long)], 0);
+        let library = SignatureLibrary::restored(false, vec![entry(" Work\n"), entry("work"), entry("  "), entry(&long), entry(&long)], 0, None);
         let capped = "é".repeat(MAX_SIGNATURE_LABEL_CHARS);
         let numbered = format!("{} (2)", "é".repeat(MAX_SIGNATURE_LABEL_CHARS - 4));
         assert_eq!(labels(&library), ["Work", "work (2)", "Signature 1", capped.as_str(), numbered.as_str()]);

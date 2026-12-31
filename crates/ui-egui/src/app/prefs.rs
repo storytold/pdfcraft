@@ -17,21 +17,6 @@ pub(crate) fn date_text_for_pdf(session: &Session) -> Result<String, String> {
     session.today_text_for_pdf(None, Some(lang))
 }
 
-/// A saved signature (`initials`) list as the settings hold it. Settings from before the list keep
-/// one, in `slot`, which becomes its first entry; once the list is saved it wins over the slot.
-fn restored_list(
-    initials: bool,
-    list: Option<Vec<Option<fill_sign::LabelledSignature>>>,
-    active: Option<usize>,
-    slot: Option<craft::review::SavedSignature>,
-) -> fill_sign::SignatureLibrary {
-    let entries = match list {
-        Some(entries) => entries,
-        None => vec![slot.map(|signature| fill_sign::LabelledSignature { label: String::new(), signature })],
-    };
-    fill_sign::SignatureLibrary::restored(initials, entries, active.unwrap_or(0))
-}
-
 /// The longest author name kept (Preferences ▸ Identity, restored settings).
 pub(crate) const MAX_AUTHOR_CHARS: usize = 200;
 
@@ -260,16 +245,16 @@ impl PdfCraftApp {
         let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
         let signature = settings::Signature {
             pad_coordinates: Some(true),
-            // The active entries also go where versions without the lists read them.
+            // The active entries go where versions without the lists read them, and only there; the lists hold the others.
             signatures: Some({
                 let mut slots = craft::review::ui::signature::SignatureSettings::default();
                 slots.signature = self.signatures.active().cloned();
                 slots.initials = self.initials.active().cloned();
                 slots
             }),
-            signature_list: Some(self.signatures.entries().iter().cloned().map(Some).collect()),
+            signature_list: Some(self.signatures.stored()),
             active_signature: self.signatures.active_index(),
-            initials_list: Some(self.initials.entries().iter().cloned().map(Some).collect()),
+            initials_list: Some(self.initials.stored()),
             active_initials: self.initials.active_index(),
             sign_graphic: Some(self.sign_graphic.clone()),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
@@ -690,11 +675,20 @@ impl PdfCraftApp {
     /// Saved signatures, stamps, actions and trusted certificates.
     fn apply_signature(&mut self, s: &settings::Signature) {
         if s.signatures.is_some() || s.signature_list.is_some() || s.initials_list.is_some() {
-            // Repaired as 0.23.0's slots need, before a slot becomes the first entry of a list
-            // that is absent.
+            // Repaired as 0.23.0's slots need, before a slot becomes the active entry of its list.
             let slots = s.restored_slots().unwrap_or_default();
-            self.signatures = restored_list(false, s.signature_list.clone(), s.active_signature, slots.signature);
-            self.initials = restored_list(true, s.initials_list.clone(), s.active_initials, slots.initials);
+            self.signatures = fill_sign::SignatureLibrary::restored(
+                false,
+                s.signature_list.clone().unwrap_or_default(),
+                s.active_signature.unwrap_or(0),
+                slots.signature,
+            );
+            self.initials = fill_sign::SignatureLibrary::restored(
+                true,
+                s.initials_list.clone().unwrap_or_default(),
+                s.active_initials.unwrap_or(0),
+                slots.initials,
+            );
         }
         // An unreadable choice (a damaged image) falls back to the name.
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();

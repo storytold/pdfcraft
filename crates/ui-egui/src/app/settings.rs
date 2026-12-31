@@ -162,17 +162,17 @@ impl Comment {
 pub struct Signature {
     /// Both saved slots use screen-space pad coordinates. Absent in 0.23.0 configurations.
     pub pad_coordinates: Option<bool>,
-    /// The active signature and initials, where versions without the lists below read them.
+    /// The active signature and initials, where versions without the lists below read them. The lists leave them out.
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     /// Every saved signature, in the order Fill & Sign lists them; an entry that does not read is
     /// `None` in its place and the others kept.
     #[serde(default, deserialize_with = "crate::fill_sign::library::lenient_list")]
-    pub signature_list: Option<Vec<Option<crate::fill_sign::LabelledSignature>>>,
+    pub signature_list: Option<Vec<Option<crate::fill_sign::StoredSignature>>>,
     /// The active signature's index in `signature_list`.
     pub active_signature: Option<usize>,
     /// Every saved initials, kept as `signature_list` is.
     #[serde(default, deserialize_with = "crate::fill_sign::library::lenient_list")]
-    pub initials_list: Option<Vec<Option<crate::fill_sign::LabelledSignature>>>,
+    pub initials_list: Option<Vec<Option<crate::fill_sign::StoredSignature>>>,
     /// The active initials' index in `initials_list`.
     pub active_initials: Option<usize>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,

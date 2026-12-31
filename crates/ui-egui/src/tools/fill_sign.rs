@@ -27,7 +27,7 @@ pub mod library;
 pub(crate) mod scan;
 pub mod type_box;
 
-pub use library::{LabelledSignature, MAX_SAVED_SIGNATURES, SignatureLibrary};
+pub use library::{LabelledSignature, MAX_SAVED_SIGNATURES, SignatureLibrary, StoredSignature};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FillTool {

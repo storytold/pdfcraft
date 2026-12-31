@@ -1567,6 +1567,114 @@ fn a_changed_signature_replaces_only_the_entry_its_pad_opened_on() {
 }
 
 #[test]
+fn a_pad_opened_over_another_changes_its_own_entry() {
+    let mut h = harness();
+    for name in ["Ada", "Bea"] {
+        assert!(h.state_mut().signatures.add("", SavedSig::Typed(name.into())));
+    }
+    // The first pad's Cancel arrives while the second one is open.
+    for _ in 0..2 {
+        assert!(h.execute("sign.fill.signature.change"));
+        h.run_steps(2);
+        assert!(pad_open(&h));
+    }
+    type_and_apply(&mut h, "Beatrice");
+    let saved: Vec<_> = h.state().signatures.entries().iter().map(|e| e.signature.clone()).collect();
+    assert_eq!(saved, [SavedSig::Typed("Ada".into()), SavedSig::Typed("Beatrice".into())]);
+}
+
+/// An image that PNG cannot make smaller: 4 MB of noise, over 5 MB in the settings.
+fn noise_image(seed: u64) -> SavedSig {
+    let mut x = seed;
+    let rgba = (0..500_000)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .collect();
+    SavedSig::Image(craft::review::SignatureImage::new(1000, 1000, rgba))
+}
+
+#[test]
+fn a_signature_the_settings_have_no_room_for_is_refused() {
+    use craft::settings::SettingsStore;
+    let full = "There isn't enough room to save this. Use a smaller image, or remove a saved signature or initials.";
+    let add = |h: &mut Harness<'static, PdfCraftApp>, command: &str, text: &str| {
+        assert!(h.execute(command));
+        h.run_steps(2);
+        // A pad on an image opens on its Image tab.
+        h.get_by_label("Type").click();
+        h.run_steps(2);
+        type_and_apply(h, text);
+    };
+    let mut h = harness();
+    for seed in 1..=3 {
+        assert!(h.state_mut().signatures.add("", noise_image(seed)));
+    }
+    add(&mut h, "sign.fill.signature.add", "Ada");
+    assert_eq!(h.state().signatures.len(), 3);
+    assert!(notices(&h).iter().any(|n| n == full), "{:?}", notices(&h));
+    // The only initials always fit, as they did with one slot, and a smaller signature may replace a larger one.
+    add(&mut h, "sign.fill.initials.add", "AL");
+    assert_eq!(h.state().initials.len(), 1);
+    add(&mut h, "sign.fill.signature.change", "Ada");
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Ada".into())));
+    assert_eq!(h.state().signatures.len(), 3);
+    // Now there is room, and the settings can be written.
+    add(&mut h, "sign.fill.signature.add", "Bea");
+    assert_eq!(h.state().signatures.len(), 4);
+    let root = std::env::temp_dir().join(format!("pdfcraft-signature-room-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut store = SettingsStore::<pdfcraft_ui_egui::settings::PdfCraftSettings>::open_at(&root).0;
+    store.set(h.state().settings_snapshot());
+    store.flush().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_signature_changed_in_a_version_without_the_lists_is_taken_over() {
+    let typed = |text: &str| SavedSig::Typed(text.into());
+    let mut app = crate::control::new_app();
+    for name in ["Ada", "Bea", "Cy"] {
+        assert!(app.signatures.add("", typed(name)));
+    }
+    assert!(app.signatures.select(1));
+    let saved = app.settings_snapshot();
+    // The active signature is stored once, in the slot those versions read and write.
+    let list = saved.signature.signature_list.clone().unwrap();
+    assert_eq!(list.iter().flatten().map(|e| e.signature.clone()).collect::<Vec<_>>(), [Some(typed("Ada")), None, Some(typed("Cy"))]);
+    let reopened = |slot: Option<SavedSig>, keep_list: bool| {
+        let mut saved = saved.clone();
+        saved.signature.signatures.as_mut().unwrap().signature = slot;
+        if !keep_list {
+            saved.signature.signature_list = Some(Vec::new());
+            saved.signature.active_signature = None;
+        }
+        let mut again = crate::control::new_app();
+        again.apply_settings(&saved);
+        again.signatures
+    };
+    let entries = |library: &pdfcraft_ui_egui::fill_sign::SignatureLibrary| {
+        library.entries().iter().map(|e| (e.label.clone(), e.signature.clone())).collect::<Vec<_>>()
+    };
+    let entry = |label: &str, text: &str| (label.to_owned(), typed(text));
+
+    assert_eq!(reopened(Some(typed("Bea")), true), app.signatures, "unchanged, it all reads back");
+    let changed = reopened(Some(typed("Beatrice")), true);
+    assert_eq!(entries(&changed), [entry("Signature 1", "Ada"), entry("Signature 2", "Beatrice"), entry("Signature 3", "Cy")]);
+    assert_eq!(changed.active_index(), Some(1));
+    // Removed there, it is gone here, and the others are kept.
+    let removed = reopened(None, true);
+    assert_eq!(entries(&removed), [entry("Signature 1", "Ada"), entry("Signature 3", "Cy")]);
+    assert_eq!(removed.active_index(), Some(0));
+    // Added there while the list was empty, it is the first entry.
+    assert_eq!(entries(&reopened(Some(typed("Dee")), false)), [entry("Signature 1", "Dee")]);
+}
+
+#[test]
 fn settings_from_before_the_lists_and_damaged_entries_still_load() {
     use craft::settings::SettingsStore;
     let root = std::env::temp_dir().join(format!("pdfcraft-signature-lists-{}", std::process::id()));
