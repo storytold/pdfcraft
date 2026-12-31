@@ -19016,6 +19016,33 @@ fn existing_thai_subset_uses_shaped_matching_face_without_embedding_variable_fon
     assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, next);
 }
 
+/// Chinese and Japanese wrap between characters, with no space: a wrapped paragraph is read, listed
+/// and reflowed without one. A wrap next to a Latin word keeps its space, and so do short lines
+/// under each other, which didn't wrap.
+#[test]
+fn a_wrapped_japanese_paragraph_has_no_spaces_at_its_wraps() {
+    let page = |first: &str, second: &str| {
+        let mut doc = text_page(&format!("BT /F1 12 Tf 50 700 Td ({first}) Tj 0 -14 Td ({second}) Tj ET"));
+        let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfrange <41> <5A> <3042> <61> <7A> <0061> endbfrange";
+        let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(cmap))).unwrap();
+        doc
+    };
+    let kana = "\u{3042}".repeat(20);
+    let latin = "a".repeat(24);
+    for (second, joined) in [("A".repeat(20), format!("{kana}{kana}")), (latin.clone(), format!("{kana} {latin}"))] {
+        let doc = page(&"A".repeat(20), &second);
+        let read: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert_eq!(read, [joined.as_str()], "exports");
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, joined, "the paragraph's text");
+        assert_eq!(blocks[0].reflow_text, joined, "a width change");
+    }
+    let read: Vec<String> = text::reading_blocks(&page("AAA", "AAA"), 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(read, ["\u{3042}\u{3042}\u{3042} \u{3042}\u{3042}\u{3042}"], "two entries");
+}
+
 /// The bundled Thai face is Regular: a subset of the same family that its descriptor marks bold
 /// (a variable-font instance keeps the family name) is not completed with it silently. The
 /// edit is refused, unchanged, until a replacement is chosen explicitly.

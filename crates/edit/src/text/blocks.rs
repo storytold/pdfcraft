@@ -7,7 +7,8 @@ use super::{Document, EditError, HashMap, Object, Op, TextLine, group_blocks, re
 /// A region may contain several source fonts, sizes, colours and weights.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBlock {
-    /// The lines' text joined with spaces (lines that ended in a hyphen are joined directly).
+    /// The lines' text joined with spaces (lines that ended in a hyphen, and full lines
+    /// of Chinese or Japanese, are joined directly).
     pub text: String,
     pub rect: [f64; 4],
     pub base_font: String,
@@ -25,8 +26,9 @@ pub struct TextBlock {
     pub rows: Vec<Vec<usize>>,
     /// Text for the inline editor, with a newline only between visual rows.
     pub editor_text: String,
-    /// What a width change reflows. A wrap rejoins with a space; a break that was typed, or a
-    /// short line that still had room for the next word, stays a newline.
+    /// What a width change reflows. A wrap rejoins with a space, or with none between Chinese or
+    /// Japanese characters; a break that was typed, or a short line that still had room for the
+    /// next word, stays a newline.
     pub reflow_text: String,
     /// Byte ranges in `editor_text` and their source line indexes.
     pub spans: Vec<(std::ops::Range<usize>, usize)>,

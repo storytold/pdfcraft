@@ -73,6 +73,12 @@ fn ideographic(c: char) -> bool {
     )
 }
 
+/// Whether a row that ends in `before` and wraps to one that starts with `after` had no space there:
+/// both are Chinese or Japanese, which wraps between any two characters.
+pub fn wraps_without_space(before: char, after: char) -> bool {
+    ideographic(before) && ideographic(after)
+}
+
 /// Characters that must not begin a row: closing brackets and quotes, and the punctuation, small
 /// kana and marks that belong to the character before them (UAX #14 CL, CP, EX, IS, NS). The
 /// ideographic space breaks after itself, not before (BA): it is Japanese spacing and indentation.
