@@ -1262,6 +1262,22 @@ fn page_edits_remove_only_the_pdfua_identification() {
 }
 
 #[test]
+fn page_edits_remove_pdfua_elements_with_attributes_or_spaces() {
+    let ns = "http://www.aiim.org/pdfua/ns/id/";
+    for claim in [
+        format!(r#"<ua:part xmlns:ua="{ns}">1</ua:part>"#),
+        "<ua:part >1</ua:part >".to_owned(),
+        format!(r#"<ua:part>2</ua:part><ua:rev xmlns:ua="{ns}">2024</ua:rev>"#),
+    ] {
+        let description = format!(r#"<rdf:Description xmlns:ua="{ns}">{claim}</rdf:Description>"#);
+        let mut doc = with_xmp_description(&description);
+        reverse_pages(&mut doc, &[0, 1]).unwrap();
+        assert_eq!(xmp_text(&doc), xmp_text(&with_xmp_description(&description.replace(&claim, ""))), "{claim}");
+        assert_eq!(doc.repair_log().iter().filter(|s| s.contains("PDF/UA")).count(), 1);
+    }
+}
+
+#[test]
 fn page_edits_keep_literal_examples_of_pdfua_metadata() {
     let description = r#"<rdf:Description xmlns:ua="http://www.aiim.org/pdfua/ns/id/" xmlns:dc="http://purl.org/dc/elements/1.1/">
         <!-- <ua:part>1</ua:part> -->

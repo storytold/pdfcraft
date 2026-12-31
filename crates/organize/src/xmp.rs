@@ -211,22 +211,25 @@ pub(crate) fn drop_page_ua_claim(doc: &mut Document) -> Result<(), OrganizeError
     Ok(())
 }
 
-/// A comment or CDATA section can quote a whole declaration, including its namespace.
+/// A comment, CDATA section or processing instruction can quote a whole declaration.
 /// Omit those literals when finding the claim and copy them verbatim when removing it.
 /// An unfinished or unfamiliar declaration makes the packet unsuitable for editing.
 fn without_ua_claim(xmp: &str) -> Option<String> {
     fn pass(mut rest: &str, names: &[String]) -> Option<String> {
         let mut out = String::with_capacity(rest.len());
-        while let Some((markup, literal)) = rest.split_once("<!") {
+        while let Some(at) = rest.as_bytes().windows(2).position(|pair| matches!(pair, b"<!" | b"<?")) {
+            let (markup, literal) = rest.split_at_checked(at)?;
             out.push_str(remove_all(markup, names).as_deref().unwrap_or(markup));
-            let end = if literal.starts_with("--") {
+            let end = if literal.starts_with("<?") {
+                "?>"
+            } else if literal.starts_with("<!--") {
                 "-->"
-            } else if literal.starts_with("[CDATA[") {
+            } else if literal.starts_with("<![CDATA[") {
                 "]]>"
             } else {
                 return None;
             };
-            let (_, tail) = literal.split_once(end)?;
+            let (_, tail) = literal.get(2..)?.split_once(end)?;
             if !names.is_empty() {
                 out.push_str(rest.get(markup.len()..rest.len() - tail.len())?);
             }
@@ -337,16 +340,7 @@ thread_local! {
 
 /// The text of the property `name` in `xmp`, element or attribute form (see [`info_value`]).
 fn get_property(xmp: &str, name: &str, shape: Shape) -> Option<String> {
-    let value = if let Some((start, end)) = element_span(xmp, name) {
-        let element = xmp.get(start..end)?;
-        let open_end = element.find('>')?;
-        // `<dc:title/>`: no value.
-        if element.get(..open_end)?.ends_with('/') {
-            return None;
-        }
-        let inner = element.get(open_end + 1..)?;
-        // Up to the end tag, which `element_span` lets have white space before its `>`.
-        let inner = inner.get(..inner.rfind(&format!("</{name}"))?)?;
+    let value = if let Some(inner) = element_content(xmp, name) {
         let items = list_items(inner);
         if items.is_empty() {
             // An empty `<rdf:Alt/>` or `<rdf:Seq></rdf:Seq>` has no value, not its markup.
@@ -497,6 +491,18 @@ fn insert_description(xmp: &str, name: &str, ns: &str, element: &str) -> Option<
     Some(out)
 }
 
+/// The raw content between the tags matched by the editor. A self-closing element is empty.
+pub(super) fn element_content<'a>(xmp: &'a str, name: &str) -> Option<&'a str> {
+    let (start, end) = element_span(xmp, name)?;
+    let element = xmp.get(start..end)?;
+    let (open, inner) = element.split_once('>')?;
+    if open.ends_with('/') {
+        return Some("");
+    }
+    // The end tag may have whitespace before its closing bracket.
+    inner.get(..inner.rfind(&format!("</{name}"))?)
+}
+
 /// Where the element `name` is in `xmp`, from its `<` to past its end tag (or past `/>`).
 fn element_span(xmp: &str, name: &str) -> Option<(usize, usize)> {
     let open = format!("<{name}");
@@ -585,6 +591,18 @@ mod tests {
    <dc:creator><rdf:Seq><rdf:li>Old Author</rdf:li></rdf:Seq></dc:creator>\n\
    <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">Old subject</rdf:li></rdf:Alt></dc:description>\n\
   </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
+
+    #[test]
+    fn pdfua_removal_preserves_processing_instructions() {
+        let packet = PACKET.replace(
+            "</rdf:RDF>",
+            r#"<rdf:Description xmlns:u="http://www.aiim.org/pdfua/ns/id/"><?example <u:part>1</u:part> ?></rdf:Description></rdf:RDF>"#,
+        );
+        let claim = packet.replace("<?example", "<u:part>1</u:part><?example");
+        assert_eq!(without_ua_claim(&claim).as_deref(), Some(packet.as_str()));
+        assert_eq!(without_ua_claim(&packet), None);
+        assert_eq!(without_ua_claim(&format!("{claim}<?unfinished")), None);
+    }
 
     #[test]
     fn unescape_rejects_signs_in_numeric_references() {

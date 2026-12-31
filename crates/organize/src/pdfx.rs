@@ -292,9 +292,7 @@ fn xmp_value(xmp: &str, key: &str) -> Option<String> {
         let rest = rest.get(quote.len_utf8()..)?;
         return rest.find(quote).and_then(|end| rest.get(..end)).map(unescape).filter(|v| !v.is_empty());
     }
-    let open = format!("<{key}>");
-    let rest = xmp.get(xmp.find(&open)? + open.len()..)?;
-    let value = rest.get(..rest.find(&format!("</{key}>"))?)?;
+    let value = crate::xmp::element_content(xmp, key)?;
     Some(unescape(value.trim())).filter(|v| !v.is_empty())
 }
 
