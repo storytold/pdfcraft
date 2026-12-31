@@ -20702,6 +20702,44 @@ fn xfa_calculations_show_after_a_script_empties_an_earlier_value() {
     }
 }
 
+/// A copy that shows a value kept outside the form's data follows the field that first writes that
+/// value inside it, typed or set by a script, as it does once the file is opened again.
+#[test]
+fn xfa_copies_follow_the_first_value_written_inside_the_form() {
+    let two = format!(r#"<subform name="two" layout="tb">{}</subform>"#, earlier_field("client", "", r#"<bind match="global"/>"#));
+    let soms = ["form[0].client[0]", "form[0].two[0].client[0]"];
+    for (script, default, after) in [
+        (None, "", ["9", "9"]),
+        (Some("form.client.rawValue = '9';"), "", ["9", "9"]),
+        (Some("form.client.rawValue = '7'; form.two.client.rawValue = '9';"), "", ["9", "9"]),
+        (Some("form.two.client.rawValue = '9';"), "", ["", "9"]),
+        (Some("xfa.host.resetData('form.client');"), "9", ["9", "9"]),
+        (Some("xfa.host.resetData();"), "9", ["9", "9"]),
+    ] {
+        let button = format!(
+            r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">{}</script></event></field>"#,
+            script.unwrap_or_default()
+        );
+        let plain = earlier_field("client", "", &format!("<value><text>{default}</text></value>"));
+        let xdp = earlier_form(&(plain + &two + &button), "<two/>").replace("<xfa:data>", "<xfa:data><client>8</client>");
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let shown = |s: &Session, id| xfa_shown(s, id, &soms).iter().map(|value| value.concat()).collect::<Vec<_>>();
+        assert_eq!(shown(&s, id), [default, "8"], "{script:?}");
+        if script.is_some() {
+            let button = xfa_field_name(&s, id, "form[0].go[0]");
+            assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None, "{script:?}");
+        } else {
+            let name = xfa_field_name(&s, id, soms[0]);
+            s.apply(id, Edit::SetFieldValue { name, value: FieldValue::Text("9".into()) }).unwrap();
+        }
+        assert_eq!(shown(&s, id), after, "{script:?}");
+        let saved = s.save_bytes(id).unwrap();
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(shown(&s, again), after, "{script:?} opened again");
+    }
+}
+
 /// A script may set a choice of global check boxes through any of them: the box of the value goes
 /// on, and the data holds it for the calculations.
 #[test]

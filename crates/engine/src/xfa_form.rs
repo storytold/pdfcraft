@@ -740,16 +740,16 @@ pub(crate) fn xfa_share_bound_values(
     if changed.is_empty() || !pdfcraft_xfa::has_shared_bindings(tpl) {
         return Ok(SharedWrite::default());
     }
-    let bound_data = global_data(doc, tpl);
+    let mut bound_data = global_data(doc, tpl);
     let data = xfa_field_data(doc);
     let passwords = password_objects(doc);
     // The data node a field shares with others, if it does (buttons and signatures hold no value).
-    let shared_node = |f: &pdfcraft_xfa::FieldDatum| -> Option<Node> {
+    let shared_node = |f: &pdfcraft_xfa::FieldDatum, bound_data: Option<&pdfcraft_xfa::DataNode>| -> Option<Node> {
         if matches!(f.data, pdfcraft_xfa::FieldData::None) {
             return None;
         }
         let som = field_som(doc, f.obj, &f.name);
-        let path = pdfcraft_xfa::bound_path(tpl, bound_data.as_ref(), &som);
+        let path = pdfcraft_xfa::bound_path(tpl, bound_data, &som);
         let bind = pdfcraft_xfa::shared_bind_at(tpl, &som, &path)?;
         (!path.is_empty()).then_some((path, bind, passwords.contains(&f.obj)))
     };
@@ -771,7 +771,7 @@ pub(crate) fn xfa_share_bound_values(
             None => by_name.get(name.as_str()).copied(),
         };
         let Some(f) = found else { continue };
-        let Some(node) = shared_node(f) else { continue };
+        let Some(node) = shared_node(f, bound_data.as_ref()) else { continue };
         edited.push((node, f));
     }
     // In a choice of check boxes the one turned on wins, whatever others were turned off after it.
@@ -784,6 +784,14 @@ pub(crate) fn xfa_share_bound_values(
     }
     if winners.is_empty() {
         return Ok(SharedWrite::default());
+    }
+    // A value may make its node: copies that showed one outside the form's data then bind to it.
+    if let Some(data) = &mut bound_data {
+        for (path, ..) in nodes.iter().filter(|(path, ..)| pdfcraft_xfa::is_global_node(tpl, path)) {
+            if data.get(path).is_none() {
+                data.apply(&pdfcraft_xfa::DataOp::Value { path: path.clone(), text: String::new() });
+            }
+        }
     }
     let won: HashSet<pdfcraft_cos::ObjRef> = winners.iter().map(|f| f.obj).collect();
     let node_paths: HashSet<&pdfcraft_xfa::DataPath> = nodes.iter().map(|(path, ..)| path).collect();

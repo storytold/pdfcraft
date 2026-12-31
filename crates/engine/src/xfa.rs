@@ -898,14 +898,25 @@ impl<'a, 'b> Runner<'a, 'b> {
             text = chosen_box.unwrap_or_default();
         }
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
-            self.value_op(som, path, text);
+            let is_new = self.is_new_global(&path);
+            self.value_op(som, path.clone(), text);
             changed = true;
+            if is_new {
+                self.by_path = None;
+                self.set_value_at(path, som, value);
+            }
         }
         if changed {
             self.changes.values += 1;
             self.embedded_changed |= embedded;
         }
         changed
+    }
+
+    /// Whether a write at `path` makes a global value's node: copies that showed one outside the
+    /// form's data then bind to it.
+    fn is_new_global(&self, path: &pdfcraft_xfa::DataPath) -> bool {
+        pdfcraft_xfa::is_global_node(self.tpl, path) && self.data.as_ref().is_none_or(|d| d.get(path).is_none())
     }
 
     /// Write what the scripts changed so far: the data as one rewrite, the field values, the
@@ -1057,8 +1068,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         for (path, som, default) in defaults.values {
             // The widgets that show the value before it changes, those not named here too.
             let is_shown = !self.widgets_at(&path).is_empty();
+            let is_new = self.is_new_global(&path);
             self.reset_data(path.clone(), default.clone());
-            if is_shown {
+            if is_new {
+                self.by_path = None;
+            }
+            if is_shown || is_new {
                 self.set_value_at(path, &som, &default);
             }
         }
