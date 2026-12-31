@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use pdfcraft_cos::{Document, ObjRef, Object};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::metadata::Search;
 
@@ -29,8 +29,10 @@ pub struct Elsewhere {
     /// Bookmarks (outline items) whose title holds it.
     pub bookmarks: usize,
     /// Embedded files whose name in the document's list of attachments (`/EmbeddedFiles`),
-    /// file name (`/F`, `/UF`) or description (`/Desc`) holds it, and file attachment
-    /// annotations whose file's name or description does.
+    /// file name (`/F`, `/UF`) or description (`/Desc`) holds it, or whose contents do, and file
+    /// attachment annotations whose file's name, description or contents do. An embedded file
+    /// whose contents can't be read in full (damaged, larger than the search reads, or past the
+    /// bytes the search reads for all of them) counts, as a place that can't be read does.
     pub attachments: usize,
     /// Annotations left on the pages (not form field widgets or pop-ups) whose text
     /// (`/Contents`, rich text `/RC`, subject `/Subj`) or author (`/T`) holds it.
@@ -50,6 +52,11 @@ impl Elsewhere {
     }
 }
 
+/// Most decoded bytes of one embedded file the search reads. A larger one counts as holding the text.
+const MAX_EMBEDDED_BYTES: usize = 16 << 20;
+/// Most decoded bytes of all the embedded files the search reads together. Past it, each further
+/// embedded file counts as holding the text.
+const MAX_EMBEDDED_TOTAL: usize = 64 << 20;
 /// The most outline items read.
 const MAX_OUTLINE_ITEMS: usize = 100_000;
 /// The most name-tree nodes read, and how deep the tree is followed.
@@ -67,9 +74,10 @@ pub(crate) fn find(doc: &Document, removed: &[String], complete: bool) -> Elsewh
     let hit = |o: Option<&Object>| {
         o.and_then(|o| doc.resolve(o).as_string().map(crate::metadata::text_string)).is_some_and(|t| !t.trim().is_empty() && search.text(&t))
     };
+    let mut budget = DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX);
     Elsewhere {
         bookmarks: bookmarks(doc, &hit),
-        attachments: attachments(doc, &hit),
+        attachments: attachments(doc, &search, &hit, &mut budget),
         comments: comments(doc, &search, &hit),
         xmp: xmp(doc, &search),
         unsearched: search.is_everything(),
@@ -105,11 +113,12 @@ fn bookmarks(doc: &Document, hit: &dyn Fn(Option<&Object>) -> bool) -> usize {
     n
 }
 
-/// Embedded files in the `/EmbeddedFiles` name tree whose name, file name or description holds
-/// the text, and file attachment annotations whose file's do.
-fn attachments(doc: &Document, hit: &dyn Fn(Option<&Object>) -> bool) -> usize {
-    let file = |spec: Option<&Object>| {
-        spec.and_then(|s| doc.resolve(s).as_dict().cloned()).is_some_and(|d| [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit(d.get(k))))
+/// Embedded files in the `/EmbeddedFiles` name tree whose name, file name, description or contents
+/// hold the text, and file attachment annotations whose file's do.
+fn attachments(doc: &Document, search: &Search, hit: &dyn Fn(Option<&Object>) -> bool, budget: &mut DecodeBudget) -> usize {
+    let mut file = |spec: Option<&Object>| {
+        let Some(d) = spec.and_then(|s| doc.resolve(s).as_dict().cloned()) else { return false };
+        [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit(d.get(k))) || embedded_holds(doc, search, budget, &d)
     };
     let mut n = 0usize;
     let tree = doc
@@ -152,6 +161,21 @@ fn attachments(doc: &Document, hit: &dyn Fn(Option<&Object>) -> bool) -> usize {
         }
     }
     n
+}
+
+/// Whether the embedded file `spec` holds the text in one of its `/EF` streams. A stream that can't
+/// be read in full (damaged, larger than [`MAX_EMBEDDED_BYTES`], or more than the bytes left of
+/// `budget`) counts as holding it: it may, and nothing shows that it doesn't. Its bytes are read as
+/// text, lossily, so a binary file is searched for whatever text it holds.
+fn embedded_holds(doc: &Document, search: &Search, budget: &mut DecodeBudget, spec: &Dict) -> bool {
+    let Some(ef) = spec.get(b"EF").and_then(|e| doc.resolve(e).as_dict().cloned()) else { return false };
+    ef.iter().any(|(_, v)| match &*doc.resolve(v) {
+        Object::Stream(s) => match budget.decode_with_damage(doc, s, MAX_EMBEDDED_BYTES) {
+            Ok((bytes, false)) => !bytes.is_empty() && search.text(&String::from_utf8_lossy(&bytes)),
+            _ => true,
+        },
+        _ => false,
+    })
 }
 
 /// Annotations on the pages, other than form field widgets and pop-ups (which show their

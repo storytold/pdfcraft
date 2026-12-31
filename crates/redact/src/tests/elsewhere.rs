@@ -111,3 +111,29 @@ fn a_looping_outline_is_read_once() {
     let r = apply(&mut doc, None).unwrap();
     assert_eq!(r.still_holding.bookmarks, 2, "{r:?}");
 }
+
+/// An embedded file's contents are searched, whatever its name says: one whose contents hold the
+/// removed text counts, one whose contents don't does not, and one that can't be read in full
+/// counts, since it may hold it.
+#[test]
+fn attachments_are_searched_by_their_contents() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 7 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (Codename BLUEFIN report) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Names [(a.bin) 8 0 R (b.bin) 9 0 R (c.bin) 10 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (a.bin) /EF << /F 11 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (b.bin) /EF << /F 12 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (c.bin) /EF << /F 13 0 R >> >>".to_vec(),
+        stream("", b"Draft of the BLUEFIN plan"),
+        stream("", b"Quarterly figures"),
+        stream("/Filter /FlateDecode", b"not compressed data"),
+    ];
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[55.0, 95.0, 90.0, 110.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.still_holding, Elsewhere { attachments: 2, ..Default::default() }, "{r:?}");
+}
