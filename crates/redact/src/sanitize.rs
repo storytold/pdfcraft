@@ -420,6 +420,93 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
     }
 }
 
+/// Annotations that embed media or a 3D model. Their embedded data is an attachment's, so Attachments
+/// removes it.
+const MEDIA_SUBTYPES: [&[u8]; 4] = [b"Movie", b"RichMedia", b"3D", b"Screen"];
+
+/// What holds the embedded data of a multimedia annotation: a file specification's embedded file
+/// stream (`/EF`, where a movie, a media clip, a rich media asset or a 3D model is filed), and a 3D
+/// annotation's model (`/3DD`, a stream or a file specification).
+const MEDIA_DATA: [&[u8]; 2] = [b"EF", b"3DD"];
+
+/// Whether `o`, a reference or an annotation written in place, is one of [`MEDIA_SUBTYPES`].
+fn media_annotation(doc: &Document, o: &Object) -> bool {
+    doc.resolve(o).as_dict().is_some_and(|d| d.name(b"Subtype").is_some_and(|s| MEDIA_SUBTYPES.contains(&s)))
+}
+
+/// The holders of [`MEDIA_DATA`] within the multimedia annotations on the pages, as [`owners`] finds
+/// them for the whole document, and how many dictionaries hold each key. Only those annotations and
+/// what they hold or name are read, not every object of the file, so a document without multimedia
+/// costs one walk of its page annotations.
+fn media_owners(doc: &Document) -> Result<(Vec<usize>, Holders), RedactError> {
+    let mut held = vec![0; MEDIA_DATA.len()];
+    let mut holders = Vec::new();
+    let mut next: Vec<(ObjRef, Held)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for page in pdfcraft_model::pages(doc) {
+        for a in crate::annots_of(doc, &page.dict) {
+            if !media_annotation(doc, &a) {
+                continue;
+            }
+            match a.as_ref() {
+                Some(r) => {
+                    if seen.insert((r, Held::Owner)) && find_owned(&doc.get(r), Held::Owner, &MEDIA_DATA, &mut held, &mut next, 0)? {
+                        holders.push((r, Held::Owner));
+                    }
+                }
+                // Written in place in the page's list: its entries are edited there (strip_media_data).
+                None => {
+                    find_owned(&a, Held::Owner, &MEDIA_DATA, &mut held, &mut next, 0)?;
+                }
+            }
+        }
+    }
+    while let Some((r, role)) = next.pop() {
+        if seen.insert((r, role)) && find_owned(&doc.get(r), role, &MEDIA_DATA, &mut held, &mut next, 0)? {
+            holders.push((r, role));
+        }
+    }
+    Ok((held, holders))
+}
+
+/// Removes [`MEDIA_DATA`] from the multimedia annotations and what they name ([`media_owners`]): the
+/// objects they name are stripped where they are, and annotations written in a page's list are
+/// stripped in that list. The embedded streams left unreferenced go with the next full save.
+fn strip_media_data(doc: &mut Document) -> Result<(), RedactError> {
+    let (_, holders) = media_owners(doc)?;
+    for (r, role) in holders {
+        let mut o = (*doc.get(r)).clone();
+        strip_owned(&mut o, role, &MEDIA_DATA, 0);
+        doc.set(r, o);
+    }
+    for page in pdfcraft_model::pages(doc) {
+        let Some(annots) = page.dict.get(b"Annots").cloned() else { continue };
+        let (list_ref, mut list) = match annots {
+            Object::Ref(r) => (Some(r), (*doc.get(r)).clone()),
+            other => (None, other),
+        };
+        let Object::Array(items) = &mut list else { continue };
+        let mut changed = false;
+        for item in items.iter_mut() {
+            if item.as_ref().is_none() && media_annotation(doc, item) {
+                strip_owned(item, Held::Owner, &MEDIA_DATA, 0);
+                changed = true;
+            }
+        }
+        if changed {
+            match list_ref {
+                Some(r) => doc.set(r, list),
+                None => {
+                    doc.update_dict(page.obj, |d| {
+                        d.set(b"Annots".to_vec(), list);
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The pages that hold a thumbnail (`/Thumb`), a picture of the page as it was whatever was removed
 /// from it since (#6749). Only a page's own entry is one: elsewhere `/Thumb` can be a name a
 /// producer chose (a collection item's field), so it is not swept like an [`OWNED`] key.
@@ -1005,6 +1092,8 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                     sub(doc, names(), b"EmbeddedFiles").map_or(0, |t| name_tree_len(doc, &t))
                         + count_sub(b"FileAttachment")
                         + owned(Hidden::Attachments)
+                        // a movie's, rich media's, 3D model's or screen's embedded data (one that can't be read counts)
+                        + media_owners(doc).map_or(1, |(held, _)| held.iter().sum::<usize>())
                 }
                 Hidden::Comments => annots().iter().filter(|a| is_comment(a.name(b"Subtype").unwrap_or(b""))).count(),
                 Hidden::FormFields => {
@@ -1373,6 +1462,10 @@ pub(crate) fn remove_counted(
             strip_owned(&mut o, role, &keys, 0);
             doc.set(r, o);
         }
+    }
+    // The embedded data of multimedia annotations (a movie's file, a 3D model) is an attachment too.
+    if which.contains(&Hidden::Attachments) {
+        strip_media_data(doc)?;
     }
     // Images taken off their page (Delete Image, Replace Image) are still listed in its
     // resources: the full rewrite would keep them. Unlinking them is a removal of its own.

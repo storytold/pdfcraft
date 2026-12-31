@@ -44,6 +44,29 @@ fn removing_scripts_takes_the_xfa_packets_and_the_scan_counts_them() {
     assert!(acro.get(b"XFA").is_none(), "/XFA is gone from the saved AcroForm");
 }
 
+/// A movie's file and a 3D model are embedded data of multimedia annotations. Attachments counts
+/// them and removes them, whether the annotation is an object of its own or written in its page's
+/// list, and the saved file keeps neither.
+#[test]
+fn multimedia_embedded_data_is_an_attachment() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R << /Type /Annot /Subtype /3D /Rect [60 0 110 50] /3DD 8 0 R >>] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Movie /Rect [0 0 50 50] /Movie << /F 6 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (clip.mp4) /EF << /F 7 0 R >> >>".to_vec(),
+        stream("", b"MOVIE-SECRET"),
+        stream("", b"MODEL-SECRET"),
+    ];
+    let mut doc = pdf(objs);
+    assert_eq!(scan_only(&doc, &[Hidden::Attachments]), [(Hidden::Attachments, 2)], "the movie's file and the 3D model count");
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "MOVIE-SECRET"), "the movie's embedded file survived");
+    assert!(!holds(&bytes, "MODEL-SECRET"), "the 3D model survived");
+}
+
 /// A hidden template page (`/Names /Templates`) is not one of the document's pages, but it still
 /// holds its content: full removal (Sanitize Document) takes it out of the saved file.
 #[test]
