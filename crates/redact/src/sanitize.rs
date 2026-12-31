@@ -137,33 +137,34 @@ fn names_tree_count(doc: &Document, cat: &Dict, key: &[u8]) -> usize {
     }
 }
 
-/// The dictionary `key` of `d` holds: `Ok(None)` when it is absent or null, `Err(())` when it is
-/// present but isn't a dictionary.
+/// The dictionary `key` of `d` holds: `Ok(None)` only when the entry is absent, `Err(())` when it is
+/// present but isn't a dictionary. A present entry that resolves to null (a broken indirect carrier
+/// included) is not absent: it is malformed.
 fn dict_entry(doc: &Document, d: &Dict, key: &[u8]) -> Result<Option<Dict>, ()> {
     let Some(o) = d.get(key) else { return Ok(None) };
     let held = doc.resolve(o);
-    match &*held {
-        Object::Null => Ok(None),
-        other => other.as_dict().cloned().map(Some).ok_or(()),
-    }
+    held.as_dict().cloned().map(Some).ok_or(())
 }
 
-/// Whether the catalog's `/Names` is present but isn't a dictionary: the name trees it holds can't be
-/// read, so removing what they hold is refused.
-fn names_malformed(doc: &Document, cat: &Dict) -> bool {
-    dict_entry(doc, cat, b"Names").is_err()
+/// Whether the catalog's `/Names`, or the `key` tree in it (`/EmbeddedFiles` or `/JavaScript`), is
+/// present but isn't a dictionary: the name trees it holds can't be read, so removing what they hold is
+/// refused.
+fn names_tree_malformed(doc: &Document, cat: &Dict, key: &[u8]) -> bool {
+    match dict_entry(doc, cat, b"Names") {
+        Err(()) => true,
+        Ok(None) => false,
+        Ok(Some(names)) => dict_entry(doc, &names, key).is_err(),
+    }
 }
 
 fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, visited: &mut usize) -> usize {
     *visited = visited.saturating_add(1);
     // A `/Names` or `/Kids` that is present but isn't an array is a malformed node, counted as one
     // unknown entry (an odd-length `/Names` has a key without its value, and counts it too).
-    let leaves = match node.get(b"Names").map(|n| doc.resolve(n)) {
-        Some(held) if !matches!(&*held, Object::Null) => held.as_array().map_or(1, |a| a.len().div_ceil(2)),
-        _ => 0,
-    };
+    // A present `/Names` that resolves to null is malformed too, as one that isn't an array is.
+    let leaves = node.get(b"Names").map_or(0, |n| doc.resolve(n).as_array().map_or(1, |a| a.len().div_ceil(2)));
     let kids_held = node.get(b"Kids").map(|k| doc.resolve(k));
-    let malformed_kids = kids_held.as_deref().is_some_and(|k| !matches!(k, Object::Null) && k.as_array().is_none());
+    let malformed_kids = kids_held.as_deref().is_some_and(|k| k.as_array().is_none());
     let kids = kids_held.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
     // Past a limit, the node's own entries are counted and what lies below it is not read: it may
     // hold entries, so it counts as one more (a tree that is too deep is never taken for an empty
@@ -1619,11 +1620,22 @@ pub(crate) fn remove_counted(
 ) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
     let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
-    // A `/Names` that is present but isn't a dictionary may hold the embedded files and scripts these
-    // categories remove, and can't be taken apart: refused before anything changes.
-    if names_malformed(doc, &root_dict) && which.iter().any(|h| matches!(h, Hidden::Attachments | Hidden::LinksActionsScripts)) {
+    // A `/Names`, or the `/EmbeddedFiles` or `/JavaScript` tree in it, that is present but isn't a
+    // dictionary (a null included) may hold the embedded files and scripts these categories remove,
+    // and can't be taken apart: refused before anything changes.
+    if (which.contains(&Hidden::Attachments) && names_tree_malformed(doc, &root_dict, b"EmbeddedFiles"))
+        || (which.contains(&Hidden::LinksActionsScripts) && names_tree_malformed(doc, &root_dict, b"JavaScript"))
+    {
         return Err(RedactError::Refused(
-            "the catalog's /Names isn't a dictionary, so its embedded files and scripts can't be removed safely; nothing was changed".into(),
+            "the catalog's /Names, or a name tree in it, isn't a dictionary, so its embedded files and scripts can't be removed safely; nothing was changed".into(),
+        ));
+    }
+    // A malformed `/RF` (see `crate::elsewhere::rf_items`) names related files that can't be read or
+    // taken apart, so, as with a malformed name tree, removing attachments is refused before anything
+    // changes.
+    if which.contains(&Hidden::Attachments) && owned_values(doc, b"RF")?.iter().any(|(_, _, rf)| crate::elsewhere::rf_items(doc, rf).is_none()) {
+        return Err(RedactError::Refused(
+            "a file specification's related files (/RF) are malformed, so they can't be removed safely; nothing was changed".into(),
         ));
     }
     // The template pages are read in full before anything changes, so a tree that can't be read

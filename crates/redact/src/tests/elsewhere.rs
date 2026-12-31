@@ -347,15 +347,40 @@ fn a_related_file_of_an_attachment_is_searched() {
     assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
 }
 
-/// A catalog `/Names` that is present but isn't a dictionary may hold the embedded files, so it counts as
-/// one unknown place rather than as an empty name list.
+/// A file specification whose related files (`/RF`) are malformed (a group of names with no streams, or
+/// a null value) holds unknown contents, so the search counts it as one place, never as empty. A
+/// specification with no `/RF` at all still counts nothing.
+#[test]
+fn a_malformed_related_file_value_is_unknown_not_empty() {
+    let with_spec = |spec: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Names [(main.txt) 6 0 R] >>".to_vec(),
+            format!("<< /Type /Filespec /F (main.txt) {spec} >>").into_bytes(),
+            b"null".to_vec(),
+        ])
+    };
+    for spec in ["/RF << /DOS [(x.txt)] >>", "/RF 7 0 R"] {
+        assert_eq!(crate::elsewhere::find(&with_spec(spec), &zephyrus(), true).attachments, 1, "{spec} counted as empty");
+    }
+    assert_eq!(crate::elsewhere::find(&with_spec(""), &zephyrus(), true).attachments, 0, "an absent related file counted as unknown");
+}
+
+/// A catalog `/Names` that is present but isn't a dictionary, a null included, may hold the embedded files,
+/// so it counts as one unknown place rather than as an empty name list.
 #[test]
 fn a_malformed_catalog_names_entry_counts_as_unknown() {
-    let doc = pdf(vec![
-        b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
-        stream("", b"BT ET"),
-    ]);
-    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+    for names in ["42", "5 0 R"] {
+        let doc = pdf(vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /Names {names} >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"null".to_vec(),
+        ]);
+        assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1, "/Names {names}");
+    }
 }

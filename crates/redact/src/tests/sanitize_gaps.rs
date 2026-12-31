@@ -388,9 +388,11 @@ fn a_rich_media_asset_is_an_attachment() {
 /// document as it was: read as empty, the form's pages would go unchecked.
 #[test]
 fn a_malformed_templates_entry_refuses_removal_and_is_counted() {
+    // `/Shared` keeps the template page reachable from the trailer: a full save writes only what the
+    // trailer reaches, so without it the page would be missing from the saved bytes before any removal.
     let catalogs: [&[u8]; 3] = [
-        b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>",
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates 42 >> >>",
+        b"<< /Type /Catalog /Pages 2 0 R /Names 42 /Shared 5 0 R >>",
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates 42 >> /Shared 5 0 R >>",
         b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates [5 0 R] >> >>",
     ];
     for catalog in catalogs {
@@ -406,7 +408,9 @@ fn a_malformed_templates_entry_refuses_removal_and_is_counted() {
 #[test]
 fn an_inline_template_entry_that_is_not_a_page_refuses_removal() {
     for entry in ["42", "null", "<< /Type /Font >>"] {
-        let catalog = format!("<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) {entry}] >> >> >>");
+        // `/Shared` keeps the template page reachable from the trailer, so the saved bytes hold its content
+        // before any removal (see `a_malformed_templates_entry_refuses_removal_and_is_counted`).
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(t) {entry}] >> >> /Shared 5 0 R >>");
         let mut doc = template_fixture(catalog.as_bytes());
         assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err(), "{entry} was passed over");
         assert!(holds(&saved_bytes(&doc), "TEMPLATE-SECRET"), "a refused removal changed the document");
@@ -433,8 +437,24 @@ fn a_template_entry_naming_a_visible_page_through_a_chain_keeps_it() {
         let bytes = saved_bytes(&doc);
         assert!(holds(&bytes, "VISIBLE-TEXT"), "kids {kids}, entry {entry}: the visible page lost its content");
         let saved = Document::open(Arc::new(bytes)).unwrap();
-        assert_eq!(pdfcraft_model::pages(&saved).len(), 1, "kids {kids}, entry {entry}: the visible page tree changed");
+        assert_eq!(listed_pages(&saved), 1, "kids {kids}, entry {entry}: the visible page tree changed");
     }
+}
+
+/// The pages the page tree root of a saved file lists, counting each kid that is a page once its
+/// reference chain is followed. `pdfcraft_model::pages` reads each kid as it is written, so it misses a
+/// kid that is a reference to a reference (which a save keeps); this count doesn't depend on that.
+fn listed_pages(doc: &Document) -> usize {
+    let catalog = doc.get(doc.root().expect("the file has a catalog"));
+    let page_tree = catalog.as_dict().and_then(|c| c.get(b"Pages").cloned()).expect("the catalog has a page tree");
+    let root = doc.resolve(&page_tree);
+    let kids = root.as_dict().and_then(|p| p.get(b"Kids").cloned()).expect("the page tree root has kids");
+    let kids = doc.resolve(&kids);
+    kids.as_array()
+        .expect("the kids are an array")
+        .iter()
+        .filter(|kid| doc.resolve(kid).as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page")))
+        .count()
 }
 
 /// The app writes a hidden template page as `/Type /Template`, not `/Type /Page`. Form fields removal
@@ -569,4 +589,68 @@ fn a_related_file_of_a_specification_is_removed_with_attachments() {
     assert!(!holds(&bytes, "RELATED-SECRET"), "the related file survived attachments removal");
     assert!(holds(&bytes, "main.txt"), "the specification the action names was removed too");
     Document::open(Arc::new(bytes)).expect("the saved file reads back");
+}
+
+/// A document of one visible page whose catalog is `catalog`, with object 5 a null object: a carrier
+/// that is present and resolves to null.
+fn plain_catalog_with_null(catalog: &[u8]) -> Document {
+    pdf(vec![
+        catalog.to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"null".to_vec(),
+    ])
+}
+
+/// A `/Names`, `/EmbeddedFiles` or `/JavaScript` entry that is present and resolves to null (an indirect
+/// null object) is unknown, as a malformed one is: the scan counts it under its category, and removal is
+/// refused with the document as it was, so the tree it stood for is never taken apart unseen.
+#[test]
+fn a_null_name_tree_carrier_is_unknown_and_refuses_removal() {
+    let rows: [(&[u8], Hidden); 4] = [
+        (b"<< /Type /Catalog /Pages 2 0 R /Names 5 0 R >>", Hidden::Attachments),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names 5 0 R >>", Hidden::LinksActionsScripts),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>", Hidden::Attachments),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 5 0 R >> >>", Hidden::LinksActionsScripts),
+    ];
+    for (catalog, h) in rows {
+        let what = String::from_utf8_lossy(catalog).into_owned();
+        let mut doc = plain_catalog_with_null(catalog);
+        assert_eq!(scan_only(&doc, &[h]), [(h, 1)], "{h:?} for {what}");
+        let before = saved_bytes(&doc);
+        assert!(remove_hidden(&mut doc, &[h]).is_err(), "{h:?} was removed through a null carrier: {what}");
+        assert_eq!(saved_bytes(&doc), before, "a refused removal changed the document: {what}");
+        Document::open(Arc::new(before)).expect("the document still reads back");
+    }
+}
+
+/// A file specification whose related files (`/RF`) are malformed is unknown: the scan counts it, and
+/// removing attachments is refused with the document as it was, since the streams it names can't be
+/// taken apart. The values are a group of names with no stream, a group with a name left without its
+/// stream at the end, and a null (a broken indirect value).
+#[test]
+fn a_malformed_related_file_value_refuses_attachment_removal() {
+    for rf in ["<< /DOS [(x.txt)] >>", "<< /DOS [(x.txt) 9 0 R (y.txt)] >>", "8 0 R"] {
+        let objs = || -> Vec<Vec<u8>> {
+            vec![
+                b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+                stream("", b"BT ET"),
+                b"<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".to_vec(),
+                b"<< /Title (Launch) /Parent 5 0 R /A << /S /Launch /F 7 0 R >> >>".to_vec(),
+                format!("<< /Type /Filespec /F (main.txt) /RF {rf} >>").into_bytes(),
+                b"null".to_vec(),
+                stream("", b"RELATED-SECRET"),
+            ]
+        };
+        let mut doc = pdf(objs());
+        assert_eq!(scan_only(&doc, &[Hidden::Attachments]), [(Hidden::Attachments, 1)], "{rf}: the malformed related files are counted");
+        let before = saved_bytes(&doc);
+        assert!(remove_hidden(&mut doc, &[Hidden::Attachments]).is_err(), "{rf}: attachments were removed past a malformed /RF");
+        assert_eq!(saved_bytes(&doc), before, "{rf}: a refused removal changed the document");
+        assert!(sanitize(&mut doc).is_err(), "{rf}: sanitize removed past a malformed /RF");
+        Document::open(Arc::new(before)).expect("the document still reads back");
+    }
 }

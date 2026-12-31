@@ -40,8 +40,8 @@ pub struct Elsewhere {
     /// full (damaged, larger than the search reads, or past the bytes the search reads for all of
     /// them) counts, as a place that can't be read does; so does a reference that is malformed or
     /// unreadable (a file specification that isn't a dictionary, an `/EF` that isn't a dictionary or
-    /// names no stream, a catalog `/Names` that isn't a dictionary): unknown is counted, never taken
-    /// for absent.
+    /// names no stream, a catalog `/Names` that isn't a dictionary, a null included, or a malformed
+    /// related-file value `/RF`): unknown is counted, never taken for absent.
     pub attachments: usize,
     /// Annotations left on the pages (not form field widgets or pop-ups) whose text
     /// (`/Contents`, rich text `/RC`, subject `/Subj`) or author (`/T`) holds it.
@@ -165,32 +165,13 @@ impl Contents<'_> {
     }
 
     /// The streams the related files (`/RF`) of a file specification name, each as [`Self::stream`]
-    /// reads it: `(holds, read just now)`. The value is a dictionary of related-file arrays, whose
-    /// file names are strings and whose other items are streams. A value that isn't a dictionary, or
-    /// holds no array, is one unknown stream.
+    /// reads it: `(holds, read just now)`. A malformed value (see [`rf_items`]) is one unknown stream,
+    /// never zero: it may name a file whose contents can't be read.
     fn rf_streams(&mut self, rf: &Object) -> Vec<(bool, bool)> {
-        let doc = self.doc;
-        let held = doc.resolve(rf);
-        let Some(groups) = held.as_dict() else { return vec![(true, true)] };
-        let groups: Vec<Object> = groups.iter().map(|(_, v)| v.clone()).collect();
-        if groups.is_empty() {
-            return vec![(true, true)];
+        match rf_items(self.doc, rf) {
+            Some(items) => items.iter().map(|item| self.stream(item)).collect(),
+            None => vec![(true, true)],
         }
-        let mut out = Vec::new();
-        for group in &groups {
-            let group = doc.resolve(group);
-            let Some(items) = group.as_array() else {
-                out.push((true, true));
-                continue;
-            };
-            for item in items {
-                if matches!(&*doc.resolve(item), Object::String(_)) {
-                    continue;
-                }
-                out.push(self.stream(item));
-            }
-        }
-        out
     }
 
     /// The places a file specification's `/RF` counts for: each of its streams that holds the text or
@@ -252,6 +233,44 @@ impl Contents<'_> {
     }
 }
 
+/// The stream items of a file specification's related files (`/RF`), in order, or `None` when the value
+/// is malformed. The value is a dictionary of groups, each an array that alternates a file name (a
+/// string) with its stream. It is malformed when it isn't a dictionary, is empty, has a group that isn't
+/// an array, has a name with no stream after it, or has an item that is neither a name nor a stream.
+/// A group with no items names no file, and is not malformed.
+///
+/// A malformed value is never read as holding no related files: removal refuses it, and the still-holding
+/// search counts it as one unknown place.
+pub(crate) fn rf_items(doc: &Document, rf: &Object) -> Option<Vec<Object>> {
+    let held = doc.resolve(rf);
+    let groups = held.as_dict()?;
+    if groups.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (_, group) in groups.iter() {
+        let group = doc.resolve(group);
+        // Whether the last item was a file name still waiting for its stream.
+        let mut named = false;
+        for item in group.as_array()? {
+            let value = doc.resolve(item);
+            match &*value {
+                Object::String(_) if named => return None,
+                Object::String(_) => named = true,
+                Object::Stream(_) => {
+                    named = false;
+                    out.push(item.clone());
+                }
+                _ => return None,
+            }
+        }
+        if named {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 /// Whether a dictionary is a file specification (ISO 32000-2 §7.11.3): typed `/Filespec`, or naming
 /// its file with `/F` or `/UF`. Anything else in a model's place is not known to be one.
 fn is_file_spec(d: &Dict) -> bool {
@@ -284,7 +303,8 @@ fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
 fn attachments(doc: &Document, search: &Search) -> usize {
     let mut c = Contents { doc, search, budget: DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX), read: HashMap::new(), specs: HashSet::new() };
     let mut n = 0usize;
-    // A `/Names` that is present but isn't a dictionary may hold the embedded files: one unknown place.
+    // A `/Names` that is present but isn't a dictionary, a null included, may hold the embedded files:
+    // one unknown place, never taken for absent.
     let names = doc.root().and_then(|r| doc.get(r).as_dict()?.get(b"Names").cloned());
     let tree = match names {
         None => None,
@@ -292,7 +312,6 @@ fn attachments(doc: &Document, search: &Search) -> usize {
             let held = doc.resolve(&names);
             match held.as_dict() {
                 Some(d) => d.get(b"EmbeddedFiles").cloned(),
-                None if matches!(&*held, Object::Null) => None,
                 None => {
                     n += 1;
                     None
