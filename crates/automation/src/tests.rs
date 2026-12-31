@@ -719,29 +719,46 @@ fn a_document_saved_to_a_new_path_saves_to_that_path_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A save over the file as this document last wrote it is allowed while another open document holds
-/// that file: it is the file's own writer saving again. The holder's own later save is refused, since
-/// the file has changed under it.
+/// A save over a file another open document holds is refused even when the file on disk is the bytes
+/// this document itself last wrote: the holder would change under the write. Neither document's save
+/// replaces the file, and the bytes stay as they were.
 #[test]
-fn a_save_over_its_own_last_save_is_allowed_while_another_document_holds_the_file() {
+fn a_save_over_its_own_last_save_is_refused_while_another_document_holds_the_file() {
     let dir = staging_dir("save-own-bytes-held");
     let mut a = Automation::new().with_root(&dir).unwrap();
     let writer = search_document(&mut a, 2);
     json(&mut a, "doc_save", json!({ "doc": writer.0, "path": "held.pdf" }));
-    let holder = json(&mut a, "doc_open", json!({ "path": "held.pdf" }))["doc"].clone();
+    let holder = json(&mut a, "doc_open", json!({ "path": "held.pdf" }))["doc"].as_u64().unwrap();
     let before = std::fs::read(dir.join("held.pdf")).unwrap();
     json(&mut a, "page_rotate", json!({ "doc": writer.0, "pages": [1], "degrees": 90 }));
-    json(&mut a, "doc_save", json!({ "doc": writer.0 }));
-    let after = std::fs::read(dir.join("held.pdf")).unwrap();
-    assert_ne!(after, before, "the writer's new version is saved");
+    let error = a.call("doc_save", &json!({ "doc": writer.0 })).unwrap_err().to_string();
+    assert!(error.contains("another open document"), "{error}");
+    assert_eq!(std::fs::read(dir.join("held.pdf")).unwrap(), before, "the writer does not replace the file its holder has open");
     let error = a.call("doc_save", &json!({ "doc": holder })).unwrap_err().to_string();
     assert!(error.contains("another open document"), "{error}");
-    assert_eq!(std::fs::read(dir.join("held.pdf")).unwrap(), after, "the holder does not replace the writer's version");
+    assert_eq!(std::fs::read(dir.join("held.pdf")).unwrap(), before, "the holder does not replace it either");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A document under another name with the same bytes is no exception: the file is still open in its
+/// own document, so a save to it is refused and its bytes are left alone.
+#[test]
+fn a_save_over_a_file_another_document_holds_is_refused_even_when_an_open_copy_has_the_same_bytes() {
+    let dir = staging_dir("save-identical-elsewhere");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let holder = search_document(&mut a, 2);
+    json(&mut a, "doc_save", json!({ "doc": holder.0, "path": "x.pdf" }));
+    std::fs::copy(dir.join("x.pdf"), dir.join("y.pdf")).unwrap();
+    let before = std::fs::read(dir.join("x.pdf")).unwrap();
+    let other = json(&mut a, "doc_open", json!({ "path": "y.pdf" }))["doc"].as_u64().unwrap();
+    let error = a.call("doc_save", &json!({ "doc": other, "path": "x.pdf" })).unwrap_err().to_string();
+    assert!(error.contains("another open document"), "{error}");
+    assert_eq!(std::fs::read(dir.join("x.pdf")).unwrap(), before, "the file its document holds keeps its bytes");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A save over a file another open document holds is refused once the file has diverged from what
-/// this document last wrote: another program changed it, so the bytes there are not this document's.
+/// this document last wrote too: another program changed it, and the holder's copy is left alone.
 #[test]
 fn a_save_over_a_held_file_that_diverged_from_its_last_save_is_refused() {
     let dir = staging_dir("save-diverged-held");

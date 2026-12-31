@@ -15146,6 +15146,9 @@ fn private_crops_with_nested_state_resize_save_reopen_through_tools() {
         let re = ok(&mut a, "doc_open", json!({"path":"out/resized.pdf"}))["doc"].as_u64().unwrap();
         assert_eq!(ok(&mut a, "page_images", json!({"doc":re,"page":1})), images);
         assert_eq!(a.call("page_render", &json!({"doc":re,"page":1,"dpi":72})).unwrap(), resized);
+        // The reopened copy is a second open document on out/resized.pdf: it is closed before the
+        // writer's next round saves that file again, as another open document is never written over.
+        ok(&mut a, "doc_close", json!({"doc":re}));
         ok(&mut a, "edit_undo", json!({"doc":doc}));
         assert_eq!(a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72})).unwrap(), pixels);
         assert_eq!(ok(&mut a, "page_images", json!({"doc":doc,"page":1})), original);

@@ -361,14 +361,15 @@ impl Automation {
             _ => target,
         };
         let same_file = explicit.is_none() || doc.path.as_deref().is_some_and(|p| Path::new(p) == target);
-        // Whether another open document holds the target's file. It is refused unless the file is
-        // the bytes this document itself last wrote or opened (see `refuse_overwrite`).
-        let held_elsewhere =
-            self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| same_identity(Path::new(p), &target)));
+        // Another open document's file is never written over: that document would change under it.
+        // This holds whatever the bytes on disk are, including bytes this document wrote itself.
+        if self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| same_identity(Path::new(p), &target))) {
+            return Err(failed(format!("{}: another open document is that file; save to a different path", target.display())));
+        }
         // Whether the file exists now decides the publish: a file that is there is replaced only
         // if it still holds what the document was opened or last saved as, checked again at the
         // rename; a name that is free is published only if it is still free then.
-        let replacing = self.refuse_overwrite(id, &target, same_file, held_elsewhere)?;
+        let replacing = self.refuse_overwrite(id, &target, same_file)?;
         let check = if replacing { Some(self.replacement_check(id, &target)?) } else { None };
         // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
         let full = a.opt_bool("full")?.unwrap_or(!same_file);
@@ -406,11 +407,8 @@ impl Automation {
     /// is written then, and the message says to save to a new path. A file that is not there yet is
     /// written. `is_own` says the target is the document's own file (only the wording differs).
     ///
-    /// `held_elsewhere` says another open document's file is the target. That document would change
-    /// under the write, so the save is refused, except when the file on disk is the bytes this document
-    /// itself last wrote or opened: the file's own writer saving again. The other document's
-    /// changed-on-disk check guards it from then on. A target that is gone is refused while another
-    /// document holds its name.
+    /// Another open document holding the target is refused by the caller before this runs, whatever
+    /// the bytes on disk are: this check does not exempt a file by its bytes.
     ///
     /// Returns whether a file is there (so the write replaces it, under [`Self::replacement_check`]).
     /// Only a name that is not there at all counts as absent: any other error reading the name
@@ -420,12 +418,11 @@ impl Automation {
     /// A regular file with other hard links is refused too: replacing it would leave those names with
     /// the old bytes, while the document's file gets new ones. A folder always has several names (its
     /// `..` entries), so the count is read for regular files only.
-    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool, held_elsewhere: bool) -> Result<bool> {
+    fn refuse_overwrite(&self, id: DocId, target: &Path, is_own: bool) -> Result<bool> {
         let shown = target.display();
-        let held = || failed(format!("{shown}: another open document is that file; save to a different path"));
         match std::fs::symlink_metadata(target) {
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return if held_elsewhere { Err(held()) } else { Ok(false) },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(failed(format!("{shown}: {e}; not overwritten (save to a new path)"))),
         }
         if target.is_dir() {
@@ -441,9 +438,6 @@ impl Automation {
         let baseline = doc.file_bytes();
         if regular && read_input_bytes(target).is_ok_and(|bytes| bytes == *baseline) {
             return Ok(true);
-        }
-        if held_elsewhere {
-            return Err(held());
         }
         if is_own {
             Err(failed(format!("{shown} changed on disk since it was opened or last saved; not overwritten (save to a new path)")))
