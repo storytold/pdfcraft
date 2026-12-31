@@ -141,7 +141,22 @@ impl Automation {
             pages.iter().filter(|&&p| before.get(p).map(|b| b[which.index()]) != after.get(p).map(|b| b[which.index()])).map(|p| p + 1).collect();
         out["trimmed_pages"] = json!(trimmed);
         out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        self.report_boxes_outside(a, &mut out, which, pages)?;
         Ok(out)
+    }
+
+    /// With a media box, adds `boxes_outside` (or `boxes_outside_error`) to `out`: the boxes of
+    /// `pages` the new media box does not contain. They are left as stored. The box is set and
+    /// undoable by now, so a failed read-back is a field, not a failed call.
+    fn report_boxes_outside(&self, a: &Args, out: &mut Value, which: pdfcraft_engine::PageBox, pages: &[usize]) -> Result<()> {
+        if which != pdfcraft_engine::PageBox::Media {
+            return Ok(());
+        }
+        match self.doc(a)?.boxes_outside_media(pages) {
+            Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
+            Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
+        }
+        Ok(())
     }
 
     pub(crate) fn page_set_box(&mut self, a: &Args) -> Result<Value> {
@@ -184,14 +199,7 @@ impl Automation {
         let mut out = self.apply(a, Edit::SetPageBox { pages: pages.clone(), which, spec })?;
         let doc = self.doc(a)?;
         out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
-        if which == PageBox::Media {
-            // A new media box leaves the other boxes as stored; say which ones it no longer contains.
-            // The box is set and undoable by now, so a failed read-back is a field, not a failed call.
-            match doc.boxes_outside_media(&pages) {
-                Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
-                Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
-            }
-        }
+        self.report_boxes_outside(a, &mut out, which, &pages)?;
         Ok(out)
     }
 

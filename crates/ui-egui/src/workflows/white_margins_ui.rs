@@ -18,6 +18,9 @@ pub struct WhiteMarginsRun {
     /// The file that was measured: the same file under a newer generation is still what the measures describe.
     pub display: Arc<Vec<u8>>,
     pub progress: Arc<JobCount>,
+    /// The box being set and the pages measured, to tell afterwards which other boxes a new media box leaves outside.
+    pub which: PageBox,
+    pub pages: Vec<usize>,
 }
 
 impl PdfCraftApp {
@@ -37,6 +40,7 @@ impl PdfCraftApp {
             return;
         }
         let Some((generation, display)) = self.session.get(id).map(|d| (d.edit_generation(), d.display.clone())) else { return };
+        let (which, pages) = (job.which, job.pages.clone());
         let progress = Arc::new(JobCount::default());
         progress.set(0, job.pages.len());
         let (count, wake) = (progress.clone(), self.wake.clone());
@@ -54,7 +58,7 @@ impl PdfCraftApp {
                 Err(message) => Err(EditError::Invalid(message)),
             }
         });
-        self.white_margins_run = Some(WhiteMarginsRun { doc: id, generation, display, progress });
+        self.white_margins_run = Some(WhiteMarginsRun { doc: id, generation, display, progress, which, pages });
         self.post_white_margins_progress();
     }
 
@@ -122,6 +126,9 @@ impl PdfCraftApp {
         {
             view.document_changed(ctx, &info);
         }
+        if run.which == PageBox::Media {
+            self.notify_boxes_outside(run.doc, &run.pages);
+        }
     }
 }
 
@@ -134,7 +141,14 @@ mod tests {
     fn a_run_whose_document_closed_is_told_to_stop() {
         let mut app = PdfCraftApp::for_unit_tests();
         let progress = Arc::new(JobCount::default());
-        app.white_margins_run = Some(WhiteMarginsRun { doc: DocId(1), generation: 0, display: Arc::new(Vec::new()), progress: progress.clone() });
+        app.white_margins_run = Some(WhiteMarginsRun {
+            doc: DocId(1),
+            generation: 0,
+            display: Arc::new(Vec::new()),
+            progress: progress.clone(),
+            which: PageBox::Crop,
+            pages: Vec::new(),
+        });
         app.poll_white_margins(&egui::Context::default());
         assert!(progress.cancelled(), "the job is asked to stop once its document is not open");
     }

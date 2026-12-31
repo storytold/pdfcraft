@@ -4721,6 +4721,23 @@ fn shrinking_the_media_box_lists_the_boxes_left_outside() {
     assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
 }
 
+/// Remove White Margins on the media box leaves the other boxes as stored and lists them, as
+/// setting the media box by hand does.
+#[test]
+fn removing_white_margins_from_the_media_box_lists_the_boxes_left_outside() {
+    let dir = workdir("white-margins-outside");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "crop", "margins": [10, 20, 30, 40] }));
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "remove_white_margins": true }));
+    assert_eq!(r["trimmed_pages"], json!([1]), "{r}");
+    let named: Vec<(u64, &str)> =
+        r["boxes_outside"].as_array().unwrap().iter().map(|b| (b["page"].as_u64().unwrap(), b["box"].as_str().unwrap())).collect();
+    assert_eq!(named, [(1, "crop")], "the crop box reaches past the trimmed media box: {r}");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "box": "crop", "remove_white_margins": true }));
+    assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
+}
+
 #[test]
 fn header_footer_update_changes_the_one_named() {
     let dir = workdir("marks-update");

@@ -254,11 +254,28 @@ fn set_page_boxes_preview_follows_the_dialog_down_to_its_least_size() {
     assert_preview_fills_the_room(&mut h);
 }
 
-/// In a window shorter than the dialog's least height the dialog fits the window with its footer, the preview keeps
-/// its least height below the body's end, and dragging the body's scroll bar down brings the preview's foot into view
-/// above the footer.
+/// In a window shorter than the dialog's least height the dialog fits the window with its footer, and dragging the
+/// body's scroll bar down brings the whole preview into view above the footer.
 #[test]
 fn set_page_boxes_scrolls_its_body_in_a_short_window() {
+    let window = egui::vec2(1920.0, 560.0);
+    let mut h = open_page_boxes(window, None);
+    let (dialog, preview, ok) = preview_rects(&h);
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+    assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
+    let end = ok.top() - FOOTER_GAP;
+    // The scroll bar runs down the body's right side; its thumb starts at the body's top.
+    drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
+    h.run_steps(4);
+    let (_, scrolled, _) = preview_rects(&h);
+    assert!(scrolled.top() < preview.top(), "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
+    assert!(scrolled.height() >= 120.0, "the preview shows whole at its least height: {scrolled:?}");
+    assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
+}
+
+/// A window a little taller leaves the preview partly in view, cut at the body's end, until the body scrolls.
+#[test]
+fn set_page_boxes_cuts_its_preview_at_the_body_end_in_a_short_window() {
     let window = egui::vec2(1920.0, 610.0);
     let mut h = open_page_boxes(window, None);
     let (dialog, preview, ok) = preview_rects(&h);
@@ -269,13 +286,11 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
     let end = ok.top() - FOOTER_GAP;
     assert!(preview.height() > 0.0 && preview.height() < 120.0, "the body's end cuts the preview short: {preview:?}, OK {ok:?}");
     assert!((preview.bottom() - end).abs() <= 1.0, "the preview is cut at the body's end: {preview:?}, OK {ok:?}");
-    // The scroll bar runs down the body's right side; its thumb starts at the body's top.
     drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
     h.run_steps(4);
     let (_, scrolled, _) = preview_rects(&h);
     assert!(scrolled.top() < preview.top() - 20.0, "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
     assert!(scrolled.height() >= 120.0, "the preview shows whole at its least height: {scrolled:?}");
-    assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
 }
 
 #[test]
@@ -719,6 +734,25 @@ fn a_media_box_that_leaves_boxes_outside_says_which() {
         notice.contains("CropBox") && notice.contains("TrimBox") && notice.contains("1 page"),
         "the notice names the crop and trim boxes the new media box does not contain, and the one page: {notice}"
     );
+}
+
+/// #1156: a media box set by Remove white margins leaves the crop box as stored, and the notice says so once the
+/// measuring has landed, as it does for a media box typed in.
+#[test]
+fn remove_white_margins_on_the_media_box_says_which_boxes_are_left_outside() {
+    let drawn = String::from_utf8_lossy(DRAWN).replace("/Parent 2 0 R /Contents 5 0 R", "/Parent 2 0 R /CropBox [0 0 300 400] /Contents 5 0 R");
+    let mut h = boxed_page(drawn.into_bytes(), PageBox::Media);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((100.0..=102.0).contains(&w) && (80.0..=82.0).contains(&hh), "the page is cropped to its content: {w}x{hh}");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("CropBox") && notice.contains("1 page"), "the notice names the crop box the new media box does not contain: {notice}");
 }
 
 #[test]

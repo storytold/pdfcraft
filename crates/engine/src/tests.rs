@@ -4980,6 +4980,64 @@ fn white_margins_never_crop_into_content_on_large_pages() {
     assert_crop_hugs(&rects, 1, [5000.0, 6000.0, 5100.0, 6100.0], 1.0);
 }
 
+/// Pages of the sizes #4208's tests and the renderer's limits make interesting, each filled with off-white
+/// paper (0.99 grey) and holding one black rectangle: small, A1 (measured whole), tall (over 64 M pixels at
+/// 2 px/pt, so found at a lower resolution first) and the 14400 pt limit.
+const PAPER_PAGES: [([f64; 2], [f64; 4]); 4] = [
+    ([200.0, 300.0], [50.0, 100.0, 130.0, 160.0]),
+    ([1684.0, 2384.0], [400.0, 500.0, 900.0, 1200.0]),
+    ([2599.0, 6511.0], [300.0, 400.0, 1500.0, 5000.0]),
+    ([14400.0, 14400.0], [5000.0, 6000.0, 5100.0, 6100.0]),
+];
+
+/// Off-white paper is margin whatever the page size: one rule, not one for small pages and another for large ones.
+#[test]
+fn white_margins_treat_off_white_paper_as_margin_at_every_page_size() {
+    for ([w, h], c) in PAPER_PAGES {
+        let body = format!("0.99 g 0 0 {w} {h} re f 0 g {} {} {} {} re f", c[0], c[1], c[2] - c[0], c[3] - c[1]);
+        let source = drawn_pages(&[(&format!("/MediaBox [0 0 {w} {h}]"), &body)]);
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("paper.pdf", None, Arc::new(source), None).unwrap();
+        let rects = s.get(id).unwrap().white_margin_crops(&[0]);
+        let [(0, got)] = rects[..] else { panic!("{w}x{h}: {rects:?}") };
+        assert_crop_hugs(&rects, 0, c, 1.0);
+        assert!(got[2] - got[0] < c[2] - c[0] + 2.0, "{w}x{h}: {got:?}");
+    }
+}
+
+/// The smallest black mark, in points, that a page of up to 14400 x 14400 pt never loses: the crop holds it wherever it
+/// falls, even on the corner of four pixels of the lower resolution a page that large is first looked at in
+/// (0.556 px/pt). A thinner mark tints too little of its pixels to be seen there and can be cropped away.
+const SMALLEST_SURE_MARK: f64 = 0.4;
+
+/// The crop of the one-page 14400 x 14400 pt document holding a black `size` pt square at (`x`, `y`) in user space.
+fn crop_around_mark(size: f64, x: f64, y: f64) -> Vec<(usize, [f64; 4])> {
+    let body = format!("0 g {x} {y} {size} {size} re f");
+    let source = drawn_pages(&[("/MediaBox [0 0 14400 14400]", &body)]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("mark.pdf", None, Arc::new(source), None).unwrap();
+    s.get(id).unwrap().white_margin_crops(&[0])
+}
+
+#[test]
+fn white_margins_keep_a_mark_of_the_stated_size_on_the_largest_page() {
+    for size in [SMALLEST_SURE_MARK, 1.0] {
+        // Near the page's corner, on the corner of four coarse pixels (1.8 pt each; 9000 is a multiple), and far out.
+        for (x, y) in [(100.0, 100.0), (9000.0 - size / 2.0, 9000.0 - size / 2.0), (14300.0, 14300.0)] {
+            let rects = crop_around_mark(size, x, y);
+            let [(0, c)] = rects[..] else { panic!("{size} pt mark at {x},{y} is missed: {rects:?}") };
+            assert!(c[0] <= x && c[1] <= y && c[2] >= x + size && c[3] >= y + size, "{size} pt mark at {x},{y} is cropped into: {c:?}");
+        }
+    }
+}
+
+/// The limit stated in the parity entry: a 0.1 pt mark on the corner of four coarse pixels is not seen on the largest
+/// page, so that page keeps its box. If this starts failing the measuring got finer: raise the stated limit.
+#[test]
+fn white_margins_can_lose_a_mark_thinner_than_the_stated_size_on_the_largest_page() {
+    assert_eq!(crop_around_mark(0.1, 8999.95, 8999.95), []);
+}
+
 /// #1156 (review): a page with `/UserUnit` 2 is trimmed once; a second run finds nothing more to trim.
 #[test]
 fn a_second_remove_white_margins_on_a_user_unit_page_changes_nothing() {
