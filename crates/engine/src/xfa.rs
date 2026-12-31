@@ -986,7 +986,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
         // script added, before the form is laid out again): their data goes back to the
         // template's default too, or the value would stay and be laid out and saved.
-        let unshown: Vec<String> = {
+        let mut unshown: Vec<String> = {
             let live = self.live();
             let mut out = Vec::new();
             let mut stack: Vec<&pdfcraft_xfa::FormNode> = vec![&live.root];
@@ -1025,29 +1025,30 @@ impl<'a, 'b> Runner<'a, 'b> {
             let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
             defaults.add(path, som, data_text(info));
         }
-        let (mut floating, hidden): (Vec<String>, Vec<String>) = unshown.into_iter().partition(|som| pdfcraft_xfa::field_is_embedded(self.tpl, som));
-        for som in &hidden {
+        let has_node = |path: &pdfcraft_xfa::DataPath| self.data.as_ref().is_some_and(|d| d.get(path).is_some());
+        // The fields rich text embeds come last, and make no node: the text shows their default.
+        unshown.sort_by_cached_key(|som| pdfcraft_xfa::field_is_embedded(self.tpl, som));
+        for som in &unshown {
             let Some(default) = pdfcraft_xfa::reset_default(self.tpl, som) else { continue };
-            defaults.add(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som), som, default);
+            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
+            if has_node(&path) || !pdfcraft_xfa::field_is_embedded(self.tpl, som) {
+                defaults.add(path, som, default);
+            }
         }
-        // A floating field without a widget (a hidden one, as forms place them) goes back to
-        // its default too, and the text that embeds it shows that.
+        // The live form leaves some of them out, such as those of a page area.
         for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
             if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let mut paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            // The global value it shows without a node of its own.
+            paths.extend(
+                Some(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som))
+                    .filter(|path| pdfcraft_xfa::is_global_node(self.tpl, path) && has_node(path)),
+            );
             paths.into_iter().for_each(|path| defaults.add(path, &som, default.clone()));
-            floating.push(som);
-        }
-        // The global value shown by the rows without one of their own.
-        for som in &floating {
-            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
-            if pdfcraft_xfa::is_global_node(self.tpl, &path) && self.data.as_ref().is_some_and(|d| d.get(&path).is_some()) {
-                defaults.add(path, som, pdfcraft_xfa::reset_default(self.tpl, som).unwrap_or_default());
-            }
         }
         for (path, som, default) in defaults.values {
             self.reset_data(path.clone(), default.clone());

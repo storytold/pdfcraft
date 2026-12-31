@@ -20631,6 +20631,43 @@ fn xfa_reset_counts_the_default_of_a_floating_copy_last() {
     }
 }
 
+/// Hidden copies of a global value give a reset their default in form order, whichever holds the
+/// node. A copy on a page area gives its own when no other has one.
+#[test]
+fn xfa_reset_takes_the_first_default_of_the_floating_copies() {
+    let copy = |id: &str, default: &str| {
+        let value = if default.is_empty() { String::new() } else { format!("<value><text>{default}</text></value>") };
+        format!(
+            r##"<field name="client" id="{id}" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="global"/>{value}</field><draw w="3in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Client: [<span xfa:embed="#{id}"/>]</p></body></exData></value></draw>"##
+        )
+    };
+    let button = r#"<field name="go" w="80pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>"#;
+    for (row, form, page, after) in [
+        ("E", Some("F"), None, "E"),
+        ("", Some("F"), None, "F"),
+        ("E", None, None, "E"),
+        ("", None, Some("P"), "P"),
+        ("", Some(""), Some("P"), "P"),
+        ("E", Some("F"), Some("P"), "E"),
+        ("", None, Some(""), ""),
+    ] {
+        let mut inside = format!(r#"<subform name="row" layout="tb">{}</subform>"#, copy("in_row", row));
+        inside += &form.map(|default| copy("in_form", default)).unwrap_or_default();
+        let on_page = page.map(|default| copy("on_page", default)).unwrap_or_default();
+        let xdp = earlier_form(&(inside + button), "<client>Ann</client><row/>").replace("</pageArea>", &(on_page + "</pageArea>"));
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let case = format!("row {row:?}, form {form:?}, page {page:?}");
+        let copies = 1 + usize::from(form.is_some()) + usize::from(page.is_some());
+        assert_eq!(page_texts(&s, id).concat().matches("[Ann]").count(), copies, "{case}");
+        let button = xfa_field_name(&s, id, "form[0].go[0]");
+        assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
+        let data = xfa_saved_data(&s.save_bytes(id).unwrap());
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].client[0]")).unwrap_or(""), after, "{case}");
+        assert_eq!(page_texts(&s, id).concat().matches(&format!("[{after}]")).count(), copies, "{case}");
+    }
+}
+
 /// A script may set a choice of global check boxes through any of them: the box of the value goes
 /// on, and the data holds it for the calculations.
 #[test]
