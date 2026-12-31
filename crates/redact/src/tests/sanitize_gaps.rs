@@ -481,3 +481,92 @@ fn a_visible_page_with_kids_named_by_a_template_entry_keeps_its_content() {
     assert!(holds(&bytes, "VISIBLE-TEXT"), "the visible page named by a template entry lost its content");
     assert_eq!(pdfcraft_model::pages(&Document::open(Arc::new(bytes)).unwrap()).len(), 1, "the visible page tree changed");
 }
+
+/// An indirect template node that another part of the catalog also names holds its template page
+/// written in place. Removing the tree would drop only the reference to that node, so the page would
+/// stay in the file for the other reference to reach. Removal refuses before anything changes, under
+/// Sanitize and under Form fields alike.
+#[test]
+fn an_inline_template_page_in_a_shared_node_refuses_removal() {
+    let objs = || -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates 5 0 R >> /Shared [5 0 R] >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Names [(t) << /Type /Page /MediaBox [0 0 300 300] /Contents 6 0 R >>] >>".to_vec(),
+            stream("", b"BT /F1 10 Tf 10 100 Td (TEMPLATE-SECRET) Tj ET"),
+        ]
+    };
+    let mut doc = pdf(objs());
+    assert!(sanitize(&mut doc).is_err(), "sanitize removed a template page the file shares");
+    assert!(remove_hidden(&mut doc, &[Hidden::FormFields]).is_err(), "form fields removal removed a shared template page");
+    let bytes = saved_bytes(&doc);
+    assert!(holds(&bytes, "TEMPLATE-SECRET"), "a refused removal changed the document");
+    Document::open(Arc::new(bytes)).expect("the document still reads back");
+}
+
+/// A document of one visible page whose catalog is `catalog`.
+fn plain_catalog(catalog: &[u8]) -> Document {
+    pdf(vec![
+        catalog.to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+    ])
+}
+
+/// A `/Names`, `/EmbeddedFiles` or `/JavaScript` entry that is present but malformed is unknown: the scan
+/// counts it under the category its tree feeds, never as absent. A well-formed empty tree counts nothing.
+#[test]
+fn a_malformed_name_tree_carrier_is_counted_not_absent() {
+    let rows: [(&[u8], Hidden); 5] = [
+        (b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>", Hidden::Attachments),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>", Hidden::LinksActionsScripts),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 42 >> >>", Hidden::Attachments),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Kids [42] >> >> >>", Hidden::Attachments),
+        (b"<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 42 >> >>", Hidden::LinksActionsScripts),
+    ];
+    for (catalog, h) in rows {
+        let doc = plain_catalog(catalog);
+        assert_eq!(scan_only(&doc, &[h]), [(h, 1)], "{h:?} for {}", String::from_utf8_lossy(catalog));
+    }
+    let empty = plain_catalog(b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [] >> >> >>");
+    assert_eq!(scan_only(&empty, &[Hidden::Attachments]), [(Hidden::Attachments, 0)], "an empty tree counts nothing");
+}
+
+/// A catalog `/Names` that isn't a dictionary may hold the embedded files and scripts, which can't be
+/// taken apart: removing attachments or scripts is refused, with the document as it was.
+#[test]
+fn a_malformed_catalog_names_refuses_attachment_and_script_removal() {
+    let mut doc = plain_catalog(b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>");
+    assert!(remove_hidden(&mut doc, &[Hidden::Attachments]).is_err());
+    assert!(remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).is_err());
+    assert!(sanitize(&mut doc).is_err());
+    Document::open(Arc::new(saved_bytes(&doc))).expect("the document still reads back");
+}
+
+/// A file specification's related files (`/RF`) are embedded data: removing attachments takes their
+/// streams out of the saved file. The specification itself stays, since an outline's action names it.
+#[test]
+fn a_related_file_of_a_specification_is_removed_with_attachments() {
+    let objs = || -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".to_vec(),
+            b"<< /Title (Launch) /Parent 5 0 R /A << /S /Launch /F 7 0 R >> >>".to_vec(),
+            b"<< /Type /Filespec /F (main.txt) /RF << /F [(related.txt) 8 0 R] >> >>".to_vec(),
+            stream("", b"RELATED-SECRET"),
+        ]
+    };
+    let mut doc = pdf(objs());
+    assert_eq!(scan_only(&doc, &[Hidden::Attachments]), [(Hidden::Attachments, 1)], "the related file is counted");
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let bytes = saved_bytes(&doc);
+    assert!(!holds(&bytes, "RELATED-SECRET"), "the related file survived attachments removal");
+    assert!(holds(&bytes, "main.txt"), "the specification the action names was removed too");
+    Document::open(Arc::new(bytes)).expect("the saved file reads back");
+}

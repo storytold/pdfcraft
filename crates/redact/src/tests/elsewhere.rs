@@ -291,11 +291,11 @@ fn a_model_that_is_no_file_specification_is_unknown() {
     let doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R 8 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 7 0 R] >>".to_vec(),
         stream("", b"BT ET"),
-        b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 7 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 6 0 R >>".to_vec(),
         b"<< /Foo 1 >>".to_vec(),
-        b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 9 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /3D /Rect [0 0 50 50] /3DD 8 0 R >>".to_vec(),
         b"<< /Type /Filespec /F (model.u3d) >>".to_vec(),
     ]);
     assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
@@ -326,6 +326,36 @@ fn a_file_specification_nested_in_a_searched_one_is_searched() {
         b"<< /Type /Filespec /F (a.bin) /EF << /F 5 0 R >> /Kids [<< /Type /Filespec /F (b.bin) /EF << /F 6 0 R >> >>] >>".to_vec(),
         stream("", b"Quarterly figures"),
         stream("", b"Zephyrus nested"),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
+/// Related files (`/RF`) of an embedded file are searched with its contents: a related file that holds
+/// the text is one place, and the file it belongs to is not counted again for its `/EF`.
+#[test]
+fn a_related_file_of_an_attachment_is_searched() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Names [(main.txt) 6 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (main.txt) /EF << /F 7 0 R >> /RF << /F [(rel.txt) 8 0 R] >> >>".to_vec(),
+        stream("", b"Quarterly figures"),
+        stream("", b"Zephyrus related"),
+    ]);
+    assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
+}
+
+/// A catalog `/Names` that is present but isn't a dictionary may hold the embedded files, so it counts as
+/// one unknown place rather than as an empty name list.
+#[test]
+fn a_malformed_catalog_names_entry_counts_as_unknown() {
+    let doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names 42 >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
     ]);
     assert_eq!(crate::elsewhere::find(&doc, &zephyrus(), true).attachments, 1);
 }

@@ -31,15 +31,17 @@ pub struct Elsewhere {
     /// Embedded files whose name in the document's list of attachments (`/EmbeddedFiles`),
     /// file name (`/F`, `/UF`) or description (`/Desc`) holds it, or whose contents do, and file
     /// attachment annotations whose file's name, description or contents do. The contents searched
-    /// are the `/EF` streams of every file specification the list, the file attachment annotations
-    /// and the multimedia annotations (movie, rich media, screen, 3D: `/EF`, and a 3D model's `/3DD`
-    /// stream or file specification) reach, as the document's objects are read from the catalog.
+    /// are the `/EF` streams and the related files' streams (`/RF`) of every file specification the
+    /// list, the file attachment annotations and the multimedia annotations (movie, rich media, screen,
+    /// 3D: `/EF`, and a 3D model's `/3DD` stream or file specification) reach, as the document's objects
+    /// are read from the catalog.
     /// Not searched: a stream inside a compressed attachment (only its outer bytes are searched),
     /// and an object the catalog does not reach. An embedded file whose contents can't be read in
     /// full (damaged, larger than the search reads, or past the bytes the search reads for all of
     /// them) counts, as a place that can't be read does; so does a reference that is malformed or
     /// unreadable (a file specification that isn't a dictionary, an `/EF` that isn't a dictionary or
-    /// names no stream): unknown is counted, never taken for absent.
+    /// names no stream, a catalog `/Names` that isn't a dictionary): unknown is counted, never taken
+    /// for absent.
     pub attachments: usize,
     /// Annotations left on the pages (not form field widgets or pop-ups) whose text
     /// (`/Contents`, rich text `/RC`, subject `/Subj`) or author (`/T`) holds it.
@@ -162,6 +164,41 @@ impl Contents<'_> {
         (holds, true)
     }
 
+    /// The streams the related files (`/RF`) of a file specification name, each as [`Self::stream`]
+    /// reads it: `(holds, read just now)`. The value is a dictionary of related-file arrays, whose
+    /// file names are strings and whose other items are streams. A value that isn't a dictionary, or
+    /// holds no array, is one unknown stream.
+    fn rf_streams(&mut self, rf: &Object) -> Vec<(bool, bool)> {
+        let doc = self.doc;
+        let held = doc.resolve(rf);
+        let Some(groups) = held.as_dict() else { return vec![(true, true)] };
+        let groups: Vec<Object> = groups.iter().map(|(_, v)| v.clone()).collect();
+        if groups.is_empty() {
+            return vec![(true, true)];
+        }
+        let mut out = Vec::new();
+        for group in &groups {
+            let group = doc.resolve(group);
+            let Some(items) = group.as_array() else {
+                out.push((true, true));
+                continue;
+            };
+            for item in items {
+                if matches!(&*doc.resolve(item), Object::String(_)) {
+                    continue;
+                }
+                out.push(self.stream(item));
+            }
+        }
+        out
+    }
+
+    /// The places a file specification's `/RF` counts for: each of its streams that holds the text or
+    /// can't be read, and read just now.
+    fn rf_places(&mut self, rf: &Object) -> usize {
+        self.rf_streams(rf).into_iter().filter(|s| *s == (true, true)).count()
+    }
+
     /// Whether one of the `/EF` streams of the file specification `spec` holds the text. A
     /// specification with no `/EF` has no contents. An `/EF` that isn't a dictionary, or one with no
     /// stream in it, is unknown.
@@ -232,7 +269,11 @@ fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
     let doc = c.doc;
     let held = doc.resolve(spec);
     let Some(d) = held.as_dict() else { return true };
-    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d)
+    let related = d.get(b"RF").is_some_and(|rf| {
+        let rf = rf.clone();
+        c.rf_streams(&rf).iter().any(|s| s.0)
+    });
+    [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| hit_text(doc, c.search, d.get(k))) || c.ef_holds(d) || related
 }
 
 /// Embedded files in the `/EmbeddedFiles` name tree whose name, file name, description or contents
@@ -243,10 +284,22 @@ fn spec_holds(c: &mut Contents<'_>, spec: Option<&Object>) -> bool {
 fn attachments(doc: &Document, search: &Search) -> usize {
     let mut c = Contents { doc, search, budget: DecodeBudget::new(MAX_EMBEDDED_TOTAL, usize::MAX), read: HashMap::new(), specs: HashSet::new() };
     let mut n = 0usize;
-    let tree = doc
-        .root()
-        .and_then(|r| doc.get(r).as_dict()?.get(b"Names").cloned())
-        .and_then(|names| doc.resolve(&names).as_dict()?.get(b"EmbeddedFiles").cloned());
+    // A `/Names` that is present but isn't a dictionary may hold the embedded files: one unknown place.
+    let names = doc.root().and_then(|r| doc.get(r).as_dict()?.get(b"Names").cloned());
+    let tree = match names {
+        None => None,
+        Some(names) => {
+            let held = doc.resolve(&names);
+            match held.as_dict() {
+                Some(d) => d.get(b"EmbeddedFiles").cloned(),
+                None if matches!(&*held, Object::Null) => None,
+                None => {
+                    n += 1;
+                    None
+                }
+            }
+        }
+    };
     if let Some(tree) = tree {
         let mut seen = HashSet::new();
         let mut next = vec![(tree, 0usize)];
@@ -315,6 +368,18 @@ fn attachments(doc: &Document, search: &Search) -> usize {
             for (holder, own, v) in &values {
                 if !*own || !c.specs.contains(holder) {
                     n = n.saturating_add(c.ef_places(v));
+                }
+            }
+        }
+        Err(_) => n = n.saturating_add(1),
+    }
+    // The related files (`/RF`) of the file specifications the walks above didn't search, as the `/EF`
+    // sweep above does for their `/EF`.
+    match crate::sanitize::owned_values(doc, b"RF") {
+        Ok(values) => {
+            for (holder, own, v) in &values {
+                if !*own || !c.specs.contains(holder) {
+                    n = n.saturating_add(c.rf_places(v));
                 }
             }
         }

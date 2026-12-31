@@ -15,7 +15,7 @@ use crate::{RedactError, Report, annots_of, listed_annotations, page_streams, pa
 pub enum Hidden {
     /// Document information (`/Info`) and XMP metadata streams.
     Metadata,
-    /// Embedded files, associated files (`/AF`) and file attachment annotations.
+    /// Embedded files, associated and related files (`/AF`, `/RF`) and file attachment annotations.
     Attachments,
     /// Comments and markup annotations (with their pop-ups).
     Comments,
@@ -122,25 +122,67 @@ fn name_tree_len(doc: &Document, node: &Dict) -> usize {
     name_tree_len_seen(doc, node, 0, &mut seen, &mut visited)
 }
 
+/// Entries of a catalog's name tree `key` (`/EmbeddedFiles` or `/JavaScript`, under `/Names`), for a
+/// count. Absent counts nothing; a `/Names`, or a tree in it, that is present but malformed counts as
+/// one unknown entry, never as absent (see [`name_tree_len_seen`]).
+fn names_tree_count(doc: &Document, cat: &Dict, key: &[u8]) -> usize {
+    match dict_entry(doc, cat, b"Names") {
+        Ok(None) => 0,
+        Err(()) => 1,
+        Ok(Some(names)) => match dict_entry(doc, &names, key) {
+            Ok(None) => 0,
+            Ok(Some(tree)) => name_tree_len(doc, &tree),
+            Err(()) => 1,
+        },
+    }
+}
+
+/// The dictionary `key` of `d` holds: `Ok(None)` when it is absent or null, `Err(())` when it is
+/// present but isn't a dictionary.
+fn dict_entry(doc: &Document, d: &Dict, key: &[u8]) -> Result<Option<Dict>, ()> {
+    let Some(o) = d.get(key) else { return Ok(None) };
+    let held = doc.resolve(o);
+    match &*held {
+        Object::Null => Ok(None),
+        other => other.as_dict().cloned().map(Some).ok_or(()),
+    }
+}
+
+/// Whether the catalog's `/Names` is present but isn't a dictionary: the name trees it holds can't be
+/// read, so removing what they hold is refused.
+fn names_malformed(doc: &Document, cat: &Dict) -> bool {
+    dict_entry(doc, cat, b"Names").is_err()
+}
+
 fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, visited: &mut usize) -> usize {
     *visited = visited.saturating_add(1);
-    let leaves = node.get(b"Names").and_then(|n| doc.resolve(n).as_array().map(|a| a.len() / 2)).unwrap_or(0);
-    let kids = node.get(b"Kids").map(|k| doc.resolve(k));
-    let kids = kids.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
+    // A `/Names` or `/Kids` that is present but isn't an array is a malformed node, counted as one
+    // unknown entry (an odd-length `/Names` has a key without its value, and counts it too).
+    let leaves = match node.get(b"Names").map(|n| doc.resolve(n)) {
+        Some(held) if !matches!(&*held, Object::Null) => held.as_array().map_or(1, |a| a.len().div_ceil(2)),
+        _ => 0,
+    };
+    let kids_held = node.get(b"Kids").map(|k| doc.resolve(k));
+    let malformed_kids = kids_held.as_deref().is_some_and(|k| !matches!(k, Object::Null) && k.as_array().is_none());
+    let kids = kids_held.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
     // Past a limit, the node's own entries are counted and what lies below it is not read: it may
     // hold entries, so it counts as one more (a tree that is too deep is never taken for an empty
     // one). Only a node with nothing below it, as a genuinely empty tree is, counts nothing more.
     if depth > NAME_TREE_MAX_DEPTH || *visited > NAME_TREE_NODE_BUDGET {
-        return leaves.saturating_add(usize::from(!kids.is_empty()));
+        return leaves.saturating_add(usize::from(!kids.is_empty() || malformed_kids));
     }
-    let mut n = leaves;
+    let mut n = leaves.saturating_add(usize::from(malformed_kids));
     for k in kids {
         if *visited > NAME_TREE_NODE_BUDGET {
             return n.saturating_add(1);
         }
         let held;
         let kid = match k {
-            Object::Ref(r) if !seen.insert(*r) => None,
+            // A kid listed again costs one step and is not counted again: each node is read once.
+            Object::Ref(r) if !seen.insert(*r) => {
+                *visited = visited.saturating_add(1);
+                continue;
+            }
             Object::Ref(r) => {
                 held = doc.get(*r);
                 held.as_dict()
@@ -149,7 +191,11 @@ fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std:
         };
         match kid {
             Some(kid) => n = n.saturating_add(name_tree_len_seen(doc, kid, depth + 1, seen, visited)),
-            None => *visited = visited.saturating_add(1),
+            // A kid that isn't a dictionary (or names nothing) is a malformed node: one unknown entry.
+            None => {
+                *visited = visited.saturating_add(1);
+                n = n.saturating_add(1);
+            }
         }
     }
     n
@@ -167,6 +213,10 @@ enum TreeGap {
     Malformed,
     /// The catalog's `/Names` or the `/Templates` in it is present but isn't a dictionary.
     Entry,
+    /// A page written in place in a node that the file may share (the node, or the array holding the
+    /// page, is an indirect object): another part of the file may keep the page, so removing the tree
+    /// would not remove it. The owner's sole use can't be proven cheaply, so removal refuses.
+    Shared,
 }
 
 impl TreeGap {
@@ -176,6 +226,7 @@ impl TreeGap {
             TreeGap::Big => "it is too large",
             TreeGap::Malformed => "a node in it is malformed",
             TreeGap::Entry => "its /Names or /Templates entry is not a dictionary",
+            TreeGap::Shared => "a page written in place is in an object the file may share",
         }
     }
 }
@@ -196,9 +247,12 @@ fn tree_step(steps: &mut usize) -> Result<(), TreeGap> {
 /// the node. Any other inline value (a number, a name, a null, a dictionary that is not a page) is
 /// an error, as is anything the walk cannot read: removing the tree must not report entries it
 /// didn't reach, nor pass over a value it can't account for.
-fn template_tree_pages(doc: &Document, node: &Dict) -> Result<Vec<Option<ObjRef>>, TreeGap> {
+///
+/// `shared` says the tree's root is reached through an indirect object: a page written in place in
+/// such a node (or in an array that is itself indirect) is refused as [`TreeGap::Shared`].
+fn template_tree_pages(doc: &Document, node: &Dict, shared: bool) -> Result<Vec<Option<ObjRef>>, TreeGap> {
     let (mut out, mut seen, mut steps) = (Vec::new(), std::collections::HashSet::new(), 0);
-    template_node_pages(doc, node, 0, &mut seen, &mut out, &mut steps)?;
+    template_node_pages(doc, node, 0, shared, &mut seen, &mut out, &mut steps)?;
     Ok(out)
 }
 
@@ -206,6 +260,7 @@ fn template_node_pages(
     doc: &Document,
     node: &Dict,
     depth: usize,
+    shared: bool,
     seen: &mut std::collections::HashSet<ObjRef>,
     out: &mut Vec<Option<ObjRef>>,
     steps: &mut usize,
@@ -214,6 +269,7 @@ fn template_node_pages(
         return Err(TreeGap::Deep);
     }
     if let Some(names) = node.get(b"Names") {
+        let names_shared = shared || matches!(names, Object::Ref(_));
         let names = doc.resolve(names);
         let leaves = names.as_array().ok_or(TreeGap::Malformed)?;
         // A key without its value names nothing, but it is not a well-formed name tree.
@@ -224,8 +280,13 @@ fn template_node_pages(
             tree_step(steps)?;
             match value {
                 Object::Ref(_) => out.push(value.as_ref()),
-                // A page written in its node leaves with the tree.
-                Object::Dict(d) if d.name(b"Type") == Some(b"Page") => out.push(None),
+                // A page written in its node leaves with the tree, unless the node is shared.
+                Object::Dict(d) if d.name(b"Type") == Some(b"Page") => {
+                    if names_shared {
+                        return Err(TreeGap::Shared);
+                    }
+                    out.push(None);
+                }
                 // Anything else written in place (a scalar, a null, a dictionary that is no page)
                 // names no page the removal can account for: refused rather than passed over.
                 _ => return Err(TreeGap::Malformed),
@@ -233,6 +294,7 @@ fn template_node_pages(
         }
     }
     if let Some(kids) = node.get(b"Kids") {
+        let kids_shared = shared || matches!(kids, Object::Ref(_));
         let kids = doc.resolve(kids);
         for kid in kids.as_array().ok_or(TreeGap::Malformed)? {
             tree_step(steps)?;
@@ -243,11 +305,11 @@ fn template_node_pages(
                     }
                     let held = doc.get(*r);
                     let child = held.as_dict().ok_or(TreeGap::Malformed)?;
-                    template_node_pages(doc, child, depth + 1, seen, out, steps)?;
+                    template_node_pages(doc, child, depth + 1, true, seen, out, steps)?;
                 }
                 direct => {
                     let child = direct.as_dict().ok_or(TreeGap::Malformed)?;
-                    template_node_pages(doc, child, depth + 1, seen, out, steps)?;
+                    template_node_pages(doc, child, depth + 1, kids_shared, seen, out, steps)?;
                 }
             }
         }
@@ -299,13 +361,17 @@ fn visible_node(
     Ok(())
 }
 
-/// The form's template tree (`/Names /Templates`): `None` when the catalog has none. A `/Names` or
-/// `/Templates` that is present but isn't a dictionary is an error, never an empty tree.
-fn template_tree(doc: &Document, root_dict: &Dict) -> Result<Option<Dict>, TreeGap> {
-    let Some(names) = root_dict.get(b"Names") else { return Ok(None) };
-    let names = doc.resolve(names).as_dict().cloned().ok_or(TreeGap::Entry)?;
+/// The form's template tree (`/Names /Templates`) and whether the file reaches it through an
+/// indirect object (`/Names` or `/Templates` is a reference): `None` when the catalog has none. A
+/// `/Names` or `/Templates` that is present but isn't a dictionary is an error, never an empty tree.
+fn template_tree(doc: &Document, root_dict: &Dict) -> Result<Option<(Dict, bool)>, TreeGap> {
+    let Some(names_obj) = root_dict.get(b"Names") else { return Ok(None) };
+    let names_shared = matches!(names_obj, Object::Ref(_));
+    let names = doc.resolve(names_obj).as_dict().cloned().ok_or(TreeGap::Entry)?;
     let Some(templates) = names.get(b"Templates") else { return Ok(None) };
-    doc.resolve(templates).as_dict().cloned().map(Some).ok_or(TreeGap::Entry)
+    let templates_shared = matches!(templates, Object::Ref(_));
+    let tree = doc.resolve(templates).as_dict().cloned().ok_or(TreeGap::Entry)?;
+    Ok(Some((tree, names_shared || templates_shared)))
 }
 
 /// How many template entries the form's template tree holds, for the counts. A tree that can't be
@@ -313,7 +379,7 @@ fn template_tree(doc: &Document, root_dict: &Dict) -> Result<Option<Dict>, TreeG
 fn template_count(doc: &Document, root_dict: &Dict) -> usize {
     match template_tree(doc, root_dict) {
         Ok(None) => 0,
-        Ok(Some(templates)) => template_tree_pages(doc, &templates).map_or(1, |entries| entries.len()),
+        Ok(Some((templates, shared))) => template_tree_pages(doc, &templates, shared).map_or(1, |entries| entries.len()),
         Err(_) => 1,
     }
 }
@@ -333,8 +399,8 @@ fn unreadable_templates(gap: TreeGap) -> RedactError {
 /// tree also names is left alone. A template entry that names anything else, or a tree or page
 /// tree that can't be read in full, refuses the removal: the document is not changed.
 fn template_pages_to_blank(doc: &Document, root_dict: &Dict) -> Result<Vec<ObjRef>, RedactError> {
-    let Some(templates) = template_tree(doc, root_dict).map_err(unreadable_templates)? else { return Ok(Vec::new()) };
-    let entries = template_tree_pages(doc, &templates).map_err(unreadable_templates)?;
+    let Some((templates, shared)) = template_tree(doc, root_dict).map_err(unreadable_templates)? else { return Ok(Vec::new()) };
+    let entries = template_tree_pages(doc, &templates, shared).map_err(unreadable_templates)?;
     let refs: Vec<ObjRef> = entries.into_iter().flatten().collect();
     if refs.is_empty() {
         return Ok(Vec::new());
@@ -502,12 +568,14 @@ fn outline_action_count(doc: &Document, cat: &Dict) -> usize {
 /// XMP on images, fonts and Forms, private data on Forms, associated files on pages and
 /// annotations, additional actions on fields. Images and Forms also carry prepress data: an OPI
 /// proxy's link to the original file, and alternate images, which can be the unedited original.
-const OWNED: [(Hidden, &[u8]); 6] = [
+/// A file specification's related files (`/RF`) are embedded data, held wherever the specification is.
+const OWNED: [(Hidden, &[u8]); 7] = [
     (Hidden::Metadata, b"Metadata"),
     (Hidden::PrivateData, b"PieceInfo"),
     (Hidden::PrivateData, b"OPI"),
     (Hidden::PrivateData, b"Alternates"),
     (Hidden::Attachments, b"AF"),
+    (Hidden::Attachments, b"RF"),
     (Hidden::LinksActionsScripts, b"AA"),
 ];
 
@@ -1301,8 +1369,6 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
         })
     };
     let count_sub = |s: &[u8]| annots().iter().filter(|a| a.name(b"Subtype") == Some(s)).count();
-    let names_read = std::cell::OnceCell::<Dict>::new();
-    let names = || names_read.get_or_init(|| sub(doc, &cat, b"Names").unwrap_or_default());
     let held = std::cell::OnceCell::<Vec<usize>>::new();
     let owned = |h: Hidden| {
         let held = held.get_or_init(|| {
@@ -1326,7 +1392,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                     info + owned(Hidden::Metadata)
                 }
                 Hidden::Attachments => {
-                    sub(doc, names(), b"EmbeddedFiles").map_or(0, |t| name_tree_len(doc, &t))
+                    names_tree_count(doc, &cat, b"EmbeddedFiles")
                         + count_sub(b"FileAttachment")
                         + owned(Hidden::Attachments)
                         // a movie's, rich media's, 3D model's or screen's embedded data (one that can't be read counts)
@@ -1366,7 +1432,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                         + unreached_actions(doc).map_or(0, |found| {
                             found.into_iter().filter(|r| doc.get(*r).as_dict().is_some_and(|d| !d.contains(b"AA"))).count()
                         })
-                        + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
+                        + names_tree_count(doc, &cat, b"JavaScript")
                         + outline_action_count(doc, &cat)
                         // an XFA form's scripts (and datasets) are in its XFA packets: one item, the packets
                         + usize::from(pdfcraft_xfa::xfa_shape(doc).is_some())
@@ -1553,6 +1619,13 @@ pub(crate) fn remove_counted(
 ) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
     let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+    // A `/Names` that is present but isn't a dictionary may hold the embedded files and scripts these
+    // categories remove, and can't be taken apart: refused before anything changes.
+    if names_malformed(doc, &root_dict) && which.iter().any(|h| matches!(h, Hidden::Attachments | Hidden::LinksActionsScripts)) {
+        return Err(RedactError::Refused(
+            "the catalog's /Names isn't a dictionary, so its embedded files and scripts can't be removed safely; nothing was changed".into(),
+        ));
+    }
     // The template pages are read in full before anything changes, so a tree that can't be read
     // refuses the removal with the document as it was.
     let template_plan = if which.contains(&Hidden::FormFields) { template_pages_to_blank(doc, &root_dict)? } else { Vec::new() };

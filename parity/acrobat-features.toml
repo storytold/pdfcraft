@@ -7885,7 +7885,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = "Runs through Remove Hidden Information's Attachments category: removes the EmbeddedFiles name tree, associated files (/AF) and file attachment annotations. Tests cover it together with the other hidden-information categories, not on its own."
+notes = "Runs through Remove Hidden Information's Attachments category: removes the EmbeddedFiles name tree, associated and related files (/AF, /RF) and file attachment annotations. Tests cover it together with the other hidden-information categories, not on its own."
 
 [[feature]]
 id = "optimize.discard-private-data"
