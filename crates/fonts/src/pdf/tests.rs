@@ -65,6 +65,44 @@ fn many_unicode_entries_look_up_their_cids_in_few_steps() {
     assert!(reads <= n * 64, "{reads} span reads");
 }
 
+/// A font whose ToUnicode has more cluster ranges than the index reads still encodes a cluster
+/// from a range past that limit, looked up when it is needed, and the longest one wins, also over
+/// a shorter one the index has. A two-unit range gives its nukta form in its own script (#2509).
+#[test]
+fn a_cluster_past_the_indexed_ranges_still_encodes() {
+    // 33 ranges of 128 codes for क् + a consonant, more than the index reads; then ख्ष/ख्स and
+    // ख्ष्क/ख्ष्ख past it; the half form ख् on its own; and Bengali क + a sign (क़ at 506F).
+    let ranges: String = (0..33u32).map(|i| format!("<{:04X}> <{:04X}> <0915094D0915> ", 0x1000 + i * 0x80, 0x107F + i * 0x80)).collect();
+    let to_unicode = format!(
+        "1 beginbfchar <0041> <0916094D> endbfchar 36 beginbfrange {ranges}<3000> <3001> <0916094D0937> \
+         <4000> <4001> <0916094D0937094D0915> <5000> <507F> <0995094D> endbfrange"
+    );
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, "", vec![Object::Int(0), Object::Int(65535), Object::Int(500)], &to_unicode);
+    let m = Metrics::from_dict(&doc, &f);
+    for text in ["\u{0916}\u{094D}\u{0937}", "\u{0916}\u{094D}\u{0937}\u{094D}\u{0915}", "\u{0995}\u{09BC}"] {
+        let bytes = m.encode(text).unwrap_or_else(|| panic!("{text} encodes"));
+        assert_eq!(m.decode(&bytes), text);
+    }
+}
+
+/// Codes are written as long as the longest of a mixed-length CMap, where a one-byte cluster code
+/// would read back as two codes: the word is written with its characters' two-byte codes, and a
+/// two-byte cluster code is still used (#2509).
+#[test]
+fn a_cluster_code_shorter_than_the_written_length_is_not_used() {
+    let encoding = "2 begincodespacerange <00> <7F> <8100> <81FF> endcodespacerange \
+                    2 begincidrange <00> <7F> 1 <8100> <81FF> 200 endcidrange";
+    let to_unicode = "6 beginbfchar <00> <0058> <01> <0915094D0937> <8141> <0915> <8142> <094D> <8143> <0937> <8144> <0924094D0930> endbfchar";
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, encoding, Vec::new(), to_unicode);
+    let m = Metrics::from_dict(&doc, &f);
+    for (text, bytes) in [("\u{0915}\u{094D}\u{0937}", &[0x81, 0x41, 0x81, 0x42, 0x81, 0x43][..]), ("\u{0924}\u{094D}\u{0930}", &[0x81, 0x44])] {
+        assert_eq!(m.encode(text).as_deref(), Some(bytes), "{text}");
+        assert_eq!(m.decode(bytes), text);
+    }
+}
+
 /// Every glyph of a sequential range builds its text from the destination, so a long one is cut
 /// to the CMap limit once, when it is read.
 #[test]
@@ -1161,7 +1199,10 @@ fn type3_glyph_byte_limits_leave_honest_metrics() {
 #[test]
 fn type3_glyph_boxes_are_paid_for_from_the_allowance() {
     let mut doc = Document::new_empty();
-    let procs = ["1 0 0 -20 1 300 d1", "1 0 0 0 1 400 d1"];
+    // Padded, so that each is stored in fewer bytes than it decodes to: a decode pays at least the bytes it reads.
+    let pad = " ".repeat(64);
+    let procs = [format!("1 0 0 -20 1 300 d1{pad}"), format!("1 0 0 0 1 400 d1{pad}")];
+    let procs = [procs[0].as_str(), procs[1].as_str()];
     let f = type3(&mut doc, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0, 0, 0, 0], &procs);
     let cost: usize = procs.iter().map(|p| p.len()).sum();
     let whole = Metrics::from_dict(&doc, &f);
