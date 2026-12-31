@@ -19071,6 +19071,29 @@ fn widening_a_paragraph_of_two_styles_rejoins_its_wraps() {
     assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, block.reflow_text);
 }
 
+/// Rejoined rows of Japanese are one word without spaces; each row keeps its own colour.
+#[test]
+fn widening_japanese_rows_of_different_colours_keeps_the_colours() {
+    let mut doc =
+        text_page("BT /F1 12 Tf 50 700 Td (AAAAAAAAAAAAAAA) Tj 1 0 0 rg 0 -14 Td (BBBBBBBBBBBBBBB) Tj 0 g 0 -14 Td (AAAAAAAAAAAAAAA) Tj ET");
+    let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <5A> <3042> endbfrange";
+    let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(cmap))).unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let middle = "\u{3043}".repeat(15);
+    assert_eq!((block.rows.len(), block.reflow_text.contains(char::is_whitespace)), (3, false), "{}", block.reflow_text);
+    let spans = block.edited_spans(&block.reflow_text);
+    let coloured: Vec<&str> = spans.iter().map(|(range, _)| &block.reflow_text[range.clone()]).collect();
+    assert_eq!(coloured.get(1), Some(&middle.as_str()), "{coloured:?}");
+
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &text::BlockStyle { width: Some(500.0), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, block.reflow_text, "one row");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let red: String = lines.iter().filter(|line| line.color == [1.0, 0.0, 0.0]).map(|line| line.text.as_str()).collect();
+    assert_eq!(red, middle);
+}
+
 /// Punctuation that Chinese shares with Latin text wraps without a space beside Chinese only, and
 /// halfwidth Hangul is Korean, whose words have spaces.
 #[test]

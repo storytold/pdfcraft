@@ -68,6 +68,9 @@ impl TextBlock {
         let new: Vec<_> = draft.char_indices().collect();
         let chars: Vec<_> = new.iter().map(|(_, c)| *c).collect();
         let original = self.char_sources();
+        if let Some(sources) = rejoined(&original, &old, &chars) {
+            return source_spans(&new, &sources, &original);
+        }
         let mut sources = Vec::with_capacity(new.len());
         let slices = |text: &[char]| words(text).into_iter().map(|w| text.get(w).unwrap_or_default().to_vec()).collect::<Vec<_>>();
         let (old_words, new_words) = (slices(&old), slices(&chars));
@@ -94,19 +97,54 @@ impl TextBlock {
             }
             None => replaced(&original, 0, &old, &chars, &mut sources),
         }
-        let fallback = original.first().copied().unwrap_or(0);
-        let mut result: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
-        for (i, (byte, ch)) in new.iter().enumerate() {
-            let source = sources.get(i).copied().unwrap_or(fallback);
-            let end = byte.saturating_add(ch.len_utf8());
-            if let Some((range, _)) = result.last_mut().filter(|(_, prev)| *prev == source) {
-                range.end = end;
-            } else {
-                result.push((*byte..end, source));
-            }
-        }
-        result
+        source_spans(&new, &sources, &original)
     }
+}
+
+/// The characters `new` of a draft as byte ranges with one source run each.
+fn source_spans(new: &[(usize, char)], sources: &[usize], original: &[usize]) -> Vec<(std::ops::Range<usize>, usize)> {
+    let fallback = original.first().copied().unwrap_or(0);
+    let mut result: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for (i, (byte, ch)) in new.iter().enumerate() {
+        let source = sources.get(i).copied().unwrap_or(fallback);
+        let end = byte.saturating_add(ch.len_utf8());
+        if let Some((range, _)) = result.last_mut().filter(|(_, prev)| *prev == source) {
+            range.end = end;
+        } else {
+            result.push((*byte..end, source));
+        }
+    }
+    result
+}
+
+/// The source run of each character of `new` when it is `old` with rows rejoined and nothing else
+/// changed ([`TextBlock::reflow_text`]): a line break became spaces or went, with the hyphen before
+/// it. Chinese and Japanese rows join into one word, which the alignment by words can't take apart.
+fn rejoined(original: &[usize], old: &[char], new: &[char]) -> Option<Vec<usize>> {
+    let mut sources = Vec::with_capacity(new.len());
+    let mut at = 0usize;
+    // Right after a line break that went: spaces may stand for it.
+    let mut joint = false;
+    for c in new {
+        while old.get(at) != Some(c) {
+            let hyphen = usize::from(old.get(at) == Some(&'-'));
+            if old.get(at.saturating_add(hyphen)) != Some(&'\n') {
+                break;
+            }
+            at = at.saturating_add(hyphen).saturating_add(1);
+            joint = true;
+        }
+        if old.get(at) == Some(c) {
+            sources.push(original.get(at).copied()?);
+            at = at.saturating_add(1);
+            joint = false;
+        } else if joint && *c == ' ' {
+            sources.push(sources.last().copied().or_else(|| original.get(at).copied())?);
+        } else {
+            return None;
+        }
+    }
+    (at == old.len()).then_some(sources)
 }
 
 /// Changed words [`TextBlock::edited_spans`] aligns before it treats the draft as one change.
