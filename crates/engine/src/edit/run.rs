@@ -593,11 +593,11 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
             })
             .map_err(|e| EditError::Edit(pdfcraft_edit::EditError::Invalid(e.to_string())))?;
         } else {
-            ai_to_update = Some((*added_idx, ai));
+            ai_to_update = Some((*added_idx, added_item.obj, ai));
         }
     }
 
-    if let Some((added_idx, mut ai)) = ai_to_update {
+    if let Some((added_idx, added_obj, mut ai)) = ai_to_update {
         let view = Matrix(page_model.view_matrix(doc));
         let to_display = view.invert().ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid("invalid page transform".into())))?;
 
@@ -632,7 +632,9 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 // The flip is worked out as the page shows it now. The image's own axes are turned
                 // from that by its quarter turns and, when the page was turned after the image was
                 // drawn, by the turn between the view it is drawn for and the page's view (#9941).
-                let across = (ai.rotation % 2 == 1) ^ pdfcraft_edit::drawn_quarter_turned(doc, page, added_idx)?;
+                // Flipping neither way or both ways is the same on either pair of axes.
+                let across = disp_flip_h != disp_flip_v
+                    && (ai.rotation % 2 == 1) ^ pdfcraft_edit::drawn_quarter_turned(doc, added_obj, view.0, page_model.user_unit(doc));
                 let (toggle_h, toggle_v) = if across { (disp_flip_v, disp_flip_h) } else { (disp_flip_h, disp_flip_v) };
                 ai.flip_h ^= toggle_h;
                 ai.flip_v ^= toggle_v;

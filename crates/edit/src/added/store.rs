@@ -285,18 +285,14 @@ fn kept_view(doc: &Document, obj: ObjRef, now: [f64; 6], user_unit: f64) -> Opti
     Some((kept, Matrix(now).then_into(&kept, user_unit)?))
 }
 
-/// Whether item `index` of `page` is drawn for a view a quarter or three quarters turned from the
-/// one the page shows now, as when the page was turned after the item was written (#7248). The
-/// page's across is then the item's up and down where it is drawn, so a flip worked out as the
-/// page shows it is the other flip there (#9941). `false` for an item drawn for the page's view.
-pub fn drawn_quarter_turned(doc: &Document, page: usize, index: usize) -> Result<bool, EditError> {
-    let a = find(doc, page, index)?;
-    let all = page_list(doc);
-    check(&[page], all.len())?;
-    let p = &all[page];
-    let Some((_, back)) = kept_view(doc, a.obj, p.view_matrix(doc), p.user_unit(doc)) else { return Ok(false) };
+/// Whether existing item `obj` is drawn for a view a quarter or three quarters turned from its
+/// page's view `now`, as when the page was turned after the item was written (#7248). The page's
+/// across is then the item's up and down where it is drawn, so a flip worked out as the page shows
+/// it is the other flip there (#9941). `false` for an item drawn for the page's view.
+pub fn drawn_quarter_turned(doc: &Document, obj: ObjRef, now: [f64; 6], user_unit: f64) -> bool {
+    let Some((_, back)) = kept_view(doc, obj, now, user_unit) else { return false };
     let [a, b, c, d, _, _] = back.0;
-    Ok(a.abs() + d.abs() < (b.abs() + c.abs()) * 1e-6)
+    a.abs() + d.abs() < (b.abs() + c.abs()) * 1e-6
 }
 
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.

@@ -163,7 +163,9 @@ fn an_item_is_drawn_quarter_turned_only_while_its_page_shows_it_so() {
         let text = AddedText { rect: [50.0, 700.0, 250.0, 750.0], text: "AXES".into(), size: 24.0, ..AddedText::default() };
         add_content(&mut doc, 2, &Content::Text(text)).unwrap();
         change(&mut doc);
-        drawn_quarter_turned(&reopen(&doc), 2, 0).unwrap()
+        let doc = reopen(&doc);
+        let page = &pdfcraft_model::pages(&doc)[2];
+        drawn_quarter_turned(&doc, list_added(&doc)[0].obj, page.view_matrix(&doc), page.user_unit(&doc))
     };
     let turn = |degrees: i64| move |doc: &mut Document| set_on_page(doc, 2, b"Rotate", Object::Int(degrees));
     assert!(!after(&|_| {}), "an unchanged page");
