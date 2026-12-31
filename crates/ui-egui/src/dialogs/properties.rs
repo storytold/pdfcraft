@@ -126,12 +126,23 @@ const REVEAL_ACTION: &str = "location.reveal";
 
 /// Advanced ▸ Location (#7210): the document's path, and a button that shows the file in the file
 /// manager with it selected, as the tab's menu does. A document with no file (unsaved, or opened
-/// from bytes) shows a dash, and the web build, which has no file manager, the path alone.
+/// from bytes) shows a dash, and the web build, which has no file manager, the path alone. The
+/// button sits under the path, so a path long enough to wrap leaves it its whole label.
 fn location_row(path: Option<&str>) -> PropertyRow {
     match path.filter(|p| !p.is_empty()) {
         Some(path) if !cfg!(target_arch = "wasm32") => {
             let reveal = if cfg!(target_os = "macos") { tl!("Reveal in Finder") } else { tl!("Reveal in File Explorer") };
-            action_row("location", "Location", Some(path.to_owned()), vec![(REVEAL_ACTION.to_owned(), reveal.to_string())])
+            let (path, reveal) = (path.to_owned(), reveal.to_string());
+            PropertyRow::field(Param::custom("location", tl!("Location").to_string(), move |ui, _, cx| {
+                Stack::new()
+                    .show(ui, |ui, _| {
+                        Text::new(path.clone()).show(ui);
+                        if clicked(&Button::new(reveal.clone()).show(ui)) {
+                            cx.request_action(REVEAL_ACTION.to_owned());
+                        }
+                    })
+                    .output
+            }))
         }
         _ => value("Location", path.map(str::to_owned).unwrap_or_default()),
     }
