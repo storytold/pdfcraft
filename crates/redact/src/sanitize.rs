@@ -1772,6 +1772,35 @@ fn refuse_before_changes(doc: &Document, which: &[Hidden], root_dict: &Dict) -> 
     Ok(())
 }
 
+/// Takes the off layers (`off`) out of the optional-content configuration in the catalog `cat`: from
+/// the layer list and from every configuration that names them. A layer whose content is kept
+/// (`retained`) stays listed.
+fn remove_off_layers(doc: &mut Document, cat: &mut Dict, off: &[ObjRef], retained: &std::collections::HashSet<ObjRef>) -> Result<(), RedactError> {
+    // The off layers leave the configuration (their content is gone already).
+    if let Some(mut oc) = sub(doc, cat, b"OCProperties") {
+        let keep = |o: &Object| !o.as_ref().is_some_and(|r| off.contains(&r) && !retained.contains(&r));
+        if let Some(Object::Array(a)) = oc.get(b"OCGs").map(|g| (*doc.resolve(g)).clone()) {
+            oc.set(b"OCGs".to_vec(), Object::Array(a.into_iter().filter(keep).collect()));
+        }
+        let mut cleaned = Cleaned::new();
+        if let Some(d) = sub(doc, &oc, b"D") {
+            oc.set(b"D".to_vec(), Object::Dict(config_without(doc, d, &keep, &mut cleaned)?));
+        }
+        if let Some(Object::Array(configs)) = oc.get(b"Configs").map(|c| (*doc.resolve(c)).clone()) {
+            let mut kept = Vec::with_capacity(configs.len());
+            for config in configs {
+                kept.extend(once(doc, &config, &mut cleaned, |doc, config, cleaned| match config.as_dict() {
+                    Some(c) => Ok(Some(Object::Dict(config_without(doc, c.clone(), &keep, cleaned)?))),
+                    None => Ok(None),
+                })?);
+            }
+            oc.set(b"Configs".to_vec(), Object::Array(kept));
+        }
+        cat.set(b"OCProperties".to_vec(), Object::Dict(oc));
+    }
+    Ok(())
+}
+
 /// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With
 /// `every_page`, every page's annotation list is rewritten even when no chosen category changes
 /// it, as removal did before it skipped that work; tests compare the two.
@@ -1873,30 +1902,7 @@ pub(crate) fn remove_counted(
                     strip_outline_actions(doc, &mut cat)?;
                 }
             }
-            Hidden::HiddenLayers if !off.is_empty() => {
-                // The off layers leave the configuration (their content is gone already).
-                if let Some(mut oc) = sub(doc, &cat, b"OCProperties") {
-                    let keep = |o: &Object| !o.as_ref().is_some_and(|r| off.contains(&r) && !retained_off_layers.contains(&r));
-                    if let Some(Object::Array(a)) = oc.get(b"OCGs").map(|g| (*doc.resolve(g)).clone()) {
-                        oc.set(b"OCGs".to_vec(), Object::Array(a.into_iter().filter(keep).collect()));
-                    }
-                    let mut cleaned = Cleaned::new();
-                    if let Some(d) = sub(doc, &oc, b"D") {
-                        oc.set(b"D".to_vec(), Object::Dict(config_without(doc, d, &keep, &mut cleaned)?));
-                    }
-                    if let Some(Object::Array(configs)) = oc.get(b"Configs").map(|c| (*doc.resolve(c)).clone()) {
-                        let mut kept = Vec::with_capacity(configs.len());
-                        for config in configs {
-                            kept.extend(once(doc, &config, &mut cleaned, |doc, config, cleaned| match config.as_dict() {
-                                Some(c) => Ok(Some(Object::Dict(config_without(doc, c.clone(), &keep, cleaned)?))),
-                                None => Ok(None),
-                            })?);
-                        }
-                        oc.set(b"Configs".to_vec(), Object::Array(kept));
-                    }
-                    cat.set(b"OCProperties".to_vec(), Object::Dict(oc));
-                }
-            }
+            Hidden::HiddenLayers if !off.is_empty() => remove_off_layers(doc, &mut cat, &off, &retained_off_layers)?,
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
                 // The template pages go with the form that spawns pages from them: the ones read
