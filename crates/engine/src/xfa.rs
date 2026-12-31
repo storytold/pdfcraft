@@ -1025,12 +1025,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
             defaults.add(path, som, data_text(info));
         }
-        for som in &unshown {
-            // A floating field rich text embeds goes back to its default with every row that
-            // holds it (below).
-            if pdfcraft_xfa::field_is_embedded(self.tpl, som) {
-                continue;
-            }
+        let (mut floating, hidden): (Vec<String>, Vec<String>) = unshown.into_iter().partition(|som| pdfcraft_xfa::field_is_embedded(self.tpl, som));
+        for som in &hidden {
             let Some(default) = pdfcraft_xfa::reset_default(self.tpl, som) else { continue };
             defaults.add(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som), som, default);
         }
@@ -1042,16 +1038,16 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let mut paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
-            // The global value it shows where a row has none of its own.
-            let bound = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som);
-            if pdfcraft_xfa::is_global_node(self.tpl, &bound)
-                && !paths.contains(&bound)
-                && self.data.as_ref().is_some_and(|d| d.get(&bound).is_some())
-            {
-                paths.push(bound);
-            }
+            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
             paths.into_iter().for_each(|path| defaults.add(path, &som, default.clone()));
+            floating.push(som);
+        }
+        // The global value shown by the rows without one of their own.
+        for som in &floating {
+            let path = pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som);
+            if pdfcraft_xfa::is_global_node(self.tpl, &path) && self.data.as_ref().is_some_and(|d| d.get(&path).is_some()) {
+                defaults.add(path, som, pdfcraft_xfa::reset_default(self.tpl, som).unwrap_or_default());
+            }
         }
         for (path, som, default) in defaults.values {
             self.reset_data(path.clone(), default.clone());

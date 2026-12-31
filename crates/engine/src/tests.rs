@@ -20599,20 +20599,34 @@ fn xfa_reset_counts_the_default_of_a_floating_copy_last() {
             r##"<subform name="row" layout="tb"><occur min="1" max="-1"/><field name="client" id="float" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="global"/>{}</field><draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Client: [<span xfa:embed="#float"/>]</p></body></exData></value></draw></subform>"##,
             value(floating)
         );
-        for fields in [field.clone() + &rows, rows + &field] {
-            let xdp = earlier_form(&(fields + button), "<client>Ann</client><row/><row><client>Bob</client></row>");
+        let (blank, own) = ("<row/>", "<row><client>Bob</client></row>");
+        for (fields, data) in [
+            (field.clone() + &rows, [blank, own]),
+            (rows.clone() + &field, [blank, own]),
+            (field.clone() + &rows, [own, blank]),
+            (rows.clone(), [own, blank]),
+        ] {
+            let (has_widget, own_at) = (fields.contains(&field), data.iter().position(|row| *row == own).unwrap());
+            let after = if has_widget { after } else { floating };
+            let xdp = earlier_form(&(fields + button), &format!("<client>Ann</client>{}", data.concat()));
             let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
             let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
             let texts = |s: &Session| page_texts(s, id).concat();
             assert!(texts(&s).contains("[Ann]") && texts(&s).contains("[Bob]"), "{}", texts(&s));
             let button = xfa_field_name(&s, id, "form[0].go[0]");
             assert_eq!(s.run_javascript(id, "", Some(&button)).unwrap().error, None);
-            let case = format!("shown {shown:?}, floating {floating:?}");
-            assert_eq!(xfa_shown(&s, id, &["form[0].client[0]"]).concat().concat(), after, "{case}");
+            let case = format!("shown {shown:?}, floating {floating:?}, widget {has_widget}, own value in row {own_at}");
+            if has_widget {
+                assert_eq!(xfa_shown(&s, id, &["form[0].client[0]"]).concat().concat(), after, "{case}");
+            }
             let data = xfa_saved_data(&s.save_bytes(id).unwrap());
             let saved = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).unwrap_or("").to_string();
-            assert_eq!([saved("form[0].client[0]"), saved("form[0].row[1].client[0]")], [after, floating], "{case}");
-            assert!(!texts(&s).contains("Ann") && !texts(&s).contains("Bob"), "{case}: {}", texts(&s));
+            assert_eq!([saved("form[0].client[0]"), saved(&format!("form[0].row[{own_at}].client[0]"))], [after, floating], "{case}");
+            let mut rows = [after, after];
+            rows[own_at] = floating;
+            let drawn = texts(&s);
+            let drawn: Vec<&str> = drawn.split('[').skip(1).filter_map(|text| text.split(']').next()).collect();
+            assert_eq!(drawn, rows, "{case}");
         }
     }
 }
