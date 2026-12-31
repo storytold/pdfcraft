@@ -76,10 +76,15 @@ the next.
    ```
 
 The command finds the open window by itself, through the `agent-connection.json` file the window
-publishes in its settings folder. It checks the setting when the client starts it: turn agents
-on first, or restart the client after. While agents may not use PdfCraft, the same entry works as
-a session without a window, confined only by the `--root` or the folders the command is given
-(none in the entry above); [Without a window](#without-a-window) gives it folders.
+publishes in its settings folder. It checks consent as it routes requests. Without window consent, the normal entry requires
+explicit automation folders for a scoped session; it does not fall back to wider access.
+Older settings that contain only a Control Port do not grant consent.
+After enabling consent, restart the MCP client, especially if its session started with explicit roots.
+Save needed work before restarting: a restart ends the old process and discards its unsaved edits.
+With consent enabled, a common `--root` remains an additional document boundary: document paths
+must also be inside the read or write folder from Preferences. It does not replace those folders
+or turn off window tools. Explicit automation read/write roots still replace them as a pair.
+[Without a window](#without-a-window) gives a standalone session folders.
 
 ### Without a window
 
@@ -133,7 +138,8 @@ config works across the suite) keep the agent to the folders you give it:
   and `sign_document`.
 - Read and write access are separate. Give the same folder twice for both. A root left out grants
   none of its access: with only `--automation-read-root`, nothing can be written to disk, though
-  tools that give their result back instead of a path still do. Without either flag nothing changes.
+  tools that give their result back instead of a path still do. Without either flag, normal entry refuses an unscoped session when consent is unavailable.
+  Explicit `--headless` retains its existing standalone behavior; supply roots to confine it.
 - A path is made absolute against the server's working directory, then its links are followed: a file
   (or folder) link that leads out of a root is outside it. For a file that doesn't exist yet, its
   nearest existing folder's links are followed and the rest must be plain names, so `..` below a
@@ -223,8 +229,15 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
     off and the document tools still work. With the same
     folders, each window request carries them (`agents.call`), and the window runs it only if
     they are still its agent folders when it gets there.
-  - While agents may not use PdfCraft, `mcp` works as before: no window, and only the folders the
-    command was given. `--headless` always works that way.
+  - While agents may not use PdfCraft, normal `mcp` refuses document operations unless the command
+    supplies `--root DIR` or automation read/write roots. Merely setting folders in Preferences
+    does not grant consent. Enable Let AI agents use this window and Allow Agent Control
+    (with AI-MCP, use the launcher switch), then restart the MCP client; or restart with explicit
+    roots for a scoped document session. Explicit `--headless` keeps standalone behavior; supply
+    roots to confine it.
+  - Withdrawing consent also prevents saving documents in an existing session without explicit
+    command scope. Unsaved edits remain in memory but are lost if the MCP client exits. Save
+    needed work before withdrawing consent or ending the session.
 
 ## Tools
 

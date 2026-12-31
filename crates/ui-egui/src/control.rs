@@ -43,9 +43,9 @@
 //!   `comment-tool-pinned=true|false` remembers the annotation quick bar's pin across restarts.
 //!   `folder-collapsed=<folder>=on|off` folds a pinned folder on Home down to its heading or
 //!   opens it again; `ui.state.pinned_folders` lists each pinned folder and whether it is.
-//! - `ui.open {path}`: open a file. A file whose tab is already open focuses it
-//!   (`"focused": true`) instead of adding a tab; native opens report `pending: true` until
-//!   they complete and are listed in `ui.state.pending_opens`; only a failed open replies `Err`.
+//! - `ui.open {path}`: open a file or select its existing tab. `"focused": true` means the
+//!   tab is selected. A queued switch or background open replies `"pending": true`.
+//!   `ui.state.pending_opens` lists background file reads. A failed open replies `Err`.
 //! - `ui.screenshot {region?}`: PNG of the window (base64 in `base64`), optionally cropped to a rect.
 
 use std::sync::atomic::{AtomicU64, Ordering};

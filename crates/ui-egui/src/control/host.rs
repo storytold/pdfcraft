@@ -204,10 +204,18 @@ impl crate::PdfCraftApp {
     /// `ui.open`: opens a file as the user would; a failure replies with its error.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open(&mut self, path: &str) -> Result<Value, String> {
-        match self.open_path(path) {
+        let routed_before = self.window_open_requests.len();
+        let outcome = self.open_path(path);
+        // A routed open can wait behind a dialog or another request. Only acknowledge the
+        // first view the router will select if it is already active in this window.
+        let focus_pending = self.window_open_requests.get(routed_before).is_some_and(|request| {
+            let crate::tab_windows::WindowOpenTarget::Document(doc) = request.target else { return true };
+            routed_before != 0 || self.views.iter().position(|view| view.id == doc).is_none_or(|index| self.active != Some(index))
+        });
+        match outcome {
             crate::OpenOutcome::Opened => Ok(json!({ "opened": path, "password_prompt": self.password_prompt.is_some() })),
-            crate::OpenOutcome::Focused => Ok(json!({ "opened": path, "focused": true })),
-            crate::OpenOutcome::Pending => Ok(json!({ "accepted": path, "pending": true })),
+            crate::OpenOutcome::Focused if !focus_pending => Ok(json!({ "opened": path, "focused": true })),
+            crate::OpenOutcome::Focused | crate::OpenOutcome::Pending => Ok(json!({ "accepted": path, "pending": true })),
             crate::OpenOutcome::Failed(error) => Err(error.to_string()),
         }
     }
