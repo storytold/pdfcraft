@@ -118,6 +118,18 @@ fn text_is_wrapped_and_paginated() {
     assert!(content(p.last().unwrap()).contains("(After a form feed) Tj"), "a form feed starts a page");
 }
 
+/// The line break that ends a text's last line needs no line of its own: a text that exactly fills
+/// its page stays on it, at the end and before a form feed.
+#[test]
+fn text_that_fills_its_last_page_gets_no_blank_page_after_it() {
+    let count = |text: &str| pages(&reopen(&from_text("full", text, LETTER, 11.0).unwrap())).len();
+    let full = (1..).take_while(|n| count(&vec!["x"; *n].join("\n")) == 1).last().unwrap();
+    let lines = |n: usize| "x\n".repeat(n);
+    assert_eq!((count(&lines(full)), count(&lines(full + 1))), (1, 2), "{full} lines fill a page");
+    assert_eq!(count(&lines(full).replace('\n', "\r\n")), 1, "Windows line ends");
+    assert_eq!(count(&format!("{}\u{c}x\n", lines(full))), 2, "a form feed after a full page");
+}
+
 #[test]
 fn text_of_many_form_feeds_makes_its_pages_in_linear_time() {
     // Each form feed starts a page: adding each to the page tree copied all the pages before it,
