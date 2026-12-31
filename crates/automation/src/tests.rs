@@ -501,6 +501,19 @@ fn a_derived_name_export_refuses_a_taken_name_and_writes_nothing() {
 }
 
 #[test]
+fn a_derived_name_export_planning_one_name_twice_writes_nothing() {
+    let dir = staging_dir("export-planned-twice");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let id = search_document(&mut a, 2);
+    // Two entries of the list give the same file name, so the second would replace the first.
+    let args = json!({"doc": id.0, "folder": "out", "pages": [1, 1], "dpi": 36});
+    let error = a.call("doc_export_images", &args).unwrap_err().to_string();
+    assert!(error.contains("planned twice") && error.contains("_page_1"), "the refusal names the file: {error}");
+    assert!(listing(&dir.join("out")).is_empty(), "no file is written");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_save_refuses_a_file_changed_on_disk_and_leaves_that_version_intact() {
     let dir = staging_dir("save-changed-on-disk");
     std::fs::write(dir.join("in.pdf"), numbered_pages(2)).unwrap();

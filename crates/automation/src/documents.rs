@@ -1083,21 +1083,28 @@ impl Automation {
     }
 
     /// Refuses a derived-name export before any of its files is written, when one of them is taken:
-    /// an entry already there (a link that leads nowhere included), or another open document's
-    /// file. The refusal names the taken files; nothing is written.
+    /// an entry already there (a link that leads nowhere included), another open document's file,
+    /// or a name planned more than once in this export (two pages that give one name). A repeat is
+    /// compared without case, as the GUI's batch check does. The refusal names the taken files;
+    /// nothing is written.
     fn refuse_taken(&self, paths: &[PathBuf]) -> Result<()> {
+        let name_of = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut planned = std::collections::HashSet::new();
         let taken: Vec<String> = paths
             .iter()
             .filter(|p| {
-                p.symlink_metadata().is_ok()
+                // Every planned name is recorded, so a repeat is the later one of the pair.
+                let repeated = !planned.insert(name_of(*p).to_lowercase());
+                repeated
+                    || p.symlink_metadata().is_ok()
                     || self.session.docs().iter().any(|d| d.path.as_deref().is_some_and(|open| same_identity(Path::new(open), p.as_path())))
             })
-            .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .map(name_of)
             .collect();
         if taken.is_empty() {
             return Ok(());
         }
-        Err(failed(format!("nothing was exported: these names are already taken: {}", taken.join(", "))))
+        Err(failed(format!("nothing was exported: these names are already taken or planned twice: {}", taken.join(", "))))
     }
 
     pub(crate) fn doc_protect(&mut self, a: &Args) -> Result<Value> {
