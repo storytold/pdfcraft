@@ -467,14 +467,14 @@ impl PdfCraftApp {
     /// typing was taken back all at once. True when the box took the step.
     fn undo_in_page_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
+        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text() || ed.history.can_undo()) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
             if stepped {
                 ed.drop_pending_rise();
             }
             return stepped;
         }
-        if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing()) {
+        if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing() || d.history.can_undo()) {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Undo);
         }
         false
@@ -635,8 +635,8 @@ impl PdfCraftApp {
     /// have yet: Undo and Redo keys take it back in the box first.
     pub(crate) fn page_typing_unapplied(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-            v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text())
-                || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing())
+            v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text() || ed.history.can_undo())
+                || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing() || d.history.can_undo())
         })
     }
 
