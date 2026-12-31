@@ -635,7 +635,7 @@ struct Runner<'a, 'b> {
     by_som: Option<HashMap<String, String>>,
     objects_by_som: HashMap<String, pdfcraft_cos::ObjRef>,
     focus_requests: Vec<(usize, Option<String>)>,
-    /// Widget names by the data node they bind to (built with `by_som`).
+    /// Widget names by the data node they bind to; dropped when a write may bind one elsewhere.
     by_path: Option<HashMap<pdfcraft_xfa::DataPath, Vec<String>>>,
     fields: Option<HashMap<String, FieldInfo>>,
     /// The live form as last built; dropped when a script changed the form.
@@ -731,7 +731,6 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.pending.push(op);
         // Emptying a value an earlier version kept elsewhere binds the object to its own node.
         if pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som) != path {
-            self.by_som = None;
             self.by_path = None;
         }
         // The value changes in the live form below: the scripts' copy is made again.
@@ -769,22 +768,22 @@ impl<'a, 'b> Runner<'a, 'b> {
                 self.objects_by_som.insert(som.clone(), object);
                 by_som.insert(som, name);
             }
-            let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
-            for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), som)).or_default().push(name.clone());
-            }
-            for names in by_path.values_mut() {
-                names.sort();
-            }
-            self.by_path = Some(by_path);
             self.by_som = Some(by_som);
+            self.by_path = None;
         }
         self.by_som.get_or_insert_with(Default::default)
     }
 
     /// The widgets bound to the data node at `path`, in name order.
     fn widgets_at(&mut self, path: &pdfcraft_xfa::DataPath) -> Vec<String> {
-        self.by_som();
+        if self.by_path.is_none() {
+            let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
+            for (som, name) in self.by_som().clone() {
+                by_path.entry(pdfcraft_xfa::bound_path(self.tpl, self.data.as_ref(), &som)).or_default().push(name);
+            }
+            by_path.values_mut().for_each(|names| names.sort());
+            self.by_path = Some(by_path);
+        }
         self.by_path.as_ref().and_then(|m| m.get(path)).cloned().unwrap_or_default()
     }
 
@@ -1056,12 +1055,15 @@ impl<'a, 'b> Runner<'a, 'b> {
             paths.into_iter().for_each(|path| defaults.add(path, &som, default.clone()));
         }
         for (path, som, default) in defaults.values {
+            // The widgets that show the value before it changes, those not named here too.
+            let is_shown = !self.widgets_at(&path).is_empty();
             self.reset_data(path.clone(), default.clone());
-            // The widgets not named here that show the value too.
-            if !self.widgets_at(&path).is_empty() {
+            if is_shown {
                 self.set_value_at(path, &som, &default);
             }
         }
+        // An emptied value may bind its field elsewhere, as in `value_op`.
+        self.by_path = None;
         self.invalidate();
         Ok(())
     }
