@@ -2600,7 +2600,6 @@ fn tab_bottom(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> (egui::Color
 }
 
 #[test]
-#[test]
 fn the_active_tab_stands_out_from_the_title_bar() {
     let _gpu = crate::gpu();
     for (choice, mode) in [(craft::theme::ModeChoice::Light, craft::theme::Mode::Light), (craft::theme::ModeChoice::Dark, craft::theme::Mode::Dark)] {
