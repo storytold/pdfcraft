@@ -2131,11 +2131,11 @@ fn the_fields_panel_selects_a_group_or_one_of_its_items() {
 }
 
 /// A selection names the first field of a name, so the check box of another field that shares it can't be selected: its
-/// row must not select the first field's in its place.
+/// row must not select the first field's in its place, and says so.
 #[test]
 fn a_group_item_of_another_field_in_the_fields_panel_does_not_select_the_first_fields() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
     let mut h = groups_harness(true);
     let picked = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.prepare.selected.clone();
     open_group(&mut h, "pair");
@@ -2148,6 +2148,11 @@ fn a_group_item_of_another_field_in_the_fields_panel_does_not_select_the_first_f
     }
     assert_eq!(picked(&h), None);
     assert!(h.state().dialogs.get::<pdfcraft_ui_egui::prepare::FieldPropsDialog>().is_none(), "nor open its properties");
+    let says_so = |name: &str| {
+        let row = h.get_by_role_and_label(Role::TreeItem, name);
+        row.accesskit_node().data().description().is_some_and(|tip| tip.contains("another field has the same name"))
+    };
+    assert!(says_so("Right") && !says_so("Left"), "the row's tooltip says why");
 }
 
 #[test]

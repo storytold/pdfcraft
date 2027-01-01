@@ -46,7 +46,8 @@ struct GroupItem<'a> {
     rect: [f32; 4],
     /// The name of its on state, which the field's value holds.
     state: Option<&'a str>,
-    /// The button is on. Buttons can share an on state, so the field's value alone does not tell which.
+    /// The first button of its field that is on. Buttons can share an on state, so the field's value alone does not tell
+    /// which.
     on: bool,
     /// The export value; `None` when it is missing or blank.
     export: Option<&'a str>,
@@ -70,13 +71,15 @@ fn groups(form: &[pdfcraft_engine::FormField]) -> HashMap<&str, Vec<GroupItem<'_
             _ => continue,
         };
         let items = groups.entry(field.name.as_str()).or_default();
+        // Only the first is looked for: `widget_on` can read every widget, so asking it for each is O(widgets²) a frame.
+        let on = (0..field.widgets.len()).find(|&i| field.widget_on(i));
         for (i, widget) in field.widgets.iter().enumerate() {
             items.push(GroupItem {
                 kind,
                 page: widget.page,
                 rect: widget.rect.map(|side| side as f32),
                 state: widget.on_state.as_deref(),
-                on: field.widget_on(i),
+                on: on == Some(i),
                 export: field.export_of(i).filter(|export| !export.trim().is_empty()),
                 repeated: false,
                 select: std::ptr::eq(named, field).then(|| (field.name.clone(), i)),
@@ -353,7 +356,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                 }
                 Shown::Item(field, item) => {
                     let index = if let FieldRow::Item { index, .. } = &row.key { *index } else { 0 };
-                    return item_row(item, index).depth(1).icon(IconSpec::svg(kind_icon(&item.kind))).tooltip(field_tip(field));
+                    let mut tip = field_tip(field);
+                    if preparing && item.select.is_none() {
+                        tip.push_str(&format!("\n{}", tl!("Can't be selected here: another field has the same name.")));
+                    }
+                    return item_row(item, index).depth(1).icon(IconSpec::svg(kind_icon(&item.kind))).tooltip(tip);
                 }
                 Shown::Field(field) => (field, None),
                 Shown::Group(field, open) => (field, Some(open)),
