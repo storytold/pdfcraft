@@ -280,6 +280,12 @@ fn para_level(runs: &[Run], body: f64) -> u8 {
     runs.iter().filter(|r| !marker(r)).map(|r| level(r.block, body)).min().unwrap_or(0)
 }
 
+/// Whether the paragraph can be a heading at body size, where only bold type marks one: a line without a
+/// letter ("100" in a table) is none.
+fn large_or_worded(runs: &[Run], body: f64) -> bool {
+    runs.first().is_some_and(|r| r.block.size >= body * 1.25) || runs.iter().any(|r| r.block.text.chars().any(char::is_alphabetic))
+}
+
 /// A cell is short: taller blocks are body text (or a multi-column layout), not table cells.
 fn is_cell_like(b: &Block) -> bool {
     (b.rect[3] - b.rect[1]) <= b.size * 5.0 && !b.text.trim().is_empty()
@@ -753,7 +759,7 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
             .filter_map(|runs| {
                 let first = runs.first()?.block;
                 let x1 = runs.iter().map(|r| r.block.rect[2]).fold(first.rect[2], f64::max);
-                let lvl = para_level(&runs, body);
+                let lvl = if large_or_worded(&runs, body) { para_level(&runs, body) } else { 0 };
                 Some(([first.rect[0], first.rect[1], x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
             })
             .collect();

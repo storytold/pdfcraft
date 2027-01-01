@@ -1927,3 +1927,21 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+/// A bold number on a line of its own, as in a table, is no heading, but the number of a heading,
+/// which is often a piece of text of its own, stays in it (#12031).
+#[test]
+fn bold_numbers_at_body_size_are_no_headings() {
+    let export = |pieces: &[(&str, f64)], size: f64| {
+        let body = Block { size: 10.0, ..block(&"Plain words of the text. ".repeat(10), 72.0, 100.0, 500.0, 110.0) };
+        let pieces = pieces.iter().map(|(text, x)| Block { size, bold: true, ..block(text, *x, 600.0, *x + 20.0, 600.0 + size) });
+        html(&[Page { width: 612.0, height: 792.0, blocks: pieces.chain([body]).collect(), ..Page::default() }], "Sample")
+    };
+    for number in ["100", "1,234.50", "12 %"] {
+        let html = export(&[(number, 72.0)], 10.0);
+        assert!(html.contains(number) && !html.contains("<h2>"), "{html}");
+    }
+    let scope = export(&[("2.1", 72.0), ("Scope", 95.0)], 10.0);
+    assert!(scope.contains("<h2>"), "{scope}");
+    assert!(export(&[("2026", 72.0)], 14.0).contains("<h2>"), "a large number still is one");
+}
