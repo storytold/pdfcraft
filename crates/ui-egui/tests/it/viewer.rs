@@ -1247,6 +1247,36 @@ trailer << /Root 1 0 R >>
     assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
 }
 
+/// Finding the fonts of form XObjects reads every image of an encrypted file, so Properties does it
+/// when the Fonts tab is shown, and an edit under way on another tab is kept.
+#[test]
+fn properties_reads_the_fonts_when_their_tab_is_shown() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+FormSans >>")
+        .build();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, pdf).unwrap();
+    open_properties(&mut h, PropsTab::Description);
+    let fonts = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[s.active.unwrap()].id).unwrap().info.fonts.len()
+    };
+    assert_eq!(fonts(&h), 0, "the Description tab does not read the fonts");
+    set_properties_field(&mut h, "title", json!("Draft title"));
+    let dialog = h.state_mut().dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id("file.properties")).unwrap();
+    dialog.set_tab(PropsTab::Fonts.index());
+    h.run_steps(3);
+    assert_eq!(fonts(&h), 1);
+    assert!(h.query_all_by_label_contains("FormSans").next().is_some(), "the tab shows the fonts it read");
+    assert!(h.query_all_by_label_contains("Not embedded").next().is_some(), "a subset name alone doesn't make it embedded");
+    assert_eq!(properties_text(&h, "title").as_deref(), Some("Draft title"));
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -1719,6 +1749,147 @@ fn an_earlier_revision_opens_from_document_properties() {
             .as_ref()
             .is_some_and(|snap| snap.kind == pdfcraft_ui_egui::canvas::SnapshotKind::Revision && snap.revision == 1)
     );
+}
+
+#[test]
+fn advanced_search_scrolls_long_results_with_the_wheel() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "long.pdf", None, fixture(24)).unwrap();
+    let i = h.state().active.unwrap();
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 24) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    h.get_by_label("24 instances");
+    let row = h.get_by_label_contains("Page 4 pages PAGE").rect();
+    let query = h.get_by_label("Whole words only").rect();
+    h.event(egui::Event::PointerMoved(row.center()));
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(12);
+    }
+    assert_eq!(h.get_by_label("Whole words only").rect(), query, "the search options stay in place");
+    h.get_by_label_contains("Page 24 pages PAGE").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[i].current(), 23, "the last result should be reachable");
+}
+
+/// Opens a 24-page document and lists its 24 matches in the Search panel.
+fn search_long_document(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> usize {
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, name, None, fixture(24)).unwrap();
+    let i = h.state().active.unwrap();
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 24) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    i
+}
+
+/// Turns the wheel over the result list, far enough to reach either end (down is negative).
+fn wheel_results(h: &mut Harness<'static, PdfCraftApp>, by: f32) {
+    let options = h.get_by_label("Whole words only").rect();
+    h.event(egui::Event::PointerMoved(egui::pos2(options.center().x, 500.0)));
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(12);
+    }
+}
+
+/// Whether the result on `page` shows: the list keeps a selected row that is scrolled away, with no height.
+fn result_in_view(h: &Harness<'static, PdfCraftApp>, page: usize) -> bool {
+    h.query_by_label_contains(&format!("Page {page} pages PAGE")).is_some_and(|row| row.rect().height() > 1.0)
+}
+
+#[test]
+fn advanced_search_keeps_each_tabs_list_scroll() {
+    let mut h = harness();
+    let a = search_long_document(&mut h, "a.pdf");
+    let b = search_long_document(&mut h, "b.pdf");
+    wheel_results(&mut h, -2000.0);
+    assert!(!result_in_view(&h, 1), "B's list is at its end");
+    h.state_mut().active = Some(a);
+    h.run_steps(4);
+    assert!(result_in_view(&h, 1), "A's list is where A left it");
+    h.state_mut().active = Some(b);
+    h.run_steps(4);
+    assert!(result_in_view(&h, 24), "B's list is where B left it");
+}
+
+#[test]
+fn advanced_search_shows_a_new_searchs_current_match() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    wheel_results(&mut h, -2000.0);
+    assert!(!result_in_view(&h, 1), "the list is at its end");
+    h.state_mut().views[i].find.as_mut().unwrap().query = "page".into();
+    h.run_steps(5);
+    assert!(h.state().views[i].find.as_ref().unwrap().matches.len() > 24, "another long result list");
+    assert!(h.query_all_by_label_contains("Page 1 pages PAGE").any(|row| row.rect().height() > 1.0), "the new results start in view");
+}
+
+#[test]
+fn advanced_search_late_results_do_not_move_the_scrolled_list() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    let find = h.state_mut().views[i].find.as_mut().unwrap();
+    let first = find.matches.matches()[0].clone();
+    // Page 1 has not been read yet, and the reader picked a result far down.
+    find.matches.set_page(first.page, Vec::new());
+    h.state_mut().views[i].go_to_match(18);
+    h.run_steps(4);
+    wheel_results(&mut h, 2000.0);
+    assert!(!result_in_view(&h, 20), "the list is at its top");
+    // Page 1 arrives: the current match keeps its page and range, at a new index.
+    h.state_mut().views[i].find.as_mut().unwrap().matches.set_page(first.page, vec![first.range.clone()]);
+    h.run_steps(4);
+    assert!(result_in_view(&h, 1) && !result_in_view(&h, 20), "the list stays where the reader left it");
+}
+
+#[test]
+fn advanced_search_says_when_it_lists_only_the_first_results() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    let says_so = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_label_contains("instances are listed").next().is_some();
+    assert!(!says_so(&h), "every result is listed");
+    // Page 1 with more matches than the panel lists.
+    let find = h.state_mut().views[i].find.as_mut().unwrap();
+    let first = find.matches.matches()[0].clone();
+    find.matches.set_page(first.page, vec![first.range; 3000]);
+    h.run_steps(4);
+    h.get_by_label("3023 instances");
+    assert!(says_so(&h), "the panel says its list is cut short");
 }
 
 #[test]
@@ -2506,6 +2677,62 @@ fn going_to_a_far_page_scrolls_its_thumbnail_into_view() {
     assert!(in_panel_view(&h, thumbnail_rect(&h, 25)), "page 25's thumbnail is shown");
 }
 
+/// #10791: the Pages panel opened at page 1, or wherever it was last scrolled to, whatever page was shown.
+#[test]
+fn opening_the_pages_panel_shows_the_current_pages_thumbnail() {
+    use pdfcraft_ui_egui::RightPanel;
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    for page in [24, 11] {
+        h.state_mut().choose_right_panel(None);
+        h.run_steps(20);
+        h.state_mut().views[0].go_to_page(page);
+        h.run_steps(4);
+        h.state_mut().choose_right_panel(Some(RightPanel::Pages));
+        h.run_steps(20);
+        assert_eq!(h.state().views[0].current(), page);
+        assert!(thumbnail_in_view(&h, page + 1), "page {}'s thumbnail is in view when the panel opens", page + 1);
+    }
+
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel is shown");
+    scroll_at(&mut h, panel.center(), 1500.0);
+    assert!(!thumbnail_in_view(&h, 12), "the panel stays where it is scrolled to");
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(20);
+    h.state_mut().choose_right_panel(Some(RightPanel::Pages));
+    h.run_steps(20);
+    assert!(thumbnail_in_view(&h, 12), "page 12's thumbnail is in view when the panel opens again on the same page");
+}
+
+/// The Pages panel is open all along, so the document shown next keeps its thumbnails where they were scrolled to.
+#[test]
+fn closing_a_tab_leaves_the_next_documents_thumbnails_where_they_were() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel is shown");
+    scroll_at(&mut h, panel.center(), 1500.0);
+    assert!(!thumbnail_in_view(&h, 1), "the panel is scrolled away from the current page");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, sized_fixture(&[(200, 300); 3])).unwrap();
+    h.run_steps(20);
+    assert_eq!(h.state().active, Some(1));
+    h.state_mut().request_close_tab(&ctx, 1);
+    h.run_steps(20);
+    assert_eq!(h.state().active, Some(0));
+    assert!(!thumbnail_in_view(&h, 1), "the thumbnails stay where they were scrolled to");
+}
+
+/// Scrolls down by `points` with the pointer at `at`.
+fn scroll_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2, points: f32) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::default(),
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(20);
+}
+
 /// #2781: a page whose thumbnail is already in view leaves the panel where it is, rather than
 /// centring the thumbnail on every page change.
 #[test]
@@ -2657,7 +2884,23 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let pdf = pdfcraft_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
+    // A picture occupying only 25% of its page is not a scan. Keep the original
+    // 40 × 30 pixels, but avoid the automatic OCR Edit would run on a full-page image.
+    let mut session = pdfcraft_engine::Session::new();
+    let blank = session.create_blank(80.0, 60.0, 1).unwrap();
+    let id = session.open("picture-fixture.pdf", None, blank, None).unwrap();
+    session
+        .apply(
+            id,
+            pdfcraft_engine::Edit::AddImage {
+                page: 0,
+                rect: Some([20.0, 15.0, 60.0, 45.0]),
+                name: "p.png".into(),
+                bytes: Arc::new(png.into_inner()),
+            },
+        )
+        .unwrap();
+    let pdf = session.save_bytes(id).unwrap();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -2668,6 +2911,13 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
         }
     });
     h.run_steps(4);
+    let doc = h.state().session.get(h.state().active_ids().unwrap().1).unwrap();
+    let images = doc.page_images(0);
+    assert_eq!(images.len(), 1, "the fixture still has exactly one picture");
+    let [x0, y0, x1, y1] = images[0].visible_rect.unwrap_or(images[0].rect);
+    let page = &doc.info.pages[0];
+    let coverage = ((x1 - x0) * (y1 - y0)).abs() / (f64::from(page.width) * f64::from(page.height));
+    assert!((coverage - 0.25).abs() < 0.001, "the fixture must not trigger automatic OCR: {coverage}");
     (px, h)
 }
 
@@ -3044,22 +3294,32 @@ fn selection_control_wheel_still_zooms() {
     }
 }
 
+/// A selection drag keeps the wheel until its release, wherever the pointer is: a wheel turned outside the
+/// document scrolls it while the button is held, and no longer once it is up.
 #[test]
-fn selection_wheel_outside_document_does_not_scroll() {
+fn selection_wheel_outside_document_scrolls_only_while_the_button_is_held() {
     let (mut h, view, _) = selection_wheel_harness();
-    h.hover_at(egui::pos2(1398.0, 2.0));
+    let outside = egui::pos2(1398.0, 2.0);
+    h.hover_at(outside);
     h.run_steps(2);
-    let before = h.state().views[view].page_screen_rect(0).unwrap().top();
-    h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: egui::vec2(0.0, -1.0),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(40);
-    let after = h.state().views[view].page_screen_rect(0).unwrap().top();
-    assert!((after - before).abs() < 1.0, "outside wheel moved document: {before} -> {after}");
+    let wheeled = |h: &mut Harness<'static, PdfCraftApp>| {
+        let before = h.state().views[view].page_screen_rect(0).unwrap().top();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(40);
+        before - h.state().views[view].page_screen_rect(0).unwrap().top()
+    };
+    let held = wheeled(&mut h);
+    assert!(held > 1.0, "the wheel scrolls the document being selected in: {held}");
+    h.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let released = wheeled(&mut h);
+    assert!(released.abs() < 1.0, "outside wheel moved document: {released}");
 }
 
 #[test]

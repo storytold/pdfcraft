@@ -27,9 +27,15 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
 
 /// Presses OK of the open Recognize Text dialog.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
+    use craft::ui::dialog::{HeldOk, dialog_id};
     let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    let id = dialog_id("ocr.recognize");
+    // Recognize Text holds OK until the app has accepted the request. The first
+    // confirmation files it rather than closing the dialog.
+    assert!(!h.state_mut().dialogs.confirm_by_id(&ctx, id), "held OK must not close before the app answers");
+    assert_eq!(h.state().dialogs.held_state(id), Some(HeldOk::Waiting), "OK was enabled and filed");
     h.run_steps(3);
+    assert!(!h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id), "the accepted dialog closed");
 }
 
 /// The text of the notice on screen.
@@ -47,6 +53,11 @@ fn scan() -> Vec<u8> {
     s.create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec()
 }
 
+/// A one-page PDF of real text, no picture.
+fn text_page() -> Vec<u8> {
+    Session::new().create_from_text("t", "Real text, no picture").unwrap().to_vec()
+}
+
 #[test]
 fn recognize_text_dialog_adds_searchable_text() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
@@ -61,6 +72,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(4);
     assert!(h.execute("ocr.recognize"));
     h.run_steps(2);
+    h.get_by_label("Current page (1)");
     h.get_by_label("Document language");
     h.get_by_label("Output");
     if !pdfcraft_engine::ocr::available() {
@@ -250,6 +262,38 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), None);
     h.run_steps(4);
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "recognized only once per page");
+}
+
+/// #6655: undoing the recognition Edit ran by itself leaves the scan without editable text, and
+/// Edit won't read it again, so the notice says how to get it back.
+#[test]
+fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
+    if !pdfcraft_engine::ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut h = edit_harness(scan());
+    let id = h.state().active_ids().unwrap().1;
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Recognize text"));
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(
+        notice(&h),
+        "Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again."
+    );
+}
+
+/// #6655: undoing any other step says only what it undid. This needs no OCR models.
+#[test]
+fn undoing_a_plain_step_says_only_what_it_undid() {
+    let mut h = edit_harness(text_page());
+    let id = h.state().active_ids().unwrap().1;
+    h.state_mut().session.apply(id, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(notice(&h), "Undid Insert blank page");
 }
 
 /// The Edit tab (its tool panel) turns Edit on without picking Edit text & images, and Acrobat's
