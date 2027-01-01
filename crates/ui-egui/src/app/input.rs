@@ -679,6 +679,53 @@ mod browser_drop_tests {
     }
 
     #[test]
+    fn browser_drop_defers_native_conversions_even_without_activation_requested() {
+        use crate::{PendingOpen, open_worker::ResultKind};
+        use std::sync::Arc;
+
+        for office in [false, true] {
+            let (mut app, ctx, image, pdf) = fixture();
+            let source = app.views[0].id;
+            let name = if office { "converted.docx" } else { "converted.png" };
+            let ready = if office {
+                ResultKind::Converted(Ok(Arc::new(pdf.bytes.as_ref().unwrap().to_vec())))
+            } else {
+                ResultKind::Conversion(Arc::new(image.bytes.as_ref().unwrap().to_vec()))
+            };
+            // Model a conversion reply already delivered by the native worker. A Combine
+            // request made the open non-activating, but conversion still creates a focused tab.
+            app.pending_opens.push(PendingOpen {
+                token: 1,
+                name: name.into(),
+                path: None,
+                stamp: None,
+                activate: false,
+                after_open: None,
+                recovered: None,
+                then: None,
+                display_override: None,
+                ready: Some(ready),
+                reopen: false,
+                target_group: None,
+            });
+            let send = pending(&mut app, 1);
+            send.send(vec![Ok(image)]).unwrap();
+            app.poll_pending_opens(&ctx);
+            assert_eq!(app.active_ids().map(|(_, doc)| doc), Some(source));
+            assert_eq!(app.views.len(), 1);
+            app.process_window_drops(&ctx);
+            let added = app.session.get(source).unwrap().added();
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].page, 1);
+            app.poll_pending_opens(&ctx);
+            assert_eq!(app.views.len(), 2);
+            assert_eq!(app.session.get(app.views[1].id).unwrap().name, "converted.pdf");
+            assert!(app.session.get(app.views[1].id).unwrap().added().is_empty());
+            assert!(app.pending_opens.is_empty());
+        }
+    }
+
+    #[test]
     fn browser_drop_defers_initial_portfolio_activation_until_the_edit_finishes() {
         let (mut app, ctx, image, _) = fixture();
         let source = app.views[0].id;

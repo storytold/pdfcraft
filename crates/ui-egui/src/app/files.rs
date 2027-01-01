@@ -222,7 +222,10 @@ impl PdfCraftApp {
             }
             // A native read can have finished while an accepted drop waited for Save changes.
             // Its tab must not take focus before the still-valid edit has had its turn.
-            if pending.activate && self.drop_edit_waiting() {
+            // Converted documents also activate their new tab, even for non-activating requests.
+            let activates = pending.activate
+                || matches!(pending.ready.as_ref(), Some(open_worker::ResultKind::Conversion(_) | open_worker::ResultKind::Converted(Ok(_))));
+            if activates && self.drop_edit_waiting() {
                 waiting.push(pending);
                 continue;
             }
