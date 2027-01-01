@@ -262,6 +262,37 @@ fn save_as_writes_on_a_later_frame_including_edits_made_meanwhile() {
 }
 
 #[test]
+fn a_file_saved_under_a_new_name_joins_the_recent_files() {
+    let dir = scratch("save-recent");
+    let mut h = harness(&[3]);
+    let save_as = |h: &mut Rig, name: &str| {
+        let out = dir.join(name);
+        assert!(h.execute("file.save_as"));
+        h.steps(2);
+        h.answer(Picked::Saved { path: out.clone(), file_type: None });
+        assert!(h.files.file(&out).is_some(), "{name} is written");
+    };
+    let recent = |h: &Rig| h.state().recent.iter().map(|r| (r.name.clone(), r.pages)).collect::<Vec<_>>();
+    save_as(&mut h, "first.pdf");
+    save_as(&mut h, "second.pdf");
+    let both = [("second.pdf".to_string(), 3), ("first.pdf".to_string(), 3)];
+    assert_eq!(recent(&h), both, "the newest first");
+    assert_eq!(h.state().recent[0].path, dir.join("second.pdf").to_string_lossy());
+    // Saving the same file again adds nothing, also when the list was cleared meanwhile.
+    h.state_mut().recent.clear();
+    rotate_first_page(h.state_mut());
+    assert!(h.execute("file.save"));
+    h.steps(2);
+    assert!(!dirty(h.state(), 0), "saved in place");
+    assert!(recent(&h).is_empty());
+    // With no recent files to keep, none is recorded.
+    h.state_mut().recent_limit = 0;
+    save_as(&mut h, "third.pdf");
+    assert!(recent(&h).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn save_on_close_closes_the_tab_only_once_the_file_is_written() {
     let dir = scratch("save-close");
     let out = dir.join("closed.pdf");

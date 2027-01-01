@@ -597,7 +597,19 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
         #[cfg(not(target_arch = "wasm32"))]
-        let saved = self.finish_save(ctx, id, bytes, Some(dest_text));
+        let saved = {
+            let (size, before) = (bytes.len(), self.session.get(id).and_then(|d| d.path.clone()));
+            let saved = self.finish_save(ctx, id, bytes, Some(dest_text.clone()));
+            // A file the document took on here is one to come back to, like one that was opened.
+            if saved
+                && !to_page
+                && before.as_deref() != Some(dest_text.as_str())
+                && let Some((name, pages)) = self.session.get(id).map(|d| (d.name.clone(), d.info.pages.len()))
+            {
+                self.remember_recent(&name, dest_text, pages, size);
+            }
+            saved
+        };
         #[cfg(target_arch = "wasm32")]
         let saved = self.finish_delivery(ctx, snapshot, Some(dest_text));
         if !saved {
