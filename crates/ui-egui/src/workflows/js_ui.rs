@@ -136,7 +136,8 @@ impl PdfCraftApp {
 
     /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
     fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
-        let view = self.views.iter().position(|v| v.id == id);
+        // In split view, the pane the script ran from: the active one when it shows the document.
+        let view = self.active.filter(|&i| self.views.get(i).is_some_and(|v| v.id == id)).or_else(|| self.views.iter().position(|v| v.id == id));
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
@@ -184,7 +185,7 @@ impl PdfCraftApp {
                 // A later move wins over a named destination this run is still looking up.
                 Request::GoToPage(p) => {
                     if let Some(i) = view {
-                        self.drop_pending_destination(id);
+                        self.drop_pending_destination(self.views[i].view_key());
                         self.views[i].go_to_page(p);
                     }
                 }
@@ -195,7 +196,7 @@ impl PdfCraftApp {
                 }
                 Request::Scroll { page, x, y } => {
                     if let Some(i) = view {
-                        self.drop_pending_destination(id);
+                        self.drop_pending_destination(self.views[i].view_key());
                         if let Some(doc) = self.session.get(id) {
                             // A finite point too large for `f32` stays finite, so the page edge clamps it.
                             let narrow = |v: f64| v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
@@ -206,7 +207,7 @@ impl PdfCraftApp {
                 }
                 Request::ViewHistory { forward } => {
                     if let Some(i) = view {
-                        self.drop_pending_destination(id);
+                        self.drop_pending_destination(self.views[i].view_key());
                         self.views[i].view_history(forward);
                     }
                 }
@@ -237,6 +238,11 @@ impl PdfCraftApp {
                     if let Some(i) = view {
                         self.views[i].view.zoom = z / 100.0;
                         self.views[i].view.fit = craft::pages::Fit::None;
+                        // A named destination still being looked up then shows its place at this zoom.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        for pending in self.pending_destinations.iter_mut().filter(|p| p.view == self.views[i].view_key()) {
+                            pending.keep_zoom = true;
+                        }
                     }
                 }
                 Request::Highlight(on) => self.script_highlight(id, on),
@@ -293,7 +299,7 @@ impl PdfCraftApp {
             let moving_away = self.views[i].view.go_to.is_some_and(|to| to.page() != page);
             if moving_away || self.views[i].page_screen_rect(page).is_none() {
                 // Like the moves above, this wins over a named destination still being looked up.
-                self.drop_pending_destination(id);
+                self.drop_pending_destination(self.views[i].view_key());
                 self.views[i].go_to_page(page);
             }
             self.views[i].session.forms.focus = Some(focus);

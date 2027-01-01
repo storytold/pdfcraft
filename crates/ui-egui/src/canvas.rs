@@ -226,6 +226,9 @@ pub struct DocView {
     /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
     pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
+    /// Counts the moves to a page, a place or a view in the history, so a script's named
+    /// destination found after a later one doesn't undo it.
+    pub(crate) moves: u64,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
     pub interface: crate::viewer_prefs::TabInterface,
@@ -689,6 +692,7 @@ impl DocView {
             typing_refused_at: None,
             back_places: Vec::new(),
             forward_places: Vec::new(),
+            moves: 0,
             interface: Default::default(),
             presentation: None,
             full_screen_fill: true,
@@ -782,6 +786,7 @@ impl DocView {
         fresh.forward = std::mem::take(&mut self.forward);
         fresh.back_places = std::mem::take(&mut self.back_places);
         fresh.forward_places = std::mem::take(&mut self.forward_places);
+        fresh.moves = self.moves;
         fresh.find = self.find.take();
         // The revision stamps carry on, so the pictures on screen stay until their replacements land.
         fresh.revisions = std::mem::take(&mut self.revisions);

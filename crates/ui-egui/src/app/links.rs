@@ -135,10 +135,10 @@ impl PdfCraftApp {
 
     /// [`Self::apply_destination_at`], for a script's request when `script`.
     fn go_to_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination, script: bool) {
-        let Some(id) = self.views.get(index).map(|view| view.id) else { return };
-        self.drop_pending_destination(id);
+        let Some(key) = self.views.get(index).map(|view| view.view_key()) else { return };
+        self.drop_pending_destination(key);
         let destination = match destination {
-            pdfcraft_render::RemoteDestination::Named(name) => match self.look_up_named_destination(id, name, script) {
+            pdfcraft_render::RemoteDestination::Named(name) => match self.look_up_named_destination(index, name, script) {
                 Some(destination) => destination,
                 None => return,
             },
@@ -147,36 +147,38 @@ impl PdfCraftApp {
         self.show_destination_at(index, destination, script);
     }
 
-    /// Forget a named destination still being looked up in document `id`, so a later request to
-    /// move its view (a link, a script's page, scroll or view history) isn't undone when the
+    /// Forget a named destination still being looked up for the view with key `view`, so a later
+    /// request to move it (a link, a script's page, scroll or view history) isn't undone when the
     /// lookup finishes. Its job is dropped or cancelled too; an answer already in is ignored, as no
     /// pending lookup matches it.
-    pub(crate) fn drop_pending_destination(&mut self, id: DocId) {
+    pub(crate) fn drop_pending_destination(&mut self, view: u64) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.pending_destinations.retain(|pending| pending.doc != id);
-            self.named_destinations.reprioritize(|(doc, _), priority| (*doc != id).then_some(priority));
+            self.pending_destinations.retain(|pending| pending.view != view);
+            self.named_destinations.reprioritize(|(of, _), priority| (*of != view).then_some(priority));
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = id;
+        let _ = view;
     }
 
-    /// Looks `name` up in document `id`. On the desktop the name tree is read off the UI thread:
+    /// Looks `name` up in the document of the tab at `index`. On the desktop the name tree is read off the UI thread:
     /// the lookup is a `named_destinations` job, shown by [`Self::poll_pending_destinations`], and
     /// this answers `None`. Elsewhere it is read here.
-    fn look_up_named_destination(&mut self, id: DocId, name: String, script: bool) -> Option<pdfcraft_render::RemoteDestination> {
-        let doc = self.session.get(id)?;
+    fn look_up_named_destination(&mut self, index: usize, name: String, script: bool) -> Option<pdfcraft_render::RemoteDestination> {
+        let view = self.views.get(index)?;
+        let doc = self.session.get(view.id)?;
         let (bytes, password) = (doc.bytes.clone(), doc.password.clone());
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let (key, moves) = (view.view_key(), view.moves);
             let looked_up = name.clone();
-            // One lookup per document: the caller dropped the one before (`drop_pending_destination`).
+            // One lookup per view: the caller dropped the one before (`drop_pending_destination`).
             self.destination_lookups += 1;
             let lookup = self.destination_lookups;
-            self.named_destinations.submit((id, lookup), craft::host::queue::Priority::VISIBLE, move |_| {
+            self.named_destinations.submit((key, lookup), craft::host::queue::Priority::VISIBLE, move |_| {
                 pdfcraft_render::named_destination(bytes, password.as_deref(), &looked_up)
             });
-            self.pending_destinations.push(PendingDestination { doc: id, lookup, name, script, keep_zoom: false });
+            self.pending_destinations.push(PendingDestination { view: key, lookup, name, script, moves, keep_zoom: false });
             None
         }
         #[cfg(target_arch = "wasm32")]
@@ -191,9 +193,13 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_pending_destinations(&mut self) {
         while let Some(done) = self.named_destinations.try_recv() {
-            let Some(at) = self.pending_destinations.iter().position(|pending| (pending.doc, pending.lookup) == done.key) else { continue };
+            let Some(at) = self.pending_destinations.iter().position(|pending| (pending.view, pending.lookup) == done.key) else { continue };
             let pending = self.pending_destinations.remove(at);
-            if let Some(index) = self.views.iter().position(|view| view.id == pending.doc) {
+            let Some(index) = self.tab_with_key(pending.view) else { continue };
+            // A script's request gives way to a move made since (the reader's page or view history
+            // command, a link), as it does to a later one of the script's own. A name not found
+            // moves nothing, and is still said.
+            if !pending.script || done.result.is_none() || self.views[index].moves == pending.moves {
                 let kept = pending.keep_zoom.then(|| (self.views[index].fit(), self.views[index].zoom()));
                 self.show_destination_at(index, found_destination(done.result, pending.name), pending.script);
                 if let Some((fit, zoom)) = kept {
