@@ -234,7 +234,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
                 action = Some(PanelAction::Clear);
             }
         });
-        let order: Vec<usize> = (0..c.changes.len()).filter(|_| s.show_text).take(2000).collect();
+        let order: Vec<usize> = (0..c.changes.len()).filter(|_| s.show_text).collect();
         let mut selection = Selection::new(s.selected.into_iter().collect(), s.selected, s.selected);
         let rows = keyed(&order, |i| *i);
         List::new(tl!("Differences").to_string()).select(SelectMode::Single).selection(Bind::bound(&mut selection)).show_items(

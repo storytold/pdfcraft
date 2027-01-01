@@ -3,7 +3,7 @@
 //! input run on request ([`Session::run_javascript`]). What scripts ask of the viewer (alerts,
 //! printing, navigation, links) is kept for the front end in [`JsOutput`].
 //!
-//! Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript is [`Session::set_javascript`]; with it
+//! Preferences ▸ JavaScript ▸ Use JavaScript is [`Session::set_javascript`]; with it
 //! off, scripts don't run and AF calls keep working natively.
 
 use pdfcraft_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
@@ -428,6 +428,7 @@ fn changes(
                 caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
                 options: (a.options != b.options).then(|| a.options.clone()),
                 actions: a.actions.clone(),
+                bound: false,
             };
             (c.value.is_some()
                 || c.read_only.is_some()
@@ -887,7 +888,7 @@ fn unasked_requests(requests: &mut Vec<Request>) {
 }
 
 impl Session {
-    /// Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript (on by default).
+    /// Preferences ▸ JavaScript ▸ Use JavaScript (on by default).
     pub fn set_javascript(&mut self, on: bool) {
         self.js_off = !on;
         if !on {
@@ -897,7 +898,7 @@ impl Session {
         }
     }
 
-    /// Whether JavaScript is on (Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript).
+    /// Whether JavaScript is on (Preferences ▸ JavaScript ▸ Use JavaScript).
     pub fn javascript(&self) -> bool {
         !self.js_off
     }
@@ -1268,6 +1269,7 @@ impl Session {
                 object: _,
                 value: _,
                 formatted: _,
+                bound: _,
                 read_only,
                 required,
                 display,

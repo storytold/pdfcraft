@@ -92,10 +92,12 @@ impl PdfCraftApp {
             self.notify_fmt("{name} isn't a PDF, so the link can't open it.", &[("name", &att.name)]);
             return;
         }
+        let before = self.views.len();
         if let Err(e) = self.open_bytes(ctx, &craft::docpath::names::safe_file_name(&att.name, "attachment"), None, bytes) {
             self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
             return;
         }
+        self.note_attachment_tab(before);
         // An encrypted attachment waits for its password; the destination waits with it.
         match self.password_prompt.as_mut() {
             Some(prompt) => prompt.after_open = Some(destination),
@@ -174,7 +176,7 @@ impl PdfCraftApp {
             self.named_destinations.submit((id, lookup), craft::host::queue::Priority::VISIBLE, move |_| {
                 pdfcraft_render::named_destination(bytes, password.as_deref(), &looked_up)
             });
-            self.pending_destinations.push(PendingDestination { doc: id, lookup, name, script });
+            self.pending_destinations.push(PendingDestination { doc: id, lookup, name, script, keep_zoom: false });
             None
         }
         #[cfg(target_arch = "wasm32")]
@@ -192,7 +194,11 @@ impl PdfCraftApp {
             let Some(at) = self.pending_destinations.iter().position(|pending| (pending.doc, pending.lookup) == done.key) else { continue };
             let pending = self.pending_destinations.remove(at);
             if let Some(index) = self.views.iter().position(|view| view.id == pending.doc) {
+                let kept = pending.keep_zoom.then(|| (self.views[index].fit(), self.views[index].zoom()));
                 self.show_destination_at(index, found_destination(done.result, pending.name), pending.script);
+                if let Some((fit, zoom)) = kept {
+                    self.views[index].keep_zoom_at_destination(fit, zoom);
+                }
             }
         }
     }

@@ -41,6 +41,7 @@ craft-wordmodel = { workspace = true }
 pdfcraft-fonts = { workspace = true }
 flate2.workspace = true
 pdfcraft-model = { workspace = true }
+pdfcraft-testkit = { workspace = true }
 pdfcraft-xfa = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

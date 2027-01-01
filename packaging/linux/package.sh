@@ -82,11 +82,18 @@ install -Dm755 "$BIN/pdfcraft-cli" "$STAGE/usr/bin/pdfcraft-cli"
 "${CROSS_COMPILE:-}strip" "$STAGE/usr/bin/pdfcraft" "$STAGE/usr/bin/pdfcraft-cli" 2>/dev/null || true
 install -Dm644 "$HERE/$APP_ID.desktop" "$STAGE/usr/share/applications/$APP_ID.desktop"
 if [[ "$IS_NIGHTLY" = 1 ]]; then
+  # The Nightly launchers pass everything after `--` as files, so the quicklist's `--combine` would
+  # be opened as a file name: drop the Combine action (the `Actions=` line and its group).
   sed -e 's|^StartupWMClass=.*|StartupWMClass=ai.storyteller.pdfcraft.nightly|' \
+      -e '/^Actions=/d' -e '/^\[Desktop Action Combine\]$/,$d' \
       "$STAGE/usr/share/applications/$APP_ID.desktop" >"$STAGE/usr/share/applications/$APP_ID.desktop.tmp"
   mv "$STAGE/usr/share/applications/$APP_ID.desktop.tmp" "$STAGE/usr/share/applications/$APP_ID.desktop"
 fi
 install -Dm644 "$HERE/$APP_ID.mime.xml" "$STAGE/usr/share/mime/packages/$APP_ID.xml"
+install -Dm644 "$HERE/kio-servicemenus/$APP_ID-combine.desktop" "$STAGE/usr/share/kio/servicemenus/$APP_ID-combine.desktop"
+install -Dm644 "$HERE/nemo-actions/$APP_ID-combine.nemo_action" "$STAGE/usr/share/nemo/actions/$APP_ID-combine.nemo_action"
+install -Dm644 "$HERE/file-manager-actions/$APP_ID-combine.desktop" "$STAGE/usr/share/file-manager/actions/$APP_ID-combine.desktop"
+install -Dm755 "$HERE/nautilus-scripts/Combine files in PdfCraft" "$STAGE/usr/share/pdfcraft/nautilus-scripts/Combine files in PdfCraft"
 mkdir -p "$STAGE/usr/share/metainfo"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$PDFCRAFT_BUILD_DATE/g" \
   "$HERE/$APP_ID.metainfo.xml.in" >"$STAGE/usr/share/metainfo/$APP_ID.metainfo.xml"
@@ -197,6 +204,12 @@ CLI_WRAPPER
     chmod 755 "$NFPM_STAGE/usr/bin/$NFPM_CLI"
     rm -f "$NFPM_STAGE/usr/bin/pdfcraft-cli"
     mv "$NFPM_STAGE/usr/share/doc/pdfcraft" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
+    # The file managers' "Combine files in PdfCraft" entries (#585) run the `pdfcraft` command, which
+    # Nightly does not install, and sit at paths the stable package owns: leave them out of Nightly.
+    rm -rf "$NFPM_STAGE/usr/share/kio/servicemenus" "$NFPM_STAGE/usr/share/nemo/actions" \
+      "$NFPM_STAGE/usr/share/file-manager/actions" "$NFPM_STAGE/usr/share/pdfcraft/nautilus-scripts"
+    rmdir -p --ignore-fail-on-non-empty "$NFPM_STAGE/usr/share/kio" "$NFPM_STAGE/usr/share/nemo" \
+      "$NFPM_STAGE/usr/share/file-manager" 2>/dev/null || true
     if [[ -d "$NFPM_STAGE/usr/share/pdfcraft" ]]; then
       mv "$NFPM_STAGE/usr/share/pdfcraft" "$NFPM_STAGE/usr/share/$NFPM_NAME"
     fi
@@ -227,6 +240,19 @@ CLI_WRAPPER
   [[ -d "$NFPM_STAGE/usr/lib" ]] || DROP_LIB_TREE='\|^  - src: \${STAGE}/usr/lib/|,+2d;'
   # shellcheck disable=SC2016
   sed "${DROP_LIB_TREE}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
+  # RPM gives a scriptlet a count, not a package name. Stamp only the staged install
+  # hook. The removal hook and direct, unstamped RPM builds refresh desktop caches only.
+  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$VERSION" =~ (^|\.)0[0-9] ]]; then
+    echo "error: stable package version components must not have leading zeros: $VERSION" >&2
+    exit 2
+  fi
+  package_id=skip
+  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$NFPM_NAME" != *-nightly ]]; then
+    package_id="${NFPM_NAME}-$VERSION-${RELEASE}.$ARCH"
+    [[ "$package_id" =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1
+  fi
+  sed "s|@ARTCRAFT_PACKAGE@|$package_id|" "$HERE/postinst.sh" >"$WORK/postinstall.sh"
+  sed -i "s|^  postinstall: packaging/linux/postinst.sh$|  postinstall: $WORK/postinstall.sh|" "$WORK/nfpm.yaml"
   for fmt in deb rpm; do
     if has "$fmt"; then (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"); fi
   done
