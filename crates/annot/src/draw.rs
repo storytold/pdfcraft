@@ -37,6 +37,7 @@ pub(crate) fn draw_appearance(doc: &mut Document, r: ObjRef) -> Result<(), Annot
     let direct = with_direct_values(doc, &d);
     let Some(stream) = build_appearance(doc, &d, &direct, page) else { return Err(AnnotError::Unsupported(subtype)) };
     let built = Built::new(stream, &direct);
+    built.refuse_lost_text_box(&direct)?;
     apply_appearance(doc, r, &d, built)
 }
 
@@ -81,6 +82,7 @@ fn is_drawn_from_points(doc: &Document, d: &Dict) -> bool {
 
 /// Store an appearance [`build_listed_by`] built from `d` on the annotation `r`.
 pub(crate) fn store_built(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Result<(), AnnotError> {
+    built.refuse_lost_text_box(d)?;
     apply_appearance(doc, r, d, built)
 }
 
@@ -313,6 +315,23 @@ impl Built {
             markup_rect = None;
         }
         Built { stream, missing, rect, markup_rect, callout_rd }
+    }
+
+    /// A callout whose `/Rect` less `/RD`, as the redraw stores them (its own where the redraw
+    /// leaves them), is a text box a reader drops is refused, so the edit is undone whole.
+    fn refuse_lost_text_box(&self, d: &Dict) -> Result<(), AnnotError> {
+        if !d.contains(b"CL") {
+            return Ok(());
+        }
+        let stored = d.get(b"Rect").and_then(Object::as_array).and_then(|a| a.iter().map(Object::as_f64).collect::<Option<Vec<f64>>>());
+        let outer = self.markup_rect.or_else(|| stored?.try_into().ok());
+        let rd = self.callout_rd.or_else(|| appearance::inset(d));
+        match (outer, rd) {
+            (Some(outer), Some(rd)) if pdfcraft_geom::inset_box(outer, rd).is_none() => {
+                Err(AnnotError::Invalid("invalid rectangle (too small)".into()))
+            }
+            _ => Ok(()),
+        }
     }
 }
 

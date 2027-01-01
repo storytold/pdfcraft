@@ -1262,9 +1262,6 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
             let lead_box = grow(bounds(lead.iter().copied()).unwrap_or_default(), pad);
             let outer = [rect[0].min(lead_box[0]), rect[1].min(lead_box[1]), rect[2].max(lead_box[2]), rect[3].max(lead_box[3])];
             let rd = [rect[0] - outer[0], rect[1] - outer[1], outer[2] - rect[2], outer[3] - rect[3]];
-            if pdfcraft_geom::inset_box(outer, rd).is_none() {
-                return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
-            }
             (outer, Some((line.concat(), rd)))
         }
         _ => (rect, None),

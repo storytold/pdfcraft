@@ -159,3 +159,21 @@ fn a_callout_resized_below_what_a_reader_keeps_is_refused_and_left_as_it_was() {
     assert_eq!(first(&doc), before, "the refused resize changed nothing");
     set_rect(&mut doc, 0, 0, square(0.00101), &meta()).expect("a box a reader keeps is accepted");
 }
+
+#[test]
+fn a_callout_whose_redrawn_rect_leaves_a_box_a_reader_loses_is_refused() {
+    let mut doc = blank(1);
+    let shape = Shape::Callout { rect: square(40.0), knee: [90.0, 90.0], point: [80.0, 80.0], font_size: 12.0, ending: LineEnding::OpenArrow };
+    add_annotation(&mut doc, &new(shape, 1.0), &meta()).expect("adds");
+    let before = first(&doc);
+    let tiny = [100.000005, 119.995, 100.001011, 119.996006];
+    let result = set_rect(&mut doc, 0, 0, tiny, &meta());
+    let now = first(&doc);
+    let (rect, rd) = (nums(&doc, &now, b"Rect").expect("a /Rect"), nums(&doc, &now, b"RD").expect("an /RD"));
+    assert!(
+        pdfcraft_geom::inset_box([rect[0], rect[1], rect[2], rect[3]], [rd[0], rd[1], rd[2], rd[3]]).is_some(),
+        "what is stored keeps a box a reader sees"
+    );
+    assert!(result.is_err(), "the resize is refused");
+    assert_eq!(now, before, "the refused resize changed nothing");
+}
