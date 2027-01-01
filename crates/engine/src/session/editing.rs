@@ -543,34 +543,12 @@ impl Session {
             scope = Scope::Full;
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
-        let mut xfa_notes = Vec::new();
-        if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+        let xfa_notes = if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
             let skip = sync_skip(&next, &xfa_skipped);
-            let (tpl, datasets) = (shared_tpl.as_deref().or(cx.xfa.as_deref()), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &skip))
-                .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
-                .map_err(EditError::Write)
-                .inspect_err(|_| discard_edit_callbacks(&cx))?;
-            // Rebuilding from stale data would discard accepted widget values.
-            if xfa_notes.is_empty() {
-                let reflow = if cx.xfa_needs_relayout {
-                    guard(|| xfa::relayout(&mut next, tpl).map(Some))
-                } else {
-                    guard(|| xfa::relayout_changed_text(&mut next, tpl, &doc.form))
-                }
-                .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
-                .map_err(EditError::Write)
-                .inspect_err(|_| discard_edit_callbacks(&cx))?;
-                if let Some(warnings) = reflow {
-                    cx.xfa_needs_relayout = false;
-                    xfa_notes.extend(warnings);
-                    // Layout replaces pages and widgets, even if the page count is unchanged.
-                    // Undo/redo must rebuild these too instead of refreshing only field values.
-                    scope = Scope::Full;
-                    rerun_layout_ready(&mut next, &mut cx);
-                }
-            }
-        }
+            sync_and_reflow_xfa(&mut next, shared_tpl.as_deref(), &mut cx, &skip, &doc.form, &mut scope)?
+        } else {
+            Vec::new()
+        };
         keep_comments(comments_before, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
@@ -1085,6 +1063,44 @@ fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::
         a.index = n.index;
     }
     true
+}
+
+/// Synchronise XFA datasets and re-lay out the form if needed (either because an edit marked
+/// `xfa_needs_relayout` or because a text field grew).
+fn sync_and_reflow_xfa(
+    next: &mut pdfcraft_cos::Document,
+    shared_tpl: Option<&pdfcraft_xfa::model::Template>,
+    cx: &mut EditCtx,
+    skip: &std::collections::HashSet<pdfcraft_cos::ObjRef>,
+    form_before: &[pdfcraft_forms::Field],
+    scope: &mut Scope,
+) -> Result<Vec<String>, EditError> {
+    let cx_tpl = cx.xfa.clone();
+    let tpl = shared_tpl.or(cx_tpl.as_deref());
+    let mut xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(next, tpl, &mut cx.xfa_datasets, skip))
+        .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
+        .map_err(EditError::Write)
+        .inspect_err(|_| discard_edit_callbacks(cx))?;
+    // Rebuilding from stale data would discard accepted widget values.
+    if xfa_notes.is_empty() {
+        let reflow = if cx.xfa_needs_relayout {
+            guard(|| xfa::relayout(next, tpl).map(Some))
+        } else {
+            guard(|| xfa::relayout_changed_text(next, tpl, form_before))
+        }
+        .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
+        .map_err(EditError::Write)
+        .inspect_err(|_| discard_edit_callbacks(cx))?;
+        if let Some(warnings) = reflow {
+            cx.xfa_needs_relayout = false;
+            xfa_notes.extend(warnings);
+            // Layout replaces pages and widgets, even if the page count is unchanged.
+            // Undo/redo must rebuild these too instead of refreshing only field values.
+            *scope = Scope::Full;
+            rerun_layout_ready(next, cx);
+        }
+    }
+    Ok(xfa_notes)
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
