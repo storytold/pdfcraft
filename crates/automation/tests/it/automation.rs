@@ -4636,6 +4636,33 @@ fn duplicating_and_cropping_through_tools() {
     );
 }
 
+/// #11984 (review): Remove White Margins on a document whose permissions forbid changing pages is
+/// refused as any other box change is, and nothing is measured for it.
+#[test]
+fn remove_white_margins_is_refused_before_measuring_on_a_restricted_document() {
+    let dir = workdir("margins-restricted");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_protect", json!({ "doc": doc, "open_password": "open", "permissions_password": "boss", "changes": "comment-fill-sign" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
+    let mut b = auto(&dir);
+    let re = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "open" }))["doc"].as_u64().unwrap();
+    let refusal = |b: &mut Automation, args: Value| match b.call("page_set_box", &args) {
+        Err(ToolError::Failed(m)) => m,
+        other => panic!("refused: {other:?}"),
+    };
+    let expected = refusal(&mut b, json!({ "doc": re, "margins": [1, 1, 1, 1] }));
+    let before = pdfcraft_engine::measuring_renders_started();
+    for pages in [json!([1]), json!([1, 2, 3])] {
+        let said = refusal(&mut b, json!({ "doc": re, "pages": pages, "remove_white_margins": true }));
+        assert_eq!(said, expected, "the same refusal as any other box change");
+    }
+    assert_eq!(pdfcraft_engine::measuring_renders_started(), before, "the refused edit rendered nothing");
+    let owner = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "boss" }))["doc"].as_u64().unwrap();
+    ok(&mut b, "page_set_box", json!({ "doc": owner, "pages": [1], "remove_white_margins": true }));
+    assert!(pdfcraft_engine::measuring_renders_started() > before, "the counter does see a measure");
+}
+
 /// A two-page PDF whose trim and bleed boxes differ from the media box (no crop box, no art
 /// box); page 2 is the same page turned a quarter clockwise.
 fn page_boxes_pdf() -> Vec<u8> {

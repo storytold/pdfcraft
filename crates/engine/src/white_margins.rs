@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use pdfcraft_render::{PageInfo, PageRenderer, ReadingColors, RenderConfig, RenderRequest, RenderWarning, RenderedPage, Tile};
 
-use crate::edit::check_permission;
 use crate::{DocId, Document, Edit, EditError, PageBox, Session, guard};
 
 /// Device pixels per point the page is measured at: half a point is finer than anyone sets a margin.
@@ -64,8 +63,21 @@ fn union(a: Option<Px>, b: Option<Px>) -> Option<Px> {
     }
 }
 
+thread_local! {
+    /// How many renders measuring has started on this thread: how a test sees that an edit refused
+    /// up front never began measuring.
+    static RENDERS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The renders measuring has started on the calling thread so far (for tests).
+#[doc(hidden)]
+pub fn measuring_renders_started() -> usize {
+    RENDERS_STARTED.with(std::cell::Cell::get)
+}
+
 /// Render `page` at `scale` (a `tile` of it, or all) and check the result shows all of it.
 fn render_whole(r: &mut PageRenderer, page: usize, scale: f32, tile: Option<Tile>) -> Result<RenderedPage, Unmeasured> {
+    RENDERS_STARTED.with(|n| n.set(n.get().saturating_add(1)));
     let shot = guard(|| r.render(RenderRequest { page, scale, tile, ..Default::default() })).map_err(|_| Unmeasured)?;
     // A render that skipped content for its limits shows less than the page holds: cropping to it
     // could hide what it left out, so the page keeps its box.
@@ -353,6 +365,13 @@ impl Document {
         PageRenderer::new(self.display.clone(), self.measuring_config())
     }
 
+    /// Whether [`crate::Edit::RemoveWhiteMargins`] of `which` may be applied to this document, with
+    /// the refusal [`Session::apply`] gives. Asked before any page is measured, on every path
+    /// (the dialog's job and the tool), so an edit that will be refused never starts measuring.
+    pub fn check_white_margins_allowed(&self, which: PageBox) -> Result<(), EditError> {
+        self.check_editable(&Edit::RemoveWhiteMargins { which, rects: Vec::new() })
+    }
+
     /// The bounds of what each of `pages` shows that is not white, inside its crop box, for
     /// [`crate::Edit::RemoveWhiteMargins`]; the pages that could not be measured are listed apart.
     pub fn white_margin_crops(&self, pages: &[usize]) -> WhiteMarginCrops {
@@ -410,13 +429,10 @@ impl WhiteMarginsJob {
 
 impl Session {
     /// A job measuring `pages` (0-based) of document `id` for Remove White Margins. Refused up
-    /// front, before any page is measured, when the document can't be edited or forbids page changes.
+    /// front, before any page is measured, as [`Document::check_white_margins_allowed`] says.
     pub fn white_margins_job(&self, id: DocId, pages: &[usize], which: PageBox) -> Result<WhiteMarginsJob, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
-        let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
-        if let Some(p) = editor.cos.permissions() {
-            check_permission(&Edit::RemoveWhiteMargins { which, rects: Vec::new() }, &p)?;
-        }
+        doc.check_white_margins_allowed(which)?;
         let all = doc.info.pages.len();
         Ok(WhiteMarginsJob {
             bytes: doc.display.clone(),

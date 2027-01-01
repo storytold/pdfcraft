@@ -5146,6 +5146,26 @@ fn pdf_with_content_past_the_budget(ops: &str) -> Vec<u8> {
     pdf
 }
 
+/// #11984 (review): the test for a crop that changes nothing is in points, so on a page whose user unit
+/// is large a real inset (a few points, a tiny fraction of a unit) is kept, and a repeat is still dropped.
+#[test]
+fn remove_white_margins_at_a_high_user_unit_keeps_a_real_inset_and_drops_a_repeat() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("big.pdf", None, Arc::new(drawn_pages(&[("/UserUnit 4000", "0 0 0 rg 0 0 1 1 re f")])), None).unwrap();
+    let before = s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()];
+    // 2 points in from the left edge: 0.0005 of a unit, which a tolerance of 1e-3 units would call no change.
+    let inset = [before[0] + 0.0005, before[1], before[2], before[3]];
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: vec![(0, inset)] }).unwrap();
+    assert!(s.get(id).unwrap().can_undo().is_some(), "a 2 point inset is applied");
+    let applied = s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()];
+    assert_ne!(applied, before);
+    s.undo(id).unwrap();
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: vec![(0, inset)] }).unwrap();
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: vec![(0, applied)] }).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()], before, "the repeat added no step: one undo goes back to the start");
+}
+
 /// #1156 (review): a page whose render skipped content for its limits is not measured, because a
 /// crop to what the partial render shows would hide what it left out. The page keeps its box.
 #[test]
@@ -5163,6 +5183,30 @@ fn remove_white_margins_leaves_a_page_whose_render_was_cut_short() {
     assert!(shot.rgba.chunks(4).any(|p| p[0] < 100), "and still shows its rectangle");
     let found = d.white_margin_crops(&[0]);
     assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "so there is no crop for it, and it is named");
+}
+
+/// #11984 (review): an edit that will be refused is refused before any page is measured, with the
+/// error `apply` gives, on the dialog's path (the job) and the tool's (the shared check): a
+/// document that can't be edited, and one whose permissions forbid changing pages.
+#[test]
+fn remove_white_margins_refused_up_front_never_starts_measuring() {
+    let edit = || Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: Vec::new() };
+    let mut s = Session::new();
+    let restricted = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let plain = s.open("p.pdf", None, Arc::new(drawn_pages(&[("", "0 0 0 rg 50 100 80 60 re f")])), None).unwrap();
+    s.docs.iter_mut().find(|d| d.id == plain).unwrap().editor = None;
+    let started = measuring_renders_started();
+    for id in [restricted, plain] {
+        let refused = s.apply(id, edit()).unwrap_err();
+        assert!(matches!(refused, EditError::NotPermitted(_) | EditError::ReadOnly(_)), "{refused:?}");
+        assert_eq!(s.get(id).unwrap().check_white_margins_allowed(PageBox::Crop), Err(s.apply(id, edit()).unwrap_err()));
+        assert_eq!(s.white_margins_job(id, &[0], PageBox::Crop).err(), Some(s.apply(id, edit()).unwrap_err()));
+    }
+    assert_eq!(measuring_renders_started(), started, "nothing was rendered to measure");
+    let open = s.open("o.pdf", None, Arc::new(drawn_pages(&[("", "0 0 0 rg 50 100 80 60 re f")])), None).unwrap();
+    assert_eq!(s.get(open).unwrap().check_white_margins_allowed(PageBox::Crop), Ok(()));
+    s.get(open).unwrap().white_margin_crops(&[0]);
+    assert!(measuring_renders_started() > started, "the counter does see a measure");
 }
 
 /// #1156: the background job measures the same rectangles as the dialog, and a cancelled one

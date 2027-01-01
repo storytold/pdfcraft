@@ -38,7 +38,12 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
         // A page already at its content keeps its box: the measure only differs by float noise.
         Edit::RemoveWhiteMargins { which, mut rects } => {
             let boxes = pdfcraft_organize::page_boxes(&editor.cos).unwrap_or_default();
-            rects.retain(|(p, r)| boxes.get(*p).is_none_or(|b| (0..4).any(|k| (b[which.index()][k] - r[k]).abs() > 1e-3)));
+            let units = pdfcraft_model::pages(&editor.cos).iter().map(|p| p.user_unit(&editor.cos)).collect::<Vec<_>>();
+            // The measure is good to a thousandth of a point; boxes are in user space, a unit being `/UserUnit` points.
+            rects.retain(|(p, r)| {
+                let tolerance = 1e-3 / units.get(*p).copied().unwrap_or(1.0).max(1.0);
+                boxes.get(*p).is_none_or(|b| (0..4).any(|k| (b[which.index()][k] - r[k]).abs() > tolerance))
+            });
             if rects.is_empty() {
                 return None;
             }
@@ -80,6 +85,22 @@ fn share_bound_values(
         .inspect_err(|_| discard_edit_callbacks(cx))?;
     cx.xfa_out.errors.extend(shared.warnings);
     Ok(shared.skipped)
+}
+
+impl Document {
+    /// Whether `edit` may be made at all, in the order [`Session::apply`] decides it before it
+    /// changes anything: a damaged page tree (page edits), a document that can't be edited, then
+    /// what the opening password permits. Work done for an edit (measuring) asks first.
+    pub(crate) fn check_editable(&self, edit: &Edit) -> Result<(), EditError> {
+        if edits_pages(edit) {
+            self.check_page_tree()?;
+        }
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        match editor.cos.permissions() {
+            Some(p) => check_permission(edit, &p),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Whether `edit` changes which pages the document has, or their order, size or rotation, by
@@ -336,14 +357,9 @@ impl Session {
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
-        if edits_pages(&edit) {
-            doc.check_page_tree()?;
-        }
+        doc.check_editable(&edit)?;
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         cx.permissions = editor.cos.permissions();
-        if let Some(p) = &cx.permissions {
-            check_permission(&edit, p)?;
-        }
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };

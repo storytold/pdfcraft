@@ -131,6 +131,7 @@ impl Automation {
             return Err(ToolError::InvalidArgs("remove_white_margins sets the box itself; pass it without margins or rect".into()));
         }
         let doc = self.doc(a)?;
+        doc.check_white_margins_allowed(which).map_err(failed)?;
         let crops = doc.white_margin_crops(pages);
         let unmeasured: Vec<usize> = crops.unmeasured.iter().map(|p| p + 1).collect();
         let before = doc.page_boxes();
