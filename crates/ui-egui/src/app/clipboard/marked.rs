@@ -39,12 +39,12 @@ impl CopyText {
     }
 }
 
-fn has_note(a: &Annotation) -> bool {
+pub(super) fn has_note(a: &Annotation) -> bool {
     a.contents.as_deref().is_some_and(|c| !c.trim().is_empty())
 }
 
 /// A text markup's state before any text is looked at: `Ready` only for a markup with quads.
-fn markup(a: &Annotation) -> CopyText {
+pub(super) fn markup(a: &Annotation) -> CopyText {
     let kind = matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly");
     if !kind || a.quads.is_empty() { CopyText::NoText } else { CopyText::Ready }
 }

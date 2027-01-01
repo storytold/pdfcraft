@@ -743,6 +743,9 @@ pub struct PdfCraftApp {
     pub page_clipboard: Option<PageClip>,
     /// Copied comments (XFDF), to paste into this or another document (M14).
     pub comment_clipboard: Option<CommentClip>,
+    /// The readable text Copy comments last wrote beside the XFDF: Paste takes that text, where only text reaches it
+    /// (the web), for those comments.
+    pub(crate) comment_clip_text: Option<String>,
     /// Objects copied together in Edit a PDF, to paste into this or another document (#5989).
     pub object_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
     /// What copying them put on the system clipboard (see [`app::ObjectClipMark`]).

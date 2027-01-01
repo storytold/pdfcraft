@@ -187,6 +187,8 @@ pub struct RecordingClipboard {
 struct Recorded {
     writes: Vec<Vec<Flavor>>,
     held: Option<String>,
+    flavors: Vec<Flavor>,
+    text_only: bool,
     refused: Option<&'static str>,
 }
 
@@ -196,6 +198,25 @@ impl RecordingClipboard {
         let clipboard = Self::default();
         clipboard.lock().refused = Some(mime);
         clipboard
+    }
+
+    /// A clipboard that, like the web's, can be read only when Paste delivers it.
+    pub fn text_only() -> Self {
+        let clipboard = Self::default();
+        clipboard.lock().text_only = true;
+        clipboard
+    }
+
+    /// Another application copies `text`: it replaces every flavour held.
+    pub fn copy_elsewhere(&self, text: &str) {
+        let mut state = self.lock();
+        state.held = Some(text.to_owned());
+        state.flavors = vec![Flavor::text(text)];
+    }
+
+    /// The bytes of the flavour `mime` held, if any.
+    pub fn flavor(&self, mime: &str) -> Option<Vec<u8>> {
+        self.lock().flavors.iter().find(|f| f.mime == mime).map(|f| f.data.clone())
     }
 
     /// The text the app last copied.
@@ -224,12 +245,13 @@ impl ClipboardBackend for RecordingClipboard {
         }
         let written = flavors.iter().position(|f| f.mime == TEXT).unwrap_or(0);
         state.held = flavors.get(written).filter(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
+        state.flavors = flavors.to_vec();
         Ok(written)
     }
 
     fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
-        let held = self.lock().held.clone();
-        Ok(held.filter(|_| mimes.contains(&TEXT)).map(|text| Flavor::text(&text)))
+        let state = self.lock();
+        Ok(state.flavors.iter().find(|f| mimes.contains(&&*f.mime)).cloned())
     }
 
     fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
@@ -241,7 +263,11 @@ impl ClipboardBackend for RecordingClipboard {
     }
 
     fn has(&mut self, mimes: &[&str]) -> bool {
-        mimes.contains(&TEXT) && self.lock().held.is_some()
+        self.lock().flavors.iter().any(|f| mimes.contains(&&*f.mime))
+    }
+
+    fn readable_any_time(&self) -> bool {
+        !self.lock().text_only
     }
 }
 

@@ -5,6 +5,7 @@ use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 #[cfg(target_os = "linux")]
 mod wayland;
 
+mod comment_clip;
 mod marked;
 pub(crate) use marked::{CopyText, Mark, MarkCover, TextFields};
 
@@ -107,7 +108,12 @@ impl PdfCraftApp {
     /// Writes `text` to the clipboard; says why when it can't. Silent when automation's input is
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
-        match self.clipboard.write_text(text) {
+        self.put_flavors(&[Flavor::text(text)])
+    }
+
+    /// Writes `flavors` as one copy; says why when it can't.
+    pub(super) fn put_flavors(&mut self, flavors: &[Flavor]) -> bool {
+        match self.clipboard.write(flavors) {
             Ok(_) => true,
             Err(e) => {
                 if let Some(t) = e.text() {
@@ -264,7 +270,11 @@ impl PdfCraftApp {
             self.paste_fields(i, text.as_deref());
             return;
         }
-        if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
+        let own_comments = if image.is_none() { self.own_comments(text.as_deref()) } else { None };
+        if self.quick_tool == QuickTool::EditText
+            && self.object_clipboard.is_some()
+            && self.pastes_objects(text.as_deref(), image.as_ref(), own_comments.is_some())
+        {
             self.paste_objects(ctx, i);
             return;
         }
@@ -286,9 +296,12 @@ impl PdfCraftApp {
                 self.last_copied_image = None;
                 self.last_copied_file = None;
             }
-            if self.paste_comment_text(ctx, i, text) {
+            if self.paste_comment_text(ctx, i, text, own_comments) {
                 return;
             }
+        } else if let Some(xfdf) = own_comments {
+            self.paste_comments(ctx, i, Some(xfdf), None);
+            return;
         }
         self.paste_image(ctx, page, None);
     }
@@ -350,7 +363,10 @@ impl PdfCraftApp {
 
     /// Whether Paste's `text` and `image` (what the clipboard holds, if anything) are the objects
     /// copied in Edit a PDF, rather than something copied since, here or in another application.
-    fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>) -> bool {
+    fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>, comments_held: bool) -> bool {
+        if comments_held {
+            return false;
+        }
         let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
             ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
             ObjectClipMark::None => !pdfcraft_engine::is_xfdf_comments(text),
@@ -390,13 +406,16 @@ impl PdfCraftApp {
         true
     }
 
-    /// A text pasted onto the canvas: XFDF with comments is pasted as comments. Copied comments
-    /// come from the system clipboard when it holds them, from the app's own only when it holds
-    /// nothing legible (a word copied in another app since is that word, not the comments copied
-    /// before it).
-    fn paste_comment_text(&mut self, ctx: &egui::Context, i: usize, text: String) -> bool {
+    /// A text pasted onto the canvas: XFDF with comments, or the readable text of comments copied here
+    /// (`own`, see [`Self::own_comments`]), is pasted as comments. The app's own copy is used only
+    /// when the clipboard holds nothing legible (a word copied in another app since is that word,
+    /// not the comments copied before it).
+    fn paste_comment_text(&mut self, ctx: &egui::Context, i: usize, text: String, own: Option<String>) -> bool {
         if pdfcraft_engine::is_xfdf_comments(&text) {
             self.paste_comments(ctx, i, Some(text), None);
+            true
+        } else if let Some(xfdf) = own {
+            self.paste_comments(ctx, i, Some(xfdf), None);
             true
         } else if text.trim().is_empty() {
             if self.comment_clipboard.is_some() {
@@ -411,8 +430,8 @@ impl PdfCraftApp {
     }
 
     /// Copy the selected comments of tab `i` as XFDF, each with its replies: into the app's
-    /// clipboard (for Paste in any tab or window) and onto the system clipboard as text. False
-    /// when nothing is selected.
+    /// clipboard (for Paste in any tab or window) and onto the system clipboard as readable text
+    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected.
     pub fn copy_selected_comments(&mut self, i: usize) -> bool {
         let Some(view) = self.views.get(i) else { return false };
         let keys = view.session.comments.selection();
@@ -423,7 +442,9 @@ impl PdfCraftApp {
         match self.session.export_comments(id, &keys) {
             Ok(xfdf) => {
                 self.cancel_text_copies();
-                self.put_text(&xfdf);
+                let readable = self.comments_readable(i, &keys);
+                self.put_comments(&xfdf, readable.as_deref());
+                self.comment_clip_text = readable.as_deref().map(comment_clip::normal);
                 self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
                 true
             }

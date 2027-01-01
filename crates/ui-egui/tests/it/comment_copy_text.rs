@@ -208,3 +208,128 @@ fn marked_text_follows_the_documents_copying_permission() {
     assert!(clipboard.writes().is_empty(), "nothing was copied");
     assert_eq!(support::shown_notice(&h).as_deref(), Some("The document's security settings don't allow copying text and images"));
 }
+
+const COMMENTS_MIME: &str = "application/x-pdfcraft-comments-v1";
+const NOTE: &str = "/Subtype /Text /Rect [150 100 170 120] /Contents (Remember this)";
+const BOX: &str = "/Subtype /Square /Rect [150 100 190 130]";
+
+/// Click the mark at page point (x, y) to select it, then Copy comment.
+fn copy_comment(h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32) {
+    let p = at(h, x, y);
+    click(h, p, PointerButton::Primary);
+    assert!(h.execute("comment.copy"), "a comment is selected");
+    h.run_steps(2);
+}
+
+/// The paste bundle hung on the pointer in tab 0: how many comments a Paste brought.
+fn pasting(h: &Harness<'static, PdfCraftApp>) -> Option<usize> {
+    h.state().views[0].session.comments.paste.as_ref().map(|p| p.count)
+}
+
+fn paste_text(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+    h.event(Event::Paste(text.to_owned()));
+    h.run_steps(3);
+}
+
+#[test]
+fn copy_comment_on_a_highlight_puts_its_words_then_its_note_on_the_clipboard() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Alpha\nCheck this"));
+}
+
+#[test]
+fn copy_comment_on_a_sticky_note_puts_its_note_on_the_clipboard() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[NOTE.to_owned()]), &clipboard);
+    copy_comment(&mut h, 160.0, 110.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Remember this"));
+}
+
+#[test]
+fn the_text_of_a_copied_comment_is_not_xfdf_and_the_xfdf_rides_in_its_own_flavour() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    let text = clipboard.copied().expect("text");
+    assert!(!text.contains("xfdf") && !text.contains('<'), "{text}");
+    let xfdf = String::from_utf8(clipboard.flavor(COMMENTS_MIME).expect("the comments flavour")).unwrap();
+    assert!(pdfcraft_engine::is_xfdf_comments(&xfdf), "{xfdf}");
+    assert_eq!(clipboard.writes().len(), 1, "one write holds both flavours");
+}
+
+#[test]
+fn copied_comments_paste_in_the_same_window_and_in_another_app_sharing_the_clipboard() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    let readable = clipboard.copied().unwrap();
+    assert!(!pdfcraft_engine::is_xfdf_comments(&readable), "a person can read it");
+    // Paste delivers the text only.
+    paste_text(&mut h, &readable);
+    assert_eq!(pasting(&h), Some(1), "the readable text pastes the comments");
+    // Another process: no in-app copy, the system clipboard alone.
+    let mut other = harness(page(&[]), &clipboard);
+    assert!(other.state().comment_clipboard.is_none());
+    paste_text(&mut other, &readable);
+    assert_eq!(pasting(&other), Some(1), "text delivered with Paste");
+    let mut third = harness(page(&[]), &clipboard);
+    paste_text(&mut third, "");
+    assert_eq!(pasting(&third), Some(1), "nothing delivered: the flavour is read");
+}
+
+#[test]
+fn something_copied_later_elsewhere_wins_over_the_copied_comments() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    // Text that is not the copy's own wins even where the clipboard still shows the copy's flavour.
+    paste_text(&mut h, "a word from elsewhere");
+    assert_eq!(pasting(&h), None);
+    clipboard.copy_elsewhere("a word from elsewhere");
+    paste_text(&mut h, "a word from elsewhere");
+    assert_eq!(pasting(&h), None);
+    paste_text(&mut h, "");
+    assert_eq!(pasting(&h), None, "the clipboard's own text is the word");
+}
+
+#[test]
+fn copying_comments_from_a_document_that_forbids_copying_leaks_no_page_words() {
+    let clipboard = RecordingClipboard::default();
+    let bytes =
+        crate::editing::encrypted(page(&[highlight(&[ALPHA], Some("Check this"))]), pdfcraft_cos::Algorithm::Aes256, "", "owner", -1 ^ 0b1_0000);
+    let mut h = harness(bytes, &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Check this"), "the note, not the words");
+    assert!(clipboard.flavor(COMMENTS_MIME).is_some(), "the comment still copies");
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("The document's security settings don't allow copying text and images"));
+    paste_text(&mut h, "Check this");
+    assert_eq!(pasting(&h), Some(1));
+}
+
+#[test]
+fn a_comment_with_nothing_to_read_copies_no_text_and_leaves_no_older_text_behind() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    clipboard.copy_elsewhere("older text");
+    copy_comment(&mut h, 170.0, 115.0);
+    assert_eq!(clipboard.copied(), None, "no text flavour, and the older text is gone");
+    assert!(clipboard.flavor(COMMENTS_MIME).is_some());
+    paste_text(&mut h, "");
+    assert_eq!(pasting(&h), Some(1), "the comments still paste");
+    let mut other = harness(page(&[]), &clipboard);
+    paste_text(&mut other, "");
+    assert_eq!(pasting(&other), Some(1), "and in another app");
+}
+
+#[test]
+fn on_a_clipboard_read_only_by_paste_the_readable_text_pastes_the_apps_own_comments() {
+    let clipboard = RecordingClipboard::text_only();
+    let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    paste_text(&mut h, "a word from elsewhere");
+    assert_eq!(pasting(&h), None, "other text is other text");
+    paste_text(&mut h, &clipboard.copied().unwrap());
+    assert_eq!(pasting(&h), Some(1));
+}
