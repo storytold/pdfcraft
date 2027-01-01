@@ -4879,6 +4879,54 @@ fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
     assert!(page_content.contains("/X0 Do"), "explicit /AnyOn fallback must keep /X0 Do: {page_content}");
 }
 
+/// The viewer ignores a malformed `/VE`, so one on a block that stays keeps no off layer in the file; a well-formed
+/// one still keeps the layers it names.
+#[test]
+fn a_malformed_ve_on_kept_content_does_not_keep_unrelated_off_layers() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: on. Object 8: off, named by the expression. Object 9: off, named by nothing. Object 11: not listed.
+    // Each expression leaves the block visible: through /P when it is malformed, by its own value when it is not.
+    for (expression, kept) in [("[/Or 12 0 R]", &[][..]), ("[/And 11 0 R]", &[]), ("[/Or [/Not 8 0 R]]", &[8])] {
+        let mut doc = one_page(
+            b"/OC /MC0 BDC BT /F1 12 Tf 72 720 Td (VISIBLE) Tj ET EMC",
+            "/Properties << /MC0 10 0 R >>",
+            vec![
+                b"<< /Type /OCG /Name (On) >>".to_vec(),
+                b"<< /Type /OCG /Name (Named) >>".to_vec(),
+                b"<< /Type /OCG /Name (Unrelated) >>".to_vec(),
+                format!("<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE {expression} >>").into_bytes(),
+                b"<< /Type /OCG /Name (Unlisted) >>".to_vec(),
+                b"[/Not 8 0 R]".to_vec(),
+            ],
+        );
+        let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+        let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[8, 9]))]));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |d| {
+            d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7, 8, 9])), (b"D".to_vec(), config)])));
+        })
+        .unwrap();
+
+        remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+        let text = pdfcraft_edit::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("VISIBLE"), "{expression}: shown content stays: {text}");
+        assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, kept.len())], "{expression}: off layers left");
+        let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+        let saved = Document::open(Arc::new(saved)).unwrap();
+        let names: Vec<Vec<u8>> = saved
+            .object_numbers()
+            .into_iter()
+            .filter_map(|n| match saved.get(ObjRef::new(n, 0)).as_dict()?.get(b"Name")? {
+                Object::String(s) => Some(s.bytes.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&b"On".to_vec()), "{expression}: the layer that is on stays");
+        assert!(!names.contains(&b"Unrelated".to_vec()), "{expression}: the unrelated layer and its name go");
+    }
+}
+
 #[test]
 fn hidden_ocmd_oversized_ve_fails_closed_instead_of_policy_fallback() {
     use crate::sanitize::{Hidden, remove_hidden};

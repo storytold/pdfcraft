@@ -60,8 +60,11 @@ impl<'a> Scope<'a> {
                 _ => None,
             }
         };
+        let mut malformed = false;
         let hidden = if let Some(expression) = d.get(b"VE") {
-            match self.visibility_expression(doc, expression, &mut 4096) {
+            let evaluated = self.visibility_expression(doc, expression, &mut 4096);
+            malformed = matches!(evaluated, VeEval::Malformed);
+            match evaluated {
                 VeEval::Visible(visible) => !visible,
                 VeEval::Exhausted => true,
                 VeEval::Malformed => {
@@ -82,7 +85,8 @@ impl<'a> Scope<'a> {
         };
         if !hidden {
             self.retained_off_layers.extend(groups.iter().filter(|g| self.hidden_layers.contains(g)).copied());
-            if let Some(expression) = d.get(b"VE") {
+            // The renderer ignores a malformed expression, so no layer has to stay off for it.
+            if let Some(expression) = d.get(b"VE").filter(|_| !malformed) {
                 let mut referenced = HashSet::new();
                 if Self::collect_hidden_expression_groups(doc, expression, &self.hidden_layers, &self.listed_layers, &mut 4096, &mut referenced) {
                     self.retained_off_layers.extend(referenced);
