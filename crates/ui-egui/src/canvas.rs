@@ -2116,14 +2116,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
     let middle_action = app.middle_button_action;
     let view = &mut app.views[index];
-    let zoom_anchor = if middle_action == middle_button::MiddleButtonAction::Zoom {
-        let was_active = view.middle_zoom.is_active();
-        let anchor = middle_button::ZoomViewAnchor::capture(rect, &view.view, &view.session.placed);
-        view.middle_zoom.handle_input(ui.ctx(), rect, unobstructed, navigation.invert_middle, &mut view.view);
-        (was_active || view.middle_zoom.is_active()).then_some(anchor)
+    let zoom_drag_started = if middle_action == middle_button::MiddleButtonAction::Zoom {
+        view.middle_zoom.handle_input(ui.ctx(), rect, unobstructed, navigation.invert_middle, &mut view.view, &view.session.placed)
     } else {
         view.middle_zoom.cancel();
-        None
+        false
     };
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
@@ -2359,12 +2356,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.spacing = Some(out.spacing);
     view.viewport = rect;
     view.canvas = body_out.shown;
-    if let Some(anchor) = zoom_anchor {
-        anchor.restore(rect, &mut view.view, &out.pages);
-        craft::ui::primitives::cancel_press_of(ui.ctx(), out.canvas.response.id);
-        view.middle_scrolling = false;
-    } else {
-        view.middle_scrolling = out.canvas.auto_scrolling;
+    view.middle_scrolling = out.canvas.auto_scrolling;
+    if zoom_drag_started {
+        // Escape belongs to the drag. The canvas's own captured press would take it first, so that press ends here; a
+        // text field would keep it, so the keyboard leaves a control outside the page view, as for the canvas's own
+        // middle-button auto-scroll. An editor on the page keeps the keyboard.
+        let canvas_id = out.canvas.response.id;
+        craft::ui::primitives::cancel_press_of(ui.ctx(), canvas_id);
+        if focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root != canvas_id && rec.stop.arena != Some(canvas_id)) {
+            focus::request(ui.ctx(), FocusTarget::Id(canvas_id));
+        }
     }
     if let Some(outer) = ruler_outer {
         let pointer =
