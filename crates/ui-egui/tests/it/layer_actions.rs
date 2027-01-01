@@ -107,8 +107,11 @@ fn links_set_layer_visibility() {
 
 #[test]
 fn push_buttons_set_layer_visibility() {
-    // Both on, as the Layers panel can leave them.
-    let mut h = harness(|app| app.set_option(&egui::Context::default(), "layer", "Green=on").unwrap());
+    // Both on, as an action that leaves radio-button groups alone (`/PreserveRB false`) can set them.
+    let mut h = harness(|app| {
+        let id = app.views[0].id;
+        assert!(app.session.set_layer_state(id, &[(pdfcraft_render::LayerOp::On, (6, 0))], false));
+    });
     assert_eq!(shown(&h), layers(true, true));
     // Turning Red on (it already is) turns Green, its radio-button partner, off.
     let button = at(&h, 70.0, 35.0);
@@ -116,6 +119,21 @@ fn push_buttons_set_layer_visibility() {
     assert_eq!(shown(&h), layers(true, false));
     let s = h.state();
     assert!(!s.session.get(s.views[0].id).unwrap().dirty, "showing and hiding layers doesn't change the document");
+}
+
+/// ISO 32000-2 Table 99 `/RBGroups`: one layer of a radio-button group shows at a time.
+#[test]
+fn the_layers_panel_keeps_radio_button_groups() {
+    let mut h = harness_with(fixture_with("/Order [5 0 R 6 0 R]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
+    h.run_steps(2);
+    let mut toggle = |layer: &str| {
+        h.get_by_role_and_label(Role::TreeItem, layer).click();
+        h.run_steps(3);
+        shown(&h)
+    };
+    assert_eq!(toggle("Red"), layers(false, false), "hiding one shows nothing else");
+    assert_eq!(toggle("Green"), layers(false, true), "showing Green hides Red");
+    assert_eq!(toggle("Red"), layers(true, false), "and the other way round");
 }
 
 #[test]
