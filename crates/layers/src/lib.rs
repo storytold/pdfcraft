@@ -104,23 +104,30 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
     };
     let config = default_config(doc);
     let listed = |key: &[u8]| config.as_ref().is_some_and(|d| lists(doc, d.get(key), layer));
-    let base_off = config.as_ref().is_some_and(|d| doc.resolve(d.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF"));
     let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
     let usage = usage.as_dict();
-    // `/OFF` is read before `/ON`, as the renderer reads them; `/BaseState` speaks only for a
-    // layer in neither.
-    let by_lists = if listed(b"OFF") { false } else { listed(b"ON") || !base_off };
-    let visible = config.as_ref().and_then(|d| view_auto_state(doc, d, usage, layer)).unwrap_or(by_lists);
     let output = |event: &[u8], key: &[u8]| match &config {
         Some(d) if auto::applies(doc, d, event, event, layer, &auto::OUTPUT) => output_state(doc, usage, event, key),
         _ => OutputState::WhenVisible,
     };
     Ok(LayerProperties {
         name,
-        visible,
+        visible: shows(doc, &group, layer),
         locked: listed(b"Locked"),
         print: output(b"Print", b"PrintState"),
         export: output(b"Export", b"ExportState"),
+    })
+}
+
+/// Whether `layer`, whose dictionary is `group`, shows as the file opens.
+fn shows(doc: &Document, group: &Dict, layer: ObjRef) -> bool {
+    let Some(config) = default_config(doc) else { return true };
+    let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
+    view_auto_state(doc, &config, usage.as_dict(), layer).unwrap_or_else(|| {
+        // `/OFF` is read before `/ON`, as the renderer reads them; `/BaseState` speaks only for a
+        // layer in neither.
+        let base_off = doc.resolve(config.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF");
+        !lists(doc, config.get(b"OFF"), layer) && (!base_off || lists(doc, config.get(b"ON"), layer))
     })
 }
 

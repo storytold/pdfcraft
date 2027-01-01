@@ -38,7 +38,7 @@ pub(crate) fn set_applied(
         }
         return Ok(());
     };
-    let mut list = Slot::open(doc, Some(entry), shared);
+    let mut list = Slot::open(doc, Some(entry), shared)?;
     let Object::Array(entries) = &mut list.value else {
         if listed {
             list.value = Object::Array(vec![usage_application(event, layer)]);
@@ -51,12 +51,22 @@ pub(crate) fn set_applied(
     let mut applied = listed && lists_in_own(doc, entries, event, layer);
     let mut kept = Vec::with_capacity(entries.len().saturating_add(1));
     for entry in std::mem::take(entries) {
-        let mut app = Slot::open(doc, Some(&entry), shared);
+        let mut app = Slot::open(doc, Some(&entry), shared)?;
         let mut keep = true;
-        if let Object::Dict(d) = &mut app.value
+        let dict = match &mut app.value {
+            Object::Dict(d) => Some((d, false)),
+            Object::Stream(s) => Some((&mut s.dict, true)),
+            _ => None,
+        };
+        if let Some((d, stream)) = dict
             && auto::event_of(doc, d).as_deref() == Some(event.as_bytes())
         {
+            let before = stream.then(|| d.clone());
             let edited = edit_application(doc, d, event, layer, (listed, !applied), shared)?;
+            // The renderer reads a stream's dictionary, but an edit can't write a stream as one.
+            if before.is_some_and(|b| b != *d) {
+                return Err(LayerError::Damaged("a usage application that is a stream would have to change".into()));
+            }
             applied |= edited.applies;
             keep = !edited.emptied;
         }
@@ -100,7 +110,7 @@ fn edit_application(
         auto::categories(doc, app, &OUTPUT, &mut left).into_iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).collect();
     let own = !recommending.is_empty() && recommending.iter().all(|c| c == event.as_bytes());
     let mixed = !recommending.is_empty() && !own;
-    let mut groups = Slot::open(doc, app.get(b"OCGs"), shared);
+    let mut groups = Slot::open(doc, app.get(b"OCGs"), shared)?;
     let mut edited = Edited { applies: false, emptied: false };
     match &mut groups.value {
         Object::Array(a) => {

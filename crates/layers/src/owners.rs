@@ -97,13 +97,13 @@ impl RefCounts {
     }
 
     /// Whether the entry holding `head` is the only holder of the objects on the chain from it to
-    /// its value. False when that can't be shown.
+    /// its value, as far as [`Document::resolve`] follows it. False when that can't be shown.
     pub(crate) fn lone(&self, doc: &Document, head: ObjRef) -> bool {
         if !self.complete {
             return false;
         }
         let mut at = head;
-        for _ in 0..MAX_HOPS {
+        for _ in 0..=MAX_HOPS {
             if self.held(&at) > 1 {
                 return false;
             }

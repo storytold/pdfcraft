@@ -14,22 +14,22 @@ use crate::owners::{RefCounts, refs_in};
 /// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
 const MAX_REF_HOPS: usize = 32;
 
-/// The object an entry's value lives in, following a chain of references to the last one.
-/// `None` for a dangling reference or a chain that does not end.
-pub(crate) fn chase(doc: &Document, head: ObjRef) -> Option<(ObjRef, Arc<Object>)> {
+/// The object an entry's value lives in, following a chain of references to the last one, as far
+/// as [`Document::resolve`] follows it. `None` for a dangling reference; an error for a chain that
+/// goes on past that, whose end an edit must not take for absent.
+pub(crate) fn chase(doc: &Document, head: ObjRef) -> Result<Option<(ObjRef, Arc<Object>)>, LayerError> {
     let mut at = head;
     let mut object = doc.get(at);
     for _ in 0..MAX_REF_HOPS {
-        match &*object {
-            Object::Ref(next) => {
-                at = *next;
-                object = doc.get(at);
-            }
-            Object::Null => return None,
-            _ => return Some((at, object)),
-        }
+        let Object::Ref(next) = &*object else { break };
+        at = *next;
+        object = doc.get(at);
     }
-    None
+    match &*object {
+        Object::Ref(_) => Err(LayerError::Damaged("a chain of references is too long to follow".into())),
+        Object::Null => Ok(None),
+        _ => Ok(Some((at, object))),
+    }
 }
 
 /// The objects that hold the values of more than one of the entries describing a configuration
@@ -71,7 +71,7 @@ impl Shared {
         let mut shared = Self::of(doc, &ocp, held, counts);
         if held
             && let Some(Object::Ref(head)) = entry
-            && let Some((at, _)) = chase(doc, *head)
+            && let Ok(Some((at, _))) = chase(doc, *head)
         {
             shared.outside.insert(at);
         }
@@ -92,7 +92,7 @@ impl Shared {
         // such a value names is reachable from the other holder too.
         let mut note = |entry: Option<&Object>, held: bool| {
             if let Some(Object::Ref(head)) = entry
-                && let Some((at, _)) = chase(doc, *head)
+                && let Ok(Some((at, _))) = chase(doc, *head)
             {
                 if !seen.insert(at) {
                     shared.insert(at);
@@ -243,9 +243,10 @@ pub(crate) struct Slot {
 
 impl Slot {
     /// A dangling reference counts as absent, so the edit puts a direct value in its place.
-    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Self {
-        match entry {
-            Some(Object::Ref(head)) => match chase(doc, *head) {
+    /// An error when the entry is a chain of references too long to follow.
+    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Result<Self, LayerError> {
+        Ok(match entry {
+            Some(Object::Ref(head)) => match chase(doc, *head)? {
                 Some((at, before)) => {
                     let target = Target {
                         head: *head,
@@ -260,16 +261,18 @@ impl Slot {
             },
             Some(o) => Self { target: None, value: o.clone() },
             None => Self { target: None, value: Object::Null },
-        }
+        })
     }
 
-    /// The value as a dictionary to edit; anything else is replaced by an empty one.
-    pub(crate) fn into_dict(self) -> DictSlot {
+    /// The value as a dictionary to edit; a null or other non-dictionary value is replaced by an
+    /// empty one. A stream is refused: writing it back as a dictionary would drop its data.
+    pub(crate) fn into_dict(self) -> Result<DictSlot, LayerError> {
         let dict = match self.value {
             Object::Dict(d) => d,
+            Object::Stream(_) => return Err(LayerError::Damaged("a stream is where a dictionary would be edited".into())),
             _ => Dict::new(),
         };
-        DictSlot { target: self.target, dict }
+        Ok(DictSlot { target: self.target, dict })
     }
 
     /// What the parent entry should hold afterwards: the reference it held (its object written
@@ -301,12 +304,12 @@ pub(crate) struct DictSlot {
 }
 
 impl DictSlot {
-    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Self {
-        Slot::open(doc, entry, shared).into_dict()
+    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Result<Self, LayerError> {
+        Slot::open(doc, entry, shared)?.into_dict()
     }
 
-    pub(crate) fn indirect(doc: &Document, r: ObjRef) -> Self {
-        Slot::open(doc, Some(&Object::Ref(r)), &Shared::nothing()).into_dict()
+    pub(crate) fn indirect(doc: &Document, r: ObjRef) -> Result<Self, LayerError> {
+        Slot::open(doc, Some(&Object::Ref(r)), &Shared::nothing())?.into_dict()
     }
 
     pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {

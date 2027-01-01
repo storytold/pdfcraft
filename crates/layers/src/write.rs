@@ -10,12 +10,13 @@ use crate::auto;
 use crate::outputs::set_applied;
 use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
-use crate::{LayerEdit, LayerError, OutputState, default_config, output_state, require_layer};
+use crate::{LayerEdit, LayerError, OutputState, default_config, output_state, require_layer, shows};
 
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
-/// usage applications readers read (the document is then unchanged); a property already as asked
-/// leaves the file as it was.
+/// usage applications readers read; a property already as asked leaves the file as it was. An edit
+/// that would have to write a stream as a dictionary, or follow more references than the document's
+/// own reader follows, is [`LayerError::Damaged`]. Any error leaves the document unchanged.
 pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
     set_properties_all(doc, &[layer], edit)
 }
@@ -40,7 +41,9 @@ pub fn set_properties_all(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdi
 /// One layer's edit. `counts` were read from the document before the run and are kept up to date
 /// as edits copy shared arrays' references into their parents.
 fn set_one(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
-    require_layer(doc, layer)?;
+    // A layer that shows as asked keeps its entries, however they make it show.
+    let group = require_layer(doc, layer)?;
+    let edit = &LayerEdit { visible: edit.visible.filter(|visible| *visible != shows(doc, &group, layer)), ..edit.clone() };
     if edit.sets_outputs() {
         let mut trial = doc.clone();
         apply(&mut trial, layer, edit, &mut counts.clone())?;
@@ -100,17 +103,20 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
 }
 
 fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
-    let mut group = DictSlot::indirect(doc, layer);
-    edit_group(doc, &mut group.dict, edit)?;
-    group.close(doc)?;
+    // A group that is a stream can't be written as one, so it is opened only to change it.
+    if touches_group(doc, layer, edit) {
+        let mut group = DictSlot::indirect(doc, layer)?;
+        edit_group(doc, &mut group.dict, edit)?;
+        group.close(doc)?;
+    }
     if !edit.touches_config() {
         return Ok(());
     }
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
-    let mut catalog = DictSlot::indirect(doc, root);
+    let mut catalog = DictSlot::indirect(doc, root)?;
     let shared = Shared::of_catalog(doc, &catalog.dict, counts);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared);
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared)?;
+    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared)?;
     edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
         counts.add_holders(shared.take_copied());
@@ -156,18 +162,18 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
 /// creating either where missing.
 fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCounts) -> Result<(), LayerError> {
     let me = Object::Ref(layer);
-    let mut catalog = DictSlot::indirect(doc, root);
+    let mut catalog = DictSlot::indirect(doc, root)?;
     let shared = Shared::of_catalog(doc, &catalog.dict, counts);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared);
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
-    let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared);
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared)?;
+    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared)?;
+    let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared)?;
     let earlier = earlier_layers(&ocgs.value);
     push(&mut ocgs.value, me.clone());
     let ocgs = ocgs.close(doc)?;
     ocp.dict.set("OCGs", ocgs);
     // An `/Order` that is missing, empty or not an array lists no layer, so one is made listing
     // them all; otherwise the new layer is the only one a reader building its list from it shows.
-    let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared);
+    let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared)?;
     if matches!(&order.value, Object::Array(a) if !a.is_empty()) {
         push(&mut order.value, me);
     } else {
@@ -199,6 +205,15 @@ fn push(list: &mut Object, item: Object) {
         Object::Array(a) => a.push(item),
         other => *other = Object::Array(vec![item]),
     }
+}
+
+/// Whether `edit` writes to `layer`'s own dictionary or what hangs from it.
+fn touches_group(doc: &Document, layer: ObjRef, edit: &LayerEdit) -> bool {
+    let group = doc.get(layer);
+    let Some(group) = group.as_dict() else { return true };
+    let has_usage = group.get(b"Usage").is_some();
+    let state = |state: Option<OutputState>| state.is_some_and(|s| has_usage || s.state_name().is_some());
+    edit.name.is_some() || state(edit.print) || state(edit.export) || (edit.visible.is_some() && has_view_state(doc, group))
 }
 
 fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit) -> Result<(), LayerError> {
@@ -235,8 +250,8 @@ fn set_usage(doc: &mut Document, group: &mut Dict, category: &str, key: &str, st
     }
     // The group's own copy: a usage dictionary another layer points at is not changed with it.
     let own = Shared::everything();
-    let mut usage = DictSlot::open(doc, group.get(b"Usage"), &own);
-    let mut sub = DictSlot::open(doc, usage.dict.get(category.as_bytes()), &own);
+    let mut usage = DictSlot::open(doc, group.get(b"Usage"), &own)?;
+    let mut sub = DictSlot::open(doc, usage.dict.get(category.as_bytes()), &own)?;
     match state_name {
         Some(v) => sub.dict.set(key, Object::name(v)),
         None => {
@@ -288,7 +303,7 @@ fn set_member(doc: &mut Document, config: &mut Dict, key: &str, layer: ObjRef, m
         }
         return Ok(());
     };
-    let mut list = Slot::open(doc, Some(entry), shared);
+    let mut list = Slot::open(doc, Some(entry), shared)?;
     match &mut list.value {
         Object::Array(a) if member => {
             if !a.iter().any(|o| o.as_ref() == Some(layer)) {

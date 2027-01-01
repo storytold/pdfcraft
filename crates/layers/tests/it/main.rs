@@ -6,6 +6,9 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
 use pdfcraft_layers::{LayerEdit, LayerError, OutputState, add_layer, properties, set_properties, set_properties_all};
 
+mod aliases;
+mod streams;
+
 /// A document with one layer per name, registered in `/OCGs` and `/Order`, and the default
 /// configuration `config` (its `/Order` added unless `order` is false).
 fn layered(names: &[&str], mut config: Dict, order: bool) -> (Document, Vec<ObjRef>) {
@@ -117,6 +120,54 @@ fn hiding_and_showing_by_default_follows_the_base_state() {
             !lists(&config_entry(&doc, b"ON"), l[0]) && !lists(&config_entry(&doc, b"OFF"), l[0]),
             "base state {base}: back at the base state, neither list names the layer"
         );
+    }
+}
+
+#[test]
+fn a_visibility_already_as_asked_leaves_the_file_as_it_was() {
+    let view = |state: &str| {
+        let mut view = Dict::new();
+        view.set("ViewState", Object::name(state));
+        let mut usage = Dict::new();
+        usage.set("View", Object::Dict(view));
+        Object::Dict(usage)
+    };
+    // Base state, whether `/ON` and `/OFF` name the layer, its view state and whether it is applied.
+    let files = [
+        ("ON", true, false, None, false, true),
+        ("OFF", true, false, None, false, true),
+        ("OFF", false, true, None, false, false),
+        ("ON", true, true, None, false, false),
+        ("ON", false, true, Some("ON"), true, true),
+        ("OFF", true, false, Some("OFF"), true, false),
+        ("ON", false, false, Some("OFF"), false, true),
+    ];
+    for (base, on, off, state, applied, visible) in files {
+        let mut config = Dict::new();
+        config.set("BaseState", Object::name(base));
+        let (mut doc, l) = layered(&["Walls", "Doors"], config, true);
+        let named = |named: bool| if named { refs(&l[..1]) } else { refs(&[]) };
+        set_config(&mut doc, "ON", named(on));
+        set_config(&mut doc, "OFF", named(off));
+        if let Some(state) = state {
+            set_usage(&mut doc, l[0], view(state));
+        }
+        if applied {
+            set_config(&mut doc, "AS", Object::Array(vec![usage_application("View", "View", l[0])]));
+        }
+        let case = format!("{base} {on} {off} {state:?} {applied}");
+        assert_eq!(properties(&doc, l[0]).unwrap().visible, visible, "{case}");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        set_properties(&mut doc, l[0], &LayerEdit { visible: Some(visible), ..edit() }).unwrap();
+        assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "{case}");
+        // Another property asked for with it is written, and only that one.
+        let (lists, group) = ([b"ON".as_slice(), b"OFF"].map(|key| config_entry(&doc, key)), doc.get(l[0]));
+        set_properties(&mut doc, l[0], &LayerEdit { visible: Some(visible), locked: Some(true), ..edit() }).unwrap();
+        assert!(properties(&doc, l[0]).unwrap().locked, "{case}");
+        assert_eq!([b"ON".as_slice(), b"OFF"].map(|key| config_entry(&doc, key)), lists, "{case}");
+        assert_eq!(doc.get(l[0]), group, "{case}");
+        set_properties(&mut doc, l[0], &LayerEdit { visible: Some(!visible), ..edit() }).unwrap();
+        assert_eq!(properties(&doc, l[0]).unwrap().visible, !visible, "{case}: the other state is still written");
     }
 }
 
