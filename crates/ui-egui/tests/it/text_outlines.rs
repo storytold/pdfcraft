@@ -2,6 +2,7 @@
 
 use egui::{Pos2, Rect};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::{PdfCraftApp, TextOutlines};
 
 /// Two paragraphs far apart on a 300 × 300 pt page.
@@ -107,4 +108,21 @@ fn add_text_opens_a_paragraph_that_has_no_outline() {
     h.run_steps(2);
     click(&mut h, bottom.center());
     assert_eq!(open_text(&h).as_deref(), Some("Bottom"));
+}
+
+#[test]
+fn a_control_change_survives_ok_in_preferences_opened_before_it() {
+    let (mut h, _) = editing(TextOutlines::Always);
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    crate::support::AppHarness::set_option(&mut h, "text-outlines", "selected").unwrap();
+    h.run_steps(2);
+    // Another edit, so that OK writes the whole draft back.
+    crate::support::preferences_page(&mut h, "Documents and view");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show form field reminder").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(!h.state().show_form_field_reminder, "OK takes the other edit");
+    assert_eq!(h.state().text_outlines, TextOutlines::Selected);
 }
