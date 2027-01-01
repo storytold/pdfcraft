@@ -44,7 +44,24 @@ fn backend(ctx: &egui::Context, sandboxed: bool) -> Clipboard {
     Clipboard::new(WaylandClipboard { window, direct: SystemClipboard::new(), direct_write: false, sandboxed })
 }
 
+/// Whether two clipboard texts read the same, ignoring line-end style and trailing blanks.
+fn same_text(a: &[u8], b: &[u8]) -> bool {
+    let norm = |t: &[u8]| String::from_utf8_lossy(t).replace("\r\n", "\n").trim_end().to_owned();
+    norm(a) == norm(b)
+}
+
 impl WaylandClipboard {
+    // An app-owned flavour never reaches the window. It is read from the data-control clipboard only while that
+    // clipboard's own text is the text this paste delivered, so another application's newer copy is not mistaken for it.
+    fn read_app_owned(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        let delivered = self.window.read(&[TEXT], limit)?;
+        let held = self.direct.read(&[TEXT], limit).ok().flatten();
+        match (delivered, held) {
+            (Some(delivered), Some(held)) if same_text(&delivered.data, &held.data) => self.direct.read(mimes, limit),
+            _ => Ok(None),
+        }
+    }
+
     // An event belongs to this user's paste. Reading a second connection could
     // substitute a different application's older clipboard item.
     fn reader(&mut self) -> &mut dyn ClipboardBackend {
@@ -70,6 +87,10 @@ impl ClipboardBackend for WaylandClipboard {
     }
 
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        let app_owned = mimes.iter().any(|m| *m != TEXT && *m != RGBA8);
+        if app_owned && !self.window.formats().is_empty() {
+            return self.read_app_owned(mimes, limit);
+        }
         self.reader().read(mimes, limit)
     }
 
@@ -101,6 +122,12 @@ impl ClipboardBackend for WaylandClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_match_across_line_end_styles_and_trailing_blanks() {
+        assert!(same_text(b"a\r\nb\n", b"a\nb"));
+        assert!(!same_text(b"a", b"b"));
+    }
 
     #[test]
     fn flatpak_selection_uses_the_window_and_reads_the_paste_offer() {

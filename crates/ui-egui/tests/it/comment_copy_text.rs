@@ -226,8 +226,16 @@ fn pasting(h: &Harness<'static, PdfCraftApp>) -> Option<usize> {
     h.state().views[0].session.comments.paste.as_ref().map(|p| p.count)
 }
 
+/// Paste with `text` delivered by the paste event, as every desktop and the web do for a non-empty clipboard text.
 fn paste_text(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+    assert!(!text.is_empty(), "no platform sends an empty paste event");
     h.event(Event::Paste(text.to_owned()));
+    h.run_steps(3);
+}
+
+/// Paste with nothing delivered (the menu's Paste on a desktop): the app reads the clipboard itself.
+fn paste_nothing_delivered(h: &mut Harness<'static, PdfCraftApp>) {
+    assert!(h.execute("edit.paste"));
     h.run_steps(3);
 }
 
@@ -275,7 +283,7 @@ fn copied_comments_paste_in_the_same_window_and_in_another_app_sharing_the_clipb
     paste_text(&mut other, &readable);
     assert_eq!(pasting(&other), Some(1), "text delivered with Paste");
     let mut third = harness(page(&[]), &clipboard);
-    paste_text(&mut third, "");
+    paste_nothing_delivered(&mut third);
     assert_eq!(pasting(&third), Some(1), "nothing delivered: the flavour is read");
 }
 
@@ -290,7 +298,7 @@ fn something_copied_later_elsewhere_wins_over_the_copied_comments() {
     clipboard.copy_elsewhere("a word from elsewhere");
     paste_text(&mut h, "a word from elsewhere");
     assert_eq!(pasting(&h), None);
-    paste_text(&mut h, "");
+    paste_nothing_delivered(&mut h);
     assert_eq!(pasting(&h), None, "the clipboard's own text is the word");
 }
 
@@ -309,18 +317,108 @@ fn copying_comments_from_a_document_that_forbids_copying_leaks_no_page_words() {
 }
 
 #[test]
-fn a_comment_with_nothing_to_read_copies_no_text_and_leaves_no_older_text_behind() {
+fn a_comment_with_nothing_to_read_copies_its_type_name_as_text() {
     let clipboard = RecordingClipboard::default();
     let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
     clipboard.copy_elsewhere("older text");
     copy_comment(&mut h, 170.0, 115.0);
-    assert_eq!(clipboard.copied(), None, "no text flavour, and the older text is gone");
+    assert_eq!(clipboard.copied().as_deref(), Some("Rectangle"), "the type name replaces the older text");
     assert!(clipboard.flavor(COMMENTS_MIME).is_some());
-    paste_text(&mut h, "");
+    paste_nothing_delivered(&mut h);
     assert_eq!(pasting(&h), Some(1), "the comments still paste");
     let mut other = harness(page(&[]), &clipboard);
-    paste_text(&mut other, "");
+    paste_nothing_delivered(&mut other);
     assert_eq!(pasting(&other), Some(1), "and in another app");
+}
+
+#[test]
+fn several_comments_with_nothing_to_read_give_one_line_each() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[BOX.to_owned(), "/Subtype /Circle /Rect [20 20 60 60]".to_owned()]), &clipboard);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    assert!(h.execute("comment.copy"));
+    h.run_steps(2);
+    assert_eq!(clipboard.copied().as_deref(), Some("Rectangle\n\nOval"));
+}
+
+/// Wayland without data-control, or in a sandbox: the write carries text, so a copy of a comment with nothing
+/// to read still replaces the older text and pastes from the app's own copy.
+#[test]
+fn a_clipboard_that_drops_the_app_flavour_still_copies_and_pastes_a_textless_comment() {
+    let clipboard = RecordingClipboard::carrying_text_only();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    clipboard.copy_elsewhere("older text");
+    copy_comment(&mut h, 170.0, 115.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Rectangle"));
+    assert!(clipboard.flavor(COMMENTS_MIME).is_none(), "the flavour did not travel");
+    assert_eq!(support::shown_notice(&h), None, "the copy did not fail");
+    paste_nothing_delivered(&mut h);
+    assert_eq!(pasting(&h), Some(1));
+}
+
+/// Wayland's window route: a paste delivers the text and hides the flavour, so the app's own copy pastes.
+#[test]
+fn where_a_paste_hides_the_flavour_the_apps_own_copy_pastes_when_its_text_matches() {
+    let clipboard = RecordingClipboard::window_route();
+    let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    let readable = clipboard.copied().unwrap();
+    paste_text(&mut h, "a word from elsewhere");
+    assert_eq!(pasting(&h), None, "other text is other text");
+    paste_text(&mut h, &readable);
+    assert_eq!(pasting(&h), Some(1), "the same window");
+    let mut other_tab_text = harness(page(&[]), &clipboard);
+    paste_text(&mut other_tab_text, &readable);
+    assert_eq!(pasting(&other_tab_text), None, "another process has only the text");
+}
+
+/// The web: only text reaches the page, and it never sends an empty one, so a textless comment copies its type name.
+#[test]
+fn on_the_web_a_textless_comment_copies_a_non_empty_text_that_pastes() {
+    let clipboard = RecordingClipboard::text_only();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    let text = clipboard.copied().expect("a text was written");
+    assert_eq!(text, "Rectangle");
+    assert!(clipboard.writes().iter().flatten().all(|f| f.mime != "text/plain" || !f.data.is_empty()), "no empty text is written");
+    paste_text(&mut h, &text);
+    assert_eq!(pasting(&h), Some(1));
+}
+
+/// A document of `n` pages, each with one word and a highlight over its line.
+fn many_pages(n: usize) -> Vec<u8> {
+    let kids: String = (0..n).map(|k| format!("{} 0 R ", 4 + 3 * k)).collect();
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [{kids}] /Count {n} >> endobj\n3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+    );
+    for k in 0..n {
+        let (page, content, annot) = (4 + 3 * k, 5 + 3 * k, 6 + 3 * k);
+        let text = format!("BT /F1 14 Tf 20 150 Td (Word{k}) Tj ET");
+        pdf += &format!(
+            "{page} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {content} 0 R /Resources << /Font << /F1 3 0 R >> >> /Annots [{annot} 0 R] >> endobj\n{content} 0 obj << /Length {} >> stream\n{text}\nendstream endobj\n{annot} 0 obj << /Type /Annot /F 4 /C [1 1 0] {} >> endobj\n",
+            text.len(),
+            highlight(&[LINE_1], None)
+        );
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    pdf.into_bytes()
+}
+
+#[test]
+fn words_left_out_of_a_copy_because_pages_were_not_read_are_said_so() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(many_pages(40), &clipboard);
+    let keys: Vec<(usize, usize)> = (0..40).map(|k| (k, 0)).collect();
+    h.state_mut().views[0].session.comments.select_keys(&keys);
+    assert!(h.execute("comment.copy"));
+    h.run_steps(2);
+    let text = clipboard.copied().expect("a text was written");
+    assert!(text.starts_with("Word0\n\n"), "the first page's words are there: {text}");
+    assert!(text.contains("Highlight"), "a page not read gives its type name: {text}");
+    assert_eq!(
+        support::shown_notice(&h).as_deref(),
+        Some("Some marked words could not be read, so only the comments' notes and types were copied as text")
+    );
 }
 
 #[test]

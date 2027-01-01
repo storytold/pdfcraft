@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use craft::host::target::ShellInfo;
 use craft::host::{AppInfo, Files, Host, InlineJobs, Jobs, ManualJobs, ScriptedFiles, Wake};
 use craft::keymap::CommandRef;
-use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, TEXT};
+use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, RGBA8, TEXT};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
 use craft::ui::InstallSpec;
@@ -189,7 +189,18 @@ struct Recorded {
     held: Option<String>,
     flavors: Vec<Flavor>,
     text_only: bool,
+    /// A paste's offered flavours hide what the system clipboard holds (Wayland's window route).
+    offer_hides: bool,
+    /// Only text and images are written; anything else is dropped, and a write of nothing else fails.
+    carries_text_only: bool,
+    offered: Option<Vec<Flavor>>,
     refused: Option<&'static str>,
+}
+
+impl Recorded {
+    fn visible(&self) -> &[Flavor] {
+        self.offered.as_deref().unwrap_or(&self.flavors)
+    }
 }
 
 impl RecordingClipboard {
@@ -207,11 +218,26 @@ impl RecordingClipboard {
         clipboard
     }
 
+    /// A clipboard whose write carries text and images only, like Wayland's window route without data-control.
+    pub fn carrying_text_only() -> Self {
+        let clipboard = Self::default();
+        clipboard.lock().carries_text_only = true;
+        clipboard
+    }
+
+    /// [`Self::carrying_text_only`], and a paste's text hides every other flavour: Wayland's window route.
+    pub fn window_route() -> Self {
+        let clipboard = Self::carrying_text_only();
+        clipboard.lock().offer_hides = true;
+        clipboard
+    }
+
     /// Another application copies `text`: it replaces every flavour held.
     pub fn copy_elsewhere(&self, text: &str) {
         let mut state = self.lock();
         state.held = Some(text.to_owned());
         state.flavors = vec![Flavor::text(text)];
+        state.offered = None;
     }
 
     /// The bytes of the flavour `mime` held, if any.
@@ -243,6 +269,12 @@ impl ClipboardBackend for RecordingClipboard {
         {
             return Err(ClipboardError::NoFormat);
         }
+        state.offered = None;
+        let carried: Vec<Flavor> = flavors.iter().filter(|f| !state.carries_text_only || f.mime == TEXT || f.mime == RGBA8).cloned().collect();
+        if carried.is_empty() && !flavors.is_empty() {
+            return Err(ClipboardError::NoFormat);
+        }
+        let flavors = &carried[..];
         let written = flavors.iter().position(|f| f.mime == TEXT).unwrap_or(0);
         state.held = flavors.get(written).filter(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
         state.flavors = flavors.to_vec();
@@ -251,7 +283,7 @@ impl ClipboardBackend for RecordingClipboard {
 
     fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
         let state = self.lock();
-        Ok(state.flavors.iter().find(|f| mimes.contains(&&*f.mime)).cloned())
+        Ok(state.visible().iter().find(|f| mimes.contains(&&*f.mime)).cloned())
     }
 
     fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
@@ -263,7 +295,14 @@ impl ClipboardBackend for RecordingClipboard {
     }
 
     fn has(&mut self, mimes: &[&str]) -> bool {
-        self.lock().flavors.iter().any(|f| mimes.contains(&&*f.mime))
+        self.lock().visible().iter().any(|f| mimes.contains(&&*f.mime))
+    }
+
+    fn offer(&mut self, flavors: Vec<Flavor>) {
+        let mut state = self.lock();
+        if state.offer_hides {
+            state.offered = Some(flavors);
+        }
     }
 
     fn readable_any_time(&self) -> bool {
