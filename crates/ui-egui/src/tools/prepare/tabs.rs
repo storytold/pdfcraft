@@ -10,6 +10,7 @@ use craft::ui::display::Text;
 use craft::ui::form::{Field, Help};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::text::TextField;
 
@@ -242,7 +243,11 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
                 d.new_action.text.clear();
                 d.editing = None;
             }
-            Err(_) => d.refused_action = Some(d.new_action.clone()),
+            Err(e) => {
+                // The focus stays on the button, and the message shows at the field.
+                announce(ui.ctx(), tl!(&e).to_owned(), Politeness::Polite);
+                d.refused_action = Some(d.new_action.clone());
+            }
         }
     }
     if discard {

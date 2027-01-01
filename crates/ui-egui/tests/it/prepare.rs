@@ -1320,6 +1320,14 @@ fn actions_tab_says_what_an_action_lacks() {
     h.run_steps(5);
     h.get_by_label("Enter a page number");
     h.get_by_label("No actions");
+    // Each refusal is announced, as the focus isn't on the field.
+    h.get_by_label("Add").click();
+    let said = (0..2).any(|_| {
+        h.step();
+        h.query_by_role_and_label(Role::Status, "Enter a page number").is_some()
+    });
+    assert!(said);
+    h.run_steps(2);
     retype(&mut h, "Value:", "2");
     h.run_steps(2);
     assert!(h.query_by_label("Enter a page number").is_none());
