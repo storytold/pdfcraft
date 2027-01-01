@@ -3,6 +3,8 @@
 use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, EventClipboard, Flavor, RGBA8, SystemClipboard, TEXT};
 use std::path::PathBuf;
 
+use super::comment_clip::normal;
+
 struct WaylandClipboard {
     window: EventClipboard,
     direct: SystemClipboard,
@@ -44,10 +46,8 @@ fn backend(ctx: &egui::Context, sandboxed: bool) -> Clipboard {
     Clipboard::new(WaylandClipboard { window, direct: SystemClipboard::new(), direct_write: false, sandboxed })
 }
 
-/// Whether two clipboard texts read the same, ignoring line-end style and trailing blanks.
-fn same_text(a: &[u8], b: &[u8]) -> bool {
-    let norm = |t: &[u8]| String::from_utf8_lossy(t).replace("\r\n", "\n").trim_end().to_owned();
-    norm(a) == norm(b)
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    normal(&String::from_utf8_lossy(a)) == normal(&String::from_utf8_lossy(b))
 }
 
 impl WaylandClipboard {
@@ -57,7 +57,7 @@ impl WaylandClipboard {
         let delivered = self.window.read(&[TEXT], limit)?;
         let held = self.direct.read(&[TEXT], limit).ok().flatten();
         match (delivered, held) {
-            (Some(delivered), Some(held)) if same_text(&delivered.data, &held.data) => self.direct.read(mimes, limit),
+            (Some(delivered), Some(held)) if same_bytes(&delivered.data, &held.data) => self.direct.read(mimes, limit),
             _ => Ok(None),
         }
     }
@@ -125,8 +125,8 @@ mod tests {
 
     #[test]
     fn texts_match_across_line_end_styles_and_trailing_blanks() {
-        assert!(same_text(b"a\r\nb\n", b"a\nb"));
-        assert!(!same_text(b"a", b"b"));
+        assert!(same_bytes(b"a\r\nb\n", b"a\nb"));
+        assert!(!same_bytes(b"a", b"b"));
     }
 
     #[test]

@@ -385,6 +385,50 @@ fn on_the_web_a_textless_comment_copies_a_non_empty_text_that_pastes() {
     assert_eq!(pasting(&h), Some(1));
 }
 
+/// Both lines of the page.
+const LINE_2: [f32; 4] = [18.0, 122.0, 200.0, 140.0];
+
+/// Copies a highlight with no note over `boxes` of a page drawn by `content`, whose readable text is `words`: a later
+/// copy of those same words by the app itself (page text, or the objects of Edit a PDF) is not those comments.
+fn copy_a_highlight(content: &str, boxes: &[[f32; 4]], words: &str, clipboard: &RecordingClipboard) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(page_of(content, &[highlight(boxes, None)]), clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    assert_eq!(clipboard.copied().as_deref(), Some(words));
+    h
+}
+
+#[test]
+fn a_later_copy_of_the_same_page_text_pastes_as_text_not_as_the_comment() {
+    let clipboard = RecordingClipboard::default();
+    let content = "BT /F1 14 Tf 20 150 Td (Alpha beta gamma) Tj 0 -24 Td (Delta epsilon) Tj ET";
+    let mut h = copy_a_highlight(content, &[LINE_1, LINE_2], "Alpha beta gamma\nDelta epsilon", &clipboard);
+    assert!(h.state_mut().views[0].select_all());
+    assert!(h.execute("edit.copy"));
+    h.run_steps(4);
+    assert!(clipboard.flavor(COMMENTS_MIME).is_none(), "the copy replaced the comments");
+    paste_text(&mut h, "Alpha beta gamma\nDelta epsilon");
+    assert_eq!(pasting(&h), None, "the text is not the comments");
+}
+
+#[test]
+fn a_later_copy_of_the_same_words_as_objects_pastes_the_objects() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = copy_a_highlight("BT /F1 14 Tf 20 150 Td (Alpha beta gamma) Tj ET", &[LINE_1], "Alpha beta gamma", &clipboard);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(4);
+    assert!(h.state().object_clipboard.is_some(), "the objects are copied");
+    let words = clipboard.copied().expect("the objects' text");
+    let before = h.state().session.get(h.state().views[0].id).unwrap().can_undo().map(str::to_owned);
+    paste_text(&mut h, &words);
+    assert_eq!(pasting(&h), None, "no comments hang on the pointer");
+    let after = h.state().session.get(h.state().views[0].id).unwrap().can_undo().map(str::to_owned);
+    assert_ne!(after, before, "the objects pasted");
+}
+
 /// A document of `n` pages, each with one word and a highlight over its line.
 fn many_pages(n: usize) -> Vec<u8> {
     let kids: String = (0..n).map(|k| format!("{} 0 R ", 4 + 3 * k)).collect();
@@ -415,9 +459,11 @@ fn words_left_out_of_a_copy_because_pages_were_not_read_are_said_so() {
     let text = clipboard.copied().expect("a text was written");
     assert!(text.starts_with("Word0\n\n"), "the first page's words are there: {text}");
     assert!(text.contains("Highlight"), "a page not read gives its type name: {text}");
+    let words = text.matches("Word").count();
+    assert!((17..=20).contains(&words), "the loaded pages and 16 more give their words: {words} in {text}");
     assert_eq!(
         support::shown_notice(&h).as_deref(),
-        Some("Some marked words could not be read, so only the comments' notes and types were copied as text")
+        Some("The marked words of some comments were left out; those comments were copied with their note or type only")
     );
 }
 

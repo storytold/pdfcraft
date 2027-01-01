@@ -478,7 +478,8 @@ impl PdfCraftApp {
         let dir = clipboard_dir().ok_or("there is no folder for the copied file")?;
         let files = vec![write_clipboard_file(&dir, name, bytes)?];
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
-        self.clipboard.write(&[Flavor::files(&files)]).map(|_| ()).map_err(|e| e.to_string())?;
+        let written = self.clipboard.write(&[Flavor::files(&files)]);
+        self.wrote_to_clipboard(written).map(|_| ()).map_err(|e| e.to_string())?;
         if let Some(clip) = &mut self.page_clipboard {
             clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(files));
         }

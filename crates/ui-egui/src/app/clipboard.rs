@@ -111,9 +111,30 @@ impl PdfCraftApp {
         self.put_flavors(&[Flavor::text(text)])
     }
 
+    /// Every write to the system clipboard passes through here: a written copy replaces whatever Copy comment left, so
+    /// the remembered comment text is dropped.
+    pub(crate) fn wrote_to_clipboard<T, E>(&mut self, written: Result<T, E>) -> Result<T, E> {
+        if written.is_ok() {
+            self.comment_clip_text = None;
+            self.own_clip_writes += 1;
+        }
+        written
+    }
+
+    /// Drops the remembered comment text when a text field copied through egui's own output this frame.
+    fn forget_comments_after_field_copy(&mut self, ctx: &egui::Context) {
+        let copies =
+            ctx.output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))).count());
+        if copies > self.own_clip_writes {
+            self.comment_clip_text = None;
+        }
+        self.own_clip_writes = 0;
+    }
+
     /// Writes `flavors` as one copy; says why when it can't.
     pub(super) fn put_flavors(&mut self, flavors: &[Flavor]) -> bool {
-        match self.clipboard.write(flavors) {
+        let written = self.clipboard.write(flavors);
+        match self.wrote_to_clipboard(written) {
             Ok(_) => true,
             Err(e) => {
                 if let Some(t) = e.text() {
@@ -165,6 +186,7 @@ impl PdfCraftApp {
         }
         let views = &self.views;
         self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
+        self.forget_comments_after_field_copy(ctx);
     }
 
     /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
@@ -554,7 +576,10 @@ impl PdfCraftApp {
             .filter(|html| !html.is_empty());
         // The HTML and its plain alternative go out as one set; where that fails the plain text
         // is written alone.
-        let rich = html.is_some_and(|html| self.clipboard.write(&[Flavor::new(HTML, html.into_bytes()), Flavor::text(&text)]).is_ok());
+        let rich = html.is_some_and(|html| {
+            let written = self.clipboard.write(&[Flavor::new(HTML, html.into_bytes()), Flavor::text(&text)]);
+            self.wrote_to_clipboard(written).is_ok()
+        });
         if !rich {
             self.put_text(&text);
         }
@@ -607,6 +632,37 @@ mod review_tests {
         app.offer_clip_content(&content);
         assert!(app.execute(&egui::Context::default(), "edit.paste"));
         app.session.get(app.views[0].id).unwrap().page_images(0).len()
+    }
+
+    #[test]
+    fn a_write_to_the_clipboard_drops_the_remembered_comment_text_and_a_failed_one_keeps_it() {
+        let (mut app, _) = app_with_clipboard();
+        app.comment_clip_text = Some("Rectangle".into());
+        let failed: Result<(), ()> = Err(());
+        assert!(app.wrote_to_clipboard(failed).is_err());
+        assert_eq!(app.comment_clip_text.as_deref(), Some("Rectangle"));
+        assert!(app.put_text("Rectangle"));
+        assert_eq!(app.comment_clip_text, None);
+    }
+
+    #[test]
+    fn a_text_fields_copy_drops_the_remembered_comment_text_but_the_apps_own_write_does_not() {
+        let (mut app, _) = app_with_clipboard();
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            app.comment_clip_text = Some("Rectangle".into());
+            ui.ctx().copy_text("Rectangle".into());
+            app.forget_comments_after_field_copy(ui.ctx());
+            assert_eq!(app.comment_clip_text, None, "a copy the app did not write");
+            // The same pass holds that copy and the app's own write.
+            ui.ctx().copy_text("Rectangle".into());
+            app.own_clip_writes = 2;
+            app.comment_clip_text = Some("Rectangle".into());
+            app.forget_comments_after_field_copy(ui.ctx());
+            assert_eq!(app.comment_clip_text.as_deref(), Some("Rectangle"), "the app's own write");
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]

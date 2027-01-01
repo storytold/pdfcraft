@@ -14,8 +14,8 @@ static COMMENTS: ClipFormat =
     ClipFormat { mime: "application/x-pdfcraft-comments-v1", macos: "com.storytold.pdfcraft.comments.v1", windows: "PdfCraft Comments v1" };
 
 /// The most pages a copy reads from the file on the UI thread when their text is not loaded; markups on further pages
-/// give their note only, and the copy says words were left out.
-const MAX_PAGE_READS: usize = 4;
+/// give their note or type name only, and the copy says words were left out.
+const MAX_PAGE_READS: usize = 16;
 
 fn comments_mime() -> &'static str {
     COMMENTS.register();
@@ -136,7 +136,7 @@ impl PdfCraftApp {
         if withheld {
             self.notify(copy_refused().to_string());
         } else if left_out {
-            self.notify(tl!("Some marked words could not be read, so only the comments' notes and types were copied as text").to_string());
+            self.notify(tl!("The marked words of some comments were left out; those comments were copied with their note or type only").to_string());
         }
         Some(text).filter(|t| !t.is_empty())
     }
@@ -151,7 +151,7 @@ impl PdfCraftApp {
 
     /// The copied comments `text` (what Paste delivered, if any) stands for: the XFDF flavour of the system clipboard
     /// when it is readable now, holds one and `text` is its text or absent; else the app's own copy when `text` is the
-    /// readable text written with it, which is all the web and a clipboard that drops the flavour can offer.
+    /// readable text written with it and nothing has been copied since.
     pub(super) fn own_comments(&mut self, text: Option<&str>) -> Option<String> {
         let text = text.map(normal).filter(|t| !t.is_empty());
         if self.clipboard.readable_any_time()
