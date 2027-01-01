@@ -131,15 +131,17 @@ impl Automation {
             return Err(ToolError::InvalidArgs("remove_white_margins sets the box itself; pass it without margins or rect".into()));
         }
         let doc = self.doc(a)?;
-        let rects = doc.white_margin_crops(pages);
+        let crops = doc.white_margin_crops(pages);
+        let unmeasured: Vec<usize> = crops.unmeasured.iter().map(|p| p + 1).collect();
         let before = doc.page_boxes();
-        let mut out = self.apply(a, pdfcraft_engine::Edit::RemoveWhiteMargins { which, rects })?;
+        let mut out = self.apply(a, pdfcraft_engine::Edit::RemoveWhiteMargins { which, rects: crops.rects })?;
         let doc = self.doc(a)?;
         let after = doc.page_boxes();
         // A page already at its content is measured but left alone: only report the ones cropped.
         let trimmed: Vec<usize> =
             pages.iter().filter(|&&p| before.get(p).map(|b| b[which.index()]) != after.get(p).map(|b| b[which.index()])).map(|p| p + 1).collect();
         out["trimmed_pages"] = json!(trimmed);
+        out["unmeasured_pages"] = json!(unmeasured);
         out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
         self.report_boxes_outside(a, &mut out, which, pages)?;
         Ok(out)

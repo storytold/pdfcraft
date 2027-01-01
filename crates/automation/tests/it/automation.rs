@@ -4738,6 +4738,42 @@ fn removing_white_margins_from_the_media_box_lists_the_boxes_left_outside() {
     assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
 }
 
+/// A page too large to measure is named in `unmeasured_pages` and keeps its box; a measured page, cropped or not, is not.
+#[test]
+fn removing_white_margins_names_the_pages_it_could_not_measure() {
+    let dir = workdir("white-margins-unmeasured");
+    let content = b"0 g 50 100 80 60 re f";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000 1000000] /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 5 0 R >>".to_vec(),
+        [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        bytes.extend_from_slice(object);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    std::fs::write(dir.join("mixed.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "mixed.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "remove_white_margins": true }));
+    assert_eq!(r["unmeasured_pages"], json!([1]), "{r}");
+    assert_eq!(r["trimmed_pages"], json!([2]), "{r}");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "remove_white_margins": true }));
+    assert_eq!(r["unmeasured_pages"], json!([]), "a measured page is not listed, trimmed or not: {r}");
+}
+
 #[test]
 fn header_footer_update_changes_the_one_named() {
     let dir = workdir("marks-update");

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_engine::{DocId, Edit, EditError, PageBox};
+use pdfcraft_engine::{DocId, EditError, PageBox, WhiteMarginCrops};
 
 use super::job_count::JobCount;
 use crate::PdfCraftApp;
@@ -53,7 +53,7 @@ impl PdfCraftApp {
                 })
             });
             match measured {
-                Ok(Some(edit)) if !count.cancelled() => Ok(edit),
+                Ok(Some(crops)) if !count.cancelled() => Ok(crops),
                 Ok(_) => Err(EditError::Cancelled),
                 Err(message) => Err(EditError::Invalid(message)),
             }
@@ -105,9 +105,9 @@ impl PdfCraftApp {
     }
 
     /// Applies the measured crops to the run's document as one step, if it is still the document that was measured.
-    fn land_white_margins(&mut self, ctx: &egui::Context, run: &WhiteMarginsRun, result: Result<Edit, EditError>) {
-        let edit = match result {
-            Ok(edit) if !run.progress.cancelled() => edit,
+    fn land_white_margins(&mut self, ctx: &egui::Context, run: &WhiteMarginsRun, result: Result<WhiteMarginCrops, EditError>) {
+        let crops = match result {
+            Ok(crops) if !run.progress.cancelled() => crops,
             Err(EditError::Invalid(message)) => return self.notify_error(message),
             _ => return,
         };
@@ -118,7 +118,7 @@ impl PdfCraftApp {
             self.notify_tr("The document changed while its margins were measured; nothing was cropped");
             return;
         }
-        if let Err(e) = self.session.apply(run.doc, edit) {
+        if let Err(e) = self.session.apply(run.doc, crops.edit(run.which)) {
             return self.notify_error(e);
         }
         if let Some(info) = self.session.get(run.doc).map(|d| d.info.clone())
@@ -126,10 +126,27 @@ impl PdfCraftApp {
         {
             view.document_changed(ctx, &info);
         }
-        if run.which == PageBox::Media {
-            self.notify_boxes_outside(run.doc, &run.pages);
+        // One notice, so neither fact replaces the other.
+        let outside = (run.which == PageBox::Media).then(|| self.boxes_outside_notice(run.doc, &run.pages)).flatten();
+        let text = [unmeasured_text(crops.unmeasured.len()), outside].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            self.notify(text);
         }
     }
+}
+
+/// The notice for `count` pages that were too large or too detailed to measure. `None` when none.
+fn unmeasured_text(count: usize) -> Option<String> {
+    if count == 0 {
+        return None;
+    }
+    let lang = crate::i18n::current();
+    Some(crate::i18n::trn(
+        lang,
+        count as u64,
+        "{n} page was too large or too detailed to measure and kept its box.",
+        "{n} pages were too large or too detailed to measure and kept their boxes.",
+    ))
 }
 
 #[cfg(test)]

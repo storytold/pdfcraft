@@ -742,7 +742,7 @@ pub struct PdfCraftApp {
     pub(crate) scan_cleans: Queue<DocId, Result<pdfcraft_engine::scan_clean::ScanCleaned, pdfcraft_engine::EditError>>,
     /// Set Page Boxes ▸ Remove white margins: the running measurement.
     pub white_margins_run: Option<white_margins_ui::WhiteMarginsRun>,
-    pub(crate) white_margins: Queue<DocId, Result<pdfcraft_engine::Edit, pdfcraft_engine::EditError>>,
+    pub(crate) white_margins: Queue<DocId, Result<pdfcraft_engine::WhiteMarginCrops, pdfcraft_engine::EditError>>,
     /// Pages copied or cut in Organize Pages, ready to paste (into any document).
     pub page_clipboard: Option<PageClip>,
     /// Copied comments (XFDF), to paste into this or another document (M14).

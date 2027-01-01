@@ -10,7 +10,7 @@
 //! at a lower resolution, which only says where something may show: every block of it that is not one even, near-white
 //! tone. Those blocks are then measured at 2 px/pt from each side inwards until the content is reached, so off-white
 //! paper stays margin and a mark is judged by the same rule as on a small page. A page this can't finish within its
-//! limits keeps its box.
+//! limits keeps its box and is reported as unmeasured; a blank page is measured, not unmeasured.
 //!
 //! Limit, measured with black squares where they tint their pixels least: one of 0.15 pt or more is never cropped away
 //! on a page of up to 7200 x 7200 pt, 0.3 pt on 14400 x 14400 pt, 0.6 pt on 28800 x 28800 pt, and so on with the
@@ -297,21 +297,42 @@ fn view_bounds(m: &mut Measure, (w, h): (f32, f32)) -> Result<Option<[f32; 4]>, 
     Ok(found.map(|b| [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1].map(|v| v as f32 / SCALE)))
 }
 
-/// The user-space bounds of what `page` shows that is not white, inside its crop box. `None`
-/// when the page is blank, can't be rendered, was only partly rendered, or `keep_going` (asked
+/// The user-space bounds of what `page` shows that is not white, inside its crop box. `Ok(None)`
+/// when the page is blank; `Err` when it can't be rendered, was only partly rendered, or `keep_going` (asked
 /// between tiles) said to stop.
-fn content_bounds_with(r: &mut PageRenderer, info: &PageInfo, page: usize, keep_going: &mut dyn FnMut() -> bool) -> Option<[f64; 4]> {
+fn content_bounds_with(
+    r: &mut PageRenderer,
+    info: &PageInfo,
+    page: usize,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<Option<[f64; 4]>, Unmeasured> {
     let (w, h) = (info.width, info.height);
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-        return None;
+        return Err(Unmeasured);
     }
     let mut m = Measure { r, page, tiles: 0, close_pixels: MAX_CLOSE_PIXELS, keep_going };
-    let v = view_bounds(&mut m, (w, h)).ok()??;
+    let Some(v) = view_bounds(&mut m, (w, h))? else { return Ok(None) };
     let view = [v[0].max(0.0), v[1].max(0.0), v[2].min(w), v[3].min(h)];
     let (a, b) = (info.view_to_user(view[0], view[1]), info.view_to_user(view[2], view[3]));
     let rect = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])].map(f64::from);
     // Set Page Boxes refuses a box under a point: such a page keeps its box.
-    (rect.iter().all(|v| v.is_finite()) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some(rect)
+    Ok((rect.iter().all(|v| v.is_finite()) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some(rect))
+}
+
+/// What measuring a set of pages found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhiteMarginCrops {
+    /// The user-space bounds of each page that shows something. Blank pages are left out and keep their boxes.
+    pub rects: Vec<(usize, [f64; 4])>,
+    /// The pages (0-based) that could not be measured, too large or too detailed. They keep their boxes.
+    pub unmeasured: Vec<usize>,
+}
+
+impl WhiteMarginCrops {
+    /// The edit that sets `which` box of the measured pages.
+    pub fn edit(&self, which: PageBox) -> Edit {
+        Edit::RemoveWhiteMargins { which, rects: self.rects.clone() }
+    }
 }
 
 impl Document {
@@ -332,18 +353,19 @@ impl Document {
         PageRenderer::new(self.display.clone(), self.measuring_config())
     }
 
-    /// The user-space bounds of what `page` (0-based) shows that is not white, inside its crop
-    /// box. `None` when the page is blank or can't be rendered.
-    pub fn content_bounds(&self, page: usize) -> Option<[f64; 4]> {
-        let info = self.info.pages.get(page)?;
-        content_bounds_with(&mut self.measuring_renderer(), info, page, &mut || true)
-    }
-
-    /// [`Self::content_bounds`] of each of `pages` that shows something, for
-    /// [`crate::Edit::RemoveWhiteMargins`]. Blank pages are left out, so they keep their boxes.
-    pub fn white_margin_crops(&self, pages: &[usize]) -> Vec<(usize, [f64; 4])> {
+    /// The bounds of what each of `pages` shows that is not white, inside its crop box, for
+    /// [`crate::Edit::RemoveWhiteMargins`]; the pages that could not be measured are listed apart.
+    pub fn white_margin_crops(&self, pages: &[usize]) -> WhiteMarginCrops {
         let mut r = self.measuring_renderer();
-        pages.iter().filter_map(|&p| content_bounds_with(&mut r, self.info.pages.get(p)?, p, &mut || true).map(|b| (p, b))).collect()
+        let mut out = WhiteMarginCrops::default();
+        for &p in pages {
+            let Some(info) = self.info.pages.get(p) else { continue };
+            match content_bounds_with(&mut r, info, p, &mut || true) {
+                Ok(bounds) => out.rects.extend(bounds.map(|b| (p, b))),
+                Err(Unmeasured) => out.unmeasured.push(p),
+            }
+        }
+        out
     }
 }
 
@@ -359,11 +381,11 @@ pub struct WhiteMarginsJob {
 
 impl WhiteMarginsJob {
     /// Measure the pages. `progress(done, total)` is called before each page and again before
-    /// each further tile of one; returning `false` stops, and then there is no edit to apply.
-    pub fn run(self, mut progress: impl FnMut(usize, usize) -> bool) -> Option<Edit> {
+    /// each further tile of one; returning `false` stops, and then there is nothing to apply.
+    pub fn run(self, mut progress: impl FnMut(usize, usize) -> bool) -> Option<WhiteMarginCrops> {
         let mut r = PageRenderer::new(self.bytes, self.config);
         let total = self.pages.len();
-        let mut rects = Vec::new();
+        let mut out = WhiteMarginCrops::default();
         for (done, &page) in self.pages.iter().enumerate() {
             if !progress(done, total) {
                 return None;
@@ -377,9 +399,12 @@ impl WhiteMarginsJob {
             if stopped {
                 return None;
             }
-            rects.extend(bounds.map(|b| (page, b)));
+            match bounds {
+                Ok(bounds) => out.rects.extend(bounds.map(|b| (page, b))),
+                Err(Unmeasured) => out.unmeasured.push(page),
+            }
         }
-        Some(Edit::RemoveWhiteMargins { which: self.which, rects })
+        Some(out)
     }
 }
 

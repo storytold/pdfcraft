@@ -470,19 +470,20 @@ impl PdfCraftApp {
 
     /// Tells the user which boxes on `pages` the media box just set does not contain, if any.
     pub(crate) fn notify_boxes_outside(&mut self, id: DocId, pages: &[usize]) {
+        if let Some(text) = self.boxes_outside_notice(id, pages) {
+            self.notify(text);
+        }
+    }
+
+    /// The text of [`Self::notify_boxes_outside`], or `None` when no box is left outside.
+    pub(crate) fn boxes_outside_notice(&self, id: DocId, pages: &[usize]) -> Option<String> {
         let checked = match self.session.get(id) {
             Some(d) => d.boxes_outside_media(pages),
             None => Err("the document can't be read".to_string()),
         };
         match checked {
-            Ok(found) => {
-                if let Some(text) = boxes_outside_text(&found) {
-                    self.notify(text);
-                }
-            }
-            Err(e) => {
-                self.notify(crate::i18n::fmt(tl!("The media box was set, but the boxes outside it could not be checked: {error}"), &[("error", &e)]))
-            }
+            Ok(found) => boxes_outside_text(&found),
+            Err(e) => Some(crate::i18n::fmt(tl!("The media box was set, but the boxes outside it could not be checked: {error}"), &[("error", &e)])),
         }
     }
 }

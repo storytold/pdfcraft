@@ -755,6 +755,63 @@ fn remove_white_margins_on_the_media_box_says_which_boxes_are_left_outside() {
     assert!(notice.contains("CropBox") && notice.contains("1 page"), "the notice names the crop box the new media box does not contain: {notice}");
 }
 
+/// DRAWN with a second page far too large to measure: it is blank-looking but unmeasurable.
+fn drawn_with_an_unmeasurable_page() -> String {
+    String::from_utf8_lossy(DRAWN)
+        .replace("4 0 obj << /Type /Page /Parent 2 0 R >>", "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000 1000000] >>")
+}
+
+/// A page too large to measure keeps its box, and the dialog says so, whether or not another page was cropped.
+#[test]
+fn remove_white_margins_says_which_pages_it_could_not_measure() {
+    let mut h = boxed_page(drawn_with_an_unmeasurable_page().into_bytes(), PageBox::Crop);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("1 page was too large or too detailed to measure"), "{notice}");
+    assert_eq!(size(&h, 1), (1_000_000.0, 1_000_000.0), "the page keeps its box");
+}
+
+/// With nothing cropped at all the notice still shows.
+#[test]
+fn remove_white_margins_says_so_when_no_page_could_be_measured() {
+    let only =
+        drawn_with_an_unmeasurable_page().replace("/Parent 2 0 R /Contents 5 0 R", "/Parent 2 0 R /MediaBox [0 0 1000000 1000000] /Contents 5 0 R");
+    let mut h = boxed_page(only.into_bytes(), PageBox::Crop);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("2 pages were too large or too detailed to measure"), "{notice}");
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "nothing was cropped");
+}
+
+/// On the media box one notice holds both facts: the page left alone and the boxes left outside.
+#[test]
+fn remove_white_margins_on_the_media_box_says_both_unmeasured_and_outside() {
+    let drawn = drawn_with_an_unmeasurable_page().replace("/Parent 2 0 R /Contents 5 0 R", "/Parent 2 0 R /CropBox [0 0 300 400] /Contents 5 0 R");
+    let mut h = boxed_page(drawn.into_bytes(), PageBox::Media);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Remove white margins").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    settle_white_margins(&mut h);
+    h.run_steps(4);
+    let notices = crate::support::shown_notices(&h);
+    let both = notices.iter().any(|n| n.contains("too large or too detailed") && n.contains("CropBox"));
+    assert!(both, "one notice says both: {notices:?}");
+}
+
 #[test]
 fn a_media_box_that_contains_the_other_boxes_shows_no_warning() {
     let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]");

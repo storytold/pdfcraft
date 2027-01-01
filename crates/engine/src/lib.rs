@@ -91,7 +91,7 @@ pub use signature_image::{ImageSignaturePreview, SignatureImage};
 pub use signature_scan::{PhotoRect, ScanError, SignaturePhoto, Turn};
 pub use stamp_preview::{CommentLayer, StampPreview};
 pub use text_preview::{TextEditPreview, UnmarkedPages};
-pub use white_margins::WhiteMarginsJob;
+pub use white_margins::{WhiteMarginCrops, WhiteMarginsJob};
 
 pub use pdfcraft_organize::{
     BoxOutside, BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, ScaleMatch, ScaleMode, ScaleOrientation,
