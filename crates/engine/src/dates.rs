@@ -7,7 +7,63 @@
 //! Patterns use `util.printd`'s date letters: `yyyy` `yy`, `mmmm` `mmm` `mm` `m`, `dddd` `ddd`
 //! `dd` `d`. `\` shows the next character as is (`d \de mmmm` → `8 de October`).
 
+use chrono::NaiveDate;
+
 use crate::Session;
+
+/// A PDF date (`D:YYYYMMDDHHmmSS` with an optional `Z` or `±HH'mm'` zone) as Unix seconds. Missing parts take the PDF
+/// defaults (month and day 1, time 0, zone UTC); text that is not a date gives `None`.
+pub fn pdf_date_seconds(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let body = text.strip_prefix("D:").unwrap_or(text);
+    let digits_len = body.bytes().take_while(u8::is_ascii_digit).count();
+    let (digits, zone) = body.split_at_checked(digits_len)?;
+    if digits_len < 4 || !digits_len.is_multiple_of(2) {
+        return None;
+    }
+    let part = |from: usize, len: usize, default: u32| -> Option<u32> {
+        if digits_len <= from { Some(default) } else { digits.get(from..from + len)?.parse().ok() }
+    };
+    let year: i32 = digits.get(..4)?.parse().ok()?;
+    let local = NaiveDate::from_ymd_opt(year, part(4, 2, 1)?, part(6, 2, 1)?)?.and_hms_opt(part(8, 2, 0)?, part(10, 2, 0)?, part(12, 2, 0)?)?;
+    local.and_utc().timestamp().checked_sub(zone_seconds(zone)?)
+}
+
+/// The seconds a PDF date's zone (`Z`, `+HH'mm'`, `-HH'mm'`, or none) lies east of UTC.
+fn zone_seconds(zone: &str) -> Option<i64> {
+    let mut chars = zone.chars();
+    let sign = match chars.next() {
+        None => return Some(0),
+        Some('Z') => 0,
+        Some('+') => 1,
+        Some('-') => -1,
+        Some(_) => return None,
+    };
+    let offset = chars.as_str();
+    if sign == 0 && offset.is_empty() {
+        return Some(0);
+    }
+    // `HH`, then optionally `mm` after `'`, `:` or nothing; `'` may close `HH'` or `HH'mm'`.
+    let two = |text: &str| -> Option<i64> { text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok())? };
+    let (hours, rest) = offset.split_at_checked(2)?;
+    let minutes = match rest {
+        "" | "'" => "00",
+        _ => match rest.strip_prefix('\'') {
+            Some(quoted) => quoted.strip_suffix('\'').unwrap_or(quoted),
+            // `HHmm'` turns up too and was always read.
+            None => rest.strip_prefix(':').unwrap_or_else(|| rest.strip_suffix('\'').unwrap_or(rest)),
+        },
+    };
+    if minutes.len() != 2 {
+        return None;
+    }
+    let (hours, minutes) = (two(hours)?, two(minutes)?);
+    // `Z` is UTC, so only a zero offset may follow it.
+    if sign == 0 {
+        return (hours == 0 && minutes == 0).then_some(0);
+    }
+    (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
+}
 
 /// The format until the user picks one (Acrobat's: US month/day/year).
 pub const DEFAULT_DATE_FORMAT: &str = "m/d/yyyy";
@@ -787,6 +843,41 @@ mod tests {
 
     fn in_lang(fmt: &str, code: &str) -> String {
         format_day(fmt, DAY, date_language(code).unwrap())
+    }
+
+    #[test]
+    fn a_zone_with_stray_text_is_not_a_date() {
+        for text in ["D:20260101120000Zjunk", "D:20260101120000+ab05", "D:20260101120000-05'00'x"] {
+            assert_eq!(pdf_date_seconds(text), None, "{text}");
+        }
+        let utc = pdf_date_seconds("D:20260101120000Z").unwrap();
+        for text in ["D:20260101120000Z00'00'", "D:20260101130000+01'00'", "D:20260101130000+01:00", "D:20260101130000+01"] {
+            assert_eq!(pdf_date_seconds(text), Some(utc), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_zone_must_have_a_whole_offset() {
+        for zone in ["+010099", "Z99'99'", "Z01'00'", "+1", "+010", "+01''", "+01'00''", "+01::00", "+01:00'", "+01'0", "+24", "+01'60'"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102{zone}")), None, "{zone}");
+        }
+        let utc = pdf_date_seconds("D:20240102").unwrap();
+        for zone in ["Z", "Z00'00'", "Z00'00"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102{zone}")), Some(utc), "{zone}");
+        }
+        for zone in ["01'30'", "01'30", "01:30", "0130", "0130'"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102+{zone}")), Some(utc - 5400), "+{zone}");
+            assert_eq!(pdf_date_seconds(&format!("D:20240102-{zone}")), Some(utc + 5400), "-{zone}");
+        }
+        for zone in ["+01", "+01'"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102{zone}")), Some(utc - 3600), "{zone}");
+        }
+    }
+
+    #[test]
+    fn pdf_date_ignores_extra_digit_pairs() {
+        let expected = pdf_date_seconds("D:20240102030405").unwrap();
+        assert_eq!(pdf_date_seconds("D:2024010203040512"), Some(expected));
     }
 
     #[test]
