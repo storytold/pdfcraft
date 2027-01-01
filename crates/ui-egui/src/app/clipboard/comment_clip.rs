@@ -80,13 +80,13 @@ impl Words<'_> {
     }
 
     /// The words `a` covers; `None` when it is not a text markup or covers none. Words the copy could not read (page
-    /// limit, unreadable page, work limit) set `left_out`.
+    /// limit, unreadable or cut-short page text, work limit) set `left_out`.
     fn covered(&mut self, a: &Annotation) -> Option<String> {
         if markup(a) != CopyText::Ready {
             return None;
         }
         let page = self.doc.info.pages.get(a.page)?;
-        let Some(text) = self.page_text(a.page) else {
+        let Some(text) = self.page_text(a.page).filter(|t| !t.truncated) else {
             self.left_out = true;
             return None;
         };

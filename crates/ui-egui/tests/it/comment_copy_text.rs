@@ -468,6 +468,23 @@ fn words_left_out_of_a_copy_because_pages_were_not_read_are_said_so() {
 }
 
 #[test]
+fn words_of_a_page_whose_text_was_cut_short_are_left_out_and_said_so() {
+    let clipboard = RecordingClipboard::default();
+    // A second content stream that ends before its compressed data does.
+    let whole = String::from_utf8(page(&[highlight(&[ALPHA], Some("Check this"))])).unwrap();
+    let cut = whole
+        .replace("/Contents 4 0 R", "/Contents [4 0 R 20 0 R]")
+        .replace("trailer", "20 0 obj << /Length 4 /Filter /FlateDecode >> stream\nabcd\nendstream endobj\ntrailer");
+    let mut h = harness(cut.into_bytes(), &clipboard);
+    copy_comment(&mut h, 30.0, 155.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Check this"));
+    assert_eq!(
+        support::shown_notice(&h).as_deref(),
+        Some("The marked words of some comments were left out; those comments were copied with their note or type only")
+    );
+}
+
+#[test]
 fn on_a_clipboard_read_only_by_paste_the_readable_text_pastes_the_apps_own_comments() {
     let clipboard = RecordingClipboard::text_only();
     let mut h = harness(page(&[highlight(&[ALPHA], Some("Check this"))]), &clipboard);
