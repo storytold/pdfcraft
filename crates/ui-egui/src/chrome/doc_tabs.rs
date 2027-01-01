@@ -340,7 +340,7 @@ fn active_tab_bar(rect: egui::Rect) -> egui::Rect {
 /// The theme's selected-indicator accent, the colour of the active tab's bar. This is the same token
 /// `tools/object_ui.rs::accent_ink` converts to `DataColor`; the local `Color32` keeps the paint simple.
 fn accent_color(ui: &egui::Ui) -> egui::Color32 {
-    let [r, g, b, a] = Env::of(ui).tokens.color.accent.solid.0;
+    let [r, g, b, a] = Env::of(ui).tokens.color.accent.indicator.0;
     egui::Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 

@@ -2556,9 +2556,9 @@ fn theme_accent(mode: craft::theme::Mode) -> egui::Color32 {
         reduced_motion: false,
     };
     // `Some(&app)` applies PdfCraft's `[apps.pdfcraft]` pins and `Comfortable` is the density the app's
-    // `root_env` installs, so this resolves the theme the app draws with. `accent.solid` does not depend
+    // `root_env` installs, so this resolves the theme the app draws with. `accent.indicator` does not depend
     // on the custom `AppSizes` the app also sets.
-    let [r, g, b, a] = craft::theme::resolve(theme, appearance, Some(&app)).tokens.color.accent.solid.0;
+    let [r, g, b, a] = craft::theme::resolve(theme, appearance, Some(&app)).tokens.color.accent.indicator.0;
     egui::Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
