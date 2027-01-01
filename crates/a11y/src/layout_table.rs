@@ -53,6 +53,14 @@ struct Retag<'a> {
     active: HashSet<ObjRef>,
     /// Total items visited in uncached indirect array walks (bounds repeated cyclic walks).
     array_visits: usize,
+    /// Indirect arrays listed again, whose later listings stay references: converted under their own
+    /// number at the end, so those listings read as blocks too.
+    relisted: HashSet<ObjRef>,
+    /// The relisted arrays still to convert.
+    rewrite: Vec<ObjRef>,
+    /// Whether the relisted arrays are being converted: an array in one stays a reference and is
+    /// converted under its own number as well, so each is written once however often it is listed.
+    rewriting: bool,
     /// How many elements changed.
     changed: usize,
 }
@@ -120,9 +128,17 @@ impl Retag<'_> {
         Ok((Some(out), max_depth, cycled))
     }
 
+    /// Convert the indirect array `r` under its own number as well.
+    fn relist(&mut self, r: ObjRef) {
+        if self.relisted.insert(r) {
+            self.rewrite.push(r);
+        }
+    }
+
     /// Children `k` with direct table parts converted and indirect elements queued (references
     /// stay references; an indirect array of children is written out only when a direct table
-    /// part in it changed, and only where it is first listed). Also returns the deepest nesting
+    /// part in it changed, and only where it is first listed: later listings keep the reference,
+    /// and the array is relisted). Also returns the deepest nesting
     /// reached inside `k` and whether that walk hit an in-progress array cycle.
     fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<(Object, usize, bool), LayoutTableError> {
         if depth > MAX_DEPTH {
@@ -146,6 +162,10 @@ impl Retag<'_> {
                     self.queue.push(*r);
                     Ok((k.clone(), depth, false))
                 }
+                Object::Array(_) if self.rewriting => {
+                    self.relist(*r);
+                    Ok((k.clone(), depth, false))
+                }
                 array @ Object::Array(_) => {
                     let child_depth = depth + 1;
                     if let Some(&sub) = self.arrays.get(r) {
@@ -153,12 +173,14 @@ impl Retag<'_> {
                         if reached > MAX_DEPTH {
                             return Err(LayoutTableError::TooLarge);
                         }
+                        self.relist(*r);
                         return Ok((k.clone(), reached, false));
                     }
                     if child_depth > MAX_DEPTH {
                         return Err(LayoutTableError::TooLarge);
                     }
                     if !self.active.insert(*r) {
+                        self.relist(*r);
                         return Ok((k.clone(), child_depth, true));
                     }
                     let width = match array {
@@ -233,7 +255,18 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
         return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
     };
     let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashMap::new(), active: HashSet::new(), array_visits: 0, changed: 0 };
+    let mut retag = Retag {
+        doc: &*doc,
+        role_map,
+        queue: Vec::new(),
+        arrays: HashMap::new(),
+        active: HashSet::new(),
+        array_visits: 0,
+        relisted: HashSet::new(),
+        rewrite: Vec::new(),
+        rewriting: false,
+        changed: 0,
+    };
     if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
@@ -256,9 +289,22 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
             updates.push((r, block));
         }
     }
+    // The parts in relisted arrays are already counted.
     let changed = retag.changed;
+    retag.rewriting = true;
+    let mut arrays: Vec<(ObjRef, Object)> = Vec::new();
+    while let Some(r) = retag.rewrite.pop() {
+        let array = retag.doc.get(r);
+        let (converted, _, _) = retag.convert_kids(&array, 0)?;
+        if converted != *array {
+            arrays.push((r, converted));
+        }
+    }
     for (r, block) in updates {
         doc.update_dict(r, |d| *d = block)?;
+    }
+    for (r, array) in arrays {
+        doc.set_existing(r, array)?;
     }
     Ok(changed)
 }
@@ -463,6 +509,45 @@ mod tests {
         let cyclic_ints = format!("[6 0 R {}]", (0..512).map(|_| "0").collect::<Vec<_>>().join(" "));
         let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K 5 0 R >>", &format!("[{parent}]"), &cyclic_ints]);
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+    }
+
+    /// The types of the direct elements in `o`, also in indirect arrays, each of those read once.
+    fn direct_types(doc: &Document, o: &Object, seen: &mut HashSet<ObjRef>, out: &mut Vec<Vec<u8>>) {
+        match o {
+            Object::Array(items) => items.iter().for_each(|i| direct_types(doc, i, seen, out)),
+            Object::Ref(r) => {
+                if let array @ Object::Array(_) = &*doc.get(*r)
+                    && seen.insert(*r)
+                {
+                    direct_types(doc, array, seen, out);
+                }
+            }
+            Object::Dict(d) => {
+                out.extend(d.name(b"S").map(<[u8]>::to_vec));
+                if let Some(k) = d.get(b"K") {
+                    direct_types(doc, k, seen, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn direct_parts_in_a_shared_array_are_converted_at_every_listing() {
+        let row = "<< /S /TR /K [ << /S /TD /K 0 >> ] >>";
+        for (shape, arrays) in [
+            ("listed twice", [format!("[{row}]"), "[]".to_string()]),
+            ("listed twice through another array", ["[6 0 R 6 0 R]".to_string(), format!("[{row}]")]),
+            ("listing itself", [format!("[{row} 5 0 R]"), "[]".to_string()]),
+            ("listing each other", ["[6 0 R]".to_string(), format!("[{row} 5 0 R]")]),
+        ] {
+            let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K [5 0 R 5 0 R] >>", &arrays[0], &arrays[1]]);
+            layout_table_to_blocks(&mut d, r(4)).unwrap();
+            let mut types = Vec::new();
+            direct_types(&d, dict(&d, 4).get(b"K").unwrap(), &mut HashSet::new(), &mut types);
+            assert!(types.iter().any(|t| t == b"Div") && types.iter().any(|t| t == b"P"), "{shape}: the row and cell are kept as blocks");
+            assert!(!types.iter().any(|t| t == b"TR" || t == b"TD"), "{shape}: no listing keeps a table part");
+        }
     }
 
     #[test]
