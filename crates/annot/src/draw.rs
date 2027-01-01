@@ -322,8 +322,7 @@ impl Built {
         if !d.contains(b"CL") {
             return Ok(());
         }
-        let stored = d.get(b"Rect").and_then(Object::as_array).and_then(|a| a.iter().map(Object::as_f64).collect::<Option<Vec<f64>>>());
-        let outer = self.markup_rect.or_else(|| stored?.try_into().ok());
+        let outer = self.markup_rect.or_else(|| appearance::normalised_rect(d));
         let rd = self.callout_rd.or_else(|| appearance::inset(d));
         match (outer, rd) {
             (Some(outer), Some(rd)) if pdfcraft_geom::inset_box(outer, rd).is_none() => {

@@ -868,7 +868,7 @@ fn appearance_context<'a>(doc: &'a Document, d: &'a Dict, page: Option<[f64; 4]>
 
 /// `/Rect` as lower-left and upper-right corners (a rectangle may be written with either pair of
 /// opposite corners, ISO 32000-2 §7.9.5); `None` unless it is four numbers.
-fn normalised_rect(d: &Dict) -> Option<[f64; 4]> {
+pub(crate) fn normalised_rect(d: &Dict) -> Option<[f64; 4]> {
     let [x0, y0, x1, y1] = <[f64; 4]>::try_from(nums(d, b"Rect")?).ok()?;
     Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }

@@ -177,3 +177,19 @@ fn a_callout_whose_redrawn_rect_leaves_a_box_a_reader_loses_is_refused() {
     assert!(result.is_err(), "the resize is refused");
     assert_eq!(now, before, "the refused resize changed nothing");
 }
+
+#[test]
+fn a_callout_whose_rect_names_its_corners_the_other_way_is_redrawn() {
+    let mut doc = blank(1);
+    let shape = Shape::Callout { rect: square(40.0), knee: [110.0, 110.0], point: [105.0, 120.0], font_size: 12.0, ending: LineEnding::None };
+    add_annotation(&mut doc, &new(shape, 1.0), &meta()).expect("adds");
+    let Object::Ref(r) = annot_entries(&doc, 0)[0] else { panic!("the comment is not a reference") };
+    let mut d = first(&doc);
+    let array = |v: &[f64]| Object::Array(v.iter().map(|n| Object::Real(*n)).collect());
+    d.set(b"Rect".to_vec(), array(&[140.0, 140.0, 100.0, 100.0]));
+    d.set(b"RD".to_vec(), array(&[5.0, 5.0, 5.0, 5.0]));
+    d.set(b"CL".to_vec(), array(&[110.0, 110.0, 105.0, 120.0]));
+    doc.set(r, Object::Dict(d));
+    pdfcraft_annot::set_appearance(&mut doc, r).expect("its text box is 30 points across");
+    assert_no_inverted_rectangle("callout", &appearance(&doc, &first(&doc)));
+}
