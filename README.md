@@ -326,6 +326,13 @@ Every engine feature is reachable without the GUI, through one table of JSON-Sch
 
   `--root` confines every file the agent's document tools read or write to one directory; the window tools stay in the agent folders the open window sets. Builds that should not include the server at all can use `cargo build -p pdfcraft-cli --no-default-features`.
 
+  With window consent enabled and only --root supplied, document paths must also be inside
+  the saved agent folders. Explicit automation read/write roots still replace those folders as a pair.
+  Without consent, plain MCP refuses document operations unless explicit roots are supplied.
+  After enabling consent, restart the MCP client, saving needed work before that restart.
+  Save needed edits before withdrawing consent:
+  a session without explicit scope cannot save afterward, and exiting discards its unsaved work.
+
 - **The Rust API** (`pdfcraft_automation::Automation::call`), for embedding.
 
 Edits stay in memory, undoable, until `doc_save`. Saving to the same file appends an incremental update, so the original bytes are preserved, and the write is atomic. Unsaved changes are never discarded silently.
@@ -484,7 +491,8 @@ The MSI installs for your account only by default, without administrator privile
 "Everyone on this computer" on its first page, or pass `ALLUSERS=1` from an elevated terminal, to install
 for all users. It adds "Edit with PdfCraft"
 and "Combine files in PdfCraft" (select several PDFs: they land in the Combine files tab of the
-running PdfCraft) to the right-click menu of PDF files and "Create PDF with PdfCraft…" to the right-click menu of
+running PdfCraft) to the right-click menu of PDF files and "Create PDF with PdfCraft…" and
+"Combine files in PdfCraft" to the right-click menu of
 images (.png .jpg .jpeg .tif .tiff .gif .bmp .jp2 .j2k .jpx) in File Explorer (on Windows 11, under
 "Show more options"), without changing which app opens them by default. For unattended deployment
 without a desktop shortcut (add `ALLUSERS=1`, from an elevated terminal, for an all-users install):
@@ -497,7 +505,7 @@ msiexec /i "pdfcraft-<ver>-windows-x64.msi" /qn /norestart INSTALLDESKTOPSHORTCU
 |---|---|
 | `INSTALLDESKTOPSHORTCUT` | the desktop shortcut |
 | `INSTALLPDFCONTEXTMENU` | "Edit with PdfCraft" and "Combine files in PdfCraft" on PDF files |
-| `INSTALLIMAGECONTEXTMENU` | "Create PDF with PdfCraft…" on images |
+| `INSTALLIMAGECONTEXTMENU` | "Create PDF with PdfCraft…" and "Combine files in PdfCraft" on images |
 
 All three are on for a first install. An upgrade keeps what the installed version has: a shortcut
 or menu entry that is there stays, and one that is missing (left out at install, or a desktop

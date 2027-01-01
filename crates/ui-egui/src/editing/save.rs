@@ -1,6 +1,4 @@
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -63,7 +61,7 @@ type SaveThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
 pub struct PendingLock {
     pub id: DocId,
-    target: SaveTarget,
+    pub(crate) target: SaveTarget,
     /// What was to run once the document is written (close its tab, quit).
     after: SaveThen,
     /// What runs when the save does not happen after all.
@@ -75,6 +73,8 @@ pub struct PendingLock {
 /// request needs across the passes its picker or changed-on-disk question takes.
 pub struct PendingSave {
     key: DocId,
+    #[cfg(not(target_arch = "wasm32"))]
+    guard: Option<crate::agent_scope::Guard>,
     /// What runs once the document is written (close its tab, quit); never when the save fails
     /// or is cancelled.
     after: Option<SaveThen>,
@@ -153,6 +153,11 @@ impl PdfCraftApp {
         // The web's picker has one purpose.
         #[cfg(target_arch = "wasm32")]
         let _ = chosen;
+        if crate::agent_scope::confined() && target != SaveTarget::InPlace {
+            self.notify_tr(crate::confined_files::AGENT_DIALOG_REFUSAL);
+            failed(self, ctx);
+            return false;
+        }
         // What's typed in a field is part of what's saved (#166).
         if let Some(id) = self.views.get(index).map(|v| v.id)
             && !self.commit_typing_in(ctx, id)
@@ -178,6 +183,11 @@ impl PdfCraftApp {
             && !signed
             && !answered
         {
+            if crate::agent_scope::confined() {
+                self.notify_tr(crate::confined_files::AGENT_DIALOG_REFUSAL);
+                failed(self, ctx);
+                return false;
+            }
             crate::dialogs::signature::ask_lock(self, PendingLock { id, target, after: Box::new(after), failed: Box::new(failed) });
             return false;
         }
@@ -201,8 +211,26 @@ impl PdfCraftApp {
         // attachment's temporary copy asks too: that is the flow's own rule, and
         // `start_save` says why (#10241).
         let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
+        if crate::agent_scope::confined() {
+            let refused = match path.as_deref() {
+                Some(path) if target == SaveTarget::InPlace => {
+                    let path = Path::new(path);
+                    crate::agent_scope::check(path, crate::agent_scope::FileUse::Read)
+                        .and_then(|()| crate::agent_scope::check(path, crate::agent_scope::FileUse::Write))
+                        .err()
+                }
+                _ => Some(crate::confined_files::AGENT_DIALOG_REFUSAL.into()),
+            };
+            if let Some(reason) = refused {
+                self.notify(reason);
+                failed(self, ctx);
+                return false;
+            }
+        }
         let pending = PendingSave {
             key: id,
+            #[cfg(not(target_arch = "wasm32"))]
+            guard: crate::agent_scope::current(),
             after: Some(Box::new(after)),
             failed: Some(Box::new(failed)),
             #[cfg(not(target_arch = "wasm32"))]
@@ -328,7 +356,9 @@ impl PdfCraftApp {
         if target != SaveTarget::Copy && snapshot.is_none() {
             return Some(false);
         }
-        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+        // An attachment's tab has no file the page could write back to.
+        let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
+        let result = self.host_save.as_ref()?(name, &bytes, save_as);
         match (result, snapshot) {
             (Ok(()), None) => Some(true),
             (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),
@@ -383,6 +413,12 @@ impl PdfCraftApp {
     /// nothing the first took, and no answer is applied twice.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_flow_pass(&mut self, ctx: &egui::Context) {
+        let guard = self.pending_save.as_ref().and_then(|pending| pending.guard.clone());
+        crate::agent_scope::confine(guard.as_ref(), || self.save_flow_pass_inner(ctx));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_flow_pass_inner(&mut self, ctx: &egui::Context) {
         if let Some(step) = self.save_flow.take_pick(self.host.files(), &self.watch) {
             self.run_save_step(ctx, step);
         }
@@ -407,9 +443,21 @@ impl PdfCraftApp {
     /// Carry out what the save flow asked for next. Returns `true` if the document was written.
     #[cfg(not(target_arch = "wasm32"))]
     fn run_save_step(&mut self, ctx: &egui::Context, step: SaveStep<DocId>) -> bool {
+        let guard = self.pending_save.as_ref().and_then(|pending| pending.guard.clone());
+        crate::agent_scope::confine(guard.as_ref(), || self.run_save_step_inner(ctx, step))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_save_step_inner(&mut self, ctx: &egui::Context, step: SaveStep<DocId>) -> bool {
         match step {
             SaveStep::Write { key, path, target, .. } => self.write_step(ctx, key, &path, target),
             SaveStep::AskChangedOnDisk { key, .. } => {
+                if crate::agent_scope::confined() {
+                    let _ = self.save_flow.cancel(self.host.files());
+                    self.run_save_step(ctx, SaveStep::Cancelled { key });
+                    self.notify_tr(crate::confined_files::AGENT_DIALOG_REFUSAL);
+                    return false;
+                }
                 // The file on disk is another version than the document came from (#2166).
                 let name = self.session.get(key).map(|d| d.name.clone()).unwrap_or_default();
                 // Production's wording and buttons: Save anyway is an ordinary answer, not a red Replace.
@@ -688,8 +736,12 @@ impl PdfCraftApp {
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
-        match self.session.mark_saved(id, bytes, path) {
+        let old_path = self.session.get(id).and_then(|d| d.path.clone());
+        match self.session.mark_saved(id, bytes, path.clone()) {
             Ok(()) => {
+                if let Some(new) = path {
+                    self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
+                }
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
                 // The tab in use: `sync_views` brings any other tab of the document up to date.
@@ -701,6 +753,8 @@ impl PdfCraftApp {
                 // Saving over a version that changed on disk keeps this one: nothing to ask.
                 for view in self.views.iter_mut().filter(|v| v.id == id) {
                     view.disk_changed = false;
+                    view.imported_image_baseline = None;
+                    view.imported_image_dirty.set(None);
                 }
                 self.clear_redaction_counts(id);
                 true
@@ -745,6 +799,41 @@ fn short_name(path: &Path) -> String {
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn file_save_questions_keep_the_request_authority() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for confined in [true, false] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            let key = app.views[0].id;
+            let failed = Arc::new(AtomicBool::new(false));
+            let observed = failed.clone();
+            app.pending_save = Some(PendingSave {
+                key,
+                guard: confined.then(crate::agent_scope::deny_all),
+                after: None,
+                failed: Some(Box::new(move |_, _| {
+                    observed.store(true, Ordering::SeqCst);
+                })),
+                redactions: (false, false),
+                chosen: SaveTarget::InPlace,
+                prompt: None,
+            });
+            assert!(!app.file_dialog_pending(), "background comparison is not a dialog");
+            assert!(!app.run_save_step(&ctx, SaveStep::AskChangedOnDisk { key, path: PathBuf::from("fixture.pdf") }));
+            if confined {
+                assert!(app.pending_save.is_none(), "the agent's asynchronous question is refused and ended");
+                assert!(failed.load(Ordering::SeqCst), "the caller receives failure");
+                assert!(!app.dialogs.is_open::<StandardPrompt>());
+            } else {
+                assert!(app.pending_save.as_ref().is_some_and(|pending| pending.prompt.is_some()));
+                assert!(app.dialogs.is_open::<StandardPrompt>(), "the person's question is unchanged");
+                assert!(!failed.load(Ordering::SeqCst));
+            }
+        }
+    }
 
     fn app() -> PdfCraftApp {
         let mut app = PdfCraftApp::for_unit_tests();
