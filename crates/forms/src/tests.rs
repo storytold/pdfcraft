@@ -6713,6 +6713,54 @@ fn push_buttons_without_an_appearance_show_their_caption_and_frame() {
     }
 }
 
+/// The Appearance tab's line thickness and style show on a button and a signature field too.
+#[test]
+fn buttons_and_signature_fields_show_their_border_settings() {
+    for kind in [NewField::Button { caption: "Go".into() }, NewField::Signature] {
+        let mut doc = fixture();
+        let name = add_field(&mut doc, 0, [50.0, 220.0, 250.0, 270.0], &kind, None).unwrap();
+        let mut look = |width: f64, style: BorderStyle| {
+            let patch = LookPatch { border: Some(Some([1.0, 0.0, 0.0])), width: Some(width), style: Some(style), ..Default::default() };
+            set_props(&mut doc, &name, &FieldProps { appearance: Some(patch), ..Default::default() }).unwrap();
+            ap(&doc, &field(&fields(&doc), &name).widgets[0])
+        };
+        let dashed = look(4.0, BorderStyle::Dashed);
+        assert!(dashed.contains("1 0 0 RG\n4 w\n[3] 0 d\n2 2 196 46 re S"), "{name}: {dashed}");
+        let underline = look(2.0, BorderStyle::Underline);
+        assert!(underline.contains("0 1 m 200 1 l S") && !underline.contains("re S"), "{name}: {underline}");
+        let none = look(0.0, BorderStyle::Solid);
+        assert!(!none.contains(" RG"), "{name}: a border 0 wide is not drawn: {none}");
+    }
+}
+
+/// Moving a button redraws it with the colours its file gives it, also grey or CMYK ones and ones in
+/// an indirect `/MK`.
+#[test]
+fn a_moved_button_keeps_its_background_and_border() {
+    let mut doc = left_buttons();
+    let button = field(&fields(&doc), "o").widgets[0].obj;
+    let moved = |doc: &mut Document, x: f64| {
+        set_props(doc, "o", &FieldProps { rect: Some((0, [x, 600.0, x + 120.0, 624.0])), ..Default::default() }).unwrap();
+        ap(doc, &field(&fields(doc), "o").widgets[0])
+    };
+    let colours = |bg: &[f64], bc: &[f64]| {
+        let array = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
+        let mut mk = pdfcraft_cos::Dict::new();
+        mk.set(b"BG".to_vec(), array(bg));
+        mk.set(b"BC".to_vec(), array(bc));
+        mk
+    };
+    let grey = colours(&[0.75], &[0.25]);
+    doc.update_dict(button, |d| d.set(b"MK".to_vec(), Object::Dict(grey))).unwrap();
+    let shown = moved(&mut doc, 60.0);
+    assert!(shown.contains("0.75 g\n0 0 120 24 re f") && shown.contains("0.25 G\n2 w"), "{shown}");
+    let cmyk = colours(&[0.0, 0.5, 0.0, 0.25], &[1.0, 0.0, 0.0, 0.0]);
+    let shared = doc.add(Object::Dict(cmyk));
+    doc.update_dict(button, |d| d.set(b"MK".to_vec(), Object::Ref(shared))).unwrap();
+    let shown = moved(&mut doc, 70.0);
+    assert!(shown.contains("0 0.5 0 0.25 k\n0 0 120 24 re f") && shown.contains("1 0 0 0 K\n2 w"), "{shown}");
+}
+
 /// ISO 32000-2 Table 228, Comb: the field is divided into MaxLen equally spaced positions, and a
 /// bordered comb field shows them: MaxLen - 1 lines in the border colour, in its saved look too.
 #[test]

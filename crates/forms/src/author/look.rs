@@ -408,19 +408,7 @@ fn frame_only(doc: &Document, w: &Widget) -> (String, crate::appearance::Placeme
     let wd = wobj.as_dict().cloned().unwrap_or_default();
     let place = crate::appearance::placement(crate::appearance::mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
-    let mk = wd.get(b"MK").and_then(|m| m.as_dict()).cloned().unwrap_or_default();
-    let col = |k: &[u8]| -> Option<String> {
-        let v: Vec<f64> = mk.get(k)?.as_array()?.iter().filter_map(|x| x.as_f64()).collect();
-        (v.len() == 3).then(|| format!("{} {} {}", crate::appearance::fmt(v[0]), crate::appearance::fmt(v[1]), crate::appearance::fmt(v[2])))
-    };
-    let mut c = String::new();
-    if let Some(bg) = col(b"BG") {
-        c.push_str(&format!("{bg} rg 0 0 {width:.3} {height:.3} re f\n"));
-    }
-    if let Some(bc) = col(b"BC") {
-        c.push_str(&format!("{bc} RG 1 w 0.5 0.5 {:.3} {:.3} re S\n", width - 1.0, height - 1.0));
-    }
-    (c, place)
+    (crate::appearance::frame(doc, &wd, width, height).0, place)
 }
 
 fn form_stream(place: crate::appearance::Placement, content: Vec<u8>, resources: Dict) -> Stream {
