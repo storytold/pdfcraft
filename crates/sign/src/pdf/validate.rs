@@ -26,13 +26,72 @@ pub(super) struct SignatureValidation<'a> {
 struct RevisionFields {
     doc: Document,
     fields: Vec<Field>,
+    /// Field index by `ObjRef` (`None` means ambiguous: two or more fields share the ref).
+    by_ref: HashMap<ObjRef, Option<usize>>,
+    /// Field index by name for direct fields without an `ObjRef` (`None` means ambiguous).
+    by_name: HashMap<String, Option<usize>>,
+    /// Field indices grouped by the byte offset where their signature's `/ByteRange` ends.
+    by_end: HashMap<usize, Vec<usize>>,
 }
 
 impl RevisionFields {
+    fn new(doc: Document, fields: Vec<Field>) -> Self {
+        let mut by_ref: HashMap<ObjRef, Option<usize>> = HashMap::new();
+        let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
+        let mut by_end: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, f) in fields.iter().enumerate() {
+            match f.r {
+                Some(r) => {
+                    by_ref.entry(r).and_modify(|slot| *slot = None).or_insert(Some(i));
+                }
+                None => {
+                    by_name.entry(f.name.clone()).and_modify(|slot| *slot = None).or_insert(Some(i));
+                }
+            }
+            if let Some(v) = f.signature(&doc)
+                && let Some(b) = nums(&doc, &v, b"ByteRange")
+                && b.len() == 4
+            {
+                let sum = b[2] + b[3];
+                if sum.is_finite() && sum >= 0.0 && sum.fract() == 0.0 && sum <= usize::MAX as f64 {
+                    by_end.entry(sum as usize).or_default().push(i);
+                }
+            }
+        }
+        Self { doc, fields, by_ref, by_name, by_end }
+    }
+
+    /// The unique field index matching `field_ref`, or matching `name` only when neither side has
+    /// an object reference. Ambiguous matches return `None`.
+    fn find_index(&self, field_ref: Option<ObjRef>, name: &str) -> Option<usize> {
+        match field_ref {
+            Some(want) => self.by_ref.get(&want).copied().flatten(),
+            None => self.by_name.get(name).copied().flatten(),
+        }
+    }
+
+    /// Indices of fields whose signature ends at `covered`.
+    fn ending_indices(&self, covered: usize) -> &[usize] {
+        self.by_end.get(&covered).map_or(&[], Vec::as_slice)
+    }
+
     /// `f` with its signature value, when that signature ends the revision at `covered`.
     fn ending<'a>(&self, f: &'a Field, covered: usize) -> Option<(&'a Field, Dict)> {
         let v = f.signature(&self.doc)?;
         nums(&self.doc, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64).then_some((f, v))
+    }
+
+    /// Locate the signature or standalone timestamp dictionary in this revision using its indexes.
+    fn find_sig(&self, field: Option<&Field>, stamp_ref: Option<ObjRef>) -> Option<MatchedSig> {
+        if let Some(f) = field {
+            let found = &self.fields[self.find_index(f.r, &f.name)?];
+            let v_ref = found.dict.get(b"V").and_then(Object::as_ref);
+            Some(MatchedSig { field_ref: found.r, v_ref, dict: found.signature(&self.doc)? })
+        } else if let Some(r) = stamp_ref {
+            find_sig_in_revision(&self.doc, &[], None, Some(r))
+        } else {
+            None
+        }
     }
 }
 
@@ -95,7 +154,7 @@ impl ValidationCache {
             Some(i) => self.revisions.remove(i).1,
             None => cache.revision(doc, bytes, end).map(|rev| {
                 let fields = sig_fields(&rev);
-                Rc::new(RevisionFields { doc: rev, fields })
+                Rc::new(RevisionFields::new(rev, fields))
             }),
         };
         self.revision_summaries.entry(end).or_insert_with(|| loaded.as_ref().map(|r| Rc::new(summarize_fields(&r.doc, &r.fields))));
@@ -120,7 +179,7 @@ impl ValidationCache {
     ) -> Option<(Document, MatchedSig)> {
         if let Some((_, entry)) = self.revisions.iter().find(|(at, _)| *at == end) {
             let rev = entry.as_ref()?;
-            let matched = find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref)?;
+            let matched = rev.find_sig(field, stamp_ref)?;
             return Some((rev.doc.clone(), matched));
         }
         if let Some(f) = field {
@@ -141,7 +200,7 @@ impl ValidationCache {
                 return Some((rev_doc, matched));
             }
             let rev = self.revision_fields(doc, bytes, cache, end)?;
-            let matched = find_sig_in_revision(&rev.doc, &rev.fields, Some(f), stamp_ref)?;
+            let matched = rev.find_sig(Some(f), stamp_ref)?;
             return Some((rev.doc.clone(), matched));
         }
         let rev_doc = cache.revision(doc, bytes, end)?;
@@ -165,7 +224,7 @@ fn load_revision_fields(
     } else {
         cache.revision(doc, bytes, end).map(|rev| {
             let fields = if field.is_some() { sig_fields(&rev) } else { Vec::new() };
-            Rc::new(RevisionFields { doc: rev, fields })
+            Rc::new(RevisionFields::new(rev, fields))
         })
     }
 }
@@ -345,7 +404,7 @@ fn earliest_signed_dict(context: &mut SignatureValidation<'_>, v: &Dict) -> (Doc
                     vc.match_in_revision(context.doc, context.bytes, context.cache, context.field, context.stamp_ref, end)
                 } else {
                     load_revision_fields(context.doc, context.bytes, context.cache, &mut context.value_cache, context.field, end)
-                        .and_then(|rev| find_sig_in_revision(&rev.doc, &rev.fields, context.field, context.stamp_ref).map(|m| (rev.doc.clone(), m)))
+                        .and_then(|rev| rev.find_sig(context.field, context.stamp_ref).map(|m| (rev.doc.clone(), m)))
                 };
                 if let Some((rev_doc, matched)) = found {
                     return (rev_doc, matched.field_ref, matched.v_ref, matched.dict);
@@ -403,7 +462,7 @@ pub(super) fn validate_into(mut context: SignatureValidation<'_>, v: &Dict) {
         let Some(rev) = load_revision_fields(doc, bytes, cache, &mut value_cache, field, covered) else {
             return invalid(info, Detail::plain("The signature's byte range does not match the file."));
         };
-        let Some(matched) = find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref) else {
+        let Some(matched) = rev.find_sig(field, stamp_ref) else {
             return invalid(info, Detail::plain("The signature's byte range does not match the file."));
         };
         if nums(&rev.doc, &matched.dict, b"ByteRange") != Some(br) {
@@ -696,7 +755,7 @@ fn finish_validation(context: SignatureValidation<'_>, rev_fields: Option<&Revis
         // which permissions apply, so what came after it is judged as when the revision cannot be
         // read: not permitted. When it does, certification comes from this signature's own
         // matched dictionary `signed_v`, never from another field that happens to end there.
-        let has_ending = rev_fields.is_some_and(|rev| rev.fields.iter().any(|f| rev.ending(f, covered).is_some()));
+        let has_ending = rev_fields.is_some_and(|rev| !rev.ending_indices(covered).is_empty());
         match rev_fields {
             Some(rev) if has_ending => {
                 set_certification(&rev.doc, signed_v, info);
@@ -716,16 +775,8 @@ fn finish_validation(context: SignatureValidation<'_>, rev_fields: Option<&Revis
 /// Ambiguous matches return `None`. Only matching fields have their value read: this runs for every
 /// field sharing one value.
 fn bound_field<'a>(rev: &'a RevisionFields, covered: usize, matched_field_ref: Option<ObjRef>, field_name: &str) -> Option<(&'a Field, Dict)> {
-    let mut matches = rev
-        .fields
-        .iter()
-        .filter(|f| match matched_field_ref {
-            Some(want) => f.r == Some(want),
-            None => f.r.is_none() && f.name == field_name,
-        })
-        .filter_map(|f| rev.ending(f, covered));
-    let first = matches.next();
-    if matches.next().is_some() { None } else { first }
+    let idx = rev.find_index(matched_field_ref, field_name)?;
+    rev.ending(&rev.fields[idx], covered)
 }
 
 /// Apply per-field lock checks and assemble the final modification, status, and detail sentences.
@@ -750,7 +801,10 @@ fn apply_locks_and_verdict(
         let bound = own.is_some();
         let candidates: Vec<_> = match own {
             Some(own) => vec![own],
-            None => rev_fields.into_iter().flat_map(|rev| rev.fields.iter().filter_map(|f| rev.ending(f, covered))).collect(),
+            None => rev_fields
+                .into_iter()
+                .flat_map(|rev| rev.ending_indices(covered).iter().filter_map(|&i| rev.ending(&rev.fields[i], covered)))
+                .collect(),
         };
         match (rev_fields, candidates.first()) {
             (Some(rev), Some((field, v))) => {
@@ -1086,7 +1140,7 @@ pub(super) fn validate_doc_timestamp(mut context: SignatureValidation<'_>, v: &D
             vc.match_in_revision(doc, bytes, cache, field, stamp_ref, covered)
         } else {
             load_revision_fields(doc, bytes, cache, &mut value_cache, field, covered)
-                .and_then(|rev| find_sig_in_revision(&rev.doc, &rev.fields, field, stamp_ref).map(|m| (rev.doc.clone(), m)))
+                .and_then(|rev| rev.find_sig(field, stamp_ref).map(|m| (rev.doc.clone(), m)))
         };
         let Some((rev_doc, matched)) = found else {
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
