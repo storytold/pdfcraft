@@ -5056,7 +5056,8 @@ fn detected_names_keep_the_marks_inside_words() {
         ];
         detect(&words, &shapes, &[], &[]).into_iter().map(|c| c.name).collect()
     };
-    for label in ["हस्ताक्षर", "ที่อยู่", "Pre\u{301}nom"] {
+    let labels = ["हस्ताक्षर", "ที่อยู่", "ชื่อ-นามสกุล", "เลขที่บ้าน ๑/๒", "Pre\u{301}nom"];
+    for label in labels {
         assert_eq!(named(label), [label]);
     }
     assert_eq!(named("\u{1F469}\u{200D}\u{1F4BB}"), ["Above"], "an emoji leaves its joiner");
