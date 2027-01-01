@@ -9292,8 +9292,21 @@ fn masked_rgb_image_preserves_uncovered_pixels() {
         matches!(result, Ok(Some(_))),
         "A supported masked image should be partially rewritten, not removed whole"
     );
-    let (_, replacement_mask) = result.unwrap().unwrap();
-    assert!(replacement_mask.is_some(), "The original mask must be replaced too");
+    let (replacement_image, replacement_mask) = result.unwrap().unwrap();
+
+    assert_eq!(
+        replacement_image.decoded().expect("replacement RGB decode"),
+        [255, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0],
+        "only the second RGB pixel should be cleared"
+    );
+
+    let replacement_mask = replacement_mask.expect("replacement mask required");
+
+    assert_eq!(
+        replacement_mask.decoded().expect("replacement mask decode"),
+        [255, 0, 0, 255],
+        "only the second opacity sample should be cleared"
+    );
 }
 
 #[test]
@@ -9438,10 +9451,16 @@ fn inverted_jbig2_soft_mask_with_color_key_is_cleared() {
         "obsolete color-key mask must not survive"
     );
 
-    assert_eq!(
-        new_mask.dict.get(b"Decode").unwrap().as_array().unwrap().len(),
-        2
-    );
+    let decode = new_mask
+        .dict
+        .get(b"Decode")
+        .expect("replacement Decode required")
+        .as_array()
+        .expect("Decode must be an array");
+
+    assert_eq!(decode.len(), 2);
+    assert_eq!(decode[0].as_f64(), Some(1.0));
+    assert_eq!(decode[1].as_f64(), Some(0.0));
 
     let decoded = ImageBudget::with_work(u64::MAX)
         .decode(&doc, &new_mask, 1024)
