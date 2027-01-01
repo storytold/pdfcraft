@@ -1,4 +1,4 @@
-use super::{Dict, Document, ObjRef, Object, Op, Scope};
+use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope};
 
 /// Maximum nesting depth for visibility expressions (`/VE`), matching `hayro-interpret`.
 const MAX_VISIBILITY_EXPRESSION_DEPTH: usize = 32;
@@ -88,16 +88,20 @@ impl<'a> Scope<'a> {
             match d.get(b"VE") {
                 // PdfCraft's renderer ignores a malformed expression, but it can still lead to off
                 // layers, and another viewer may evaluate it. Once those layers left the
-                // configuration it would read them as on, and their names would stay in the file.
+                // configuration it would read them as on, and the expression would keep their names
+                // in the file.
                 Some(expression) if malformed => {
-                    if self.expression_mentions_hidden(doc, expression, 0, &mut 4096) {
+                    let led_to = self.off_layers_led_to(doc, expression);
+                    if led_to.as_ref().is_none_or(|layers| !layers.is_empty()) {
                         match reference.filter(|r| doc.get(*r).as_dict().is_some()) {
                             Some(r) => {
                                 self.ignored_expressions.insert(r);
                             }
-                            // Written in place, so there is no object to take it out of: keep the
-                            // layers, which a later scan then reports.
-                            None => self.retained_off_layers.extend(self.hidden_layers.iter().copied()),
+                            // Written directly in an XObject's /OC or in /Properties, so it has no
+                            // object of its own to take the expression out of: keep those layers,
+                            // or every off layer when they can't be told, and a later scan reports
+                            // them.
+                            None => self.retained_off_layers.extend(led_to.unwrap_or_else(|| self.hidden_layers.clone())),
                         }
                     }
                 }
@@ -139,6 +143,36 @@ impl<'a> Scope<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// The off layers a malformed expression leads to, through indirect arrays too. `None` when it
+    /// can't be followed to the end: it is too long, or holds a dictionary that is not a layer.
+    fn off_layers_led_to(&self, doc: &Document, expression: &Object) -> Option<HashSet<ObjRef>> {
+        let mut found = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut budget = 4096usize;
+        let mut queue = vec![expression.clone()];
+        while let Some(item) = queue.pop() {
+            budget = budget.checked_sub(1)?;
+            match item {
+                Object::Ref(r) if self.hidden_layers.contains(&r) => {
+                    found.insert(r);
+                }
+                Object::Ref(r) if seen.insert(r) => match &*doc.get(r) {
+                    Object::Dict(d) if has_type(doc, d, b"OCG") => {}
+                    other => queue.push(other.clone()),
+                },
+                Object::Array(items) => {
+                    if items.len() > budget {
+                        return None;
+                    }
+                    queue.extend(items);
+                }
+                Object::Dict(_) | Object::Stream(_) => return None,
+                _ => {}
+            }
+        }
+        Some(found)
     }
 
     /// Evaluate an optional-content visibility expression (`/VE`) against the default config.

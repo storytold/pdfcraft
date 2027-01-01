@@ -4928,37 +4928,49 @@ fn a_malformed_ve_on_kept_content_does_not_keep_unrelated_off_layers() {
     }
 }
 
-/// A membership written directly in a form's `/OC` keeps its malformed `/VE`, so the off layers that expression may
-/// lead to stay in the configuration: a later scan reports them while the file still holds them.
+/// A membership with no object of its own, written directly in an XObject's `/OC` or the page's `/Properties`, keeps
+/// its malformed `/VE`. The off layers that expression leads to stay in the configuration, so a later scan reports what
+/// the file still holds; the other off layers go. All of them stay only when the expression can't be followed.
 #[test]
-fn off_layers_a_direct_membership_may_lead_to_are_still_reported() {
+fn off_layers_a_direct_membership_leads_to_are_still_reported() {
     use crate::sanitize::{Hidden, remove_hidden, scan_only};
 
-    // Object 7: on. Object 8: off, reached only through the indirect operand, object 9.
-    let mut doc = one_page(
-        b"/X0 Do",
-        "/XObject << /X0 10 0 R >>",
-        vec![
-            b"<< /Type /OCG /Name (On) >>".to_vec(),
-            b"<< /Type /OCG /Name (Named) >>".to_vec(),
-            b"[/Not 8 0 R]".to_vec(),
-            stream(
-                "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /OC << /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/Or 9 0 R] >>",
-                b"0 0 10 10 re f",
-            ),
-        ],
-    );
-    let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
-    let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[8]))]));
-    let root = doc.root().unwrap();
-    doc.update_dict(root, |d| {
-        d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7, 8])), (b"D".to_vec(), config)])));
-    })
-    .unwrap();
+    // Object 7: on. Object 8: off, reached through the indirect operand, object 10. Object 9: off, unrelated.
+    for (expression, kept) in [("[/Or 10 0 R]", &[8][..]), ("[/Or << /Or 10 0 R >>]", &[8, 9])] {
+        let membership = format!("<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE {expression} >>");
+        for (holder, drawing, resources, oc) in [
+            ("XObject", &b"/X0 Do"[..], "/XObject << /X0 11 0 R >>".to_string(), format!("/OC {membership}")),
+            ("Properties", b"/OC /MC0 BDC 0 0 10 10 re f EMC", format!("/Properties << /MC0 {membership} >>"), String::new()),
+        ] {
+            let mut doc = one_page(
+                drawing,
+                &resources,
+                vec![
+                    b"<< /Type /OCG /Name (On) >>".to_vec(),
+                    b"<< /Type /OCG /Name (Named) >>".to_vec(),
+                    b"<< /Type /OCG /Name (Unrelated) >>".to_vec(),
+                    b"[/Not 8 0 R]".to_vec(),
+                    stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 300 300] {oc}"), b"0 0 10 10 re f"),
+                ],
+            );
+            let refs = |numbers: &[u32]| Object::Array(numbers.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect());
+            let config = Object::Dict(Dict::from_iter([(b"OFF".to_vec(), refs(&[8, 9]))]));
+            let root = doc.root().unwrap();
+            doc.update_dict(root, |d| {
+                d.set(b"OCProperties".to_vec(), Object::Dict(Dict::from_iter([(b"OCGs".to_vec(), refs(&[7, 8, 9])), (b"D".to_vec(), config)])));
+            })
+            .unwrap();
 
-    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
-    assert!(content(&doc, 0).contains("/X0 Do"), "the shown form stays");
-    assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, 1)], "the layer still in the file is reported");
+            remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+            let page = content(&doc, 0);
+            assert!(page.contains("/X0 Do") || page.contains("/MC0 BDC"), "{holder} {expression}: the shown content stays: {page}");
+            let catalog = doc.get(root).as_dict().unwrap().clone();
+            let properties = doc.resolve(catalog.get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
+            let config = doc.resolve(properties.get(b"D").unwrap()).as_dict().unwrap().clone();
+            assert_eq!(config.get(b"OFF"), Some(&refs(kept)), "{holder} {expression}: the layers still off");
+            assert_eq!(scan_only(&doc, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, kept.len())], "{holder} {expression}: and reported");
+        }
+    }
 }
 
 #[test]
