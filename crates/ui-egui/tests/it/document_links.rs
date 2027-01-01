@@ -556,6 +556,20 @@ fn a_script_navigates_the_pane_it_ran_from() {
     assert_eq!(pages(&h), [0, 0], "and goes back in its own history");
 }
 
+/// A script run in the console starts from the page the reader is on: `this.scroll` stays there (#8697).
+#[test]
+fn a_console_script_scrolls_the_page_on_screen() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    let ctx = h.ctx.clone();
+    h.state_mut().execute(&ctx, "view.last_page");
+    support::wait_until(&mut h, "the last page", |app| app.views[0].current() == 2);
+    h.state_mut().js_console.input = "this.scroll(10, 20);".into();
+    h.state_mut().run_console(&ctx);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 2, "the page on screen, not the first one");
+}
+
 /// `this.scroll` with a point too large for the view's numbers goes to the page's edge, as a
 /// merely large one does, instead of being ignored (#8697).
 #[test]

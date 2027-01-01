@@ -226,8 +226,8 @@ pub struct DocView {
     /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
     pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
-    /// Counts the moves to a page, a place or a view in the history, so a script's named
-    /// destination found after a later one doesn't undo it.
+    /// Counts the moves to a page, a place or a view in the history, the reader's own scroll to
+    /// another page too, so a script's named destination found after a later one doesn't undo it.
     pub(crate) moves: u64,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
@@ -2250,6 +2250,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         all_text,
         table_preview: table_preview.as_ref(),
     };
+    let page_was = state.current;
     let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
     // A modal over the pages blocks the canvas's keys and presses in the framework, so the view needs no gate here.
     // Scope each tab's PageView by its view key so per-canvas gestures (like middle-button autoscroll) stay tab-local.
@@ -2294,6 +2295,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // not theirs.
     if out.scrolled {
         view.end_find_following();
+        // To another page it is a move like a page command's. Less is not: a wheel still gliding when a button is
+        // clicked must not cancel where its script goes.
+        if view.view.current != page_was {
+            view.moves = view.moves.wrapping_add(1);
+        }
     }
     // Full screen shows the page alone, so its keys are the page's: with nothing else holding the keyboard, the page
     // view takes it, and the presenter's keys reach the running tool.
@@ -2335,6 +2341,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let cancels = body_out.link.is_some() || has_selection || (click.is_some() && body_out.over_part);
     let click_turn = if presenting { view.session.presenter.click_turn(ui.ctx(), click, cancels, now, delay) } else { None };
     if let Some(forward) = body_out.turn.or(click_turn) {
+        view.moves = view.moves.wrapping_add(1);
         view.view.step(forward);
     }
     if let Some((step, mods)) = body_out.link_arrow {

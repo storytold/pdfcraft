@@ -38,6 +38,8 @@ pub(crate) struct Pending {
     dialog: Option<DialogId>,
     asked: Option<Asked>,
     started: Instant,
+    /// The tab the script was started from ([`crate::DocView::view_key`]), with its zoom and page then.
+    view: u64,
     zoom: f64,
     page: usize,
     /// The actions a link chains after this script, held until it has ended.
@@ -319,7 +321,7 @@ impl PdfCraftApp {
     /// it did.
     pub(crate) fn script_follows_view(&mut self, id: DocId) {
         let Some(pending) = self.script_pending.as_mut().filter(|p| p.run.id == id) else { return };
-        if let Some(view) = self.views.iter().find(|v| v.id == id) {
+        if let Some(view) = self.views.iter().find(|v| v.id == id && v.view_key() == pending.view) {
             pending.zoom = view.zoom();
             pending.page = view.current();
         }
@@ -346,12 +348,12 @@ impl PdfCraftApp {
             self.notify("Another form script is active; this click was not run");
             return;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
-        let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
-        self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
+        let Some(index) = self.sync_script_view(id) else { return };
+        let (view, zoom, page) = (self.views[index].view_key(), self.views[index].zoom(), self.views[index].current());
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, chain: None });
+                self.script_pending =
+                    Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), view, zoom, page, chain: None });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -405,7 +407,12 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && (xfa || self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page));
+            && (xfa
+                || self
+                    .views
+                    .iter()
+                    .find(|v| v.id == pending.run.id && v.view_key() == pending.view)
+                    .is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page));
         if !current {
             self.close_script_prompt(ctx, &pending);
             self.session.discard_javascript(&pending.run);
@@ -463,7 +470,9 @@ impl PdfCraftApp {
                             // What the click's changes set off (calculations, validations) is part of the same
                             // click, after it: one failure notice for both.
                             self.append_set_off_output(id, &mut out);
-                            self.handle_js(ctx, id, out);
+                            // The pane the click was in, even if the reader has gone to the other one since.
+                            let view = self.tab_with_key(pending.view).or_else(|| self.script_view(id));
+                            self.handle_js_as(ctx, id, view, out, true);
                         }
                         Err(e) => self.notify(e.to_string()),
                     }
@@ -584,6 +593,29 @@ mod review13_ui_tests {
     fn app(ctx: &egui::Context) -> (PdfCraftApp, DocId) {
         app_over(ctx, Arc::new(ScriptedFiles::new()))
     }
+    /// In split view a button's script reads and moves the pane it was clicked in, even when the
+    /// reader goes to the other pane before it ends (#8697).
+    #[test]
+    fn a_button_script_reads_and_moves_the_pane_it_was_clicked_in() {
+        let ctx = egui::Context::default();
+        let (mut app, _) = app(&ctx);
+        let bytes = app.session.create_blank(200.0, 300.0, 3).unwrap();
+        app.open_bytes(&ctx, "three.pdf", None, bytes.to_vec()).unwrap();
+        app.toggle_split(&ctx);
+        let (second, id) = app.active_ids().unwrap();
+        let first = app.views.iter().position(|v| v.id == id).unwrap();
+        assert_ne!(first, second, "the second pane is in use");
+        app.views[second].go_to_page(1);
+        app.start_ui_script(id, "this.pageNum = this.pageNum + 1;", None, None);
+        app.active = Some(first);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((app.views[first].current(), app.views[second].current()), (0, 2), "the page after the clicked pane's own");
+    }
+
     /// Refused clicks and execution/prompt timeouts are visible, while stale runs stay silent.
     #[test]
     fn busy_and_timeout_notices_do_not_claim_worker_termination() {

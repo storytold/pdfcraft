@@ -89,6 +89,7 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         match self.session.revert(id) {
             Ok(()) => {
+                self.drop_pending_destinations_in(id);
                 // Revert discards uncommitted typing in every view of the reverted document.
                 // Clear focus without an exit script, which could change the just-reverted document.
                 for view in self.views.iter_mut().filter(|view| view.id == id) {

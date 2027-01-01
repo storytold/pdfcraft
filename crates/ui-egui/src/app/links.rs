@@ -161,6 +161,15 @@ impl PdfCraftApp {
         let _ = view;
     }
 
+    /// [`Self::drop_pending_destination`] in every view of document `id`, whose content was replaced
+    /// (a reload, a revert): a name looked up in the old content may be another page in the new.
+    pub(crate) fn drop_pending_destinations_in(&mut self, id: DocId) {
+        let views: Vec<u64> = self.views.iter().filter(|v| v.id == id).map(|v| v.view_key()).collect();
+        for view in views {
+            self.drop_pending_destination(view);
+        }
+    }
+
     /// Looks `name` up in the document of the tab at `index`. On the desktop the name tree is read off the UI thread:
     /// the lookup is a `named_destinations` job, shown by [`Self::poll_pending_destinations`], and
     /// this answers `None`. Elsewhere it is read here.
