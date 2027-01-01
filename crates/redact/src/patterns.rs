@@ -139,6 +139,14 @@ fn labelled(s: &[char], i: usize) -> bool {
     PHONE_LABELS.contains(&label.as_str())
 }
 
+/// Whether a date with its year in full starts at `i`, with more after a space ("03.02.2022 14").
+fn starts_with_a_dated_row(s: &[char], i: usize) -> bool {
+    let Some(end) = date(s, i).map(|len| i + len) else { return false };
+    let written = s.get(i..end).unwrap_or_default();
+    let year = written.split(|c| !c.is_ascii_digit()).find(|group| group.len() == 4);
+    year.is_some_and(|y| y.starts_with(&['1', '9']) || y.starts_with(&['2', '0'])) && s.get(end) == Some(&' ')
+}
+
 fn phone(s: &[char], i: usize) -> Option<usize> {
     const SEPS: [char; 5] = [' ', '-', '.', '(', ')'];
     // A slash joins the area code to the number in Italian and German landlines ("0426/123456").
@@ -188,7 +196,8 @@ fn phone(s: &[char], i: usize) -> Option<usize> {
         (INTERNATIONAL_LEAST..=INTERNATIONAL_DIGITS).contains(&n)
     } else {
         // North American: 10 digits, 11 with a country code ("(555) 123-4567").
-        let nanp = (10..=11).contains(&n) && !slash;
+        // A date and the index after it have ten digits too, as in the revision table of a drawing.
+        let nanp = (10..=11).contains(&n) && !slash && (labelled(s, i) || !starts_with_a_dated_row(s, i));
         // National with a trunk 0 and 6–14 more digits ("0211 123456", "01 23 45 67 89").
         // The first group needs two digits so decimals ("0.1234567") don't match, and
         // day-first dates ("01.10.2026") are left to the date pattern.
@@ -779,7 +788,9 @@ fn take_country_code_above(text: &[char], joined: &[char], found: &mut [Range<us
     for r in found.iter_mut().filter(|r| starts_line(text, r.start)) {
         let Some(start) = begun_above(text, r.start) else { continue };
         let Some(number) = joined.get(start..r.end) else { continue };
-        if fits_one(number) && find_in(Pattern::Phone, number).first().is_some_and(|m| m.len() == number.len()) {
+        // Read in its place: a label before it counts, and so do digits it would be the end of.
+        let read = joined.get(..r.end).map(fold_numbers).unwrap_or_default();
+        if fits_one(number) && phone(&read, start) == Some(number.len()) {
             r.start = start;
         }
     }
@@ -1078,6 +1089,8 @@ mod tests {
             (Pattern::Phone, "+49 123456\n789012", vec!["+49 123456\n789012"]),
             (Pattern::Phone, "tel +44\n20 7946 0018", vec!["+44\n20 7946 0018"]),
             (Pattern::Phone, "+49 1\n51 1234 5678", vec!["+49 1\n51 1234 5678"]),
+            (Pattern::Phone, "tel. +39\n0426/123456", vec!["+39\n0426/123456"]),
+            (Pattern::Phone, "555 123 0044\n20 7946 0018", vec!["555 123 0044", "20 7946 0018"]),
             (Pattern::Phone, "tel +44\n20 7946 0018\n12 rue", vec!["+44\n20 7946 0018"]),
             (Pattern::Phone, "+49 1\n51 1234 5678\n35000 Rennes", vec!["+49 1\n51 1234 5678"]),
             (Pattern::Phone, "+33\n2 99 12\n34 56", vec!["+33\n2 99 12\n34 56"]),
@@ -1241,6 +1254,19 @@ mod tests {
     fn email_does_not_fold_dashes() {
         // Only the numeric patterns fold: an en dash is no hyphen in a domain name.
         assert_eq!(found(Pattern::Email, "Mail info@foo\u{2013}bar.com"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_date_and_the_index_after_it_are_no_phone_number() {
+        let revisions = "R\n03.02.2022 14\n20.12.2021 13\n09-12-2021 12\n2021-08-26 11";
+        assert_eq!(found(Pattern::Phone, revisions), Vec::<String>::new());
+        assert_eq!(found(Pattern::Date, revisions), ["03.02.2022", "20.12.2021", "09-12-2021", "2021-08-26"]);
+        assert_eq!(found(Pattern::Phone, "03.02.2022 14"), Vec::<String>::new());
+        // Pairs can look like a short date, and a label says what the number is.
+        for number in ["11.12.20.24.55", "12.10.3456 78"] {
+            assert_eq!(found(Pattern::Phone, number), [number]);
+        }
+        assert_eq!(found(Pattern::Phone, "tel 12.10.2034 78"), ["12.10.2034 78"]);
     }
 
     #[test]
