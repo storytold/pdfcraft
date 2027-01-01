@@ -5912,3 +5912,49 @@ fn overlapping_table_column_envelopes_do_not_claim_the_separator() {
     assert_eq!(index.press(&t, [16., 17.], f32::INFINITY), Some(5)); // unambiguous left edge
     assert_eq!(index.press(&t, [27., 17.], f32::INFINITY), Some(6)); // keep the separator
 }
+
+#[test]
+fn a_table_row_with_two_cells_in_one_run_keeps_its_column() {
+    // Columns at 0, 11 and 21 characters. The longer middle values end close enough to
+    // the last column to share its run, so those rows have one segment fewer.
+    let rows = [
+        ["Alpha", "Paris", "28.50"],
+        ["Beta", "Rome", "99.00"],
+        ["Delta", "Oslo", "11.00"],
+        ["Pear", "Berlin", "15.60"],
+        ["Plum", "Madrid", "17.25"],
+    ];
+    let narrow = |c: char| if "il.".contains(c) { 2.8 } else { 5.6 };
+    for fixed in [true, false] {
+        let starts = [60., 126., if fixed { 186. } else { 182. }];
+        // The rows one segment short come after the others, then before them.
+        for turn in [0, 3] {
+            let mut rows = rows;
+            rows.rotate_left(turn);
+            let mut glyphs = Vec::new();
+            for (r, row) in rows.iter().enumerate() {
+                let y = 92. + 14. * r as f32;
+                for (mut x, value) in starts.into_iter().zip(row) {
+                    for c in value.chars() {
+                        let w = if fixed { 6. } else { narrow(c) };
+                        glyphs.push(em_box(&c.to_string(), x, y, x + w, y + 10.));
+                        x += w;
+                    }
+                }
+            }
+            let text = layout(glyphs);
+            assert_eq!(text_lines(&text), rows.map(|row| row.join(" ")), "fixed={fixed}, turn={turn}");
+            let index = selection::SelectionLayout::new(&text);
+            for (col, x) in starts.into_iter().enumerate() {
+                let (a, b) = ([x + 1., 97.], [x + 7., 153.]);
+                let last: String = rows[4][col].chars().take(2).collect();
+                let expected = [rows[0][col], rows[1][col], rows[2][col], rows[3][col], &last].join("\n");
+                for (from, to) in [(a, b), (b, a)] {
+                    let anchor = index.press(&text, from, f32::INFINITY).unwrap();
+                    let (_, selected) = index.drag(&text, anchor, to, None).unwrap();
+                    assert_eq!(selected.text(&text), expected, "fixed={fixed}, turn={turn}, column {col}");
+                }
+            }
+        }
+    }
+}

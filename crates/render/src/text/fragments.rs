@@ -161,6 +161,8 @@ pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
         let rows = grid_baselines(&segs, &mut remaining, false);
         collect_grid_rows(glyphs, &segs, &rows, GRID_ROWS, &mut used, &mut joined);
         join_padded_rows(glyphs, &segs, &rows, &used, &mut joined);
+        let rows = grid_baselines(&segs, ids, false);
+        continue_grids(glyphs, &segs, &rows, &used, &mut joined);
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     for row in joined {
@@ -181,14 +183,9 @@ fn join_padded_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], us
         return;
     }
     let lines = rows.iter().map(|row| {
-        let start = segs[row[0]].first.start;
-        let mut end = start;
-        for &i in row {
-            let s = &segs[i];
-            if used[i] || s.first.start != end || s.runs().nth(1).is_some() {
-                return 0..0;
-            }
-            end = s.first.end;
+        let std::ops::Range { start, end } = drawn_in_order(segs, row);
+        if start == end || row.iter().any(|&i| used[i]) {
+            return 0..0;
         }
         let x = glyphs[start].rect[0];
         let pitch = glyphs[start].rect[2] - x;
@@ -198,12 +195,48 @@ fn join_padded_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], us
         };
         if pitch > 0. && glyphs[start..end].iter().all(aligned) { start..end } else { 0..0 }
     });
+    join_aligned_lines(glyphs, rows, lines, |row| row.len() == 1, used, joined);
+}
+
+/// A long value can share a run with the next cell, leaving its row short of a segment.
+/// Join that row if, parted at its gutters, it lines up with rows already read as a grid.
+fn continue_grids(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], used: &[bool], joined: &mut Vec<Vec<usize>>) {
+    let in_grid = |row: &[usize]| row.iter().all(|&i| used[i]);
+    if rows.iter().any(|row| in_grid(row)) && rows.iter().any(|row| row.len() > 1 && !in_grid(row)) {
+        join_aligned_lines(glyphs, rows, rows.iter().map(|row| drawn_in_order(segs, row)), in_grid, used, joined);
+    }
+}
+
+/// The glyphs of a row whose segments were drawn one after the other, or an empty range.
+fn drawn_in_order(segs: &[Seg], row: &[usize]) -> std::ops::Range<usize> {
+    let start = segs[row[0]].first.start;
+    let mut end = start;
+    for &i in row {
+        let s = &segs[i];
+        if s.first.start != end || s.runs().nth(1).is_some() {
+            return 0..0;
+        }
+        end = s.first.end;
+    }
+    start..end
+}
+
+/// Part each of `lines`, one per row, into cells and join the rows that line up as a grid,
+/// if `evidence` holds for one of them.
+fn join_aligned_lines(
+    glyphs: &[&TextGlyph],
+    rows: &[Vec<usize>],
+    lines: impl Iterator<Item = std::ops::Range<usize>>,
+    evidence: impl Fn(&[usize]) -> bool,
+    used: &[bool],
+    joined: &mut Vec<Vec<usize>>,
+) {
     let (cells, split) = grid_cells(glyphs, lines, None);
     let mut k = 0;
     while k < split.len() {
         let (end, _) = aligned_rows(&cells, &split, k);
-        if end - k >= GRID_ROWS && rows[k..end].iter().any(|row| row.len() == 1) && !running_text(glyphs, &cells, &split, k..end) {
-            joined.extend(rows[k..end].iter().filter(|row| row.len() > 1).cloned());
+        if end - k >= GRID_ROWS && rows[k..end].iter().any(|row| evidence(row)) && !running_text(glyphs, &cells, &split, k..end) {
+            joined.extend(rows[k..end].iter().filter(|row| row.len() > 1 && !row.iter().any(|&i| used[i])).cloned());
             k = end;
         } else {
             k = (k + 1).max(end - 1);

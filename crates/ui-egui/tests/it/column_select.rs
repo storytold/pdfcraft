@@ -916,3 +916,32 @@ fn relative_line_moves_beside_a_blank_preserve_the_short_contact() {
     check_endpoints(&mut h, [257., 640.8, 257., 700.8], &one);
     check_endpoints(&mut h, [366., 640.8, 366., 688.8], &two);
 }
+
+/// Courier table with columns at 0, 11 and 21 characters, drawn cell by cell. The two longest
+/// cities end close enough to the prices to share a text run with them.
+#[test]
+fn a_drag_down_a_table_with_uneven_gutters_keeps_its_first_column() {
+    let rows = [
+        ["Alpha", "Paris", "28.50"],
+        ["Beta", "Rome", "99.00"],
+        ["Delta", "Oslo", "11.00"],
+        ["Pear", "Berlin", "15.60"],
+        ["Plum", "Madrid", "17.25"],
+    ];
+    let mut stream = String::new();
+    for (r, row) in rows.iter().enumerate() {
+        for (x, cell) in [60, 126, 186].into_iter().zip(row) {
+            stream.push_str(&format!("BT /F1 10 Tf {x} {} Td ({cell}) Tj ET\n", 250 - 14 * r));
+        }
+    }
+    let mut h = opened("uneven-gutters.pdf", courier_page(&stream));
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x, y| page.min + vec2(page.width() * x / 400., page.height() * y / 300.);
+    let (top, bottom) = (at(63., 47.), at(75., 103.));
+    for (from, to) in [(top, bottom), (bottom, top)] {
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(text(&h).as_deref(), Some("Alpha\nBeta\nDelta\nPear\nPlu"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(60);
+    }
+}
