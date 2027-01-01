@@ -1011,6 +1011,29 @@ const LAYERS: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// A group reached through a second reference (14 is `5 0 R`) is one layer, whichever of the two
+/// `/OCGs` and a link's `/State` name: the link's target is the id the layer has.
+#[test]
+fn a_set_layer_link_targets_the_layer_its_reference_resolves_to() {
+    for (listed, target) in [(14, 14), (14, 5), (5, 14)] {
+        let pdf = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{listed} 0 R] /D << >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [10 0 R] >> endobj
+5 0 obj << /Type /OCG /Name (Red) >> endobj
+10 0 obj << /Type /Annot /Subtype /Link /Rect [10 10 50 30] /A << /S /SetOCGState /State [/OFF {target} 0 R] >> >> endobj
+14 0 obj 5 0 R endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+        );
+        let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+        let layer = info.layers.first().expect("one layer").id;
+        let link = &info.links.first().expect("one link").target;
+        assert!(matches!(link, LinkTarget::SetLayers { changes, .. } if *changes == [(LayerOp::Off, layer)]), "/OCGs {listed}, /State {target}: {link:?}");
+    }
+}
+
 /// `/Trans` and `/Dur` (ISO 32000-2 §12.4.4): read with the spec's defaults for what a page
 /// leaves out, lenient about what is out of range, and only for pages that have either.
 const TRANSITIONS: &[u8] = b"%PDF-1.7
