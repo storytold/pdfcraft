@@ -515,13 +515,26 @@ fn a_rejected_copy_never_associates_an_unrelated_identical_text_with_comments() 
     let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
     let point = at(&h, 170.0, 115.0);
     click(&mut h, point, PointerButton::Primary);
-    let copied = h.execute("comment.copy");
+    h.execute("comment.copy");
     h.run_steps(2);
     assert!(clipboard.flavor(COMMENTS_MIME).is_none());
-    assert!(h.state().comment_clipboard.is_none(), "a failed copy does not replace the previous bundle");
     paste_text(&mut h, "Rectangle");
     assert_eq!(pasting(&h), None, "the attempted copy failed");
-    assert!(!copied, "the failed copy is not reported as successful");
+}
+
+/// A system clipboard that cannot be written (no display, a sandbox) still lets the app copy and paste its comments,
+/// and says why the system clipboard has none of them.
+#[test]
+fn a_copy_the_system_clipboard_refuses_still_pastes_inside_the_app_and_says_so() {
+    let clipboard = RecordingClipboard::refusing(COMMENTS_MIME);
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    assert!(clipboard.flavor(COMMENTS_MIME).is_none() && clipboard.copied().is_none());
+    assert!(h.state().comment_clipboard.is_some(), "the app still holds the copy");
+    assert!(support::shown_notices(&h).iter().any(|n| n.contains("none of the formats")), "the user is told the copy failed");
+    assert!(h.execute("comment.paste"));
+    h.run_steps(3);
+    assert_eq!(pasting(&h), Some(1), "Paste comments brings the copy");
 }
 
 #[test]
@@ -547,7 +560,7 @@ fn a_new_external_copy_of_identical_text_does_not_resurrect_a_comment_when_owner
 }
 
 #[test]
-fn a_rejected_copy_preserves_the_previous_successful_comment_bundle() {
+fn a_rejected_copy_keeps_the_new_comments_for_the_app_and_the_old_text_is_not_theirs() {
     let clipboard = RecordingClipboard::default();
     let mut h = harness(page(&[BOX.to_owned(), "/Subtype /Square /Rect [20 20 60 60]".to_owned()]), &clipboard);
     copy_comment(&mut h, 170.0, 115.0);
@@ -555,11 +568,21 @@ fn a_rejected_copy_preserves_the_previous_successful_comment_bundle() {
     clipboard.refuse_writes_of(COMMENTS_MIME);
     let point = at(&h, 40.0, 40.0);
     click(&mut h, point, PointerButton::Primary);
-    let copied = h.execute("edit.copy");
+    assert!(h.execute("edit.copy"));
     h.run_steps(2);
-    assert_eq!(clipboard.flavor(COMMENTS_MIME).as_deref(), Some(previous.as_slice()));
-    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.xfdf.as_bytes()), Some(previous.as_slice()));
-    assert!(!copied, "the failed copy is not reported as successful");
-    paste_text(&mut h, "Rectangle");
-    assert_eq!(pasting(&h), Some(1));
+    assert_eq!(clipboard.flavor(COMMENTS_MIME).as_deref(), Some(previous.as_slice()), "the system clipboard kept the first copy");
+    let held = h.state().comment_clipboard.as_ref().map(|c| c.xfdf.clone());
+    assert_ne!(held.as_deref().map(str::as_bytes), Some(previous.as_slice()), "the app holds the new one");
+}
+
+/// An empty paste event delivers no text: the comments on the clipboard still paste, in a process that copied none.
+#[test]
+fn an_empty_paste_event_still_takes_the_comments_flavour_in_another_process() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    let mut other = harness(page(&[]), &clipboard);
+    other.event(Event::Paste(String::new()));
+    other.run_steps(3);
+    assert_eq!(pasting(&other), Some(1));
 }

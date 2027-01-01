@@ -452,7 +452,8 @@ impl PdfCraftApp {
 
     /// Copy the selected comments of tab `i` as XFDF, each with its replies: into the app's
     /// clipboard (for Paste in any tab or window) and onto the system clipboard as readable text
-    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected or the write fails.
+    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected. A fenced or failed system write
+    /// (which says why, unless fenced) still keeps the copy for the app's own Paste.
     pub fn copy_selected_comments(&mut self, i: usize) -> bool {
         let Some(view) = self.views.get(i) else { return false };
         let keys = view.session.comments.selection();
@@ -463,12 +464,12 @@ impl PdfCraftApp {
         match self.session.export_comments(id, &keys) {
             Ok(xfdf) => {
                 self.cancel_text_copies();
-                let readable = self.comments_readable(i, &keys);
-                // Do not associate a failed or fenced write with the clipboard's existing text.
-                if self.clipboard.is_synthetic() || !self.put_comments(&xfdf, readable.as_deref()) {
-                    return false;
-                }
-                self.comment_clip_text = readable.as_deref().map(comment_clip::normal).filter(|text| !text.is_empty());
+                // A fenced or failed write leaves the system clipboard as it was, so the new comments are kept for
+                // the app's own Paste but never tied to the text that is still there.
+                let fenced = self.clipboard.is_synthetic();
+                let readable = if fenced { None } else { self.comments_readable(i, &keys) };
+                let wrote = !fenced && self.put_comments(&xfdf, readable.as_deref());
+                self.comment_clip_text = readable.as_deref().map(comment_clip::normal).filter(|text| wrote && !text.is_empty());
                 self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
                 true
             }
@@ -648,7 +649,7 @@ mod review_tests {
     }
 
     #[test]
-    fn a_fenced_comment_copy_does_not_replace_the_users_clipboard_association() {
+    fn a_fenced_comment_copy_keeps_the_apps_paste_but_leaves_the_system_clipboard_and_its_text_alone() {
         let ctx = &egui::Context::default();
         let (mut app, writes) = app_with_clipboard();
         let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
@@ -656,14 +657,13 @@ mod review_tests {
         let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() };
         assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
         app.views[0].session.comments.select_only((0, 0));
-        assert!(app.copy_selected_comments(0));
-        let before = app.comment_clipboard.as_ref().unwrap().xfdf.clone();
-        let text = app.comment_clip_text.clone();
+        app.comment_clipboard = None;
+        app.comment_clip_text = Some("older text".into());
         app.clipboard.set_synthetic(true);
-        assert!(!app.copy_selected_comments(0));
-        assert_eq!(app.comment_clipboard.as_ref().unwrap().xfdf, before);
-        assert_eq!(app.comment_clip_text, text);
-        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert!(app.copy_selected_comments(0));
+        assert!(app.comment_clipboard.is_some(), "Paste comments still has the copy");
+        assert_eq!(app.comment_clip_text, None, "the unchanged clipboard's text is not the new comments'");
+        assert!(writes.lock().unwrap().is_empty(), "a fenced copy writes nothing");
     }
 
     #[test]
