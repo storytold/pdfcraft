@@ -1937,11 +1937,12 @@ fn bold_numbers_at_body_size_are_no_headings() {
         let pieces = pieces.iter().map(|(text, x)| Block { size, bold: true, ..block(text, *x, 600.0, *x + 20.0, 600.0 + size) });
         html(&[Page { width: 612.0, height: 792.0, blocks: pieces.chain([body]).collect(), ..Page::default() }], "Sample")
     };
+    let heading = |html: &str| (1..=6).find_map(|n| Some(html.split_once(&format!("<h{n}>"))?.1.split_once(&format!("</h{n}>"))?.0.to_string()));
     for number in ["100", "1,234.50", "12 %"] {
         let html = export(&[(number, 72.0)], 10.0);
-        assert!(html.contains(number) && !html.contains("<h2>"), "{html}");
+        assert!(html.contains(number) && heading(&html).is_none(), "{html}");
     }
     let scope = export(&[("2.1", 72.0), ("Scope", 95.0)], 10.0);
-    assert!(scope.contains("<h2>"), "{scope}");
-    assert!(export(&[("2026", 72.0)], 14.0).contains("<h2>"), "a large number still is one");
+    assert!(heading(&scope).is_some_and(|h| h.contains("2.1") && h.contains("Scope")), "{scope}");
+    assert!(heading(&export(&[("2026", 72.0)], 14.0)).is_some(), "a large number still is one");
 }

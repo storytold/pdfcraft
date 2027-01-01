@@ -283,7 +283,7 @@ fn para_level(runs: &[Run], body: f64) -> u8 {
 /// Whether the paragraph can be a heading at body size, where only bold type marks one: a line without a
 /// letter ("100" in a table) is none.
 fn large_or_worded(runs: &[Run], body: f64) -> bool {
-    runs.first().is_some_and(|r| r.block.size >= body * 1.25) || runs.iter().any(|r| r.block.text.chars().any(char::is_alphabetic))
+    runs.iter().any(|r| r.block.size >= body * 1.25 || r.block.text.chars().any(char::is_alphabetic))
 }
 
 /// A cell is short: taller blocks are body text (or a multi-column layout), not table cells.
