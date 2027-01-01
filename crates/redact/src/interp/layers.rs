@@ -1,4 +1,4 @@
-use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope};
+use super::{Dict, Document, ObjRef, Object, Op, Scope};
 
 /// Maximum nesting depth for visibility expressions (`/VE`), matching `hayro-interpret`.
 const MAX_VISIBILITY_EXPRESSION_DEPTH: usize = 32;
@@ -85,16 +85,28 @@ impl<'a> Scope<'a> {
         };
         if !hidden {
             self.retained_off_layers.extend(groups.iter().filter(|g| self.hidden_layers.contains(g)).copied());
-            // The renderer ignores a malformed expression, so no layer has to stay off for it.
-            if let Some(expression) = d.get(b"VE").filter(|_| !malformed) {
-                let mut referenced = HashSet::new();
-                if Self::collect_hidden_expression_groups(doc, expression, &self.hidden_layers, &self.listed_layers, &mut 4096, &mut referenced) {
-                    self.retained_off_layers.extend(referenced);
-                } else {
-                    // If an expression cannot be fully walked, preserve every off group so that
-                    // the content we kept does not change visibility after configuration cleanup.
-                    self.retained_off_layers.extend(self.hidden_layers.iter().copied());
+            match d.get(b"VE") {
+                // PdfCraft's renderer ignores a malformed expression, but it can still lead to off
+                // layers, and another viewer may evaluate it. Once those layers left the
+                // configuration it would read them as on, and their names would stay in the file.
+                Some(expression) if malformed => {
+                    if self.expression_mentions_hidden(doc, expression, 0, &mut 4096) {
+                        match reference.filter(|r| doc.get(*r).as_dict().is_some()) {
+                            Some(r) => {
+                                self.ignored_expressions.insert(r);
+                            }
+                            // Written in place, so there is no object to take it out of: keep the
+                            // layers, which a later scan then reports.
+                            None => self.retained_off_layers.extend(self.hidden_layers.iter().copied()),
+                        }
+                    }
                 }
+                Some(expression) => {
+                    if let Some(items) = doc.resolve(expression).as_array() {
+                        self.retain_named_layers(items);
+                    }
+                }
+                None => {}
             }
         }
         if let Some(r) = reference {
@@ -115,59 +127,18 @@ impl<'a> Scope<'a> {
         hidden
     }
 
-    fn collect_hidden_expression_groups(
-        doc: &Document,
-        expression: &Object,
-        hidden_layers: &HashSet<ObjRef>,
-        listed_layers: &HashSet<ObjRef>,
-        budget: &mut usize,
-        found: &mut HashSet<ObjRef>,
-    ) -> bool {
-        if expression.as_ref().is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
-            return false;
-        }
-        let resolved = doc.resolve(expression);
-        match &*resolved {
-            Object::Array(items) => Self::collect_hidden_expression_array(items, hidden_layers, listed_layers, 0, budget, found),
-            _ => false,
-        }
-    }
-
-    fn collect_hidden_expression_array(
-        items: &[Object],
-        hidden_layers: &HashSet<ObjRef>,
-        listed_layers: &HashSet<ObjRef>,
-        depth: usize,
-        budget: &mut usize,
-        found: &mut HashSet<ObjRef>,
-    ) -> bool {
-        if depth > MAX_VISIBILITY_EXPRESSION_DEPTH || *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let Some(Object::Name(operator)) = items.first() else { return false };
-        let operands = match operator.as_slice() {
-            b"And" | b"Or" if (2..=4097).contains(&items.len()) => items.get(1..),
-            b"Not" if items.len() == 2 => items.get(1..),
-            _ => None,
-        };
-        operands.is_some_and(|operands| {
-            operands.iter().all(|item| match item {
-                // Match the renderer: operands by reference must name a group listed in
-                // /OCProperties /OCGs, and nested expressions must be written in place.
-                Object::Ref(r) => {
-                    if !listed_layers.contains(r) {
-                        return false;
-                    }
-                    if hidden_layers.contains(r) {
-                        found.insert(*r);
-                    }
-                    true
+    /// Keep the off layers a visibility expression names. Only for one that evaluated, which bounds
+    /// its depth and size.
+    fn retain_named_layers(&mut self, items: &[Object]) {
+        for item in items {
+            match item {
+                Object::Ref(r) if self.hidden_layers.contains(r) => {
+                    self.retained_off_layers.insert(*r);
                 }
-                Object::Array(nested) => Self::collect_hidden_expression_array(nested, hidden_layers, listed_layers, depth + 1, budget, found),
-                _ => false,
-            })
-        })
+                Object::Array(nested) => self.retain_named_layers(nested),
+                _ => {}
+            }
+        }
     }
 
     /// Evaluate an optional-content visibility expression (`/VE`) against the default config.

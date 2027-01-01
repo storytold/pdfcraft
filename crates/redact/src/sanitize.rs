@@ -850,6 +850,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     CONTENT_PASSES.with(|n| n.set(n.get() + 1));
     let mut total = 0;
     let mut retained_off_layers = std::collections::HashSet::new();
+    let mut ignored_expressions = std::collections::HashSet::new();
     // The original image and form XObjects the rewrite drops or replaces, on any page.
     let mut doomed = Vec::new();
     let mut retired_properties = Vec::new();
@@ -904,6 +905,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
         let blocks = scope.layer_blocks;
         let glyphs = scope.report.glyphs;
         let retained_for_page = std::mem::take(&mut scope.retained_off_layers);
+        ignored_expressions.extend(std::mem::take(&mut scope.ignored_expressions));
         // What the walk leaves of the page's allowance, the cleanups below spend.
         let mut budget = scope.into_budget();
         total += out.residue + blocks + glyphs + usize::from(out.vertical);
@@ -973,6 +975,13 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     // cleanup error there would be mistaken for "nothing to remove".
     if write {
         crate::interp::unlink_doomed(doc, &doomed, &retired_properties)?;
+    }
+    if write {
+        for membership in ignored_expressions {
+            doc.update_dict(membership, |d| {
+                d.remove(b"VE");
+            })?;
+        }
     }
     Ok((total, retained_off_layers))
 }

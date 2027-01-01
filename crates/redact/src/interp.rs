@@ -186,6 +186,9 @@ pub(crate) struct Scope<'a> {
     /// Off groups referenced by optional content that remains visible and therefore still needs
     /// its original default state after sanitization.
     pub retained_off_layers: HashSet<ObjRef>,
+    /// Memberships of content that stays whose malformed `/VE` may lead to an off layer. Their
+    /// `/OCGs` and `/P` decide without it, so a removal takes it out.
+    pub ignored_expressions: HashSet<ObjRef>,
     /// Cache membership results so repeated blocks cannot repeatedly walk hostile expressions.
     ocmd_cache: HashMap<ObjRef, bool>,
     /// Direct `/OC` dictionaries on XObjects have no object reference of their own. Cache them
@@ -241,6 +244,7 @@ impl<'a> Scope<'a> {
             listed_layers: HashSet::new(),
             layers_enabled: false,
             retained_off_layers: HashSet::new(),
+            ignored_expressions: HashSet::new(),
             ocmd_cache: HashMap::new(),
             xobject_oc_cache: HashMap::new(),
             layer_blocks: 0,
