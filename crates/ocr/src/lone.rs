@@ -88,7 +88,10 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
         return;
     }
     let mut replaced = vec![false; words.len()];
-    let mut added: Vec<(RectF, u32)> = Vec::new();
+    let mut added: Vec<RectF> = Vec::new();
+    // Where a pale print's own limit gave a box, for each pixel: the usual limit finds that ink again.
+    let mut given = vec![false; if usual < pale { width as usize * height as usize } else { 0 }];
+    let at = |x: u32, y: u32| y as usize * width as usize + x as usize;
     let mut reads_left = (width as usize * height as usize).saturating_mul(MAX_READS);
     for (piece, threshold) in pieces {
         let (l, t, r, b) = (piece.left as f32, piece.top as f32, piece.right as f32, piece.bottom as f32);
@@ -109,8 +112,9 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
                 on_row |= shares_row(w);
             }
         }
-        // What one limit gave a box needs none from the other.
-        if taken || !on_row || added.iter().any(|(w, by)| *by != threshold && touches(w)) {
+        let corners = [at(piece.left, piece.top), at(piece.right - 1, piece.bottom - 1)];
+        let has_box = threshold < pale && corners.iter().all(|&i| given.get(i).copied().unwrap_or(false));
+        if taken || !on_row || has_box {
             continue;
         }
         let inside: Vec<&RectF> = boxes.iter().filter(|w| within(w)).collect();
@@ -123,11 +127,18 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
         for (replaced, w) in replaced.iter_mut().zip(&boxes) {
             *replaced |= within(w);
         }
-        added.push((RectF::from_tlbr(t - GROW, l - GROW, b + GROW, r + GROW), threshold));
+        if threshold == pale {
+            for y in piece.top..piece.bottom {
+                if let Some(row) = given.get_mut(at(piece.left, y)..at(piece.right, y)) {
+                    row.fill(true);
+                }
+            }
+        }
+        added.push(RectF::from_tlbr(t - GROW, l - GROW, b + GROW, r + GROW));
     }
     let mut replaced = replaced.into_iter();
     words.retain(|_| !replaced.next().unwrap_or(false));
-    words.extend(added.into_iter().map(|(w, _)| RotatedRect::from_rect(w)));
+    words.extend(added.into_iter().map(RotatedRect::from_rect));
 }
 
 /// Whether at least half of the ink in each of `boxes`, which lie within `piece`, is of the piece
@@ -400,16 +411,20 @@ mod tests {
             add_lone_characters(&mut words, &pixels, 400, 200);
             assert_eq!(words.len(), 2, "ink at {ink}");
         }
-        // A grey rule at the foot of a black digit is ink beside grey words, and is not part of it.
-        let mut pixels = vec![255u8; 400 * 200 * 3];
-        for (ink, shade) in [(vec![WORD_INK], 170), (vec![[280, 77, 340, 79]], 180), (one([303, 53, 317, 77]), 0)] {
-            for (px, mark) in pixels.iter_mut().zip(page(&ink)) {
-                *px = (*px).min(mark.max(shade));
+        // A grey rule at the foot of a black digit is ink beside grey words, and is not part of it. Nor
+        // is the digit beside it.
+        let digits = [one([303, 53, 317, 77]), one([320, 53, 334, 77])];
+        for (rule, black) in [([280, 77, 340, 79], &digits[..1]), ([320, 77, 380, 79], &digits[..])] {
+            let mut pixels = vec![255u8; 400 * 200 * 3];
+            for (ink, shade) in [(vec![WORD_INK], 170), (vec![rule], 180), (black.concat(), 0)] {
+                for (px, mark) in pixels.iter_mut().zip(page(&ink)) {
+                    *px = (*px).min(mark.max(shade));
+                }
             }
+            let mut words = vec![boxed(WORD)];
+            add_lone_characters(&mut words, &pixels, 400, 200);
+            assert_eq!(words.len(), 1 + black.len(), "digits beside a grey rule");
         }
-        let mut words = vec![boxed(WORD)];
-        add_lone_characters(&mut words, &pixels, 400, 200);
-        assert_eq!(words.len(), 2, "a digit on a grey rule");
         // What is much paler than the print, such as what shows through from the back, is not ink.
         let mut pixels = page(&[WORD_INK]);
         for (px, mark) in pixels.iter_mut().zip(page(&one([303, 53, 317, 77]))) {
