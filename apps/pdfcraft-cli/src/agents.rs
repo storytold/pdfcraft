@@ -12,9 +12,8 @@
 //! The window answers its `ui.*` control methods, which the `ui_*` tools and `control_call`
 //! reach. PdfCraft's document tools don't run in the window yet: while the window is the route
 //! they run in a session of this command's own, held to the agent folders, and `ui_open` shows a
-//! saved result in the window. Without the window (the person doesn't let agents in, or the app
-//! is closed and the closed-app choice says so) every call runs in a session without a window, as
-//! `mcp` always worked.
+//! saved result in the window. Without consent, document calls require explicit command roots.
+//! With consent and a closed app, the closed-app choice selects the scoped fallback.
 //!
 //! What is PdfCraft's here: its launcher id, its window client ([`Window`], which makes the app
 //! prove it holds the token before the client proves it holds it too), its tools for the window
@@ -41,7 +40,7 @@ use serde_json::{Value, json};
 #[path = "../../../crates/ui-egui/src/agent_settings.rs"]
 mod agent_settings;
 
-pub use agent_settings::read_settings;
+pub use agent_settings::{read_prefs, read_settings};
 
 /// The id the ArtCraft Launcher's app list names PdfCraft by (its catalog id).
 pub const LAUNCHER_APP_ID: &str = "pdfcraft";
@@ -56,10 +55,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLY_BYTES: u64 = MAX_RESPONSE_BYTES as u64 + 1024;
 
 /// Whether the person lets agents use PdfCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch. PdfCraft had no agent consent of its own before the switch, so without the
-/// flag agents get a session without a window.
-pub fn allowed_now() -> bool {
-    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), false)
+/// launcher's switch; without it, PdfCraft's own consent `connect_agents` (*Let AI agents use this
+/// window* in Preferences › AI Integrations, `agent_settings::AgentPrefs`).
+pub fn allowed_now(connect_agents: bool) -> bool {
+    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), connect_agents)
 }
 
 /// The desktop app's settings folder, chosen the way the app chooses it (`PDFCRAFT_CONFIG_DIR`, a
@@ -200,7 +199,7 @@ fn tool_entries() -> Vec<Value> {
         json!({"name": FOLDERS_TOOL, "title": "Agent folders", "description": FOLDERS_TOOL_DESCRIPTION,
             "inputSchema": object(json!({}), vec![]), "annotations": read_only("Agent folders")}),
         json!({"name": "ui_state", "title": "Window state",
-            "description": "The open PdfCraft window: its documents (name, path, page count, dirty), the active document, page and zoom, mode, panels, open dialog and notices. Needs the open window (ArtCraft Launcher › Settings › AI agents).",
+            "description": "The open PdfCraft window: its documents (name, path, page count, dirty), the active document, page and zoom, mode, panels, open dialog and notices. Needs the open window, with AI agents let in (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents).",
             "inputSchema": object(json!({}), vec![]), "annotations": read_only("Window state")}),
         json!({"name": "ui_inspect", "title": "Window controls",
             "description": "The controls of the open PdfCraft window in tree order: id, role, label, value, rect (points), enabled, toggled, focused. Filter by query (words in the label), role or focused; limit caps the list. Needs the open window.",
@@ -217,7 +216,7 @@ fn tool_entries() -> Vec<Value> {
             "description": "Runs a PdfCraft menu command by id in the open window, as the menu would (control_call with method ui.commands lists the ids and whether each can run now). Needs the open window.",
             "inputSchema": object(json!({"id": {"type": "string"}}), vec!["id"]), "annotations": acting("Run a window command")}),
         json!({"name": "control_call", "title": "Window control method",
-            "description": "Calls any method of the open PdfCraft window's control channel with raw params: ui.click, ui.key, ui.type, ui.set, ui.dialog.*, ui.pick, ui.commands, ui.quit and the others the automation README lists. Files stay inside the agent folders. Needs the open window.",
+            "description": "Calls any method of the open PdfCraft window's control channel with raw params: ui.click, ui.key, ui.type, ui.set, ui.dialog.*, ui.commands, ui.quit and the others the automation README lists. Works with dialogs currently open in the window. Use the document tools for folder-scoped file operations. Needs the open window.",
             "inputSchema": object(json!({"method": {"type": "string"}, "params": {"type": "object"}}), vec!["method"]), "annotations": acting("Window control method")}),
     ]
 }
@@ -283,8 +282,7 @@ type SharedWindow = Arc<Mutex<Window>>;
 type SharedHeadless = Arc<Headless>;
 
 /// The automation roots for `folders`; `None` (nothing confined) only when `confine` is off and
-/// there are no folders, as a plain `mcp` without root flags works. `Err` when agent folders are
-/// wanted and none can be used.
+/// there are no folders. `Err` when agent folders are wanted and none can be used.
 fn roots_for(folders: &AgentFolders, confine: bool) -> Result<Option<Arc<AutomationRoots>>, String> {
     let roots = AutomationRoots::new(folders.read.as_deref(), folders.write.as_deref())?;
     if roots.is_none() && confine {
@@ -308,11 +306,13 @@ pub struct LiveConfig {
     /// The command's own folders (`--automation-read-root`, `--automation-write-root`).
     pub read_root: Option<PathBuf>,
     pub write_root: Option<PathBuf>,
+    /// An additional document boundary; supplies fallback folders only without consent.
+    pub common_root: Option<PathBuf>,
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
     /// Whether agents may use the app now ([`allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    pub allowed: fn(bool) -> bool,
     /// The default agent folder for an empty folder setting; tests replace it.
     pub default_folder: Option<PathBuf>,
 }
@@ -325,6 +325,7 @@ impl LiveConfig {
             when_closed: None,
             read_root: None,
             write_root: None,
+            common_root: None,
             launch: None,
             launch_timeout: shared::LAUNCH_TIMEOUT,
             allowed: allowed_now,
@@ -344,6 +345,8 @@ pub struct LiveSessions {
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
     command_folders: AgentFolders,
+    common_root: Option<PathBuf>,
+    allowed: fn(bool) -> bool,
     session: Option<Automation>,
     /// The folders the session holds now, and whether it is confined.
     applied: Option<(AgentFolders, bool)>,
@@ -351,26 +354,40 @@ pub struct LiveSessions {
 
 impl LiveSessions {
     pub fn new(cfg: LiveConfig, make: Maker) -> Self {
-        let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
+        let LiveConfig { config_dir, when_closed, read_root, write_root, common_root, launch, launch_timeout, allowed, default_folder } = cfg;
+        let consent = move |dir: &Path| {
+            let prefs = read_prefs(dir);
+            Consent::new(allowed(prefs.connect_agents), prefs.settings)
+        };
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
             window.connect()?;
             Ok(Arc::new(Mutex::new(window)))
         };
-        let settings_dir = config_dir.clone();
         let command_folders = folders(read_root.clone(), write_root.clone());
+        let fallback_config = config_dir.clone();
+        let kept_common_root = common_root.clone();
         let headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
+            let prefs = read_prefs(&fallback_config);
+            let consent = allowed(prefs.connect_agents) && prefs.settings.allow_agent_control;
             // The command's own roots count as a pair, as given: the shared lookup fills a root the
             // command left out from Preferences, which would grant access the command didn't.
             let folders = if command_folders.read.is_some() || command_folders.write.is_some() {
                 command_folders.clone()
+            } else if !consent {
+                let Some(root) = &common_root else {
+                    return Err(
+                        "window automation consent is off or agent control is disabled; enable Let AI agents use this window and Allow Agent Control in Preferences › AI Integrations (with AI-MCP, use the ArtCraft Launcher's AI agents switch), then restart the MCP client; or restart with --root DIR, --automation-read-root DIR and/or --automation-write-root DIR for a scoped document session, or explicit --headless for standalone mode"
+                            .into(),
+                    );
+                };
+                folders(Some(root.clone()), Some(root.clone()))
             } else {
                 folders(wanted.read.first().cloned(), wanted.write.clone())
             };
-            // Agents the person let in get only folders; a session for others keeps `mcp`'s old reach.
-            let confine = allowed() && read_settings(&settings_dir).allow_agent_control;
-            let roots = roots_for(&folders, confine)?;
+            // A consent change must never turn a routed session into an unconfined one.
+            // Explicit command roots still authorize only their own kind of access.
+            let roots = roots_for(&folders, true)?;
             Ok(Arc::new(Headless { folders, roots }))
         };
         let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
@@ -381,7 +398,22 @@ impl LiveSessions {
         shared_cfg.launch_timeout = launch_timeout;
         shared_cfg.default_folder = default_folder.clone();
         let command_folders = folders(read_root, write_root);
-        Self { live: shared::Live::new(shared_cfg), make, config_dir, default_folder, command_folders, session: None, applied: None }
+        Self {
+            live: shared::Live::new(shared_cfg),
+            make,
+            config_dir,
+            default_folder,
+            command_folders,
+            common_root: kept_common_root,
+            allowed,
+            session: None,
+            applied: None,
+        }
+    }
+
+    fn window_allowed_now(&self) -> bool {
+        let prefs = read_prefs(&self.config_dir);
+        (self.allowed)(prefs.connect_agents) && prefs.settings.allow_agent_control
     }
 
     /// Whether the command was given folders of its own: then they alone count, as given (a root
@@ -434,6 +466,18 @@ impl Sessions for LiveSessions {
     fn session(&mut self) -> Result<&mut Automation, String> {
         let (folders, roots) = match self.live.resolve()? {
             Route::Headless(h) => (h.folders.clone(), h.roots.clone()),
+            Route::Window(_) if !self.window_allowed_now() => {
+                // A still-listening window does not authorize reuse of this CLI session.
+                let folders = if self.has_command_folders() {
+                    self.command_folders.clone()
+                } else if let Some(root) = &self.common_root {
+                    folders(Some(root.clone()), Some(root.clone()))
+                } else {
+                    return Err("window automation consent is off or agent control is disabled; restart with --root DIR or explicit automation roots for a scoped document session, or explicit --headless for standalone mode".into());
+                };
+                let roots = roots_for(&folders, true)?;
+                (folders, roots)
+            }
             Route::Window(_) => {
                 let folders = self.window_folders();
                 if self.session.is_some() && self.applied.as_ref().is_some_and(|(kept, confined)| *confined && *kept == folders) {
@@ -493,9 +537,14 @@ impl Sessions for LiveSessions {
                 (method, params)
             };
             match self.live.resolve()? {
-                Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
+                Route::Window(window) => {
+                    if !self.window_allowed_now() {
+                        return Err("window automation consent is off or agent control is disabled; window tools are unavailable".into());
+                    }
+                    window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?)
+                }
                 Route::Headless(_) => Err(format!(
-                    "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents on in ArtCraft Launcher › Settings › AI agents. The document tools work here."
+                    "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents let in (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents). The document tools work here."
                 )),
             }
         }))
@@ -503,7 +552,7 @@ impl Sessions for LiveSessions {
 
     fn instructions(&self) -> Option<&str> {
         Some(
-            "While PdfCraft's window is open and AI agents may use it (ArtCraft Launcher › Settings › AI agents), ui_state, ui_inspect, \
+            "While PdfCraft's window is open and AI agents may use it (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents), ui_state, ui_inspect, \
              ui_screenshot, ui_open, ui_command and control_call drive that window. The document tools work on documents this session \
              opens itself, not on the window's tabs: open and save files in the folders agent_folders names, and show a saved result in \
              the window with ui_open.",

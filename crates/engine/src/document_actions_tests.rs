@@ -378,8 +378,8 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     assert_eq!(log(&s, id), "second;");
 }
 
-/// Document-level scripts run once when the document also has an open action: they ran as the
-/// document was prepared, and the open action then runs in that realm without running them again.
+/// Document-level scripts run once when the document also has an open action: they run first as
+/// the document opens, and the open action then runs in that realm without running them again.
 #[test]
 fn document_scripts_run_once_before_the_open_action() {
     let bytes = form(
@@ -395,8 +395,8 @@ fn document_scripts_run_once_before_the_open_action() {
     assert_eq!(log(&s, id), "1");
 }
 
-/// Without an open action, document-level scripts that ran as the document was prepared don't
-/// run again when it is registered.
+/// Without an open action, document-level scripts that ran as the document opened don't run again
+/// for the next script.
 #[test]
 fn document_scripts_run_once_without_an_open_action() {
     let bytes = form(

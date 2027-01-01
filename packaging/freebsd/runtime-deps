@@ -1,0 +1,11 @@
+dbus
+fontconfig
+libX11
+libXcursor
+libXi
+libxkbcommon
+libXrender
+mesa-dri
+mesa-libs
+vulkan-loader
+wayland

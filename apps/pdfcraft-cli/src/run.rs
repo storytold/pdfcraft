@@ -182,11 +182,14 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
         None => None,
     };
     let mut auto = automation(args)?;
-    // Plain `mcp` follows the open window while the suite's AI-MCP flag is on, unless `--headless`
-    // says otherwise or there is no settings folder to find the window by.
-    let live_dir = if args.iter().any(|a| a == "--headless") || !craft::control::agents::mcp_flag() { None } else { super::agents::settings_dir() };
+    // Normal entry always uses the consent-aware router, including after consent is withdrawn.
+    // Only explicit `--headless` retains the legacy standalone mode.
+    let live_dir = if args.iter().any(|a| a == "--headless") { None } else { super::agents::settings_dir() };
     if let Some(dir) = live_dir {
         return mcp_live(dir, given, when_closed, flag(args, "--root").map(std::path::PathBuf::from), compact);
+    }
+    if !args.iter().any(|a| a == "--headless") && given.roots.is_none() && flag(args, "--root").is_none() {
+        return Err("mcp: window automation is unavailable; configure automation read/write roots for a scoped session".to_string().into());
     }
     if let Some(roots) = given.roots {
         let show = |root: Option<&Path>| root.map_or_else(|| "none".to_string(), |r| r.display().to_string());
@@ -208,8 +211,8 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     server.serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| CliError::Message(e.to_string()))
 }
 
-/// Plain `mcp` with the launcher's switch in play: the open window while the person lets agents
-/// use PdfCraft, otherwise a session without a window ([`super::agents`]).
+/// Plain `mcp` while agents may be let in: the open window while the person lets agents use
+/// PdfCraft, otherwise a session without a window ([`super::agents`]).
 #[cfg(feature = "mcp")]
 fn mcp_live(
     dir: std::path::PathBuf,
@@ -223,6 +226,9 @@ fn mcp_live(
     cfg.when_closed = when_closed;
     cfg.read_root = given.read;
     cfg.write_root = given.write;
+    // With consent, the common root intersects the saved agent folders in the maker below.
+    // Without consent it can supply the scope for a standalone document session.
+    cfg.common_root = root.clone();
     cfg.launch = std::env::current_exe().ok().and_then(|exe| craft::control::agents::launcher(&exe, APP_EXE));
     let make = Box::new(move |roots| {
         let a = pdfcraft_automation::Automation::new();
@@ -235,7 +241,7 @@ fn mcp_live(
     let mut server = pdfcraft_automation::mcp::McpServer::routed(LiveSessions::new(cfg, make)).with_compact(compact);
     let _ = writeln!(
         std::io::stderr().lock(),
-        "pdfcraft-cli: MCP server on stdio (protocol {}{}); the open PdfCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window; close stdin to stop",
+        "pdfcraft-cli: MCP server on stdio (protocol {}{}); the open PdfCraft window while agents may use it (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents), otherwise a session without a window; close stdin to stop",
         pdfcraft_automation::mcp::PROTOCOL_VERSIONS[0],
         if compact { ", compact tool list" } else { "" }
     );
