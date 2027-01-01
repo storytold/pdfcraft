@@ -1028,6 +1028,33 @@ fn scans_identity_fonts_and_long_documents() {
     assert_eq!(some.result(Rule::CharacterEncoding).unwrap().findings[0].page, Some(3));
 }
 
+/// "Image-only" is about the document: checking only its cover picture finds the text after it,
+/// and still says so when no page has text.
+#[test]
+fn a_page_range_does_not_make_a_document_image_only() {
+    let after_a_cover = |second: &str| {
+        pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".into(),
+                stream("q 200 0 0 200 0 0 cm /Im Do Q"),
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream"
+                    .into(),
+                FONT.into(),
+                "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Font << /F1 6 0 R >> >> >>".into(),
+                stream(second),
+            ],
+            "",
+        )
+    };
+    let cover = Options { pages: Some(vec![0]), ..Options::default() };
+    let report = check(&after_a_cover("BT /F1 12 Tf 10 10 Td (Hello) Tj ET"), &cover);
+    assert_eq!(status(&report, Rule::ImageOnly), Status::Passed);
+    let report = check(&after_a_cover("0 0 10 10 re f"), &cover);
+    assert_eq!(status(&report, Rule::ImageOnly), Status::Failed);
+}
+
 fn cid_encoding_pdf(encoding: &str, system: &str, to_unicode: bool) -> Document {
     let unicode = if to_unicode { "/ToUnicode 7 0 R" } else { "" };
     pdf(

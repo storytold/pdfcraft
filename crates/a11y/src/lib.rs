@@ -650,6 +650,12 @@ pub fn check(doc: &Document, options: &Options) -> Report {
     };
     let tagged = structure::has_struct_tree(doc);
     let scan = content::Scan::run(doc, &pages, &page_list);
+    // Whether the document is only images depends on every page, also with a page range.
+    let other_text = if options.pages.is_some() && options.rules.contains(&Rule::ImageOnly) && scan.has_images && !scan.has_text {
+        content::text_outside(doc, &pages, &page_list)
+    } else {
+        content::OtherText::None
+    };
     let mut tree_rules = structure::run(doc, &pages, &options.rules);
     let mut figure_bounds: Option<HashMap<pdfcraft_cos::ObjRef, (usize, [f64; 4])>> = None;
     let mut results = Vec::with_capacity(32);
@@ -664,6 +670,7 @@ pub fn check(doc: &Document, options: &Options) -> Report {
         }
         // `total` counts every finding; `findings` holds the first MAX_FINDINGS of them.
         let (mut findings, total) = match rule.category() {
+            Category::Document if rule == Rule::ImageOnly && other_text == content::OtherText::Found => (Vec::new(), 0),
             Category::Document => {
                 let found = content::document_rule(doc, rule, &pages, &scan);
                 let n = found.len();
@@ -696,12 +703,16 @@ pub fn check(doc: &Document, options: &Options) -> Report {
         }
         // A page read only in part may hold what the scan didn't find: text that makes the
         // document more than images, untagged content, or a font without Unicode mappings.
-        let unsure = !scan.incomplete.is_empty()
-            && match rule {
-                Rule::ImageOnly => !scan.has_text,
-                Rule::TaggedContent | Rule::CharacterEncoding => findings.is_empty(),
-                _ => false,
-            };
+        let unread = !scan.incomplete.is_empty();
+        let unsure = match rule {
+            Rule::ImageOnly => match other_text {
+                content::OtherText::Found => false,
+                content::OtherText::Unread => true,
+                content::OtherText::None => unread && !scan.has_text,
+            },
+            Rule::TaggedContent | Rule::CharacterEncoding => unread && findings.is_empty(),
+            _ => false,
+        };
         if unsure {
             results.push(RuleResult { rule, status: Status::Manual, findings: Vec::new() });
             continue;
