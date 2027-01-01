@@ -679,9 +679,23 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     // punctuation or a range sign, and read as a hyphen it joins the number to the digits beside
     // it, a run too long for any matcher. So a whole number found with the variants left as they
     // are is kept where the folded reading found nothing covering it. The same goes for an
-    // address with a soft hyphen after it.
+    // address with a soft hyphen beside it.
     let raw = if numeric { fold_digits(text) } else { text.to_vec() };
-    if raw != folded {
+    if raw != folded && !numeric {
+        // Two addresses with a soft hyphen between them: the folded reading can join the first to
+        // a part of the second, and both must be covered whole.
+        let covered = |r: &Range<usize>, out: &[Range<usize>]| out.iter().any(|o| o.start <= r.start && r.end <= o.end);
+        let extra: Vec<Range<usize>> = scan(f, &raw).into_iter().filter(|r| !covered(r, &out)).collect();
+        out.extend(extra);
+        out.sort_by_key(|r| r.start);
+        out.dedup_by(|next, last| {
+            let overlap = next.start < last.end;
+            if overlap {
+                last.end = last.end.max(next.end);
+            }
+            overlap
+        });
+    } else if raw != folded {
         let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
         let extra: Vec<Range<usize>> = scan(f, &raw)
             .into_iter()
@@ -755,6 +769,9 @@ mod tests {
         // One that only follows an address doesn't hide it.
         assert_eq!(found(Pattern::Email, "ann@example.com\u{AD}Tel"), ["ann@example.com"]);
         assert_eq!(found(Pattern::Email, "ann@example.com\u{AD}"), ["ann@example.com"]);
+        // Two addresses with one between them are covered whole.
+        let two = "ann@example.com\u{AD}bob.smith@host.org";
+        assert_eq!(found(Pattern::Email, two), [two]);
     }
 
     #[test]
