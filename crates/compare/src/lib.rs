@@ -91,6 +91,11 @@ enum Op {
 /// frontiers (O(D²) memory) stay small.
 const DIRECT: usize = 3000;
 
+/// At most eight elementary insertions/deletions when a long segment has no unique anchors.
+/// The fallback is exact within this distance; the frontier is just 19 slots and the saved
+/// frontier slices at most 99 entries. A replacement counts as deletion plus insertion.
+const REPEATED_EDIT_LIMIT: usize = 8;
+
 /// The edit script for `a` → `b`.
 fn diff(a: &[u64], b: &[u64], out: &mut Vec<Op>, depth: usize) {
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
@@ -103,8 +108,17 @@ fn diff(a: &[u64], b: &[u64], out: &mut Vec<Op>, depth: usize) {
     } else {
         let anchors = if depth > 8 { Vec::new() } else { anchors(ma, mb) };
         if anchors.is_empty() {
-            // A long stretch with nothing in common: one replacement.
-            replace(out);
+            // Long repeated passages can have no unique patience anchors even when only
+            // a few words changed. Find an exact script within a small, fixed edit-distance
+            // limit rather than guessing which occurrence of a repeated run matches.
+            // If that limit is exceeded, keep the original coarse replacement.
+            if depth <= 8
+                && let Some(ops) = myers_limited(ma, mb, REPEATED_EDIT_LIMIT)
+            {
+                out.extend(ops);
+            } else {
+                replace(out);
+            }
         } else {
             let (mut i, mut j) = (0, 0);
             for (x, y) in anchors {
@@ -163,11 +177,21 @@ fn anchors(a: &[u64], b: &[u64]) -> Vec<(usize, usize)> {
 
 /// Myers' diff of `a` and `b`: the edit script.
 fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
+    myers_limited(a, b, a.len() + b.len())
+        .unwrap_or_else(|| std::iter::repeat_n(Op::Delete, a.len()).chain(std::iter::repeat_n(Op::Insert, b.len())).collect())
+}
+
+/// An exact Myers script when its edit distance is at most `limit`, otherwise no script.
+/// Allocate by the limit rather than document length; a failed probe never builds an edit script.
+fn myers_limited(a: &[u64], b: &[u64], limit: usize) -> Option<Vec<Op>> {
     let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 {
-        return std::iter::repeat_n(Op::Delete, n).chain(std::iter::repeat_n(Op::Insert, m)).collect();
+    let max = (n + m).min(limit);
+    if n.abs_diff(m) > max {
+        return None;
     }
-    let max = n + m;
+    if n == 0 || m == 0 {
+        return Some(std::iter::repeat_n(Op::Delete, n).chain(std::iter::repeat_n(Op::Insert, m)).collect());
+    }
     let off = max as isize + 1;
     let mut v = vec![0usize; 2 * max + 3];
     // Frontier d only spans diagonals -d..=d: save just that slice.
@@ -193,8 +217,7 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
         }
     }
     if !found {
-        // Too different: replace everything.
-        return std::iter::repeat_n(Op::Delete, n).chain(std::iter::repeat_n(Op::Insert, m)).collect();
+        return None;
     }
     // Walk back through the saved frontiers.
     let mut ops = Vec::new();
@@ -219,7 +242,7 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
         y = prev_y;
     }
     ops.reverse();
-    ops
+    Some(ops)
 }
 
 fn hash(s: &str) -> u64 {
@@ -403,6 +426,96 @@ mod tests {
         let c = compare(&old, &new);
         assert_eq!(c.changes.len(), 5, "{:?}", c.changes.iter().map(|x| (x.kind, &x.old.text, &x.new.text)).collect::<Vec<_>>());
         assert_eq!(c.count(Kind::Replaced), 4);
+    }
+
+    #[test]
+    fn long_repeated_text_keeps_unchanged_words_between_replacements() {
+        // Original synthetic fixture: repeated ledger rows with no unique common anchors.
+        let body = "item quantity unit price ".repeat(500);
+        let old = words(&format!("draft {body}obsolete"), 0);
+        let new = words(&format!("final {body}current"), 0);
+        let c = compare(&old, &new);
+        let got: Vec<_> = c.changes.iter().map(|ch| (ch.kind, ch.old.text.as_str(), ch.new.text.as_str())).collect();
+        assert_eq!(got, [(Kind::Replaced, "draft", "final"), (Kind::Replaced, "obsolete", "current")]);
+    }
+
+    #[test]
+    fn shifted_repeated_passage_does_not_invent_edits_in_a_shared_run() {
+        // The small all-zero run happens to match at equal indices after the start
+        // is deleted, but the much longer unchanged body is shifted by one word.
+        // Check just below and above the direct Myers threshold as well as a longer case.
+        for n in [372, 373, 400] {
+            let body = format!("{}{}{}", "item price ".repeat(n), "0 ".repeat(9), "qty unit ".repeat(n));
+            let old = words(&format!("start {body}"), 0);
+            let new = words(&format!("{body}last"), 0);
+            let forward = compare(&old, &new);
+            let got: Vec<_> = forward.changes.iter().map(|ch| (ch.kind, ch.old.text.as_str(), ch.new.text.as_str())).collect();
+            assert_eq!(got, [(Kind::Deleted, "start", ""), (Kind::Inserted, "", "last")], "{n} repeats forward");
+            let reverse = compare(&new, &old);
+            let got: Vec<_> = reverse.changes.iter().map(|ch| (ch.kind, ch.old.text.as_str(), ch.new.text.as_str())).collect();
+            assert_eq!(got, [(Kind::Inserted, "", "start"), (Kind::Deleted, "last", "")], "{n} repeats reverse");
+        }
+    }
+
+    #[test]
+    fn competing_shift_does_not_invent_edits_in_a_long_repeated_block() {
+        for n in [449, 450] {
+            let f = format!("{}{}", "item price ".repeat(50), "net gross ".repeat(n));
+            let g = format!("{}{}", "gross ".repeat(300), "fee total ".repeat(100));
+            let old = words(&format!("start {f}{g}obsolete"), 0);
+            let new = words(&format!("{f}net {g}current"), 0);
+            let forward = compare(&old, &new);
+            let got: Vec<_> = forward.changes.iter().map(|ch| (ch.kind, ch.old.text.as_str(), ch.new.text.as_str())).collect();
+            assert_eq!(
+                got,
+                [(Kind::Deleted, "start", ""), (Kind::Inserted, "", "net"), (Kind::Replaced, "obsolete", "current")],
+                "{n} repeats forward"
+            );
+            let reverse = compare(&new, &old);
+            let got: Vec<_> = reverse.changes.iter().map(|ch| (ch.kind, ch.old.text.as_str(), ch.new.text.as_str())).collect();
+            assert_eq!(
+                got,
+                [(Kind::Inserted, "", "start"), (Kind::Deleted, "net", ""), (Kind::Replaced, "current", "obsolete")],
+                "{n} repeats reverse"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_myers_is_exact_at_the_edit_cap_and_refuses_beyond_it() {
+        let a = vec![1; 1501];
+        let mut b = a.clone();
+        for i in [3, 399, 799, 1199] {
+            b[i] = 2;
+        }
+        let ops = myers_limited(&a, &b, REPEATED_EDIT_LIMIT).unwrap();
+        assert_eq!(ops.iter().filter(|&&op| op != Op::Equal).count(), 8);
+        let (mut i, mut j) = (0, 0);
+        for op in ops {
+            match op {
+                Op::Equal => {
+                    assert_eq!(a[i], b[j]);
+                    i += 1;
+                    j += 1;
+                }
+                Op::Delete => i += 1,
+                Op::Insert => j += 1,
+            }
+        }
+        assert_eq!((i, j), (a.len(), b.len()));
+        b[1300] = 2;
+        assert!(myers_limited(&a, &b, REPEATED_EDIT_LIMIT).is_none());
+        assert!(myers_limited(&a, &b[..1492], REPEATED_EDIT_LIMIT).is_none());
+    }
+
+    #[test]
+    fn short_repeated_coincidence_does_not_replace_the_coarse_fallback() {
+        let same = "0 ".repeat(9);
+        let old = words(&format!("{}{same}{}", "old ".repeat(800), "draft ".repeat(800)), 0);
+        let new = words(&format!("{}{same}{}", "new ".repeat(800), "final ".repeat(800)), 0);
+        let c = compare(&old, &new);
+        assert_eq!(c.changes.len(), 1);
+        assert_eq!(c.count(Kind::Replaced), 1);
     }
 
     #[test]
