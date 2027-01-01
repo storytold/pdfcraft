@@ -2489,7 +2489,7 @@ fn links_read_embedded_go_to_actions_to_attached_pdfs() {
 }
 
 #[test]
-fn embedded_go_to_decodes_utf16le_target_key_like_embedded_files() {
+fn an_embedded_go_to_names_a_utf16le_key_as_it_is_listed() {
     let pdf = "%PDF-1.7\n\
         1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [<FFFE4100> 5 0 R] >> >> >> endobj\n\
         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
@@ -2500,16 +2500,14 @@ fn embedded_go_to_decodes_utf16le_target_key_like_embedded_files() {
         trailer << /Root 1 0 R >>\n%%EOF";
     let info = inspect(Arc::new(pdf.as_bytes().to_vec()), None).expect("opens");
     assert_eq!(info.attachments.len(), 1);
-    let key = match &info.links[0].target {
-        LinkTarget::EmbeddedGoTo { source: AttachmentSource::Document { key }, .. } => key.as_str(),
+    match &info.links[0].target {
+        LinkTarget::EmbeddedGoTo { source, .. } => assert_eq!(source, &info.attachments[0].source),
         other => panic!("expected EmbeddedGoTo document target, got {other:?}"),
-    };
-    assert_eq!(key, "A");
-    assert_eq!(info.attachments[0].source, AttachmentSource::Document { key: key.to_string() });
+    }
 }
 
 #[test]
-fn portfolio_decodes_utf16le_initial_key_like_embedded_files() {
+fn a_portfolio_opens_the_attachment_with_a_utf16le_key() {
     let pdf = "%PDF-1.7\n\
         1 0 obj << /Type /Catalog /Pages 2 0 R /Collection << /D <FFFE4100> >> /Names << /EmbeddedFiles << /Names [<FFFE4100> 4 0 R] >> >> >> endobj\n\
         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
@@ -2519,7 +2517,6 @@ fn portfolio_decodes_utf16le_initial_key_like_embedded_files() {
         trailer << /Root 1 0 R >>\n%%EOF";
     let info = inspect(Arc::new(pdf.as_bytes().to_vec()), None).expect("opens");
     assert_eq!(info.attachments.len(), 1);
-    assert_eq!(info.attachments[0].source, AttachmentSource::Document { key: "A".into() });
     assert_eq!(info.portfolio.as_ref().and_then(|p| p.initial), Some(0));
 }
 

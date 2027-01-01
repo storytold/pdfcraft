@@ -5,7 +5,7 @@ use super::model::{
     Annot3d, Annotation, AttachmentSource, DestView, Dimension3d, Field, FieldKind, Format3d, LayerOp, Link, LinkTarget, Popup, Projection3d,
     RemoteDestination, View3d, fill_group_text, link_replies, state_or_default,
 };
-use super::navigation::{name_tree_key_text, text_string};
+use super::navigation::text_string;
 use super::{Dictionary, DocInfo, Entry, HashMap, HashSet, Inspector, Object, ObjectId, OnceCell};
 
 /// References followed in a row to a 3D stream, as far as `Structure::dereference` follows them.
@@ -1037,7 +1037,7 @@ impl<'a> Inspector<'a> {
             Ok(n) => {
                 let Object::String(bytes, _) = self.resolve(n) else { return None };
                 // Converted as the EmbeddedFiles keys `DocInfo::attachments` lists are.
-                AttachmentSource::Document { key: spend(bytes, text_budget, name_tree_key_text)? }
+                AttachmentSource::Document { key: spend(bytes, text_budget, text_string)? }
             }
             Err(_) => {
                 let page = match self.resolve(t.get(b"P").ok()?) {

@@ -35,7 +35,7 @@ mod fields;
 mod tags;
 
 use carry::{Mark, source_outline, write_outline_level};
-pub(crate) use carry::{key_text, set_attachments, set_attachments_exact};
+pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
     CombineOutcome, Combiner, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with, combine_with,
     extract_pages, split, split_ranges,
@@ -190,7 +190,8 @@ pub fn insert_file_pages_with_attachments(
             let existing = attachments.len();
             attachments.append(&mut incoming);
             carry::uniquify_keys(&mut attachments);
-            added_attachments = attachments[existing..].iter().map(|(k, _)| carry::key_text(k)).collect();
+            // As `attachment_keys` lists them.
+            added_attachments = attachments[existing..].iter().map(|(k, _)| pdfcraft_cos::PdfString::literal(k.clone()).to_text()).collect();
             set_attachments_exact(dst, attachments)?;
         }
     }

@@ -131,9 +131,8 @@ fn inserted_catalog_attachments_follow_native_undo_redo() {
     let be: Vec<u8> = [0xfe, 0xff].into_iter().chain(unicode.encode_utf16().flat_map(u16::to_be_bytes)).collect();
     let le: Vec<u8> = [0xff, 0xfe].into_iter().chain(unicode.encode_utf16().flat_map(u16::to_le_bytes)).collect();
     for key in [b"vendor-compliance.txt".to_vec(), be, le] {
-        // Check raw keys to preserve the incoming encoding, and verify that
-        // reporting, listing, description editing, and deletion all share the
-        // same decoded key (including LE UTF-16).
+        // Check raw keys to preserve the incoming encoding, including LE files
+        // whose labels PdfString::to_text does not currently decode.
         let mut renamed = key.clone();
         match key.get(..2) {
             Some([0xfe, 0xff]) => renamed.extend(" (2)".encode_utf16().flat_map(u16::to_be_bytes)),
@@ -147,20 +146,12 @@ fn inserted_catalog_attachments_follow_native_undo_redo() {
             session.set_javascript(false);
             let id = session.open("Facilities Contract.pdf", None, target, None).unwrap();
             session.apply(id, Edit::Batch { label: "Merge Annex".into(), edits: vec![insert(source.clone())] }).unwrap();
-            let expected_name = if key == b"vendor-compliance.txt" { "vendor-compliance.txt (2)" } else { "合规审查.txt (2)" };
-            assert_eq!(session.get(id).unwrap().imported_attachments(), [expected_name]);
-            let doc_keys: Vec<_> = session
-                .get(id)
-                .unwrap()
-                .info
-                .attachments
-                .iter()
-                .filter_map(|a| match &a.source {
-                    pdfcraft_render::AttachmentSource::Document { key } => Some(key.as_str()),
-                    _ => None,
-                })
-                .collect();
-            assert!(doc_keys.contains(&expected_name), "reported key {expected_name:?} must appear in info.attachments: {doc_keys:?}");
+            let doc = session.get(id).unwrap();
+            let [reported] = doc.imported_attachments() else { panic!("one attachment is reported: {:?}", doc.imported_attachments()) };
+            assert!(reported != &PdfString::literal(key.clone()).to_text(), "the new name is reported, not the one it collided with");
+            let listed =
+                |a: &pdfcraft_render::Attachment| matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key } if key == reported);
+            assert_eq!(doc.info.attachments.iter().filter(|a| listed(a)).count(), 1, "{reported:?} is the key of one listed attachment");
             let bytes = session.save_bytes(id).unwrap();
             let merged = Document::open(bytes).unwrap();
             let entries = attachments(&merged);

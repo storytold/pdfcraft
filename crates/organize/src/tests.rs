@@ -5966,3 +5966,19 @@ fn insert_file_pages_carries_and_reports_attachments_only_for_whole_file() {
     assert!(outcome.attachments.is_empty());
     assert_eq!(attachment_keys(&dst), ["only.txt"]);
 }
+
+/// Two attachments whose keys are different bytes: deleting the one keyed with the other UTF-16 byte order leaves the
+/// plain `A`.
+#[test]
+fn deleting_an_attachment_with_a_utf16le_key_leaves_the_one_with_a_plain_key() {
+    let mut doc = open(fixture());
+    add_attachment(&mut doc, "A", b"plain", None, None, None).unwrap();
+    add_attachment(&mut doc, "B", b"utf-16le", None, None, None).unwrap();
+    let mut entries = crate::attachments::entries(&doc);
+    entries[1].0 = vec![0xff, 0xfe, 0x41, 0x00];
+    let plain = entries[0].clone();
+    crate::import::set_attachments_exact(&mut doc, entries).unwrap();
+    let key = attachment_keys(&doc).into_iter().next_back().unwrap();
+    delete_attachment(&mut doc, &key).unwrap();
+    assert_eq!(crate::attachments::entries(&doc), [plain]);
+}
