@@ -599,9 +599,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
-        if !cx.imported_attachments.is_empty() {
-            notices.push(EditNotice::ImportedAttachments(std::mem::take(&mut cx.imported_attachments)));
-        }
+        let attachments = std::mem::take(&mut cx.imported_attachments);
+        notices.extend((!attachments.is_empty()).then_some(EditNotice::ImportedAttachments(attachments)));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
