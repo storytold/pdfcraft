@@ -1,8 +1,9 @@
 //! The comment list and its summary.
 
 /// The comment list, read from the object graph (as `inspect` lists comments).
-pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_render::Annotation> {
-    let mut list: Vec<pdfcraft_render::Annotation> = pdfcraft_annot::summaries(doc)
+pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> (Vec<pdfcraft_render::Annotation>, bool) {
+    let (comments, truncated) = pdfcraft_annot::summaries_with_status(doc);
+    let mut list: Vec<pdfcraft_render::Annotation> = comments
         .into_iter()
         .map(|s| pdfcraft_render::Annotation {
             page: s.page,
@@ -31,7 +32,7 @@ pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_render:
         .collect();
     pdfcraft_render::link_replies(&mut list);
     pdfcraft_render::fill_group_text(&mut list);
-    list
+    (list, truncated)
 }
 
 /// Order of Summarize Comments.

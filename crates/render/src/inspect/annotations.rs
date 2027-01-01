@@ -434,7 +434,7 @@ impl<'a> Inspector<'a> {
         let mut kept = 0usize;
         // Once the comment budget is spent, comments are no longer built, but links and attachments
         // are still listed.
-        let mut comments_full = false;
+        info.comments_truncated = false;
         // Link JavaScript has its own source budget, apart from link text (#2081).
         let mut scripts = LinkScripts::default();
         for (page, index, a) in entries {
@@ -461,7 +461,7 @@ impl<'a> Inspector<'a> {
             if matches!(subtype.as_str(), "Widget" | "Popup" | "Screen" | "Movie" | "RichMedia" | "3D" | "PrinterMark" | "TrapNet" | "Watermark") {
                 continue;
             }
-            if comments_full {
+            if info.comments_truncated {
                 continue;
             }
             // Text that trims to nothing is not kept, so `retained` never sees it: charge what is
@@ -475,7 +475,7 @@ impl<'a> Inspector<'a> {
                 .fold(0, usize::saturating_add);
             // (charged once: below, by the larger of these raw bytes and what the annotation keeps)
             if kept.saturating_add(raw) > MAX_ANNOTATION_BYTES {
-                comments_full = true;
+                info.comments_truncated = true;
                 continue;
             }
             let rect = self.rect4(d.get(b"Rect").unwrap_or(&Object::Null));
@@ -583,7 +583,7 @@ impl<'a> Inspector<'a> {
             };
             kept = kept.saturating_add(retained(&annotation).max(raw));
             if kept > MAX_ANNOTATION_BYTES {
-                comments_full = true;
+                info.comments_truncated = true;
                 continue;
             }
             info.annotations.push(annotation);

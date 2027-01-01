@@ -33,6 +33,26 @@ fn fixture() -> Document {
     Document::open(Arc::new(out)).expect("opens")
 }
 
+#[test]
+fn a_font_listed_in_annots_cannot_make_a_comment_name_ambiguous() {
+    let mut doc = fixture();
+    let page = page_refs(&doc).unwrap()[0];
+    let mut note = Dict::new();
+    note.set(b"Subtype".to_vec(), Object::name("Text"));
+    note.set(b"NM".to_vec(), pdfcraft_cos::PdfString::text("note"));
+    let mut other = note.clone();
+    other.set(b"Type".to_vec(), Object::name("Font"));
+    other.set(b"Subtype".to_vec(), Object::name("Type1"));
+    for kind in [Object::Null, Object::Ref(ObjRef::new(900, 0)), Object::name("Annot")] {
+        note.set(b"Type".to_vec(), kind);
+        doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Dict(note.clone()), Object::Dict(other.clone())]))).unwrap();
+        assert!(!name_is_shared(&doc, "note"));
+        let (listed, truncated) = summaries_with_status(&doc);
+        assert!(!truncated);
+        assert_eq!(listed.iter().filter(|c| c.name.as_deref() == Some("note")).count(), 1);
+    }
+}
+
 fn meta(id: &str) -> Meta {
     Meta { date: Some("D:20261001120000Z".into()), id: id.into() }
 }

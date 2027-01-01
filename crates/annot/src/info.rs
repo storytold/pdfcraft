@@ -142,10 +142,24 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
-/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
+/// Bytes of comment text and geometry [`summaries`] keeps in all.
+const MAX_SUMMARY_BYTES: usize = 64 << 20;
+
+/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge. The comments
+/// read before the text and geometry copied out of the file pass 64 MiB (`MAX_SUMMARY_BYTES`)
+/// are listed whole; the rest are not listed, as `pdfcraft_render::inspect` stops at its bound,
+/// so no entry is listed without the quads, name or state that say what it is and what it covers.
+/// A name that is unique in this list may not be unique in the document: ask [`name_is_shared`].
 pub fn summaries(doc: &Document) -> Vec<Summary> {
+    summaries_with_status(doc).0
+}
+
+/// The listed comments and whether the reading ended before the list was complete.
+pub fn summaries_with_status(doc: &Document) -> (Vec<Summary>, bool) {
+    let mut truncated = false;
     let mut out = Vec::new();
-    let Ok(pages) = page_refs(doc) else { return out };
+    let mut left = MAX_SUMMARY_BYTES;
+    let Ok(pages) = page_refs(doc) else { return (out, true) };
     let lists: Vec<Vec<Object>> = pages.iter().map(|p| annots(doc, *p)).collect();
     // Where each annotation is first listed, so a reply's `/IRT` finds its parent by reference.
     let mut slots: std::collections::HashMap<ObjRef, (usize, usize)> = std::collections::HashMap::new();
@@ -156,10 +170,16 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             }
         }
     }
-    for (page, list) in lists.iter().enumerate() {
+    'pages: for (page, list) in lists.iter().enumerate() {
         for (index, entry) in list.iter().enumerate() {
             let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
             let Some(d) = obj.as_dict() else { continue };
+            if let Some(kind) = d.get(b"Type").map(|o| doc.resolve(o))
+                && !matches!(&*kind, Object::Null | Object::Ref(_))
+                && kind.as_name() != Some(b"Annot")
+            {
+                continue;
+            }
             let Some(subtype) = d.name(b"Subtype").map(|s| String::from_utf8_lossy(s).into_owned()) else { continue };
             if !is_comment_subtype(&subtype) {
                 continue;
@@ -221,7 +241,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             let grouped = d.name(b"RT") == Some(b"Group");
             let cross_page = grouped && parent.is_some_and(|(p, _)| p != page);
             let (parent, in_reply_to) = if cross_page { (None, None) } else { (parent, in_reply_to) };
-            out.push(Summary {
+            let summary = Summary {
                 page,
                 index,
                 subtype,
@@ -251,11 +271,97 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 points,
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
-            });
+            };
+            // The text and geometry copied out of the file are charged to one allowance: many
+            // comments sharing one large string (or one shared quad list) would otherwise each
+            // keep a copy. A comment that does not fit is not listed, and nor is any after it:
+            // listing it without its payload would show a redaction mark by its whole `/Rect`
+            // instead of its quads and read a status reply as an empty one.
+            let cost = [&summary.author, &summary.contents, &summary.modified, &summary.name, &summary.in_reply_to, &summary.state, &summary.intent]
+                .iter()
+                .map(|s| s.as_ref().map_or(0, String::len))
+                .sum::<usize>()
+                .saturating_add(summary.subtype.len())
+                .saturating_add(summary.quads.len().saturating_mul(32))
+                .saturating_add(summary.points.len().saturating_mul(8))
+                .saturating_add(std::mem::size_of::<Summary>());
+            let Some(rest) = left.checked_sub(cost) else {
+                truncated = true;
+                break 'pages;
+            };
+            left = rest;
+            out.push(summary);
         }
     }
     out.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
-    out
+    (out, truncated)
+}
+
+/// Whether two or more comments of the document have the `/NM` `name`, read as [`summaries`]
+/// reads it but of every comment, those past its bound too: an id names one comment only when
+/// no other in the whole document has it. An annotation or `/Annots` array listed more than once
+/// counts once, as `pdfcraft_render::inspect` lists it.
+pub fn name_is_shared(doc: &Document, name: &str) -> bool {
+    let Ok(pages) = page_refs(doc) else { return false };
+    let mut arrays = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    // Whether each `/NM` given by reference is `name`: many comments can share one long string,
+    // which is then decoded once.
+    let mut by_ref: std::collections::HashMap<ObjRef, bool> = std::collections::HashMap::new();
+    let mut found = false;
+    for page in pages {
+        if let Some(r) = doc.get(page).as_dict().and_then(|d| d.reference(b"Annots"))
+            && !arrays.insert(final_ref(doc, r))
+        {
+            continue;
+        }
+        for entry in annots(doc, page) {
+            let obj = match entry.as_ref() {
+                Some(r) => {
+                    let r = final_ref(doc, r);
+                    if !seen.insert(r) {
+                        continue;
+                    }
+                    doc.get(r)
+                }
+                None => doc.resolve(&entry),
+            };
+            let Some(d) = obj.as_dict() else { continue };
+            if let Some(kind) = d.get(b"Type").map(|o| doc.resolve(o))
+                && !matches!(&*kind, Object::Null | Object::Ref(_))
+                && kind.as_name() != Some(b"Annot")
+            {
+                continue;
+            }
+            if !d.name(b"Subtype").is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(s))) {
+                continue;
+            }
+            let is_name = || text_value(doc, d, b"NM").as_deref() == Some(name);
+            let named = match d.reference(b"NM") {
+                Some(mut r) => {
+                    // Match Document::resolve (initial lookup and up to 32 further hops).
+                    // An unresolved tail is not a name and must not poison the cache for
+                    // a shorter chain reaching the same object.
+                    for _ in 0..32 {
+                        let Object::Ref(next) = &*doc.get(r) else { break };
+                        r = *next;
+                    }
+                    if matches!(&*doc.get(r), Object::Ref(_)) {
+                        continue;
+                    }
+                    *by_ref.entry(r).or_insert_with(is_name)
+                }
+                None => is_name(),
+            };
+            if named {
+                if found {
+                    return true;
+                }
+                found = true;
+            }
+        }
+    }
+    false
 }
 
 /// Change a comment's author (`/T`), subject (`/Subj`) and, for notes, icon (`/Name`, redrawn).
