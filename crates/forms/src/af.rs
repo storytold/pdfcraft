@@ -412,6 +412,17 @@ mod pm_marker_tests {
         assert_eq!(parse_date("05/09/2026 5:30 p", "mm/dd/yyyy h:MM").map(|d| d.hh), Some(17));
         assert_eq!(parse_date("05/09/2026 5:30 pm", "mm/dd/yyyy h:MM").map(|d| d.hh), Some(17));
     }
+
+    /// "5:30 p.m." used to be accepted as half past five in the morning, and "12:15 a.m." as noon.
+    #[test]
+    fn dotted_am_and_pm_are_read_as_am_and_pm() {
+        let f = Format::Time("h:MM tt".into());
+        for (typed, shown) in [("5:30 p.m.", "5:30 pm"), ("5:30 P.M.", "5:30 pm"), ("5:30 p. m.", "5:30 pm"), ("12:15 a.m.", "12:15 am")] {
+            assert_eq!(keystroke(&f, "time", typed).as_deref(), Ok(typed));
+            assert_eq!(format_value(&f, typed), shown, "{typed}");
+        }
+        assert_eq!(parse_date("2026 05 Sep. 5:30", "yyyy dd mmm HH:MM").map(|d| d.hh), Some(5), "a dot after \"Sep\" is no PM marker");
+    }
 }
 
 #[cfg(test)]

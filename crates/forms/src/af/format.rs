@@ -385,11 +385,13 @@ fn read_date(english: &str, fmt: &str, names: &DateNames, century_split: i32) ->
         return None;
     }
     let lower = t.to_lowercase();
+    // "pm", or with the dots it is often written with: "p.m.", "p. m.".
+    let written = |forms: [&str; 3]| forms.iter().any(|f| lower.contains(f));
     // A bare trailing "p" ("5:30p") only counts when it follows a digit, not a word like "Sep".
     let bare_p = lower.strip_suffix('p').is_some_and(|rest| rest.trim_end().ends_with(|c: char| c.is_ascii_digit()));
-    let pm = lower.contains("pm") || bare_p;
+    let pm = written(["pm", "p.m", "p. m"]) || bare_p;
     let bare_a = lower.strip_suffix('a').is_some_and(|rest| rest.trim_end().ends_with(|c: char| c.is_ascii_digit()));
-    let am = lower.contains("am") || bare_a;
+    let am = written(["am", "a.m", "a. m"]) || bare_a;
     // Tokens: runs of digits (kept as text, so a run can be split between fields typed without
     // separators) and month names.
     let mut nums: VecDeque<String> = VecDeque::new();
