@@ -38,6 +38,9 @@ const WHEEL_ZOOM: f64 = 0.004;
 /// A page and the model's position in its `/Annots`.
 type ModelKey = (usize, usize);
 
+/// A model to read, and the document's edit generation, since an edit can renumber the models.
+type ReadKey = (ModelKey, Option<u64>);
+
 /// What a key does to the focused model.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ModelStep {
@@ -55,8 +58,8 @@ pub(crate) enum ModelStep {
 #[derive(Default)]
 pub(crate) struct ModelViews {
     models: HashMap<ModelKey, Model>,
-    /// Reads models, one at a time; keyed by the document's edit generation too, since an edit can renumber them.
-    reads: Option<JobQueue<(ModelKey, Option<u64>), Result<Read, Unreadable>>>,
+    /// Reads models, one at a time.
+    reads: Option<JobQueue<ReadKey, Result<Read, Unreadable>>>,
     /// Draws pictures, one at a time; keyed by [`Model::id`], so none is taken for a model read since.
     draws: Option<JobQueue<u64, Drawn>>,
     /// The edit generation the models were read, or last checked, at, and the annotations listed then.
