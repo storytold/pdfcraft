@@ -641,7 +641,8 @@ fn whole_phone(found: &[char]) -> bool {
         return true;
     }
     let groups: Vec<usize> = found.split(|c| !c.is_ascii_digit()).map(<[char]>::len).filter(|&n| n > 0).collect();
-    let area_code = found.iter().find(|c| c.is_ascii_digit()) == Some(&'0') && groups.first().is_some_and(|&n| n >= 2);
+    // A date and hour ("01.10.2026 12") also starts with a 0.
+    let area_code = found.iter().find(|c| c.is_ascii_digit()) == Some(&'0') && groups.first().is_some_and(|&n| n >= 2) && date(found, 0).is_none();
     area_code || matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
 }
 
@@ -778,6 +779,7 @@ mod tests {
         // So is each of two phone numbers, and a year range still is none.
         assert_eq!(found(Pattern::Phone, "030 12345678\u{AD}030 87654321"), ["030 12345678", "030 87654321"]);
         assert_eq!(found(Pattern::Phone, "Vol. 43 (1995) 1987\u{AD}1999"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Phone, "01.10.2026 12\u{2013}14"), Vec::<String>::new());
     }
 
     #[test]
