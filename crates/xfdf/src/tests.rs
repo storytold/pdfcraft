@@ -191,6 +191,50 @@ fn a_replace_text_pair_survives_an_xfdf_round_trip() {
     assert!(summaries(&dst).iter().all(|s| s.subtype != "Caret"), "the caret goes with the strikeout");
 }
 
+/// XFDF calls the two reply types `group` and `reply`. The PDF's own names for them, `Group` and
+/// `R`, mean nothing to another reader, which then shows a Replace Text pair as two comments.
+#[test]
+fn reply_types_are_written_in_the_words_of_xfdf() {
+    let mut src = blank();
+    let note = |name: &str| NewAnnotation {
+        page: 0,
+        shape: Shape::Note { at: [100.0, 500.0], icon: Default::default() },
+        style: Style::default(),
+        contents: name.into(),
+        author: "Ada".into(),
+    };
+    for name in ["first", "grouped", "reply"] {
+        add_annotation(&mut src, &note(name), &Meta { date: None, id: name.into() }).unwrap();
+    }
+    let page = pdfcraft_model::pages(&src)[0].obj;
+    let annots = src.get(page).as_dict().unwrap().get(b"Annots").and_then(|a| src.resolve(a).as_array().cloned()).unwrap();
+    let named = |doc: &Document, name: &str| {
+        let has = |r: &ObjRef| doc.get(*r).as_dict().and_then(|d| common::text_of(doc, d, b"NM")).as_deref() == Some(name);
+        annots.iter().filter_map(Object::as_ref).find(has).unwrap()
+    };
+    let first = named(&src, "first");
+    for (name, rt) in [("grouped", "Group"), ("reply", "R")] {
+        let r = named(&src, name);
+        src.update_dict(r, |d| {
+            d.set(b"IRT".to_vec(), Object::Ref(first));
+            d.set(b"RT".to_vec(), Object::name(rt));
+        })
+        .unwrap();
+    }
+
+    let xfdf = export_xfdf(&src, true, false, "a.pdf");
+    let xml = common::parse_form_xml(&xfdf).unwrap();
+    let reply_type = |name: &str| xml.descendants().find(|n| n.attr("name") == Some(name)).unwrap().attr("replyType");
+    assert_eq!(reply_type("first"), None, "{xfdf}");
+    assert_eq!(reply_type("grouped"), Some("group"), "{xfdf}");
+    assert_eq!(reply_type("reply"), Some("reply"), "{xfdf}");
+
+    let mut dst = blank();
+    import(&mut dst, xfdf.as_bytes()).unwrap();
+    let grouped: Vec<String> = summaries(&dst).into_iter().filter(|s| s.is_group_member()).filter_map(|s| s.contents).collect();
+    assert_eq!(grouped, ["grouped"], "only the grouped comment comes back as one");
+}
+
 /// Review on #5689 (CodeRabbit): XFDF links a reply to its target by the target's `name`, so a
 /// group whose primary has no `/NM` lost its `inreplyto` on export and came back as two loose
 /// comments. Both layouts: the caret primary (this PR) and the strikeout primary (older files).

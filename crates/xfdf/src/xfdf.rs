@@ -410,7 +410,6 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
                 (b"Subj", "subject"),
                 (b"M", "date"),
                 (b"CreationDate", "creationdate"),
-                (b"RT", "replyType"),
                 (b"State", "state"),
                 (b"StateModel", "statemodel"),
                 (b"Name", "icon"),
@@ -418,6 +417,12 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
                 if let Some(v) = text_of(doc, &d, key) {
                     let _ = write!(attrs, " {attr}=\"{}\"", esc(&v));
                 }
+            }
+            // XFDF has its own words for `/RT`: `group` and `reply`, not the PDF names Group and R.
+            match text_of(doc, &d, b"RT").as_deref() {
+                Some("Group") => attrs.push_str(" replyType=\"group\""),
+                Some("R") => attrs.push_str(" replyType=\"reply\""),
+                _ => {}
             }
             let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
             let _ = write!(attrs, " flags=\"{}\"", format_flags(flags));
