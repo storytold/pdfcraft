@@ -871,39 +871,56 @@ pub(crate) fn page_parts(
     let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
-    boxes
+    // The masks come first, so a paragraph that overlaps one ranks over it and keeps the pointer.
+    let mut parts = mask_parts(session, doc, page, placed, &xf);
+    parts.extend(boxes.iter().enumerate().filter(|(block, _)| Some(*block) != open).filter_map(|(block, &bounds)| {
+        let reach = if adding_text { bounds } else { reach_of(&boxes, block, upright) }.intersect(placed.rect);
+        if !reach.is_positive() {
+            return None;
+        }
+        let shape = if adding_text || !upright {
+            HitShape::Rect(reach)
+        } else {
+            let inner = (bounds.width() / 4.0).min(EDGE_REACH);
+            let left = (bounds.left() + inner).clamp(reach.left(), reach.right());
+            let right = (bounds.right() - inner).clamp(reach.left(), reach.right());
+            let top = bounds.top().clamp(reach.top(), reach.bottom());
+            let bottom = bounds.bottom().clamp(reach.top(), reach.bottom());
+            HitShape::Polygon(vec![
+                egui::pos2(reach.left(), reach.top()),
+                egui::pos2(left, reach.top()),
+                egui::pos2(left, top),
+                egui::pos2(right, top),
+                egui::pos2(right, reach.top()),
+                egui::pos2(reach.right(), reach.top()),
+                egui::pos2(reach.right(), reach.bottom()),
+                egui::pos2(right, reach.bottom()),
+                egui::pos2(right, bottom),
+                egui::pos2(left, bottom),
+                egui::pos2(left, reach.bottom()),
+                egui::pos2(reach.left(), reach.bottom()),
+            ])
+        };
+        Some(PagePart::new(Owner::Paragraph { block }, page, shape, PageLayer::Text).cursor(cursor))
+    }));
+    parts
+}
+
+/// The parts of the paragraphs on `page` that are drawn as a clipping path: each senses hover alone and says in
+/// its tooltip why it can't be edited (#4786), so presses go on to the tool beneath.
+fn mask_parts(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize, placed: &PlacedPage, xf: &PageXform) -> Vec<PagePart> {
+    blocks_of(session, doc, page)
         .iter()
         .enumerate()
-        .filter(|(block, _)| Some(*block) != open)
-        .filter_map(|(block, &bounds)| {
-            let reach = if adding_text { bounds } else { reach_of(&boxes, block, upright) }.intersect(placed.rect);
-            if !reach.is_positive() {
-                return None;
-            }
-            let shape = if adding_text || !upright {
-                HitShape::Rect(reach)
-            } else {
-                let inner = (bounds.width() / 4.0).min(EDGE_REACH);
-                let left = (bounds.left() + inner).clamp(reach.left(), reach.right());
-                let right = (bounds.right() - inner).clamp(reach.left(), reach.right());
-                let top = bounds.top().clamp(reach.top(), reach.bottom());
-                let bottom = bounds.bottom().clamp(reach.top(), reach.bottom());
-                HitShape::Polygon(vec![
-                    egui::pos2(reach.left(), reach.top()),
-                    egui::pos2(left, reach.top()),
-                    egui::pos2(left, top),
-                    egui::pos2(right, top),
-                    egui::pos2(right, reach.top()),
-                    egui::pos2(reach.right(), reach.top()),
-                    egui::pos2(reach.right(), reach.bottom()),
-                    egui::pos2(right, reach.bottom()),
-                    egui::pos2(right, bottom),
-                    egui::pos2(left, bottom),
-                    egui::pos2(left, reach.bottom()),
-                    egui::pos2(reach.left(), reach.bottom()),
-                ])
-            };
-            Some(PagePart::new(Owner::Paragraph { block }, page, shape, PageLayer::Text).cursor(cursor))
+        .filter(|(_, l)| l.clips)
+        .filter_map(|(block, l)| {
+            let mask = text_box(xf, &doc.info, page, l).intersect(placed.rect);
+            mask.is_positive().then(|| {
+                PagePart::new(Owner::Mask { block }, page, HitShape::Rect(mask), PageLayer::Text)
+                    .hover_only()
+                    .tip_below()
+                    .tip(tl!("This text is drawn as a clipping mask for the artwork behind it, so it can't be edited."))
+            })
         })
         .collect()
 }
@@ -1071,7 +1088,7 @@ pub(crate) fn paragraph_controls(
         let clip = xf.rect.intersect(geo.viewport);
         outline_closed(ui, body, session, page, &boxes, clip);
         let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
-        outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
+        outline_masks(ui, body, &masks, clip);
         draw_move(ui, body, session, page, &boxes, press);
         let held = blocks
             .iter()
@@ -1155,21 +1172,13 @@ fn outline_closed(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession,
 
 /// Paragraphs drawn as a clipping path get no box to click, but a grey outline and a tooltip say why
 /// they can't be edited, so a page of masks doesn't look as if it had no text (#4786). The tooltip
-/// is left to an editable paragraph under the pointer (`over_paragraph`).
-fn outline_masks(ui: &mut egui::Ui, body: &PageBody<'_>, page: usize, masks: &[Rect], clip: Rect, over_paragraph: bool) {
+/// is the mask's page part's ([`mask_parts`]).
+fn outline_masks(ui: &mut egui::Ui, body: &PageBody<'_>, masks: &[Rect], clip: Rect) {
     if masks.is_empty() {
         return;
     }
     let paths: Vec<BezPath> = masks.iter().take(MAX_OUTLINES).map(|m| rect_path(doc_rect(&body.view, *m))).collect();
     let _ = SelectionOutline::faint(tl!("Text drawn as a clipping mask").to_string(), &paths).show_at(ui, clip);
-    if over_paragraph {
-        return;
-    }
-    for (i, m) in masks.iter().enumerate() {
-        let id = ui.make_persistent_id(("clipping-mask", page, i));
-        let tip = ui.interact(m.intersect(clip), id, egui::Sense::hover());
-        tip.on_hover_text(tl!("This text is drawn as a clipping mask for the artwork behind it, so it can't be edited.").to_string());
-    }
 }
 
 /// The box of the paragraph being dragged, where the pass's press has taken it.

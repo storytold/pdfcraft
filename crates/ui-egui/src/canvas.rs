@@ -1503,7 +1503,7 @@ fn route_press(
                 session.sign.field = Some(field.name.clone());
             }
         }
-        Owner::Badge { .. } => {}
+        Owner::Badge { .. } | Owner::Mask { .. } => {}
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
@@ -1620,7 +1620,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         _ => None,
     };
     out.link_arrow = parts_out.arrow;
-    out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. }));
+    out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. } | Owner::Mask { .. }));
     // The pointer entering or leaving a form widget runs its Mouse Enter and Exit scripts, once per real run.
     if body.pass.is_some() {
         let widget = crate::forms_ui::hovered(cx.form, parts_out.hovered.as_ref().map(|(owner, _)| owner));
