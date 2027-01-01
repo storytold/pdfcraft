@@ -681,9 +681,9 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     // are is kept where the folded reading found nothing covering it. The same goes for an
     // address with a soft hyphen beside it.
     let raw = if numeric { fold_digits(text) } else { text.to_vec() };
-    if raw != folded && !numeric {
-        // Two addresses with a soft hyphen between them: the folded reading can join the first to
-        // a part of the second, and both must be covered whole.
+    if raw != folded && (!numeric || pattern == Pattern::CreditCard) {
+        // Two addresses or cards with a soft hyphen between them: the folded reading can join a part
+        // of one to the other, and both must be covered whole.
         let covered = |r: &Range<usize>, out: &[Range<usize>]| out.iter().any(|o| o.start <= r.start && r.end <= o.end);
         let extra: Vec<Range<usize>> = scan(f, &raw).into_iter().filter(|r| !covered(r, &out)).collect();
         out.extend(extra);
@@ -772,6 +772,8 @@ mod tests {
         // Two addresses with one between them are covered whole.
         let two = "ann@example.com\u{AD}bob.smith@host.org";
         assert_eq!(found(Pattern::Email, two), [two]);
+        let two = "4111 1111 1111 1111\u{AD}4111 1111 1111 1111";
+        assert_eq!(found(Pattern::CreditCard, two), [two]);
     }
 
     #[test]
