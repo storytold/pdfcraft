@@ -6733,6 +6733,41 @@ fn buttons_and_signature_fields_show_their_border_settings() {
     }
 }
 
+/// A button's icon stays inside its border, also a thick or a beveled one (twice as wide), unless
+/// `/IF /FB` asks for the whole widget.
+#[test]
+fn a_button_icon_stays_inside_a_thick_border() {
+    let mut doc = one_page();
+    let name = add_field(&mut doc, 0, [50.0, 600.0, 250.0, 700.0], &NewField::Image, None).unwrap();
+    // Twice as wide as high, like the button: the icon fills the room it gets.
+    let img = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![0; 24])));
+    set_button_icon(&mut doc, &name, img, (4, 2)).unwrap();
+    let button = field(&fields(&doc), &name).widgets[0].obj;
+    // The icon's left, bottom, right and top edge in the 200×100 button.
+    let mut icon = |style: BorderStyle, whole: bool| -> [f64; 4] {
+        doc.update_dict(button, |d| {
+            let mut mk = d.get(b"MK").and_then(|m| m.as_dict().cloned()).unwrap();
+            let mut fit = Dict::new();
+            fit.set(b"FB".to_vec(), Object::Bool(whole));
+            mk.set(b"IF".to_vec(), Object::Dict(fit));
+            d.set(b"MK".to_vec(), Object::Dict(mk));
+        })
+        .unwrap();
+        let patch = LookPatch { border: Some(Some([0.0; 3])), width: Some(4.0), style: Some(style), ..Default::default() };
+        set_props(&mut doc, &name, &FieldProps { appearance: Some(patch), ..Default::default() }).unwrap();
+        let drawn = ap(&doc, &field(&fields(&doc), &name).widgets[0]);
+        let line = drawn.lines().find(|l| l.contains("/Icon Do")).unwrap_or_else(|| panic!("no icon: {drawn}"));
+        let m: Vec<f64> = line.split(' ').filter_map(|x| x.parse().ok()).collect();
+        [m[4], m[5], m[4] + 4.0 * m[0], m[5] + 2.0 * m[3]]
+    };
+    for (style, border) in [(BorderStyle::Solid, 4.0), (BorderStyle::Beveled, 8.0)] {
+        let [x0, y0, x1, y1] = icon(style, false);
+        assert!(x0 >= border && y0 >= border && x1 <= 200.0 - border && y1 <= 100.0 - border, "{style:?}: {x0} {y0} {x1} {y1}");
+        let [x0, y0, x1, y1] = icon(style, true);
+        assert!(x0 < 0.01 && y0 < 0.01 && x1 > 199.9 && y1 > 99.9, "{style:?}, whole widget: {x0} {y0} {x1} {y1}");
+    }
+}
+
 /// Moving a button redraws it with the colours its file gives it, also grey or CMYK ones and ones in
 /// an indirect `/MK`.
 #[test]
