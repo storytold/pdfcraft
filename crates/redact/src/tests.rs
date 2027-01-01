@@ -9558,3 +9558,51 @@ fn unsupported_soft_mask_decode_fails_closed() {
 
     assert!(matches!(result, Err(())), "unsupported soft-mask Decode mapping must fail closed");
 }
+
+#[test]
+fn saved_masked_image_keeps_uncovered_transparency() {
+    use pdfcraft_cos::{ObjRef, Object};
+
+    // Red, green, blue, yellow. The third pixel starts transparent.
+    let rgb = [255u8, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
+    let alpha = [255u8, 255, 0, 255];
+
+    let image = stream("/Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 8 0 R", rgb);
+    let mask = stream("/Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", alpha);
+
+    let mut doc = one_page(b"q 40 0 0 10 100 100 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![image, mask]);
+
+    // Cover only the second of four pixels.
+    mark(&mut doc, 0, &[[110.0, 100.0, 120.0, 110.0]], "");
+    let report = apply(&mut doc, None).expect("redaction must succeed");
+    assert_eq!(report.images_cleared, 1, "{report:?}");
+
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).expect("save redacted PDF"))).expect("reopen redacted PDF");
+
+    let replacement = named_stream(&saved, 0, b"PCRedacted1").expect("replacement image must be attached to page resources");
+
+    assert_eq!(
+        decoded_image(&saved, &replacement).expect("decode replacement RGB"),
+        [255, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0],
+        "only covered RGB pixel must be cleared"
+    );
+
+    let mask_ref = replacement
+        .dict
+        .get(b"SMask")
+        .expect("replacement image must retain SMask")
+        .as_ref()
+        .expect("replacement SMask must be an indirect reference");
+
+    assert_ne!(mask_ref, ObjRef::new(8, 0), "replacement must not reuse original mask");
+
+    let Object::Stream(replacement_mask) = &*saved.get(mask_ref) else {
+        panic!("replacement SMask reference must resolve to a stream");
+    };
+
+    assert_eq!(
+        decoded_image(&saved, replacement_mask).expect("decode saved replacement mask"),
+        [255, 0, 0, 255],
+        "uncovered opaque and transparent samples must survive saving"
+    );
+}

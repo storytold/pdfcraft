@@ -236,6 +236,7 @@ pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
 
 /// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects,
 /// `Err(())` when the image can't be cleared (the caller removes it).
+#[cfg(test)]
 #[allow(clippy::result_unit_err)]
 pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, ()> {
     decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
