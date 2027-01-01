@@ -1202,8 +1202,8 @@ impl<'a> Inspector<'a> {
                     None
                 }
                 // The layer's own id, as `layers` gives it: a group may be reached through a chain
-                // of references.
-                Object::Reference(_) => op.zip(self.resolved_id(item)),
+                // of references. One that leads to no object names no layer and stays as written.
+                Object::Reference(id) => op.map(|op| (op, self.resolved_id(item).unwrap_or(*id))),
                 _ => None,
             })
         };
