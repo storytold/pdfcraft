@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::as_docx::{image_mime, room_for};
-use crate::{Image, Page, Run, Table, hex};
+use crate::{Block, Image, Page, Run, Table, hex};
 use craft_pptx::table::{Cell, Table as DmlTable};
 use craft_pptx::text::{Paragraph, Run as DmlRun, RunKind, RunProps, TextBody};
 use craft_pptx::{
@@ -123,8 +123,20 @@ fn pptx_table(shape_id: u32, t: &Table, x: f64, y: f64, content_w: f64) -> (Shap
     (shape, table_h)
 }
 
+/// The block that is a slide's title: the largest text of the page. Where several blocks share the
+/// largest size none of them stands out as the title, and the text keeps its order.
+fn title_of(blocks: &[Block], consumed: &[bool]) -> Option<usize> {
+    // Sizes are told apart by half points, as for the body size.
+    let size = |b: &Block| (b.size * 2.0).round() as i64;
+    let text = || blocks.iter().enumerate().filter(|(i, b)| !consumed.get(*i).copied().unwrap_or(false) && !b.text.trim().is_empty());
+    let largest = text().map(|(_, b)| size(b)).max()?;
+    let mut titles = text().filter(|(_, b)| size(b) == largest).map(|(i, _)| i);
+    titles.next().filter(|_| titles.next().is_none())
+}
+
 /// A PowerPoint presentation (.pptx, Office Open XML PresentationML): each page becomes a slide,
-/// with the largest text as the title, remaining paragraphs as body text, and images between them.
+/// with the largest text as the title ([`title_of`]), remaining paragraphs as body text, and images
+/// between them.
 ///
 /// When `pages` is empty, produces a presentation with a single blank slide so the resulting
 /// `.pptx` file is a valid OpenXML package that PowerPoint can open without repair warnings.
@@ -145,13 +157,7 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
 
     for (slide_idx, p) in pages.iter().enumerate() {
         let (tables, consumed) = crate::tables(&p.blocks, &p.rules);
-        let title_idx = p
-            .blocks
-            .iter()
-            .enumerate()
-            .filter(|(i, b)| !consumed.get(*i).copied().unwrap_or(false) && !b.text.trim().is_empty())
-            .max_by(|(_, a), (_, b)| a.size.total_cmp(&b.size))
-            .map(|(i, _)| i);
+        let title_idx = title_of(&p.blocks, &consumed);
 
         let mut parts: Vec<([f64; 4], f64, SlideBodyItem)> = Vec::new();
         // The title is a shape of its own, so it joins no paragraph.

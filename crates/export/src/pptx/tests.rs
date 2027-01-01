@@ -115,6 +115,35 @@ pub fn pptx_slide_has_title_body_and_images_in_order() {
     assert!(rels_xml.contains("Target=\"../slideLayouts/slideLayout1.xml\""));
 }
 
+/// Text of one size has no title in it: the last paragraph used to move to the top as one.
+#[test]
+fn text_without_a_largest_block_keeps_its_order() {
+    let paragraph = |text: &str, top: f64, size: f64| Block {
+        text: text.into(),
+        rect: [72.0, top - size, 500.0, top],
+        size,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        space_around: [false; 2],
+    };
+    let slide = |blocks: Vec<Block>| {
+        let p = Page { width: 720.0, height: 540.0, blocks, ..Page::default() };
+        xml(&part(&pptx(&[p], "Deck"), "ppt/slides/slide1.xml"))
+    };
+    let order = |slide: &craft_xml::El| slide.descendants().filter(|n| n.is("a:t")).map(|t| t.text().into_owned()).collect::<Vec<_>>();
+    let body = || vec![paragraph("First.", 460.0, 12.0), paragraph("Second.", 400.0, 12.0), paragraph("Third.", 340.0, 12.1)];
+    assert_eq!(order(&slide(body())), ["First.", "Second.", "Third."]);
+
+    // One larger block is the title, and two of them are headings that stay over their text.
+    let mut one = body();
+    one.insert(1, paragraph("Heading", 430.0, 20.0));
+    assert_eq!(order(&slide(one.clone())), ["Heading", "First.", "Second.", "Third."]);
+    one.insert(3, paragraph("Another heading", 370.0, 20.0));
+    assert_eq!(order(&slide(one)), ["First.", "Heading", "Second.", "Another heading", "Third."]);
+}
+
 #[test]
 pub fn pptx_text_colour_and_formatting() {
     let p = sample_page();

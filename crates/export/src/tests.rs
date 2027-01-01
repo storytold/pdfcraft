@@ -922,7 +922,7 @@ fn an_italic_word_stays_in_its_sentence() {
         Some(&vec![("Before ".into(), false, false, size), ("Chevron ".into(), false, true, size), ("after.".into(), false, false, size)]),
         "{r}"
     );
-    // The longest line is the slide's title; the sentence is one paragraph of the body.
+    // On a slide too the sentence is one paragraph.
     let pxml = part(&pptx(std::slice::from_ref(&p), "Opinion"), "ppt/slides/slide1.xml");
     let slide = craft_xml::parse(pxml.as_bytes()).expect("slide XML");
     let paragraph = slide
@@ -1313,7 +1313,7 @@ named in the schedule, <em>Blue Finch Studio</em>, who agree as follows to rent 
     let md = markdown(std::slice::from_ref(&p));
     assert_eq!(md.trim().split("\n\n").count(), 2, "{md}");
     assert!(md.contains("of 4 Quay Street, and the tenant named in the schedule, "), "{md}");
-    // On a slide the last of the paragraphs set largest is the title; the sentence is one paragraph.
+    // On a slide too the sentence is one paragraph.
     let s = part(&pptx(std::slice::from_ref(&p), "Lease"), "ppt/slides/slide1.xml");
     let slide: Vec<String> =
         s.split("<a:p>").skip(1).map(|p| p.split("<a:t>").skip(1).filter_map(|t| t.split_once("</a:t>").map(|(t, _)| t)).collect()).collect();
