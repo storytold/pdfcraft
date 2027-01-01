@@ -22,10 +22,11 @@ pub(crate) fn spans_either(r: [f64; 4]) -> bool {
     apart(r[0], r[2]) || apart(r[1], r[3])
 }
 
-/// The half-extent of the `lo..hi` span a stroke `w` wide may be inset by: half the width, but
-/// never past the middle, so a border wider than its box leaves a line, not an inverted box.
-pub(crate) fn inset_within(lo: f64, hi: f64, w: f64) -> f64 {
-    (w / 2.0).min(((hi - lo) / 2.0).max(0.0))
+/// The width a border `w` wide is drawn at inside `r` (normalised): at most half the shorter side.
+/// Stroked half that width inside `r`, such a border covers all of it, as a wider one would; the
+/// wider one's path would be a point or an inverted box, which paints nothing or too much.
+pub(crate) fn border_within(r: [f64; 4], w: f64) -> f64 {
+    w.min(((r[2] - r[0]).min(r[3] - r[1]) / 2.0).max(0.0))
 }
 
 /// `w` and `h` are both at least [`MIN_SPAN`] (false for NaN).

@@ -15,7 +15,7 @@
 //! standard-14 widths and the Thai face's shaped advances (no other font program is bundled).
 //! A stamp's text line draws Latin, Greek and Cyrillic that Helvetica lacks from the Inter face too.
 
-use crate::extent::{boxed, inset_within, spans};
+use crate::extent::{border_within, boxed, spans};
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
@@ -1249,13 +1249,15 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     // A plain square or circle lies within /Rect less /RD (Table 180), its stroke centred
     // half the width inside that box.
     let shape = rect_less_rd(d, rect).unwrap_or(rect);
-    let (ix, iy) = (inset_within(shape[0], shape[2], w), inset_within(shape[1], shape[3], w));
-    let [x0, y0, x1, y1] = [shape[0] + ix, shape[1] + iy, shape[2] - ix, shape[3] - iy];
+    let border = border_within(shape, w);
+    let half = border / 2.0;
+    let [x0, y0, x1, y1] = [shape[0] + half, shape[1] + half, shape[2] - half, shape[3] - half];
     if let Some(f) = fill {
         c.push_str(&rg(f));
     }
     if let Some(s) = stroke {
-        c.push_str(&format!("{}{} w\n{}", rg_stroke(s), n(w), dash(d)));
+        let drawn = if context.cloud.is_some() { w } else { border };
+        c.push_str(&format!("{}{} w\n{}", rg_stroke(s), n(drawn), dash(d)));
     }
     if let Some(intensity) = context.cloud {
         let bump = cloud_bump(w, intensity);
@@ -1267,7 +1269,7 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
             c.push_str(&format!("1 j\n{}", cloud_path(&ellipse_points(inner, bump), bump)));
         } else {
             // Checked before `ellipse_points`, whose thousands of points would each be written in full.
-            c.push_str(&ellipse(x0, y0, x1, y1));
+            c.push_str(&format!("{} w\n{}", n(border), ellipse(x0, y0, x1, y1)));
         }
     } else if subtype == b"Square" {
         c.push_str(&format!("{} {} {} {} re\n", n(x0), n(y0), n(x1 - x0), n(y1 - y0)));
@@ -1614,8 +1616,9 @@ fn shaped_border(
     if !boxed(rect) {
         return None;
     }
-    let (hx, hy) = (inset_within(full[0], full[2], bw), inset_within(full[1], full[3], bw));
-    let [x0, y0, x1, y1] = [full[0] + hx, full[1] + hy, full[2] - hx, full[3] - hy];
+    let bw = border_within(full, bw);
+    let half = bw / 2.0;
+    let [x0, y0, x1, y1] = [full[0] + half, full[1] + half, full[2] - half, full[3] - half];
     let path = match shape {
         crate::BorderShape::Circle => {
             let (cx, cy, r) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).min(y1 - y0) / 2.0);
@@ -1721,16 +1724,17 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
             c.push_str(&format!("{}{} {} {} {} re f\n", rg(bg), n(rect[0]), n(rect[1]), n(rect[2] - rect[0]), n(rect[3] - rect[1])));
         }
         if bw > 0.0 {
-            let (hx, hy) = (inset_within(rect[0], rect[2], bw), inset_within(rect[1], rect[3], bw));
+            let border = border_within(rect, bw);
+            let half = border / 2.0;
             c.push_str(&format!(
                 "{}{} w\n{}{} {} {} {} re S\n[] 0 d\n",
                 rg_stroke(line_color),
-                n(bw),
+                n(border),
                 dash(d),
-                n(rect[0] + hx),
-                n(rect[1] + hy),
-                n(rect[2] - rect[0] - 2.0 * hx),
-                n(rect[3] - rect[1] - 2.0 * hy)
+                n(rect[0] + half),
+                n(rect[1] + half),
+                n(rect[2] - rect[0] - border),
+                n(rect[3] - rect[1] - border)
             ));
         }
     }

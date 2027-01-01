@@ -85,6 +85,42 @@ fn every_shape_is_kept_at_a_hundredth_of_a_point_with_a_border_wider_than_it() {
     }
 }
 
+/// The numbers before the first `op` in `content`.
+fn operands(content: &str, op: &str, count: usize) -> Vec<f64> {
+    let tokens: Vec<&str> = content.split_whitespace().collect();
+    let at = tokens.iter().position(|t| *t == op).unwrap_or_else(|| panic!("no `{op}` in {content}"));
+    tokens[at - count..at].iter().map(|t| t.parse().expect("a number")).collect()
+}
+
+#[test]
+fn a_border_as_wide_as_its_box_or_wider_covers_the_box_and_stays_inside_it() {
+    for (side, width) in [(0.75, 1.0), (1.0, 1.0), (1.5, 2.0)] {
+        let r = square(side);
+        for (label, shape) in [("rectangle", Shape::Rectangle { rect: r }), ("text box", Shape::TextBox { rect: r, font_size: 12.0 })] {
+            let mut doc = blank(1);
+            add_annotation(&mut doc, &new(shape, width), &meta()).expect("adds");
+            let d = first(&doc);
+            let rect = nums(&doc, &d, b"Rect").expect("a /Rect");
+            let content = appearance(&doc, &d);
+            let w = operands(&content, "w", 1)[0];
+            let path = operands(&content[content.find(" w\n").expect("a width")..], "re", 4);
+            assert!(path[2] > 0.0 && path[3] > 0.0, "{label} {side}: the path has an area: {content}");
+            assert!(path[2] <= w + 0.002 && path[3] <= w + 0.002, "{label} {side}: the border leaves no hole: {content}");
+            let painted = [path[0] - w / 2.0, path[1] - w / 2.0, path[0] + path[2] + w / 2.0, path[1] + path[3] + w / 2.0];
+            for (p, q) in painted.iter().zip(rect.iter()) {
+                assert!((p - q).abs() < 0.003, "{label} {side}: paints {painted:?} in {rect:?}");
+            }
+        }
+        let mut doc = blank(1);
+        add_annotation(&mut doc, &new(Shape::Oval { rect: r }, width), &meta()).expect("adds");
+        let content = appearance(&doc, &first(&doc));
+        let w = operands(&content, "w", 1)[0];
+        let (start, curve) = (operands(&content, "m", 2), operands(&content, "c", 6));
+        assert!((start[0] - curve[4]).abs() > 0.1 && (start[1] - curve[5]).abs() > 0.1, "oval {side}: the path has an area: {content}");
+        assert!((w - side / 2.0).abs() < 0.002, "oval {side}: the border reaches the middle: {content}");
+    }
+}
+
 #[test]
 fn a_box_the_file_cannot_tell_from_nothing_is_refused() {
     let flat = [100.0, 100.0, 100.0, 120.0];
