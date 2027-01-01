@@ -6,12 +6,15 @@
 //! and comments (a crop must not hide one). Layers are measured in the document's own default
 //! state, not the view's: the crop is saved into the file, and others open it with those defaults.
 //!
-//! A page of up to 64 Mpx at 2 px/pt is measured whole at that resolution. A larger one is first looked at tile by
-//! tile in 64 Mpx at a lower resolution (0.556 px/pt on a 14400 x 14400 pt page), then each edge is measured again
-//! at 2 px/pt. Limit: on such a page a black mark thinner than 0.4 pt (and a lighter one proportionally larger) can
-//! tint too little of its pixels to be seen and be cropped away; a black mark of 0.4 pt or more is kept (pinned by
-//! the engine tests `white_margins_keep_a_mark_of_the_stated_size_on_the_largest_page` and
-//! `white_margins_can_lose_a_mark_thinner_than_the_stated_size_on_the_largest_page`).
+//! A page of up to 64 Mpx at 2 px/pt is measured whole at that resolution. A larger one is first looked at in 64 Mpx
+//! at a lower resolution, which only says where something may show: every block of it that is not one even, near-white
+//! tone. Those blocks are then measured at 2 px/pt from each side inwards until the content is reached, so off-white
+//! paper stays margin and a mark is judged by the same rule as on a small page. A page this can't finish within its
+//! limits keeps its box.
+//!
+//! Limit, measured with black squares where they tint their pixels least: one of 0.15 pt or more is never cropped away
+//! on a page of up to 7200 x 7200 pt, 0.3 pt on 14400 x 14400 pt, 0.6 pt on 28800 x 28800 pt, and so on with the
+//! page's side. A smaller mark (and a lighter one proportionally larger) can tint too little of its pixels to be seen.
 
 use std::sync::Arc;
 
@@ -22,27 +25,44 @@ use crate::{DocId, Document, Edit, EditError, PageBox, Session, guard};
 
 /// Device pixels per point the page is measured at: half a point is finer than anyone sets a margin.
 const SCALE: f32 = 2.0;
-/// The most pixels measured in one pass over a page, in tiles of [`TILE`]; a page needing more is
-/// first found at a lower resolution that fits, then each edge is measured again at [`SCALE`].
+/// The most pixels of a page looked at in one pass; a page needing more at [`SCALE`] is first
+/// looked at in a lower resolution that fits.
 const MAX_PIXELS: f64 = 64_000_000.0;
-/// The most pixels measured at [`SCALE`] on the edges of one page; a page needing more keeps its box.
-const MAX_EDGE_PIXELS: i64 = 64_000_000;
-/// The side of the largest tile the renderer draws.
+/// The most pixels measured at [`SCALE`] on a page first looked at in a lower resolution.
+const MAX_CLOSE_PIXELS: i64 = 128_000_000;
+/// The most tiles drawn for one page (each draws the page's content again).
+const MAX_TILES: i64 = 256;
+/// The renderer draws tiles at no lower scale than this: a page needing one is not measured.
+const MIN_SCALE: f32 = 0.01;
+/// The side of the largest tile the renderer draws; a multiple of [`BLOCK`].
 const TILE: i64 = 4096;
+/// The side, in pixels, of the blocks the first look at a large page is judged in.
+const BLOCK: i64 = 8;
 /// A pixel this light in every channel is margin (anti-aliasing and near-white paper noise): the one
 /// paper rule, at every page size.
 const WHITE: u8 = 250;
-/// At a lower resolution a thin dark line is spread over a pixel and barely tints it, so a first
-/// look there takes only pure white as margin. Every edge it finds is confirmed at [`SCALE`] under
-/// [`WHITE`]; when one is not (off-white paper looks like ink to this look), the page is looked at
-/// again under [`WHITE`], so the paper rule is the same as on a small page.
-const COARSE_WHITE: u8 = 254;
+/// The most a channel varies over a block that is still one even tone. At a lower resolution a small
+/// dark mark barely tints its pixels, so it is told from off-white paper by standing out, not by its tone.
+const EVEN: u8 = 1;
 
 /// A rectangle of device pixels, `[x0, y0, x1, y1)`.
 type Px = [i64; 4];
 
-/// A page that could not be measured whole: it keeps its box.
+/// A page that could not be measured whole, or whose measuring was stopped: it keeps its box.
 struct Unmeasured;
+
+/// How many pieces of `side` it takes to cover `length`.
+fn pieces(length: i64, side: i64) -> i64 {
+    length.saturating_add(side - 1) / side
+}
+
+/// The box around both.
+fn union(a: Option<Px>, b: Option<Px>) -> Option<Px> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+        (a, b) => a.or(b),
+    }
+}
 
 /// Render `page` at `scale` (a `tile` of it, or all) and check the result shows all of it.
 fn render_whole(r: &mut PageRenderer, page: usize, scale: f32, tile: Option<Tile>) -> Result<RenderedPage, Unmeasured> {
@@ -55,13 +75,13 @@ fn render_whole(r: &mut PageRenderer, page: usize, scale: f32, tile: Option<Tile
     Ok(shot)
 }
 
-/// The bounds of the pixels of `shot` darker than `white` in some channel, in the page's pixels
+/// The bounds of the pixels of `shot` darker than [`WHITE`] in some channel, in the page's pixels
 /// (the shot starts at `origin`).
-fn ink_bounds(shot: &RenderedPage, white: u8, origin: [i64; 2]) -> Option<Px> {
+fn ink_bounds(shot: &RenderedPage, origin: [i64; 2]) -> Option<Px> {
     let width = shot.width as usize;
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for (i, px) in shot.rgba.as_chunks::<4>().0.iter().enumerate() {
-        if px[..3].iter().all(|c| *c >= white) {
+        if px[..3].iter().all(|c| *c >= WHITE) {
             continue;
         }
         let (col, row) = (i % width, i / width);
@@ -73,106 +93,220 @@ fn ink_bounds(shot: &RenderedPage, white: u8, origin: [i64; 2]) -> Option<Px> {
     (x0 < x1 && y0 < y1).then(|| [x0, y0, x1, y1].map(|v| v as i64)).map(|b| [b[0] + origin[0], b[1] + origin[1], b[2] + origin[0], b[3] + origin[1]])
 }
 
-/// The bounds of what shows under `white` in `region` of the page drawn at `scale`, tile by tile.
-fn region_bounds(r: &mut PageRenderer, page: usize, region: Px, scale: f32, white: u8) -> Result<Option<Px>, Unmeasured> {
-    let mut found: Option<Px> = None;
-    for y in (region[1]..region[3]).step_by(TILE as usize) {
-        for x in (region[0]..region[2]).step_by(TILE as usize) {
-            let (w, h) = ((region[2] - x).min(TILE), (region[3] - y).min(TILE));
-            let tile = Tile { x: u32::try_from(x).map_err(|_| Unmeasured)?, y: u32::try_from(y).map_err(|_| Unmeasured)?, w: w as u32, h: h as u32 };
-            let shot = render_whole(r, page, scale, Some(tile))?;
-            if let Some(b) = ink_bounds(&shot, white, [x, y]) {
-                found = Some(found.map_or(b, |f| [f[0].min(b[0]), f[1].min(b[1]), f[2].max(b[2]), f[3].max(b[3])]));
+/// The blocks of the first look at a large page in which something may show.
+struct Blocks {
+    cols: i64,
+    rows: i64,
+    /// The least and greatest value of each channel, by row.
+    tones: Vec<([u8; 3], [u8; 3])>,
+}
+
+impl Blocks {
+    fn new(size: [i64; 2]) -> Self {
+        let (cols, rows) = (pieces(size[0], BLOCK), pieces(size[1], BLOCK));
+        let count = usize::try_from(cols.saturating_mul(rows)).unwrap_or(0);
+        Self { cols, rows, tones: vec![([255; 3], [0; 3]); count] }
+    }
+
+    /// Take in a tile whose `origin` is on the corner of a block.
+    fn add(&mut self, shot: &RenderedPage, origin: [i64; 2]) {
+        for (y, line) in (origin[1]..).zip(shot.rgba.chunks((shot.width as usize).saturating_mul(4).max(4))) {
+            let first = (y / BLOCK) * self.cols + origin[0] / BLOCK;
+            for (at, run) in (first..).zip(line.chunks(BLOCK as usize * 4)) {
+                let Some((lo, hi)) = usize::try_from(at).ok().and_then(|at| self.tones.get_mut(at)) else { continue };
+                // Mostly paper: a run of one tone is taken in as one pixel.
+                let even = run.get(4..) == run.get(..run.len().saturating_sub(4));
+                for px in run.as_chunks::<4>().0.iter().take(if even { 1 } else { usize::MAX }) {
+                    for ((lo, hi), v) in lo.iter_mut().zip(hi.iter_mut()).zip(px) {
+                        *lo = (*lo).min(*v);
+                        *hi = (*hi).max(*v);
+                    }
+                }
             }
         }
     }
-    Ok(found)
-}
 
-/// The pixels at [`SCALE`] that take in the points `[x0, y0, x1, y1]` of a page `page_px` pixels across.
-fn region_of(pts: [f32; 4], page_px: [i64; 2]) -> Px {
-    let at = |v: f32, max: i64, up: bool| {
-        let px = f64::from(v * SCALE);
-        (if up { px.ceil() } else { px.floor() } as i64).clamp(0, max)
-    };
-    [at(pts[0], page_px[0], false), at(pts[1], page_px[1], false), at(pts[2], page_px[0], true), at(pts[3], page_px[1], true)]
-}
-
-/// The bounds in view points (y down, from the page's top-left) of what shows on `page`, a
-/// `w` × `h` point page, on pixels of exactly [`SCALE`] so a crop made from them measures the same
-/// again. Each edge is a pixel outside the ink it found. `Err` when the page can't be measured whole.
-fn view_bounds(r: &mut PageRenderer, page: usize, (w, h): (f32, f32)) -> Result<Option<[f32; 4]>, Unmeasured> {
-    let page_px = [(f64::from(w * SCALE).ceil() as i64).max(1), (f64::from(h * SCALE).ceil() as i64).max(1)];
-    let pixels = f64::from(w) * f64::from(h) * f64::from(SCALE * SCALE);
-    if pixels <= MAX_PIXELS {
-        let Some(b) = region_bounds(r, page, [0, 0, page_px[0], page_px[1]], SCALE, WHITE)? else { return Ok(None) };
-        let s = SCALE;
-        return Ok(Some([(b[0] - 1) as f32 / s, (b[1] - 1) as f32 / s, (b[2] + 1) as f32 / s, (b[3] + 1) as f32 / s]));
+    /// Whether something may show in the block: it is darker than paper, or not one even tone.
+    fn may_show(&self, col: i64, row: i64) -> bool {
+        let tone = usize::try_from(row * self.cols + col).ok().and_then(|at| self.tones.get(at));
+        tone.is_some_and(|(lo, hi)| lo.iter().zip(hi).any(|(lo, hi)| *lo < WHITE || hi.saturating_sub(*lo) > EVEN))
     }
-    let coarse = SCALE * (MAX_PIXELS / pixels).sqrt() as f32;
-    let again = match large_bounds(r, page, (w, h), page_px, coarse, COARSE_WHITE)? {
-        Large::Blank => return Ok(None),
-        Large::Found { edges, confirmed: true } => return Ok(Some(edges)),
-        Large::Found { .. } => large_bounds(r, page, (w, h), page_px, coarse, WHITE)?,
-    };
-    Ok(match again {
-        Large::Blank => None,
-        Large::Found { edges, .. } => Some(edges),
-    })
-}
 
-/// What looking at a page too big to measure whole found.
-enum Large {
-    Blank,
-    /// The edges in view points; `confirmed` when every one was measured at [`SCALE`] (an edge that
-    /// could not be keeps the first look's, a pixel out).
-    Found {
-        edges: [f32; 4],
-        confirmed: bool,
-    },
-}
-
-/// A page too big to measure whole at [`SCALE`]: found first, tile by tile, at the lower resolution
-/// `coarse` with `white` as margin, then each of the four edges measured again at [`SCALE`], in a
-/// thin strip over where the first look put it.
-fn large_bounds(r: &mut PageRenderer, page: usize, (w, h): (f32, f32), page_px: [i64; 2], coarse: f32, white: u8) -> Result<Large, Unmeasured> {
-    let cpx = |pt: f32| (f64::from(pt * coarse).ceil() as i64).max(1);
-    let Some(b) = region_bounds(r, page, [0, 0, cpx(w), cpx(h)], coarse, white)? else { return Ok(Large::Blank) };
-    let s = 1.0 / coarse;
-    let c = b.map(|v| v as f32 * s);
-    // The ink of the first look lies within a pixel of this box; the strips reach two further.
-    let (x0, y0, x1, y1) = ((c[0] - 2.0 * s).max(0.0), (c[1] - 2.0 * s).max(0.0), (c[2] + 2.0 * s).min(w), (c[3] + 2.0 * s).min(h));
-    let strips = [[x0, y0, c[0] + 3.0 * s, y1], [x0, y0, x1, c[1] + 3.0 * s], [c[2] - 3.0 * s, y0, x1, y1], [x0, c[3] - 3.0 * s, x1, y1]];
-    let strips = strips.map(|s| region_of(s, page_px));
-    let area: i64 = strips.iter().map(|s| (s[2] - s[0]).saturating_mul(s[3] - s[1])).fold(0, i64::saturating_add);
-    if area > MAX_EDGE_PIXELS {
-        return Err(Unmeasured);
+    /// The first and last (exclusive) block along `line` (a column for `axis` 0, a row for 1), within `across`, in which something may show.
+    fn span(&self, axis: usize, line: i64, across: [i64; 2]) -> Option<[i64; 2]> {
+        let mut marked = (across[0]..across[1]).filter(|k| if axis == 0 { self.may_show(line, *k) } else { self.may_show(*k, line) });
+        let first = marked.next()?;
+        Some([first, marked.next_back().unwrap_or(first) + 1])
     }
-    let mut confirmed = true;
-    let mut edge = |strip: Px, k: usize, fallback: f32, pad: f32| -> Result<f32, Unmeasured> {
-        Ok(match region_bounds(r, page, strip, SCALE, WHITE)? {
-            Some(f) => (f[k] as f32 + pad) / SCALE,
-            None => {
-                confirmed = false;
-                fallback
+}
+
+/// One page being measured, and what may still be spent on it.
+struct Measure<'a> {
+    r: &'a mut PageRenderer,
+    page: usize,
+    tiles: i64,
+    /// Pixels left to measure at [`SCALE`] after a first look.
+    close_pixels: i64,
+    /// Asked between tiles; `false` stops the measuring.
+    keep_going: &'a mut dyn FnMut() -> bool,
+}
+
+impl Measure<'_> {
+    /// Draw `region` of the page at `scale`, tile by tile, handing each to `each` with its origin.
+    fn draw(&mut self, region: Px, scale: f32, mut each: impl FnMut(&RenderedPage, [i64; 2])) -> Result<(), Unmeasured> {
+        let (across, down) = (pieces(region[2] - region[0], TILE), pieces(region[3] - region[1], TILE));
+        if across.saturating_mul(down) > MAX_TILES - self.tiles {
+            return Err(Unmeasured);
+        }
+        for y in (region[1]..region[3]).step_by(TILE as usize) {
+            for x in (region[0]..region[2]).step_by(TILE as usize) {
+                if self.tiles > 0 && !(self.keep_going)() {
+                    return Err(Unmeasured);
+                }
+                self.tiles += 1;
+                let (w, h) = ((region[2] - x).min(TILE), (region[3] - y).min(TILE));
+                let tile =
+                    Tile { x: u32::try_from(x).map_err(|_| Unmeasured)?, y: u32::try_from(y).map_err(|_| Unmeasured)?, w: w as u32, h: h as u32 };
+                each(&render_whole(self.r, self.page, scale, Some(tile))?, [x, y]);
             }
-        })
+        }
+        Ok(())
+    }
+
+    /// The bounds of what shows in `region` of the page at [`SCALE`].
+    fn close_bounds(&mut self, region: Px) -> Result<Option<Px>, Unmeasured> {
+        let mut found = None;
+        self.draw(region, SCALE, |shot, origin| found = union(found, ink_bounds(shot, origin)))?;
+        Ok(found)
+    }
+
+    /// The bounds, in pixels at [`SCALE`], of what shows on a `size` pixel page too large to measure whole there.
+    fn large_bounds(&mut self, (w, h): (f32, f32), size: [i64; 2], coarse: f32) -> Result<Option<Px>, Unmeasured> {
+        let first = [w, h].map(|pt| (f64::from(pt) * f64::from(coarse)).ceil().max(1.0) as i64);
+        if pieces(first[0], TILE).saturating_mul(pieces(first[1], TILE)) > MAX_TILES {
+            return Err(Unmeasured);
+        }
+        let mut blocks = Blocks::new(first);
+        self.draw([0, 0, first[0], first[1]], coarse, |shot, origin| blocks.add(shot, origin))?;
+        let grid = Grid { blocks, size, per_px: f64::from(SCALE) / f64::from(coarse) };
+        let mut found = None;
+        for (axis, from_end) in [(0, false), (0, true), (1, false), (1, true)] {
+            found = self.inwards(&grid, axis, from_end, found)?;
+            if found.is_none() {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Widens `found` by what shows on one side of it: the blocks in which something may show are measured at
+    /// [`SCALE`] from that side of the page inwards, in strips that double in width, until `found` reaches them.
+    fn inwards(&mut self, grid: &Grid, axis: usize, from_end: bool, mut found: Option<Px>) -> Result<Option<Px>, Unmeasured> {
+        let lines = if axis == 0 { grid.blocks.cols } else { grid.blocks.rows };
+        let across = grid.across(axis, found);
+        let (mut at, mut width) = (0, 1);
+        while at < lines {
+            // The `k`th line from this side.
+            let line = |k: i64| if from_end { lines - 1 - k } else { k };
+            if grid.blocks.span(axis, line(at), across).is_none() {
+                at += 1;
+                continue;
+            }
+            if found.is_some_and(|f| grid.reached(f, axis, from_end, line(at))) {
+                break;
+            }
+            let end = (at + width).min(lines);
+            let spans = (at..end).filter_map(|k| grid.blocks.span(axis, line(k), across));
+            let Some(span) = spans.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]) else { break };
+            let along = [line(at).min(line(end - 1)), line(at).max(line(end - 1)) + 1];
+            let region = grid.region(axis, along, span);
+            self.close_pixels -= (region[2] - region[0]).saturating_mul(region[3] - region[1]);
+            if self.close_pixels < 0 {
+                return Err(Unmeasured);
+            }
+            found = union(found, self.close_bounds(region)?);
+            (at, width) = (end, (width * 2).min(grid.widest()));
+        }
+        Ok(found)
+    }
+}
+
+/// The first look's blocks laid over the page's pixels at [`SCALE`].
+struct Grid {
+    blocks: Blocks,
+    /// The page's size at [`SCALE`].
+    size: [i64; 2],
+    /// Pixels at [`SCALE`] to one of the first look's.
+    per_px: f64,
+}
+
+impl Grid {
+    /// The pixels at [`SCALE`] of the blocks `along` the axis and `across` it, and two of the first look's pixels around them.
+    fn region(&self, axis: usize, along: [i64; 2], across: [i64; 2]) -> Px {
+        let (x, y) = if axis == 0 { (along, across) } else { (across, along) };
+        let from = |b: i64, max: i64| (((b * BLOCK - 2) as f64 * self.per_px).floor() as i64).clamp(0, max);
+        let to = |b: i64, max: i64| (((b * BLOCK + 2) as f64 * self.per_px).ceil() as i64).clamp(0, max);
+        [from(x[0], self.size[0]), from(y[0], self.size[1]), to(x[1], self.size[0]), to(y[1], self.size[1])]
+    }
+
+    /// Whether `found` already reaches as far out on this side as `line` does.
+    fn reached(&self, found: Px, axis: usize, from_end: bool, line: i64) -> bool {
+        let edge = |b: i64| (b * BLOCK) as f64 * self.per_px;
+        let [x0, y0, x1, y1] = found.map(|v| v as f64);
+        match (axis, from_end) {
+            (0, false) => x0 <= edge(line),
+            (0, true) => x1 >= edge(line + 1),
+            (_, false) => y0 <= edge(line),
+            (_, true) => y1 >= edge(line + 1),
+        }
+    }
+
+    /// The blocks to look at across `axis`: all of them, or for the rows only those `found` takes in, as its left and
+    /// right edges are known by then.
+    fn across(&self, axis: usize, found: Option<Px>) -> [i64; 2] {
+        match found {
+            Some(f) if axis == 1 => {
+                let block = |px: i64| px as f64 / self.per_px / BLOCK as f64;
+                [(block(f[0]).floor() as i64).max(0), (block(f[2]).ceil() as i64).min(self.blocks.cols)]
+            }
+            _ => [0, if axis == 0 { self.blocks.rows } else { self.blocks.cols }],
+        }
+    }
+
+    /// The most blocks across that still fit a tile at [`SCALE`].
+    fn widest(&self) -> i64 {
+        ((TILE as f64 / self.per_px) as i64 / BLOCK - 1).max(1)
+    }
+}
+
+/// The bounds in view points (y down, from the page's top-left) of what shows on a `w` × `h` point page, on
+/// pixels of exactly [`SCALE`] so a crop made from them measures the same again. Each edge is a pixel outside
+/// the ink it found. `Err` when the page can't be measured whole.
+fn view_bounds(m: &mut Measure, (w, h): (f32, f32)) -> Result<Option<[f32; 4]>, Unmeasured> {
+    let size = [w, h].map(|pt| (f64::from(pt * SCALE).ceil() as i64).max(1));
+    let pixels = f64::from(w) * f64::from(h) * f64::from(SCALE * SCALE);
+    let found = if pixels <= MAX_PIXELS {
+        m.close_bounds([0, 0, size[0], size[1]])?
+    } else {
+        let coarse = SCALE * (MAX_PIXELS / pixels).sqrt() as f32;
+        if coarse < MIN_SCALE {
+            return Err(Unmeasured);
+        }
+        m.large_bounds((w, h), size, coarse)?
     };
-    let left = edge(strips[0], 0, c[0] - s, -1.0)?;
-    let top = edge(strips[1], 1, c[1] - s, -1.0)?;
-    let right = edge(strips[2], 2, c[2] + s, 1.0)?;
-    let bottom = edge(strips[3], 3, c[3] + s, 1.0)?;
-    Ok(Large::Found { edges: [left, top, right, bottom], confirmed })
+    Ok(found.map(|b| [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1].map(|v| v as f32 / SCALE)))
 }
 
 /// The user-space bounds of what `page` shows that is not white, inside its crop box. `None`
-/// when the page is blank, can't be rendered, or was only partly rendered.
-fn content_bounds_with(r: &mut PageRenderer, info: &PageInfo, page: usize) -> Option<[f64; 4]> {
+/// when the page is blank, can't be rendered, was only partly rendered, or `keep_going` (asked
+/// between tiles) said to stop.
+fn content_bounds_with(r: &mut PageRenderer, info: &PageInfo, page: usize, keep_going: &mut dyn FnMut() -> bool) -> Option<[f64; 4]> {
     let (w, h) = (info.width, info.height);
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return None;
     }
-    let v = view_bounds(r, page, (w, h)).ok()??;
+    let mut m = Measure { r, page, tiles: 0, close_pixels: MAX_CLOSE_PIXELS, keep_going };
+    let v = view_bounds(&mut m, (w, h)).ok()??;
     let view = [v[0].max(0.0), v[1].max(0.0), v[2].min(w), v[3].min(h)];
     let (a, b) = (info.view_to_user(view[0], view[1]), info.view_to_user(view[2], view[3]));
     let rect = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])].map(f64::from);
@@ -202,14 +336,14 @@ impl Document {
     /// box. `None` when the page is blank or can't be rendered.
     pub fn content_bounds(&self, page: usize) -> Option<[f64; 4]> {
         let info = self.info.pages.get(page)?;
-        content_bounds_with(&mut self.measuring_renderer(), info, page)
+        content_bounds_with(&mut self.measuring_renderer(), info, page, &mut || true)
     }
 
     /// [`Self::content_bounds`] of each of `pages` that shows something, for
     /// [`crate::Edit::RemoveWhiteMargins`]. Blank pages are left out, so they keep their boxes.
     pub fn white_margin_crops(&self, pages: &[usize]) -> Vec<(usize, [f64; 4])> {
         let mut r = self.measuring_renderer();
-        pages.iter().filter_map(|&p| content_bounds_with(&mut r, self.info.pages.get(p)?, p).map(|b| (p, b))).collect()
+        pages.iter().filter_map(|&p| content_bounds_with(&mut r, self.info.pages.get(p)?, p, &mut || true).map(|b| (p, b))).collect()
     }
 }
 
@@ -224,8 +358,8 @@ pub struct WhiteMarginsJob {
 }
 
 impl WhiteMarginsJob {
-    /// Measure the pages. `progress(done, total)` is called before each page; returning `false`
-    /// stops, and then there is no edit to apply.
+    /// Measure the pages. `progress(done, total)` is called before each page and again before
+    /// each further tile of one; returning `false` stops, and then there is no edit to apply.
     pub fn run(self, mut progress: impl FnMut(usize, usize) -> bool) -> Option<Edit> {
         let mut r = PageRenderer::new(self.bytes, self.config);
         let total = self.pages.len();
@@ -234,11 +368,16 @@ impl WhiteMarginsJob {
             if !progress(done, total) {
                 return None;
             }
-            if let Some(info) = self.infos.get(page)
-                && let Some(b) = content_bounds_with(&mut r, info, page)
-            {
-                rects.push((page, b));
+            let Some(info) = self.infos.get(page) else { continue };
+            let mut stopped = false;
+            let bounds = content_bounds_with(&mut r, info, page, &mut || {
+                stopped = !progress(done, total);
+                !stopped
+            });
+            if stopped {
+                return None;
             }
+            rects.extend(bounds.map(|b| (page, b)));
         }
         Some(Edit::RemoveWhiteMargins { which: self.which, rects })
     }

@@ -5005,37 +5005,81 @@ fn white_margins_treat_off_white_paper_as_margin_at_every_page_size() {
     }
 }
 
-/// The smallest black mark, in points, that a page of up to 14400 x 14400 pt never loses: the crop holds it wherever it
-/// falls, even on the corner of four pixels of the lower resolution a page that large is first looked at in
-/// (0.556 px/pt). A thinner mark tints too little of its pixels to be seen there and can be cropped away.
-const SMALLEST_SURE_MARK: f64 = 0.4;
-
-/// The crop of the one-page 14400 x 14400 pt document holding a black `size` pt square at (`x`, `y`) in user space.
-fn crop_around_mark(size: f64, x: f64, y: f64) -> Vec<(usize, [f64; 4])> {
-    let body = format!("0 g {x} {y} {size} {size} re f");
-    let source = drawn_pages(&[("/MediaBox [0 0 14400 14400]", &body)]);
+/// The crop of a one-page `w` x `h` pt document drawing `body`.
+fn crop_of_page([w, h]: [f64; 2], body: &str) -> Vec<(usize, [f64; 4])> {
+    let source = drawn_pages(&[(&format!("/MediaBox [0 0 {w} {h}]"), body)]);
     let mut s = Session::new().with_clock(|| 1_700_000_000);
-    let id = s.open("mark.pdf", None, Arc::new(source), None).unwrap();
+    let id = s.open("page.pdf", None, Arc::new(source), None).unwrap();
     s.get(id).unwrap().white_margin_crops(&[0])
 }
 
+/// The side of a square page and the smallest black square, in points, it never loses: 0.15 pt up to 7200 pt, then
+/// growing with the page's side, 0.3 pt at 14400 pt. A smaller one can tint too little of its pixels to be seen.
+const SMALLEST_SURE_MARKS: [(f64, f64); 4] = [(3900.0, 0.15), (7200.0, 0.15), (14400.0, 0.3), (28800.0, 0.6)];
+
+/// A `side` pt square page: `behind`, a black square in the middle, and four `size` pt marks further out, one deciding
+/// each edge of the crop. Each lies on the corner of four pixels of the resolution the page is first looked at in,
+/// where it tints them least. Returns the marks' bounds and the crop.
+fn crop_around_marks(side: f64, size: f64, behind: &str) -> ([f64; 4], Vec<(usize, [f64; 4])>) {
+    let px = (side / 8000.0).max(0.5);
+    let corner = |part: f64| (part * side / px).round() * px - size / 2.0;
+    let (near, far, mid) = (corner(0.1), corner(0.9), corner(0.45));
+    let mut body = format!("{behind} 0 g {0} {0} {1} {1} re f ", side * 0.48, side * 0.04);
+    for (x, y) in [(near, mid), (far, mid), (mid, near), (mid, far)] {
+        body += &format!("{x} {y} {size} {size} re f ");
+    }
+    ([near, near, far + size, far + size], crop_of_page([side, side], &body))
+}
+
 #[test]
-fn white_margins_keep_a_mark_of_the_stated_size_on_the_largest_page() {
-    for size in [SMALLEST_SURE_MARK, 1.0] {
-        // Near the page's corner, on the corner of four coarse pixels (1.8 pt each; 9000 is a multiple), and far out.
-        for (x, y) in [(100.0, 100.0), (9000.0 - size / 2.0, 9000.0 - size / 2.0), (14300.0, 14300.0)] {
-            let rects = crop_around_mark(size, x, y);
-            let [(0, c)] = rects[..] else { panic!("{size} pt mark at {x},{y} is missed: {rects:?}") };
-            assert!(c[0] <= x && c[1] <= y && c[2] >= x + size && c[3] >= y + size, "{size} pt mark at {x},{y} is cropped into: {c:?}");
-        }
+fn white_margins_keep_a_mark_of_the_stated_size_at_every_page_size() {
+    for (side, size) in SMALLEST_SURE_MARKS {
+        let (marks, rects) = crop_around_marks(side, size, "");
+        assert_crop_hugs(&rects, 0, marks, 1.5);
     }
 }
 
-/// The limit stated in the parity entry: a 0.1 pt mark on the corner of four coarse pixels is not seen on the largest
-/// page, so that page keeps its box. If this starts failing the measuring got finer: raise the stated limit.
+/// Near-white areas on a large page neither count as content nor hide a mark: not one on the far side of the page, and
+/// not one on their own side, further in than they are.
 #[test]
-fn white_margins_can_lose_a_mark_thinner_than_the_stated_size_on_the_largest_page() {
-    assert_eq!(crop_around_mark(0.1, 8999.95, 8999.95), []);
+fn white_margins_keep_a_small_mark_on_a_large_page_with_near_white_areas() {
+    for behind in ["0.99 g 13500 3000 500 500 re f", "0.99 g 300 3000 500 500 re f 13500 3000 500 500 re f", "0.99 g 0 0 14400 14400 re f"] {
+        let (marks, rects) = crop_around_marks(14400.0, 0.3, behind);
+        assert_crop_hugs(&rects, 0, marks, 1.0);
+    }
+}
+
+/// The limit stated in the parity entry: a 0.1 pt mark on the corner of four pixels is not seen on the largest page, so
+/// that page keeps its box. If this starts failing the measuring got finer: lower the stated limit.
+#[test]
+fn white_margins_can_lose_a_mark_smaller_than_the_stated_size_on_the_largest_page() {
+    assert_eq!(crop_of_page([14400.0, 14400.0], "0 g 8999.95 8999.95 0.1 0.1 re f"), []);
+}
+
+/// A page over 800,000 pt a side would need a lower scale than the renderer draws, and a sliver more tiles than are
+/// spent on one page: neither can be measured, so they keep their boxes instead of being cropped to blank paper.
+#[test]
+fn white_margins_leave_a_page_too_large_to_measure() {
+    assert_eq!(crop_of_page([1_000_000.0, 1_000_000.0], "0 g 100000 900000 500 500 re f"), []);
+    // Drawn at the renderer's least scale, the far end of this one falls outside the pixels looked at.
+    let ends = "0 g 2000 898000 500 500 re f 890000 2000 500 500 re f";
+    assert_eq!(crop_of_page([900_000.0, 900_000.0], ends), []);
+    assert_eq!(crop_of_page([1.0, 20_000_000.0], "0 g 0 100 1 1 re f"), []);
+}
+
+/// Cancel is heard between the tiles of one large page, not only between pages.
+#[test]
+fn white_margins_job_can_be_stopped_within_a_page() {
+    let source = drawn_pages(&[("/MediaBox [0 0 2599 6511]", "0 g 300 400 1200 4600 re f")]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("large.pdf", None, Arc::new(source), None).unwrap();
+    let mut asked = 0;
+    let edit = s.white_margins_job(id, &[0], PageBox::Crop).unwrap().run(|done, total| {
+        assert_eq!((done, total), (0, 1));
+        asked += 1;
+        asked < 2
+    });
+    assert_eq!((edit, asked), (None, 2));
 }
 
 /// #1156 (review): a page with `/UserUnit` 2 is trimmed once; a second run finds nothing more to trim.
