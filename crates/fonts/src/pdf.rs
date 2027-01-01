@@ -24,6 +24,8 @@ enum Codes {
     Two,
     /// Codespace ranges `(length, low, high)` from an embedded CMap.
     Ranges(Vec<(usize, Vec<u8>, Vec<u8>)>),
+    /// The codes of the predefined CMap that an embedded one without codespace ranges uses.
+    Named(NamedCmap),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,8 +37,13 @@ pub struct Metrics {
     /// Composite fonts: CID → width, and CID ranges with one width.
     cid_widths: HashMap<u32, f64>,
     cid_ranges: Spans<f64>,
-    /// Code → CID for embedded non-identity CMaps (`cidrange` / `cidchar`).
-    cid_map: Spans<u32>,
+    /// Code → CID for embedded non-identity CMaps (`cidrange` / `cidchar`), those of the CMaps that
+    /// the font's own one uses after its own. Each has the first CID and the length of its codes.
+    cid_map: Spans<(u32, u8)>,
+    /// The predefined CMap at the end of that chain: the CIDs of codes `cid_map` leaves out.
+    named_cmap: Option<NamedCmap>,
+    /// The CID of every code in a `.notdef` range, for codes that no CMap of the chain maps.
+    notdef_map: Spans<(u32, u8)>,
     default: f64,
     /// Composite fonts with an explicit `/DW`: `/W` may leave out the glyphs that have that
     /// width (Chrome and Skia do), so a CID missing from `/W` is not a missing glyph.
@@ -94,8 +101,9 @@ pub struct Metrics {
     /// doesn't set it, with or without anything left.
     pub past_allowance: bool,
     /// A codespace range of the embedded CMap was dropped (not one to four bytes, or past the range
-    /// limit): how the font's codes split into characters is then a guess, and a caller that must
-    /// know which text a string holds (redaction) refuses to rely on it.
+    /// limit), or CID ranges past that limit were: how the font's codes split into characters, or
+    /// which glyphs they show, is then a guess, and a caller that must know which text a string
+    /// holds (redaction) refuses to rely on it.
     pub codespaces_dropped: bool,
 }
 
@@ -702,6 +710,18 @@ impl<'a> Reads<'a> {
             }
         }
     }
+
+    /// The embedded CMap `cmap` and those it uses, nearest first. Their programs together decode
+    /// within [`MAX_CMAP_BYTES`]; the chain ends before one that doesn't fit.
+    fn cmap_chain(&mut self, cmap: &Object) -> Vec<UsedCmap> {
+        let mut left = MAX_CMAP_BYTES;
+        let Ok(chain) = cmap_chain(self.doc, cmap, |stream| {
+            let program = self.decode(stream, left);
+            left = left.saturating_sub(program.as_ref().map_or(0, Vec::len));
+            Ok::<_, std::convert::Infallible>(program)
+        });
+        chain.cmaps
+    }
 }
 
 /// Most Type 3 glyph descriptions read for their `d1` box. A simple font shows at most 256 codes.
@@ -945,24 +965,34 @@ impl BfRange {
 
 /// A token of a CMap stream (PostScript syntax, ISO 32000-2 §9.10.3).
 #[derive(Debug, PartialEq)]
-enum Tok<'a> {
+pub enum CmapToken<'a> {
     /// A `<…>` string; `None` when it isn't an even number of hex digits.
     Hex(Option<Vec<u8>>),
+    /// The start of an array.
     Open,
+    /// The end of an array.
     Close,
     /// An operator, number or name (with its `/`), a `(…)` string or a `<<`/`>>`.
     Word(&'a [u8]),
 }
 
+impl CmapToken<'_> {
+    /// Whether this token can mark the start or end of a section when an array is missing its closing bracket.
+    pub fn is_section_boundary(&self) -> bool {
+        matches!(self, Self::Word(word) if word.starts_with(b"begin") || word.starts_with(b"end"))
+    }
+}
+
 /// Splits a CMap into tokens without assuming whitespace between them (`<01><0041>` is two
 /// strings), skipping `%` comments.
-struct Lexer<'a> {
+pub struct CmapLexer<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
-impl<'a> Lexer<'a> {
-    fn new(data: &'a [u8]) -> Self {
+impl<'a> CmapLexer<'a> {
+    /// Tokenize a decoded CMap program.
+    pub fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
 
@@ -979,8 +1009,11 @@ fn is_cmap_delimiter(b: u8) -> bool {
     matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
 }
 
-impl<'a> Iterator for Lexer<'a> {
-    type Item = Tok<'a>;
+use CmapLexer as Lexer;
+use CmapToken as Tok;
+
+impl<'a> Iterator for CmapLexer<'a> {
+    type Item = CmapToken<'a>;
 
     fn next(&mut self) -> Option<Tok<'a>> {
         loop {
@@ -1072,7 +1105,7 @@ fn style_from_name(name: &str) -> (bool, bool) {
 
 /// The next entry of a `begin… end…` section: `N` tokens, or `None` at its `end` operator or
 /// the end of the stream.
-fn entry<'a, const N: usize>(toks: &mut Lexer<'a>, end: &[u8]) -> Option<[Tok<'a>; N]> {
+fn entry<'a, const N: usize>(toks: &mut impl Iterator<Item = Tok<'a>>, end: &[u8]) -> Option<[Tok<'a>; N]> {
     let mut out = Vec::with_capacity(N);
     for _ in 0..N {
         match toks.next()? {
@@ -1113,11 +1146,14 @@ pub fn base_font_name(doc: &Document, font: &Dict) -> String {
         .unwrap_or_default()
 }
 
-/// Codespace ranges and CID mappings from an embedded CMap stream, at most
-/// [`MAX_CMAP_RANGES`] of each (every glyph searches them).
+/// Codespace ranges, CID mappings, whether a codespace range was dropped, `.notdef` mappings, and
+/// whether one of either kind of mapping was dropped, from the program of an embedded CMap. There are
+/// at most [`MAX_CMAP_RANGES`] of each kind (every glyph searches them). A mapping is `(low, high,
+/// (CID, code length))`.
 #[allow(clippy::type_complexity)]
-fn parse_cmap(data: &[u8]) -> (Vec<(usize, Vec<u8>, Vec<u8>)>, Vec<(u32, u32, u32)>, bool) {
-    let (mut spaces, mut cids) = (Vec::new(), Vec::new());
+fn parse_cmap(data: &[u8]) -> (Vec<(usize, Vec<u8>, Vec<u8>)>, Vec<(u32, u32, (u32, u8))>, bool, Vec<(u32, u32, (u32, u8))>, bool) {
+    let mut full = false;
+    let (mut spaces, mut cids, mut notdefs) = (Vec::new(), Vec::new(), Vec::new());
     let mut dropped = false;
     let mut seen = HashSet::new();
     let mut toks = Lexer::new(data);
@@ -1135,29 +1171,48 @@ fn parse_cmap(data: &[u8]) -> (Vec<(usize, Vec<u8>, Vec<u8>)>, Vec<(u32, u32, u3
                     }
                 }
             }
-            Tok::Word(b"begincidrange") => {
-                while let Some([lo, hi, c]) = entry(&mut toks, b"endcidrange") {
-                    if let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi)), Some(c)) = (&lo, &hi, number(&c))
-                        && cids.len() < MAX_CMAP_RANGES
-                    {
-                        cids.push((be(lo), be(hi), c));
-                    }
-                }
-            }
-            Tok::Word(b"begincidchar") => {
-                while let Some([code, c]) = entry(&mut toks, b"endcidchar") {
-                    if let (Tok::Hex(Some(code)), Some(c)) = (&code, number(&c))
-                        && cids.len() < MAX_CMAP_RANGES
-                    {
-                        cids.push((be(code), be(code), c));
-                    }
-                }
-            }
+            Tok::Word(b"begincidrange") => full |= !read_cid_ranges(&mut toks, b"endcidrange", &mut cids),
+            Tok::Word(b"begincidchar") => full |= !read_cid_chars(&mut toks, b"endcidchar", &mut cids),
+            Tok::Word(b"beginnotdefrange") => full |= !read_cid_ranges(&mut toks, b"endnotdefrange", &mut notdefs),
+            Tok::Word(b"beginnotdefchar") => full |= !read_cid_chars(&mut toks, b"endnotdefchar", &mut notdefs),
             _ => {}
         }
     }
     spaces.sort_by_key(|s| s.0);
-    (spaces, cids, dropped)
+    (spaces, cids, dropped, notdefs, full)
+}
+
+/// Adds the codes from `lo` to `hi`, the first with the CID `cid`; `false` when `out` is full.
+fn add_cids(out: &mut Vec<(u32, u32, (u32, u8))>, lo: &[u8], hi: &[u8], cid: u32) -> bool {
+    let fits = out.len() < MAX_CMAP_RANGES;
+    if fits {
+        out.push((be(lo), be(hi), (cid, u8::try_from(lo.len()).unwrap_or(u8::MAX))));
+    }
+    fits
+}
+
+/// The entries `<low> <high> cid` of a CMap section up to its operator `end`; `false` when one didn't
+/// fit into `out`.
+fn read_cid_ranges(toks: &mut Lexer<'_>, end: &[u8], out: &mut Vec<(u32, u32, (u32, u8))>) -> bool {
+    let mut all = true;
+    while let Some([lo, hi, c]) = entry(toks, end) {
+        if let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi)), Some(c)) = (&lo, &hi, number(&c)) {
+            all &= add_cids(out, lo, hi, c);
+        }
+    }
+    all
+}
+
+/// The entries `<code> cid` of a CMap section up to its operator `end`; `false` when one didn't fit
+/// into `out`.
+fn read_cid_chars(toks: &mut Lexer<'_>, end: &[u8], out: &mut Vec<(u32, u32, (u32, u8))>) -> bool {
+    let mut all = true;
+    while let Some([code, c]) = entry(toks, end) {
+        if let (Tok::Hex(Some(code)), Some(c)) = (&code, number(&c)) {
+            all &= add_cids(out, code, code, c);
+        }
+    }
+    all
 }
 
 impl Metrics {
@@ -1170,6 +1225,8 @@ impl Metrics {
             cid_widths: HashMap::new(),
             cid_ranges: Spans::default(),
             cid_map: Spans::default(),
+            named_cmap: None,
+            notdef_map: Spans::default(),
             default: 500.0,
             explicit_default: false,
             std14: Some(crate::Std14::Helvetica),
@@ -1231,7 +1288,7 @@ impl Metrics {
         }
         m.code_len = match &m.codes {
             Codes::One => 1,
-            Codes::Two => 2,
+            Codes::Two | Codes::Named(_) => 2,
             Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
@@ -1276,16 +1333,10 @@ impl Metrics {
             m.composite = true;
             m.default = 1000.0;
             m.codes = Codes::Two;
-            if let Some(e) = font.get(b"Encoding").map(|e| doc.resolve(e))
-                && let Object::Stream(s) = &*e
-                && let Some(data) = reads.decode(s, MAX_CMAP_BYTES)
+            if let Some(e) = font.get(b"Encoding")
+                && matches!(&*doc.resolve(e), Object::Stream(_))
             {
-                let (spaces, cids, dropped) = parse_cmap(&data);
-                m.codespaces_dropped = dropped;
-                if !spaces.is_empty() {
-                    m.codes = Codes::Ranges(spaces);
-                }
-                m.cid_map = Spans::new(cids);
+                m.set_encoding(reads.cmap_chain(e));
             }
             let desc = font
                 .get(b"DescendantFonts")
@@ -1393,6 +1444,38 @@ impl Metrics {
         m
     }
 
+    /// Takes the code lengths and the CIDs from an embedded `/Encoding` and the CMaps it uses, nearest
+    /// first. The nearest CMap with codespace ranges gives the code lengths, and the nearest one that
+    /// maps a code gives its CID.
+    fn set_encoding(&mut self, chain: Vec<UsedCmap>) {
+        let mut codes = None;
+        let (mut cids, mut notdefs) = (Vec::new(), Vec::new());
+        for cmap in chain {
+            match cmap {
+                UsedCmap::Program(program) => {
+                    let (spaces, own_cids, dropped, own_notdefs, full) = parse_cmap(&program);
+                    if codes.is_none() {
+                        self.codespaces_dropped |= dropped;
+                        codes = (!spaces.is_empty()).then_some(Codes::Ranges(spaces));
+                    }
+                    let (cids_left, notdefs_left) = (MAX_CMAP_RANGES.saturating_sub(cids.len()), MAX_CMAP_RANGES.saturating_sub(notdefs.len()));
+                    self.codespaces_dropped |= full || own_cids.len() > cids_left || own_notdefs.len() > notdefs_left;
+                    cids.extend(own_cids.into_iter().take(cids_left));
+                    notdefs.extend(own_notdefs.into_iter().take(notdefs_left));
+                }
+                UsedCmap::Named(named) => {
+                    codes.get_or_insert_with(|| if named.is_identity() { Codes::Two } else { Codes::Named(named.clone()) });
+                    self.named_cmap = Some(named);
+                }
+            }
+        }
+        if let Some(codes) = codes {
+            self.codes = codes;
+        }
+        self.cid_map = Spans::new(cids);
+        self.notdef_map = Spans::new(notdefs);
+    }
+
     /// Split a string into `(code, byte length)`.
     pub fn codes(&self, s: &[u8]) -> Vec<(u32, usize)> {
         let mut out = Vec::with_capacity(s.len());
@@ -1405,6 +1488,9 @@ impl Metrics {
                     .iter()
                     .find(|(len, lo, hi)| s.get(i..i + len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h)))
                     .map_or(r.first().map_or(1, |x| x.0), |x| x.0),
+                Codes::Named(named) => named.code_len(s.get(i..).unwrap_or_default(), |code, len| {
+                    [&self.cid_map, &self.notdef_map].into_iter().any(|map| map.find(code).is_some_and(|(_, _, (_, own))| *own == len))
+                }),
             };
             let len = len.min(s.len() - i).max(1);
             out.push((be(&s[i..i + len]), len));
@@ -1413,11 +1499,20 @@ impl Metrics {
         out
     }
 
+    /// The CID of `code`: the code itself without a CMap that has CIDs, and otherwise 0 for a code
+    /// that the CMaps leave out.
     pub(crate) fn cid(&self, code: u32) -> u32 {
-        if self.cid_map.is_empty() {
+        if self.cid_map.is_empty() && self.named_cmap.is_none() && self.notdef_map.is_empty() {
             return code;
         }
-        self.cid_map.find(code).map_or(0, |(lo, _, c)| c.saturating_add(code.saturating_sub(*lo)))
+        let mapped = self.cid_map.find(code).map(|(lo, _, (c, _))| c.saturating_add(code.saturating_sub(*lo)));
+        let named = self.named_cmap.as_ref();
+        mapped
+            .or_else(|| named.filter(|n| !n.is_notdef(code))?.cid(code))
+            // All codes of a `.notdef` range have the same CID (ISO 32000-2 §9.7.6.3).
+            .or_else(|| self.notdef_map.find(code).map(|(_, _, (c, _))| *c))
+            .or_else(|| named?.cid(code))
+            .unwrap_or(0)
     }
 
     /// The advance of `code` in text space per unit of font size.
@@ -1551,6 +1646,17 @@ impl Metrics {
         self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && self.has_glyph(code)
     }
 
+    /// Whether `code`, written [`Metrics::code_len`] bytes long, is read as that one code. Only a CMap
+    /// whose codes differ in length can split it.
+    fn reads_back(&self, code: u32) -> bool {
+        let mixed = match &self.codes {
+            Codes::One | Codes::Two => false,
+            Codes::Ranges(r) => r.first().map(|x| x.0) != r.last().map(|x| x.0),
+            Codes::Named(_) => true,
+        };
+        !mixed || self.codes(self.written(code, &mut [0; 4])) == [(code, self.code_len)]
+    }
+
     /// The font's own glyphs for Indic consonant clusters, read on first use.
     fn clusters(&self) -> &IndicClusters {
         self.cluster_reverse.0.get_or_init(|| {
@@ -1580,7 +1686,7 @@ impl Metrics {
     }
 
     /// The bytes that show `text` in this font, or `None` if some character has no code or
-    /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
+    /// no glyph in it or a code that the font's CMap would split, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
         self.encode_with_dead_ra(text, &[])
@@ -1626,6 +1732,9 @@ impl Metrics {
                 Some(found) => found,
                 None => (*reverse.get(&ch)?, ch.len_utf8()),
             };
+            if !self.reads_back(code) {
+                return None;
+            }
             out.extend_from_slice(self.written(code, &mut [0; 4]));
             rest = rest.get(len..).unwrap_or_default();
         }
@@ -1840,14 +1949,27 @@ fn parse_to_unicode(data: &[u8], out: &mut Unicode) {
 
 /// [`parse_to_unicode`] with `budget` explicit entries, so tests can use a small one.
 fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
+    scan_to_unicode(data, out, &mut budget);
+    index_to_unicode(out);
+}
+
+/// Builds the lookups of `out` over its entries and ranges.
+fn index_to_unicode(out: &mut Unicode) {
+    out.cover = cover_index(&out.ranges);
+    out.low = owners_below_64k(&out.cover);
+    out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
+}
+
+/// Adds the entries and ranges of a ToUnicode CMap to `out`, which has none, until `budget` is spent.
+fn scan_to_unicode(data: &[u8], out: &mut Unicode, budget: &mut usize) {
     let mut seq = 0u32;
-    let mut toks = Lexer::new(data);
+    let mut toks = Lexer::new(data).peekable();
     'scan: while let Some(t) = toks.next() {
         match t {
             Tok::Word(b"beginbfchar") => {
                 while let Some([c, u]) = entry(&mut toks, b"endbfchar") {
                     if let (Tok::Hex(Some(c)), Tok::Hex(Some(u))) = (c, u) {
-                        let added = add_explicit(out, &mut budget, &mut seq, be(&c), utf16(&u));
+                        let added = add_explicit(out, budget, &mut seq, be(&c), utf16(&u));
                         if !added {
                             break 'scan;
                         }
@@ -1856,38 +1978,39 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
             }
             Tok::Word(b"beginbfrange") => {
                 while let Some([lo, hi, dst]) = entry(&mut toks, b"endbfrange") {
-                    let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) else { break };
-                    let (lo, hi) = (be(&lo), be(&hi));
+                    let bounds = match (lo, hi) {
+                        (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) => Some((be(&lo), be(&hi))).filter(|(lo, hi)| lo <= hi),
+                        _ => None,
+                    };
+                    let usable = bounds.is_some();
                     match dst {
                         // One destination per code, from `lo` up to `hi`.
                         Tok::Open => {
-                            let mut code = (hi >= lo).then_some(lo);
-                            for t in toks.by_ref() {
-                                let Some(c) = code else {
-                                    if t == Tok::Close {
-                                        break;
-                                    }
-                                    continue;
-                                };
-                                match t {
-                                    Tok::Close => break,
-                                    Tok::Hex(Some(u)) => {
-                                        let added = add_explicit(out, &mut budget, &mut seq, c, utf16(&u));
-                                        if !added {
-                                            break 'scan;
-                                        }
-                                    }
-                                    // A bad entry still stands for its code.
-                                    _ => {}
+                            let mut bounds = bounds;
+                            loop {
+                                // A missing bracket must leave the next section available to the outer scan.
+                                if toks.peek().is_some_and(Tok::is_section_boundary) {
+                                    continue 'scan;
                                 }
-                                code = c.checked_add(1).filter(|c| *c <= hi);
+                                let Some(t) = toks.next() else { break 'scan };
+                                if t == Tok::Close {
+                                    break;
+                                }
+                                let Some((c, hi)) = bounds else { continue };
+                                if let Tok::Hex(Some(u)) = t
+                                    && !add_explicit(out, budget, &mut seq, c, utf16(&u))
+                                {
+                                    break 'scan;
+                                }
+                                // A bad destination still stands for its code.
+                                bounds = c.checked_add(1).filter(|c| *c <= hi).map(|c| (c, hi));
                             }
                         }
-                        Tok::Hex(Some(u)) if hi >= lo && hi - lo < 65536 => {
-                            let added = if lo == hi {
-                                add_explicit(out, &mut budget, &mut seq, lo, utf16(&u))
-                            } else {
-                                add_range(out, &mut budget, &mut seq, lo, hi, code_units(&u).into_boxed_slice())
+                        Tok::Hex(Some(u)) => {
+                            let added = match bounds {
+                                Some((lo, hi)) if lo == hi => add_explicit(out, budget, &mut seq, lo, utf16(&u)),
+                                Some((lo, hi)) if hi - lo < 65536 => add_range(out, budget, &mut seq, lo, hi, code_units(&u).into_boxed_slice()),
+                                _ => true,
                             };
                             if !added {
                                 break 'scan;
@@ -1895,14 +2018,58 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
                         }
                         _ => {}
                     }
+                    // After an entry with bad bounds, only another entry continues the section.
+                    if !usable && !matches!(toks.peek(), Some(Tok::Hex(_))) {
+                        break;
+                    }
                 }
             }
             _ => {}
         }
     }
-    out.cover = cover_index(&out.ranges);
-    out.low = owners_below_64k(&out.cover);
-    out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
+}
+
+/// Reads an embedded ToUnicode CMap and the CMaps it uses, given nearest first, where the text that a
+/// nearer one gives a code comes before that of a CMap it uses. Together they add `budget` mappings at
+/// most, and the nearest ones are kept. A simple font has codes of one byte.
+fn read_to_unicode(chain: &[UsedCmap], composite: bool, out: &mut Unicode, mut budget: usize) {
+    if let [UsedCmap::Program(program)] = chain {
+        parse_to_unicode_within(program, out, budget);
+        return;
+    }
+    let mut read = Vec::with_capacity(chain.len());
+    for cmap in chain {
+        let mut own = Unicode::default();
+        match cmap {
+            UsedCmap::Program(program) => scan_to_unicode(program, &mut own, &mut budget),
+            UsedCmap::Named(named) => {
+                let last = if composite { u16::MAX } else { u16::from(u8::MAX) };
+                let mut seq = 0u32;
+                for (code, text) in named.texts(last) {
+                    if !add_explicit(&mut own, &mut budget, &mut seq, code, text) {
+                        break;
+                    }
+                }
+            }
+        }
+        read.push(own);
+    }
+    // The entries of a nearer CMap count as declared after those of the CMaps it uses.
+    let mut declared = 0u32;
+    for own in read.into_iter().rev() {
+        let before = declared;
+        for (code, (seq, text)) in own.explicit {
+            let seq = seq.saturating_add(before);
+            declared = declared.max(seq);
+            out.explicit.insert(code, (seq, text));
+        }
+        for mut range in own.ranges {
+            range.seq = range.seq.saturating_add(before);
+            declared = declared.max(range.seq);
+            out.ranges.push(range);
+        }
+    }
+    index_to_unicode(out);
 }
 
 /// A glyph name's text, by the Adobe Glyph List *algorithm* — the published naming rules, not
@@ -2216,12 +2383,11 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             }
         }
     }
-    match font.get(b"ToUnicode").map(|t| doc.resolve(t)).as_deref() {
-        Some(Object::Stream(s)) => {
-            // Reads resolves indirect parameters too, matching the redaction proof's text.
-            if let Some(data) = reads.decode(s, MAX_CMAP_BYTES) {
-                parse_to_unicode(&data, &mut out);
-            }
+    let to_unicode = font.get(b"ToUnicode");
+    match to_unicode.map(|t| doc.resolve(t)).as_deref() {
+        // Reads resolves indirect parameters too, matching the redaction proof's text.
+        Some(Object::Stream(_)) => {
+            read_to_unicode(&to_unicode.map(|t| reads.cmap_chain(t)).unwrap_or_default(), composite, &mut out, MAX_CMAP_ENTRIES)
         }
         // `/ToUnicode /Identity-H` is not a stream, as ISO 32000-2 §9.10.3 requires, but CAD
         // exporters (WSCAD among them) write it for composite fonts whose two-byte codes are the
@@ -2649,6 +2815,9 @@ mod encoding_tests {
         }
     }
 }
+
+mod used_cmaps;
+pub use used_cmaps::{CmapChain, MAX_CMAP_CHAIN, NamedCmap, UsedCmap, cmap_chain};
 
 mod thai;
 use thai::composite_glyph_maps;

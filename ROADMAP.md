@@ -275,6 +275,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2027-01-01 (M7, M8):** An embedded CMap that uses another one (`/UseCMap` or `usecmap`) is read together with it, for the encoding and the `/ToUnicode` of a font. Edit text, redaction and the check after a redaction get the text, the width and the glyph of the codes that only the other CMap has. Estimates unchanged.
+
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
 - **2026-11-05 (M7, edit text):** An `ff`, `ffi` or `ffl` ligature that a font names in its `/Differences`, as TeX's Type 1 subsets do without a `/ToUnicode`, reads as U+FB00, U+FB03 or U+FB04 in Edit text, and an edit keeps it. The names were missing from `pdfcraft_fonts`' glyph-name table (Annex D has `fi` and `fl` only), so "diﬀerent" listed as "dierent", and any edit of the paragraph wrote "dierent" to the page. The renderer's text layer already read them.

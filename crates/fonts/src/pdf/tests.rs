@@ -1754,9 +1754,9 @@ fn cmap_tokens_need_no_space_between_them() {
     let mut got: Vec<_> = map.iter().map(|(c, u)| (*c, u.as_str())).collect();
     got.sort_unstable();
     assert_eq!(got, [(3, " "), (0x10, "é"), (0x24, "A"), (0x25, "B"), (0x26, "C"), (0x30, "H"), (0x31, "i")]);
-    let (spaces, cids, _) = parse_cmap(b"1 begincodespacerange<00><FF>endcodespacerange 1 begincidrange<20><7E>1 endcidrange");
+    let (spaces, cids, ..) = parse_cmap(b"1 begincodespacerange<00><FF>endcodespacerange 1 begincidrange<20><7E>1 endcidrange");
     assert_eq!(spaces, [(1, vec![0], vec![0xff])]);
-    assert_eq!(cids, [(0x20, 0x7e, 1)]);
+    assert_eq!(cids, [(0x20, 0x7e, (1, 1))]);
 }
 
 #[test]
@@ -2028,6 +2028,262 @@ fn codespaces_are_deduplicated_and_at_most_four_bytes() {
     let many: String = (0..2000).map(|_| "<0000> <FFFF>\n").collect();
     let (spaces, ..) = parse_cmap(format!("2000 begincodespacerange\n{many}endcodespacerange").as_bytes());
     assert_eq!(spaces.len(), 1);
+}
+
+/// The program of a stream that no filter can decode.
+const BROKEN: &str = "broken";
+
+/// The first of `cmaps`, each given by its `/UseCMap` and its program. A `/UseCMap` is a name, the
+/// index of another one of `cmaps`, a wrong object for an index past them, or missing when empty.
+fn used_cmaps(doc: &mut Document, cmaps: &[(&str, &str)]) -> Object {
+    let refs: Vec<_> = cmaps.iter().map(|_| doc.add(Object::Null)).collect();
+    for (r, (uses, program)) in refs.iter().zip(cmaps) {
+        let mut dict = Dict::new();
+        if let Some(name) = uses.strip_prefix('/') {
+            dict.set(b"UseCMap".to_vec(), Object::name(name));
+        } else if let Ok(index) = uses.parse::<usize>() {
+            dict.set(b"UseCMap".to_vec(), refs.get(index).map_or(Object::Int(7), |r| Object::Ref(*r)));
+        }
+        let stream = if *program == BROKEN {
+            dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+            Stream::from_raw(dict, b"?".to_vec())
+        } else {
+            Stream::flate(dict, program.as_bytes())
+        };
+        doc.set(*r, Object::Stream(stream));
+    }
+    Object::Ref(refs[0])
+}
+
+/// A composite font whose `/Encoding` is the first of `cmaps`, and whose CID 2 is 250 units wide.
+fn encoded_by(cmaps: &[(&str, &str)], to_unicode: &str) -> Metrics {
+    let mut doc = Document::new_empty();
+    let mut f = composite(&mut doc, "", vec![Object::Int(2), Object::Array(vec![Object::Int(250)])], to_unicode);
+    f.set(b"Encoding".to_vec(), used_cmaps(&mut doc, cmaps));
+    Metrics::from_dict(&doc, &f)
+}
+
+/// The CID of each code of `shown`, and the length of the code.
+fn cids(m: &Metrics, shown: &[u8]) -> Vec<(u32, usize)> {
+    m.codes(shown).into_iter().map(|(code, len)| (m.cid(code), len)).collect()
+}
+
+/// The CIDs and the code lengths are those that the published CMaps and the renderer give: Adobe-Japan1
+/// has B as CID 35 and, half as wide as a kanji, as CID 265, and the hiragana A as CID 843.
+#[test]
+fn a_used_cmap_has_the_codes_that_its_user_leaves_out() {
+    const OWN: &str = "1 begincidchar <0041> 1 endcidchar";
+    let base = ("", "1 begincodespacerange <0000> <00FF> endcodespacerange 2 begincidchar <0041> 5 <0042> 2 endcidchar");
+    let one_byte = "1 begincidchar <41> 1 endcidchar";
+    let one_byte_base = ("", "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 begincidchar <41> 5 <42> 2 endcidchar");
+    let by_operator = format!("/Identity-H usecmap {OWN}");
+    for (cmaps, shown, expected) in [
+        (vec![("1", OWN), base], &[0, 0x41, 0, 0x50, 0, 0x42][..], vec![(1, 2), (0, 2), (2, 2)]),
+        (vec![("1", OWN), ("2", "1 begincidchar <0043> 3 endcidchar"), base], &[0, 0x41, 0, 0x43, 0, 0x42], vec![(1, 2), (3, 2), (2, 2)]),
+        (vec![("/Identity-H", OWN)], &[0, 0x41, 0, 7], vec![(1, 2), (7, 2)]),
+        (vec![("/Identity-V", OWN)], &[0, 0x41, 0, 7], vec![(1, 2), (7, 2)]),
+        (vec![("", by_operator.as_str())], &[0, 0x41, 0, 7], vec![(1, 2), (7, 2)]),
+        (vec![("/UniJIS-UTF16-H", OWN)], &[0, 0x41, 0, 0x42], vec![(1, 2), (35, 2)]),
+        (vec![("/90ms-RKSJ-H", one_byte)], &[0x41, 0x82, 0xA0, 0x42], vec![(1, 1), (843, 2), (265, 1)]),
+        // The codespace of the user comes before that of the CMap it uses.
+        (vec![("1", "1 begincodespacerange <00> <FF> endcodespacerange"), one_byte_base], &[0x41, 0x42], vec![(5, 1), (2, 1)]),
+    ] {
+        let m = encoded_by(&cmaps, "");
+        assert_eq!(cids(&m, shown), expected, "{cmaps:?}");
+    }
+    let m = encoded_by(&[("1", OWN), base], "");
+    assert_eq!([0x41, 0x42].map(|code| m.width(code)), [1.0, 0.25]);
+}
+
+/// The `usecmap` operator counts when the CMap of the dictionary is missing, can't be read or has no
+/// entry.
+#[test]
+fn the_dictionary_of_a_cmap_comes_before_its_operator() {
+    for (uses, cid) in [("1", 2), ("2", 2), ("3", 7), ("4", 7), ("5", 7), ("6", 3), ("0", 7), ("99", 7), ("/Unknown", 7), ("", 7)] {
+        let cmaps = [
+            (uses, "/Identity-H usecmap"),
+            ("", "1 begincidchar <0007> 2 endcidchar"),
+            ("1", ""),
+            ("", ""),
+            ("", "/Unknown usecmap"),
+            ("", BROKEN),
+            ("", "1 beginnotdefrange <0000> <00FF> 3 endnotdefrange"),
+        ];
+        assert_eq!(cids(&encoded_by(&cmaps, ""), &[0, 7]), [(cid, 2)], "/UseCMap {uses}");
+    }
+}
+
+/// CMaps that use each other in a circle are read once each, and a chain is read up to its limit.
+#[test]
+fn circles_and_long_chains_of_cmaps_end() {
+    // CMap n gives the code n + 1 that CID and uses the next one. The last one uses the CMap `last`.
+    let read = |count: usize, last: usize| {
+        let cmaps: Vec<(String, String)> = (0..count)
+            .map(|n| ((if n + 1 == count { last } else { n + 1 }).to_string(), format!("1 begincidchar <{0:04X}> {0} endcidchar", n + 1)))
+            .collect();
+        let cmaps: Vec<(&str, &str)> = cmaps.iter().map(|(uses, program)| (uses.as_str(), program.as_str())).collect();
+        let m = encoded_by(&cmaps, "");
+        (1..=count).filter(|code| m.cid(*code as u32) == *code as u32).count()
+    };
+    for (count, last) in [(1, 0), (2, 0), (3, 1)] {
+        assert_eq!(read(count, last), count, "the last of {count} uses {last}");
+    }
+    assert_eq!(read(MAX_CMAP_CHAIN, MAX_CMAP_CHAIN), MAX_CMAP_CHAIN);
+    assert_eq!(read(MAX_CMAP_CHAIN + 1, MAX_CMAP_CHAIN + 1), MAX_CMAP_CHAIN);
+
+    // Each CMap is decoded once, and only a CMap past the limit makes the chain incomplete.
+    let long: Vec<(String, &str)> = (1..=MAX_CMAP_CHAIN).map(|next| (next.to_string(), "")).collect();
+    let mut long: Vec<(&str, &str)> = long.iter().map(|(uses, program)| (uses.as_str(), *program)).collect();
+    let decoded = |cmaps: &[(&str, &str)]| {
+        let mut doc = Document::new_empty();
+        let first = used_cmaps(&mut doc, cmaps);
+        let mut count = 0;
+        let chain = cmap_chain(&doc, &first, |stream| {
+            count += 1;
+            Ok::<_, std::convert::Infallible>(stream.decoded_within(1 << 20).ok())
+        });
+        (count, chain.is_ok_and(|chain| chain.complete))
+    };
+    assert_eq!(decoded(&[("0", "")]), (1, true));
+    assert_eq!(decoded(&[("1", ""), ("2", ""), ("1", "")]), (3, true));
+    assert_eq!(decoded(&long), (MAX_CMAP_CHAIN, true));
+    long.push(("", ""));
+    assert_eq!(decoded(&long), (MAX_CMAP_CHAIN, false));
+    long.truncate(MAX_CMAP_CHAIN);
+    long[MAX_CMAP_CHAIN - 1].1 = "/Identity-H usecmap";
+    assert_eq!(decoded(&long), (MAX_CMAP_CHAIN, false));
+}
+
+/// A code that only the user of a predefined CMap maps has the length that the user gives it.
+/// U+10FFFD has no CID in Adobe-Japan1.
+#[test]
+fn a_code_that_a_predefined_cmap_leaves_out_keeps_its_length() {
+    let shown = [0xDB, 0xFF, 0xDF, 0xFD, 0, 0x42];
+    for own in ["1 begincidchar <DBFFDFFD> 1 endcidchar", "1 beginnotdefchar <DBFFDFFD> 1 endnotdefchar"] {
+        assert_eq!(cids(&encoded_by(&[("/UniJIS-UTF16-H", own)], ""), &shown), [(1, 4), (35, 2)], "{own}");
+    }
+    // Without a CID anywhere, the predefined codespace gives the length. U+0378 is not assigned.
+    for (name, shown, lengths) in [
+        ("UniJIS-UTF16-H", &shown[..], vec![4, 2]),
+        ("UniJIS-UTF16-H", &[3, 0x78, 0, 0x42], vec![2, 2]),
+        ("GBK2K-H", &[0xFE, 0x39, 0xFE, 0x39, 0x42], vec![4, 1]),
+        ("90ms-RKSJ-H", &[0xFF, 0x42], vec![1, 1]),
+    ] {
+        assert!(NamedCmap::load(name.as_bytes()).is_some(), "{name}");
+        let read: Vec<usize> = encoded_by(&[(&format!("/{name}"), "")], "").codes(shown).iter().map(|(_, len)| *len).collect();
+        assert_eq!(read, lengths, "{name}");
+    }
+}
+
+#[test]
+fn an_unmapped_cns_code_keeps_the_length_of_its_inherited_codespace() {
+    let shown = [0x8E, 0xA3, 0xFE, 0xFE, b'B'];
+    let own = "1 begincidchar <42> 7 endcidchar";
+    for base in ["/CNS-EUC-H", "/CNS-EUC-V"] {
+        assert_eq!(cids(&encoded_by(&[(base, own)], ""), &shown), [(0, 4), (7, 1)], "{base}");
+    }
+}
+
+/// The `.notdef` range of the nearest CMap counts, also before that of a predefined CMap, which gives
+/// the control codes CID 231.
+#[test]
+fn a_notdef_range_comes_before_that_of_a_predefined_cmap() {
+    for (own, cid) in [("", 231), ("1 beginnotdefrange <00> <7F> 3 endnotdefrange", 3)] {
+        let m = encoded_by(&[("/90ms-RKSJ-H", own)], "");
+        assert_eq!(cids(&m, &[1, 0x42]), [(cid, 1), (265, 1)], "{own:?}");
+    }
+}
+
+/// CID ranges past the limit for a whole chain are dropped, which makes the CIDs a guess.
+#[test]
+fn cid_ranges_dropped_from_a_chain_are_reported() {
+    let entries = |count: usize| {
+        let entries: String = (0..count).map(|k| format!("<{k:08X}> 1 ")).collect();
+        format!("begincidchar {entries} endcidchar")
+    };
+    let (full, over) = (entries(MAX_CMAP_RANGES), entries(MAX_CMAP_RANGES + 1));
+    let one = "1 begincidchar <FFFFFFFF> 1 endcidchar";
+    for (cmaps, dropped) in [(vec![("", full.as_str())], false), (vec![("", over.as_str())], true), (vec![("1", one), ("", full.as_str())], true)] {
+        assert_eq!(encoded_by(&cmaps, "").codespaces_dropped, dropped, "{} CMaps", cmaps.len());
+    }
+}
+
+/// The CMaps of a chain share one allowance of mappings, and the nearest ones are kept.
+#[test]
+fn the_mappings_of_a_to_unicode_chain_share_one_budget() {
+    let program = |data: &str| UsedCmap::Program(data.as_bytes().to_vec());
+    let chain = [
+        program("2 beginbfchar <0001> <0041> <0002> <0042> endbfchar"),
+        program("3 beginbfchar <0001> <0058> <0003> <0043> <0004> <0044> endbfchar"),
+    ];
+    let mut u = Unicode::default();
+    read_to_unicode(&chain, true, &mut u, 4);
+    assert_eq!([1, 2, 3, 4].map(|code| u.text(code)), [Some("A".into()), Some("B".into()), Some("C".into()), None]);
+}
+
+/// A `.notdef` range is for the codes that no CMap of the chain maps (ISO 32000-2 §9.7.6.3), and gives
+/// all of them one CID.
+#[test]
+fn a_notdef_range_gives_way_to_the_used_cmap() {
+    let user = ("1", "1 beginnotdefrange <0040> <0050> 3 endnotdefrange");
+    let used = (
+        "",
+        "1 begincidchar <0041> 1 endcidchar 2 beginnotdefrange <0042> <0042> 4 <0044> <0060> 4 endnotdefrange 1 beginnotdefchar <0070> 6 endnotdefchar",
+    );
+    let m = encoded_by(&[user, used], "");
+    assert_eq!([0x41, 0x42, 0x44, 0x60, 0x70, 0x71].map(|code| m.cid(code)), [1, 3, 3, 4, 6, 0]);
+}
+
+/// A codespace range that is dropped makes the code lengths a guess only in a CMap that gives them.
+#[test]
+fn a_dropped_codespace_range_of_a_used_cmap_is_reported() {
+    let used = ("", "2 begincodespacerange <0000> <FFFF> <0000000000> <FFFFFFFFFF> endcodespacerange");
+    for (own, dropped) in [("", true), ("1 begincodespacerange <0000> <FFFF> endcodespacerange", false)] {
+        assert_eq!(encoded_by(&[("1", own), used], "").codespaces_dropped, dropped, "{own:?}");
+    }
+}
+
+/// The nearest CMap that has a code gives its text, whether as a single entry or in a range. CID 35 of
+/// Adobe-Japan1 is B.
+#[test]
+fn a_to_unicode_reads_the_cmap_it_uses() {
+    const OWN: &str = "1 beginbfchar <0022> <0058> endbfchar";
+    let chars = ("", "2 beginbfchar <0022> <0059> <0023> <005A> endbfchar");
+    let range = ("", "1 beginbfrange <0022> <0023> <0059> endbfrange");
+    let by_operator = format!("/Adobe-Japan1-UCS2 usecmap {OWN}");
+    for (cmaps, text) in [
+        (vec![("1", OWN), chars], "XZ"),
+        (vec![("1", OWN), range], "XZ"),
+        (vec![("1", "1 beginbfrange <0021> <0022> <0057> endbfrange"), chars], "XZ"),
+        (vec![("/Adobe-Japan1-UCS2", OWN)], "XB"),
+        (vec![("", by_operator.as_str())], "XB"),
+    ] {
+        let mut doc = Document::new_empty();
+        let mut f = composite(&mut doc, "", Vec::new(), "");
+        f.set(b"Encoding".to_vec(), Object::name("Identity-H"));
+        f.set(b"ToUnicode".to_vec(), used_cmaps(&mut doc, &cmaps));
+        let m = Metrics::from_dict(&doc, &f);
+        assert_eq!(m.decode(&[0, 0x22, 0, 0x23]), text, "{cmaps:?}");
+        assert_eq!(m.encode(text).as_deref(), Some(&[0, 0x22, 0, 0x23][..]), "{cmaps:?}");
+    }
+    let mut doc = Document::new_empty();
+    let to_unicode = used_cmaps(&mut doc, &[("1", OWN), chars]);
+    let f = font(&mut doc, vec![("Subtype", Object::name("TrueType")), ("BaseFont", Object::name("Arial")), ("ToUnicode", to_unicode)]);
+    assert_eq!(Metrics::from_dict(&doc, &f).decode(&[0x22, 0x23]), "XZ", "a simple font");
+}
+
+/// New text is written in codes of one length, so a font whose codes differ in length can't show a
+/// character that only has a shorter code.
+#[test]
+fn a_code_that_would_be_split_is_not_written() {
+    let to_unicode = "2 beginbfchar <41> <0041> <82A0> <3042> endbfchar";
+    let ranges = "2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange 2 begincidchar <41> 1 <82A0> 2 endcidchar";
+    for cmap in [("/90ms-RKSJ-H", ""), ("", ranges)] {
+        let m = encoded_by(&[cmap], to_unicode);
+        assert_eq!(m.decode(&[0x41, 0x82, 0xA0]), "A\u{3042}", "{cmap:?}");
+        assert_eq!(m.encode("\u{3042}").as_deref(), Some(&[0x82, 0xA0][..]), "{cmap:?}");
+        assert_eq!(m.encode("A"), None, "{cmap:?}");
+    }
 }
 
 #[test]

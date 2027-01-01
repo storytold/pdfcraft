@@ -293,7 +293,7 @@ pub(crate) mod tests_support {
 
     /// Does this CMap parse completely (not cut short by a bound)?
     pub fn cmap_is_complete(data: &[u8]) -> bool {
-        parse_cmap(data).is_some()
+        parse_cmap(data, &mut 0).is_some()
     }
 
     /// Is an object nested `depth` levels deep walked in full?
