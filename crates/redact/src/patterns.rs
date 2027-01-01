@@ -185,7 +185,7 @@ fn phone(s: &[char], i: usize) -> Option<usize> {
     }
     let ok = if plus {
         // E.164: a `+` country code and up to 15 digits in all ("+49 2151 123456").
-        (8..=15).contains(&n)
+        (INTERNATIONAL_LEAST..=INTERNATIONAL_DIGITS).contains(&n)
     } else {
         // North American: 10 digits, 11 with a country code ("(555) 123-4567").
         let nanp = (10..=11).contains(&n) && !slash;
@@ -674,8 +674,7 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     // line, and one at a line start the tail of one begun above.
     let part_of_one = |r: &Range<usize>| {
         let number = text.get(r.clone()).unwrap_or_default();
-        text.get(r.end) == Some(&'\n') && !is_whole(number)
-            || starts_line(text, r.start) && (!is_whole(number) || follows_country_code(text, r.start))
+        text.get(r.end) == Some(&'\n') && !is_whole(number) || starts_line(text, r.start) && (!is_whole(number) || begun_above(text, r.start))
     };
     let (parts, whole): (Vec<_>, Vec<_>) = found.into_iter().partition(|r| pattern == Pattern::Phone && part_of_one(r));
     // A character no matcher takes, so what the lines gave is not read again.
@@ -702,6 +701,8 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
 const NATIONAL_DIGITS: Range<usize> = 10..13;
 /// The most digits a number has with its country code (E.164).
 const INTERNATIONAL_DIGITS: usize = 15;
+/// The fewest it is found with.
+const INTERNATIONAL_LEAST: usize = 8;
 /// Country codes whose numbers all have one length, or one most of them have, with the digits of
 /// such a number, code included. The numbers of other countries vary in length.
 const COUNTRY_DIGITS: [(&str, usize); 17] = [
@@ -756,16 +757,16 @@ fn starts_line(text: &[char], at: usize) -> bool {
     at.checked_sub(1).is_some_and(|before| text.get(before) == Some(&'\n'))
 }
 
-/// Whether the line above the one that starts at `at` ends with a country code alone: `+44`, `0044`
-/// or `+33 (0)`.
-fn follows_country_code(text: &[char], at: usize) -> bool {
+/// Whether the line above the one that starts at `at` ends with the start of a number with its
+/// country code, too short to be found by itself: `+44`, `0044`, `+33 (0)` or `+49 1`.
+fn begun_above(text: &[char], at: usize) -> bool {
     let above = text.get(..at.saturating_sub(1)).unwrap_or_default().rsplit(|c| *c == '\n').next().unwrap_or_default();
     let above: String = above.iter().map(|c| fold_number_char(*c)).collect();
-    let above = above.trim_end();
-    let above = above.strip_suffix("(0)").unwrap_or(above).trim_end();
-    let word = above.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | ',' | ';')).next().unwrap_or_default();
-    let code = word.strip_prefix('+').or_else(|| word.strip_prefix("00"));
-    code.is_some_and(|code| (1..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_digit()))
+    let run = above.rsplit(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '.' | '(' | ')'))).next().unwrap_or_default();
+    let after_digit = |i: usize| run.get(..i).is_some_and(|r| r.ends_with(|c: char| c.is_ascii_digit()));
+    let prefix = run.rfind('+').or_else(|| run.match_indices("00").map(|(i, _)| i).filter(|i| !after_digit(*i)).last());
+    let digits = prefix.and_then(|i| run.get(i..)).map(|n| phone_digits(&n.chars().collect::<Vec<char>>()).0.len());
+    digits.is_some_and(|n| (1..INTERNATIONAL_LEAST).contains(&n))
 }
 
 /// Cards of some makes can have 19 digits. Where the 16 at the end of a line are a valid number by
@@ -1060,6 +1061,9 @@ mod tests {
             (Pattern::Phone, "+4921511234\n56", vec!["+4921511234\n56"]),
             (Pattern::Phone, "+49 123456\n789012", vec!["+49 123456\n789012"]),
             (Pattern::Phone, "tel +44\n20 7946 0018", vec!["+44\n20 7946 0018"]),
+            (Pattern::Phone, "+49 1\n51 1234 5678", vec!["+49 1\n51 1234 5678"]),
+            (Pattern::Phone, "tel 0049 1\n51 1234 5678", vec!["0049 1\n51 1234 5678"]),
+            (Pattern::Phone, "+33 1\n06 41 99 30 12", vec!["06 41 99 30 12"]),
             (Pattern::Phone, "tel. +33 (0)\n2 99 12 34 56", vec!["+33 (0)\n2 99 12 34 56"]),
             (Pattern::Phone, "tel \u{FF10}\u{FF10}33 2 99 12 34\n56", vec!["\u{FF10}\u{FF10}33 2 99 12 34\n56"]),
             (Pattern::CreditCard, "4111 1111 1111 1111\n003", vec!["4111 1111 1111 1111\n003"]),
