@@ -325,13 +325,14 @@ const MONTHS: [[&str; 12]; 5] = [
 ];
 
 /// Abbreviations that may end in a full stop, in the languages of [`MONTHS`] ("Sept.", "Ağu", "Okt.",
-/// "déc."). Italian "set" is left out: it is an English word too.
+/// "déc."), and the Austrian names of January and February. Italian "set" is left out: it is an
+/// English word too.
 const MONTH_ABBREVIATIONS: [&[&str]; 5] = [
     &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"],
     &["oca", "şub", "mar", "nis", "may", "haz", "tem", "ağu", "eyl", "eki", "kas", "ara"],
-    &["jän", "mär", "mrz", "okt", "dez"],
-    &["janv", "févr", "fév", "avr", "juil", "déc"],
-    &["gen", "mag", "giu", "lug", "ago", "sett", "ott", "dic"],
+    &["jän", "jänner", "feber", "febr", "mär", "mrz", "okt", "dez"],
+    &["janv", "févr", "fév", "avr", "juil", "juill", "déc"],
+    &["gen", "genn", "febbr", "mag", "magg", "giu", "lug", "ago", "sett", "ott", "dic"],
 ];
 
 /// One lowercase character for `c`, with Turkish dotted and dotless i the same as i, so
@@ -1246,9 +1247,13 @@ mod tests {
             "05/Jan/2024",
             "1er mars 2024",
             "12 déc. 2022",
+            "14 juill. 2024",
             "3. Okt. 2025",
+            "3. Febr. 2025",
+            "6. Jänner 2024",
             "1° gennaio 2024",
             "7 ott 2024",
+            "2 genn. 2024",
         ] {
             assert_eq!(found(Pattern::Date, &format!("Born {date}, in Rome.")), [date]);
         }
