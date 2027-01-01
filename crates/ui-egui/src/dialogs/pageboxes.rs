@@ -110,7 +110,9 @@ impl BoxesDraft {
     /// per user-space unit): the margins are physical, the page box is written in user space, so pages
     /// with different units get their own margins in one undo step.
     pub fn edit(&self, pages: Vec<usize>, user_units: &[f64]) -> Edit {
-        if self.margins.iter().all(|m| *m == 0.0) && self.which != PageBox::Media {
+        // Without a crop box a page shows its media box, which zero margins mean. Without one of the
+        // other boxes it has its crop box there, so zero margins are written for them.
+        if self.margins.iter().all(|m| *m == 0.0) && self.which == PageBox::Crop {
             return Edit::SetPageBox { pages, which: self.which, spec: BoxSpec::Remove };
         }
         let unit_of = |p: usize| user_units.get(p).copied().filter(|u| *u > 0.0).unwrap_or(1.0);
@@ -519,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_margins_remove_the_box_except_for_the_media_box() {
+    fn zero_margins_remove_the_crop_box_only() {
         let mut d = BoxesDraft::default();
         assert!(matches!(d.edit(vec![0, 1], &[]), Edit::SetPageBox { spec: BoxSpec::Remove, .. }));
         d.margins = [72.0, 0.0, 0.0, 0.0];
@@ -540,6 +542,21 @@ mod tests {
         let bytes = write_full(&cos, &SaveOptions::default()).unwrap();
         let id = session.open_new("units.pdf", std::sync::Arc::new(bytes)).unwrap();
         (session, id)
+    }
+
+    /// A page without a bleed box has its crop box as one, so zero margins are no reason to remove it.
+    #[test]
+    fn zero_margins_make_a_bleed_box_the_media_box_of_a_cropped_page() {
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(300.0, 400.0, 1).unwrap();
+        let id = session.open_new("cropped.pdf", blank).unwrap();
+        let crop = BoxesDraft { margins: [36.0; 4], ..Default::default() };
+        session.apply(id, crop.edit(vec![0], &[])).unwrap();
+        let bleed = BoxesDraft { which: PageBox::Bleed, ..Default::default() };
+        session.apply(id, bleed.edit(vec![0], &[])).unwrap();
+        let boxes = session.get(id).unwrap().page_boxes()[0];
+        assert_eq!(page_margins(&boxes, PageBox::Bleed, 1.0), [0.0; 4]);
+        assert_eq!(page_margins(&boxes, PageBox::Crop, 1.0), [36.0; 4], "the crop box stays");
     }
 
     /// #7414: half an inch is 36 physical points, whatever the page's `/UserUnit`.
