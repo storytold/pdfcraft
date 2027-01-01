@@ -74,7 +74,7 @@ PdfCraft is a PDF viewer and editor: a Rust workspace with an egui desktop app (
 
 ## Checks
 
-For the crates you changed: `cargo fmt --check`, `cargo clippy -p <crate> -- -D warnings`, `cargo test -p <crate>`. Repository-wide checks, run when you touch what they cover: `cargo xtask assets` (assets and `ATTRIBUTION.toml`), `cargo xtask parity`, `cargo xtask layers`, `cargo xtask i18n-report` (prints missing translations, never fails), `cargo xtask wasm` (wasm build and `cfg` gating). `cargo xtask ci` runs them all.
+For the crates you changed: `cargo fmt --check`, `cargo clippy -p <crate> -- -D warnings`, `cargo test -p <crate>`. Repository-wide checks, run when you touch what they cover: `cargo xtask assets` (assets and `ATTRIBUTION.toml`), `cargo xtask parity`, `cargo xtask layers`, `cargo xtask i18n-report` (prints missing translations, never fails), `cargo xtask wasm` (wasm build and `cfg` gating), `cargo xtask widgets` (the interface's literal sizes, raw colour constants, style changes and stock tooltips, held at the counts in `design-lint.baseline.toml`, which may fall and never rise; `--list` prints them, `--write` records a lower count; a finding that must stay takes a `// design: allow(<reason>)` marker). `cargo xtask ci` runs them all.
 
 ## Conventions
 
