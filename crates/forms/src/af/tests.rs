@@ -609,3 +609,23 @@ fn a_simple_calculation_that_expands_past_the_allowance_is_not_calculated() {
     assert_eq!(calculate(&within, &thousand).as_deref(), Some("1000000"));
     assert_eq!(calculate(&past, &thousand), None);
 }
+
+/// `\` shows the next character of a format as it is, as in `util.printd`: here a letter that
+/// would be a field of its own.
+#[test]
+fn escaped_letters_of_a_date_format_are_shown_and_not_typed() {
+    let date = parse_format(r#"AFDate_FormatEx("d \\de mmmm \\de yyyy");"#).unwrap();
+    assert_eq!(date, Format::Date(r"d \de mmmm \de yyyy".into()));
+    for typed in ["18/10/2026", "18 de October de 2026"] {
+        assert_eq!(format_value(&date, typed), "18 de October de 2026", "{typed}");
+    }
+    let time = Format::Time(r"HH\hMM".into());
+    for typed in ["14h30", "14:30"] {
+        assert_eq!(format_value(&time, typed), "14h30", "{typed}");
+    }
+    // An escaped digit is typed or left out like any other digit of a format.
+    let century = Format::Date(r"dd.mm.\2\0yy".into());
+    assert_eq!(format_value(&century, "15.05.2026"), "15.05.2026");
+    // What is refused stays refused.
+    assert!(parse_date("18/10", r"d \de mmmm \de yyyy").is_none());
+}

@@ -292,6 +292,20 @@ struct Part {
     joined: bool,
 }
 
+/// `fmt` as it is read to take typed text apart: a letter after `\` is shown as it is ("HH\hMM")
+/// and is no field, so it leaves a space. A digit stays a literal digit.
+fn without_escapes(fmt: &str) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => chars.next().filter(char::is_ascii_digit).unwrap_or(' '),
+            c => c,
+        });
+    }
+    out
+}
+
 /// The fields of a format (year, month, day, hours, minutes, seconds and literal digits), in
 /// order.
 fn order(fmt: &str) -> Vec<Part> {
@@ -367,6 +381,8 @@ pub fn parse_date(text: &str, fmt: &str) -> Option<DateTime> {
 
 /// [`parse_date`] with a two-digit year below `century_split` read as 20xx and the rest as 19xx.
 pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
+    let fmt = without_escapes(fmt);
+    let fmt = fmt.as_str();
     let names = date_names();
     let lists: [&[&str]; 4] = [&names.months, &names.months_short, &names.days, &names.days_short];
     // Weekdays are shown, not typed (see `order`): where the format has one but none was typed, a
@@ -530,6 +546,12 @@ pub(crate) fn format_date_meridiem(dt: DateTime, fmt: &str, names: &DateNames, m
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        // `\` shows the next character as it is, as in `util.printd`.
+        if let ('\\', Some(shown)) = (c, chars.get(i + 1)) {
+            out.push(*shown);
+            i += 2;
+            continue;
+        }
         let mut n = 1;
         while i + n < chars.len() && chars[i + n] == c {
             n += 1;
