@@ -122,10 +122,11 @@ impl PdfCraftApp {
         if let Err(e) = self.session.apply(run.doc, crops.edit(run.which)) {
             return self.notify_error(e);
         }
-        if let Some(info) = self.session.get(run.doc).map(|d| d.info.clone())
-            && let Some(view) = self.views.iter_mut().find(|v| v.id == run.doc)
-        {
-            view.document_changed(ctx, &info);
+        // Every view of the document (a split view shows it twice) takes the new page sizes.
+        if let Some(info) = self.session.get(run.doc).map(|d| d.info.clone()) {
+            for view in self.views.iter_mut().filter(|v| v.id == run.doc) {
+                view.document_changed(ctx, &info);
+            }
         }
         // One notice, so neither fact replaces the other.
         let outside = (run.which == PageBox::Media).then(|| self.boxes_outside_notice(run.doc, &run.pages)).flatten();
@@ -162,5 +163,34 @@ mod tests {
         });
         app.poll_white_margins(&egui::Context::default());
         assert!(progress.cancelled(), "the job is asked to stop once its document is not open");
+    }
+
+    /// #11984 (review): with the document in two views (split view), every one takes the trimmed page sizes,
+    /// including the active one when it is not the first.
+    #[test]
+    fn a_trimmed_document_reaches_every_view_of_it() {
+        const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj << /Length 27 >> stream\n0 0 0 rg 60 100 100 80 re f\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "d.pdf", None, PDF.to_vec()).unwrap();
+        let doc = app.views[0].id;
+        let info = app.session.get(doc).unwrap().info.clone();
+        let twin = app.views[0].twin(&info);
+        app.views.push(twin);
+        app.active = Some(1);
+        let d = app.session.get(doc).unwrap();
+        let run = WhiteMarginsRun {
+            doc,
+            generation: d.edit_generation(),
+            display: d.display.clone(),
+            progress: Arc::new(JobCount::default()),
+            which: PageBox::Crop,
+            pages: vec![0],
+        };
+        let crops = WhiteMarginCrops { rects: vec![(0, [60.0, 100.0, 160.0, 180.0])], unmeasured: Vec::new() };
+        app.land_white_margins(&ctx, &run, Ok(crops));
+        let shown = |i: usize| app.views[i].page_size(0).expect("a page size");
+        assert!(shown(0).0 < 150.0, "the first view: {:?}", shown(0));
+        assert_eq!(shown(1), shown(0), "the active second view shows the same page");
     }
 }

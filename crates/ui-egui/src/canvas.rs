@@ -724,6 +724,12 @@ impl DocView {
         }
     }
 
+    /// The size (width, height) in points this view holds for `page`.
+    #[cfg(test)]
+    pub(crate) fn page_size(&self, page: usize) -> Option<(f32, f32)> {
+        self.page_sizes.get(page).copied()
+    }
+
     /// The document's content or page list changed (an edit, undo or redo): drop caches and
     /// adopt the new page geometry, keeping the reader's place where possible. The Organize grid's open press ends:
     /// it holds page indexes from before the change.
