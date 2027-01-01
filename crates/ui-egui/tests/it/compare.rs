@@ -319,6 +319,11 @@ fn two_page_versions() -> (Vec<u8>, Vec<u8>) {
 
 /// Opens the two documents, runs Compare and returns the harness with the panel showing.
 fn compared(v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    compared_after("", v1, v2)
+}
+
+/// [`compared`] after a comparison of `pages` of other documents.
+fn compared_after(pages: &'static str, v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -326,6 +331,7 @@ fn compared(v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "v1.pdf", None, v1.clone()).unwrap();
             app.open_bytes(&egui::Context::default(), "v2.pdf", None, v2.clone()).unwrap();
+            app.compare_pages = pages.into();
             app
         }
     });
@@ -335,6 +341,15 @@ fn compared(v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     h.get_by_label("Compare").click();
     h.run_steps(3);
     h
+}
+
+/// Pages compared in a longer document don't keep the dialog from comparing a shorter one.
+#[test]
+fn compare_forgets_pages_the_document_does_not_have() {
+    let (v1, v2) = two_page_versions();
+    let h = compared_after("8-10", v1, v2);
+    let compared = h.state().compare.as_ref().expect("compared");
+    assert!(!compared.result.changes.is_empty(), "every page is compared, the last one too");
 }
 
 /// The panel's list goes on to the last difference: it stopped at 2,000 while the counts above it
