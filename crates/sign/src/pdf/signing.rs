@@ -233,6 +233,15 @@ pub fn sign_with_timestamp(
 /// certificate chain is typically 4–8 KiB; the token is also size-capped on parsing).
 const TOKEN_RESERVE: usize = 16 * 1024;
 
+/// The names of the fields the form lists itself, whatever their type. A new field is one of them
+/// and may share none of their names (ISO 32000-2 §12.7.4.2: fields of one name have one type).
+fn top_level_names(doc: &Document, root: ObjRef) -> Vec<String> {
+    let catalog = doc.get(root);
+    let Some(form) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|f| doc.resolve(f)) else { return Vec::new() };
+    let Some(fields) = form.as_dict().and_then(|f| f.get(b"Fields")).map(|f| doc.resolve(f)) else { return Vec::new() };
+    fields.as_array().into_iter().flatten().filter_map(|f| text(doc, doc.resolve(f).as_dict()?, b"T")).collect()
+}
+
 fn sign_inner(
     doc: &Document,
     id: &DigitalId,
@@ -355,7 +364,8 @@ fn sign_inner(
         }
         None => {
             let page = *pages.get(opts.page).ok_or_else(|| SignError::Pdf(format!("page {} does not exist", opts.page + 1)))?;
-            let taken: HashSet<&str> = all_fields.iter().map(|f| f.name.as_str()).collect();
+            let top = top_level_names(&doc, root);
+            let taken: HashSet<&str> = all_fields.iter().map(|f| f.name.as_str()).chain(top.iter().map(String::as_str)).collect();
             let fname = opts
                 .new_field_name
                 .clone()
