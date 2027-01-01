@@ -670,11 +670,14 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     if pattern == Pattern::CreditCard {
         lengthen_cards(text, &joined, &mut found);
     }
+    if pattern == Pattern::Phone {
+        take_country_code_above(text, &joined, &mut found);
+    }
     // A phone number that isn't whole at a line end may be the head of one that goes on in the next
     // line, and one at a line start the tail of one begun above.
     let part_of_one = |r: &Range<usize>| {
         let number = text.get(r.clone()).unwrap_or_default();
-        text.get(r.end) == Some(&'\n') && !is_whole(number) || starts_line(text, r.start) && (!is_whole(number) || begun_above(text, r.start))
+        !is_whole(number) && (text.get(r.end) == Some(&'\n') || starts_line(text, r.start))
     };
     let (parts, whole): (Vec<_>, Vec<_>) = found.into_iter().partition(|r| pattern == Pattern::Phone && part_of_one(r));
     // A character no matcher takes, so what the lines gave is not read again.
@@ -757,16 +760,29 @@ fn starts_line(text: &[char], at: usize) -> bool {
     at.checked_sub(1).is_some_and(|before| text.get(before) == Some(&'\n'))
 }
 
-/// Whether the line above the one that starts at `at` ends with the start of a number with its
-/// country code, too short to be found by itself: `+44`, `0044`, `+33 (0)` or `+49 1`.
-fn begun_above(text: &[char], at: usize) -> bool {
-    let above = text.get(..at.saturating_sub(1)).unwrap_or_default().rsplit(|c| *c == '\n').next().unwrap_or_default();
-    let above: String = above.iter().map(|c| fold_number_char(*c)).collect();
-    let run = above.rsplit(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '.' | '(' | ')'))).next().unwrap_or_default();
+/// Where the line above the one that starts at `at` ends with the start of a number with its country
+/// code, too short to be found by itself (`+44`, `0044`, `+33 (0)` or `+49 1`), the place of it.
+fn begun_above(text: &[char], at: usize) -> Option<usize> {
+    let end = at.checked_sub(1)?;
+    let above: String = text.get(..end)?.rsplit(|c| *c == '\n').next()?.iter().map(|c| fold_number_char(*c)).collect();
+    // All ASCII, so a place in it counts characters.
+    let run = above.rsplit(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '.' | '(' | ')'))).next()?;
     let after_digit = |i: usize| run.get(..i).is_some_and(|r| r.ends_with(|c: char| c.is_ascii_digit()));
-    let prefix = run.rfind('+').or_else(|| run.match_indices("00").map(|(i, _)| i).filter(|i| !after_digit(*i)).last());
-    let digits = prefix.and_then(|i| run.get(i..)).map(|n| phone_digits(&n.chars().collect::<Vec<char>>()).0.len());
-    digits.is_some_and(|n| (1..INTERNATIONAL_LEAST).contains(&n))
+    let prefix = run.rfind('+').or_else(|| run.match_indices("00").map(|(i, _)| i).filter(|i| !after_digit(*i)).last())?;
+    let digits = phone_digits(&run.get(prefix..)?.chars().collect::<Vec<char>>()).0.len();
+    (1..INTERNATIONAL_LEAST).contains(&digits).then(|| end - (run.len() - prefix))
+}
+
+/// Lengthen each of `found` that looks whole by itself and has its country code at the end of the
+/// line above, where the two are one number.
+fn take_country_code_above(text: &[char], joined: &[char], found: &mut [Range<usize>]) {
+    for r in found.iter_mut().filter(|r| starts_line(text, r.start)) {
+        let Some(start) = begun_above(text, r.start) else { continue };
+        let Some(number) = joined.get(start..r.end) else { continue };
+        if fits_one(number) && find_in(Pattern::Phone, number).first().is_some_and(|m| m.len() == number.len()) {
+            r.start = start;
+        }
+    }
 }
 
 /// Cards of some makes can have 19 digits. Where the 16 at the end of a line are a valid number by
@@ -1062,6 +1078,9 @@ mod tests {
             (Pattern::Phone, "+49 123456\n789012", vec!["+49 123456\n789012"]),
             (Pattern::Phone, "tel +44\n20 7946 0018", vec!["+44\n20 7946 0018"]),
             (Pattern::Phone, "+49 1\n51 1234 5678", vec!["+49 1\n51 1234 5678"]),
+            (Pattern::Phone, "tel +44\n20 7946 0018\n12 rue", vec!["+44\n20 7946 0018"]),
+            (Pattern::Phone, "+49 1\n51 1234 5678\n35000 Rennes", vec!["+49 1\n51 1234 5678"]),
+            (Pattern::Phone, "+33\n2 99 12\n34 56", vec!["+33\n2 99 12\n34 56"]),
             (Pattern::Phone, "tel 0049 1\n51 1234 5678", vec!["0049 1\n51 1234 5678"]),
             (Pattern::Phone, "+33 1\n06 41 99 30 12", vec!["06 41 99 30 12"]),
             (Pattern::Phone, "tel. +33 (0)\n2 99 12 34 56", vec!["+33 (0)\n2 99 12 34 56"]),
