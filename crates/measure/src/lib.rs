@@ -5,6 +5,7 @@
 
 pub mod angle;
 pub mod circle;
+pub mod geo;
 pub mod groups;
 pub mod length;
 pub mod number_format;
