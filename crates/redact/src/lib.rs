@@ -215,6 +215,21 @@ pub struct Mark {
     pub look: pdfcraft_annot::OverlayLook,
 }
 
+/// Whether the areas `marked` already cover a match at `quads`: the middle of each of its
+/// quadrilaterals lies in one of them. A search that reads a page both as shown and as stored
+/// marks a match once this way.
+pub fn already_marked(marked: &[[f64; 8]], quads: &[[f64; 8]]) -> bool {
+    let bounds = |q: &[f64; 8]| {
+        let (x, y) = ([q[0], q[2], q[4], q[6]], [q[1], q[3], q[5], q[7]]);
+        let (low, high) = (|v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min), |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max));
+        [low(x), low(y), high(x), high(y)]
+    };
+    quads.iter().map(bounds).all(|q| {
+        let (x, y) = ((q[0] + q[2]) / 2.0, (q[1] + q[3]) / 2.0);
+        marked.iter().map(bounds).any(|m| m[0] <= x && x <= m[2] && m[1] <= y && y <= m[3])
+    })
+}
+
 /// The overlay look of a Redact annotation: font, size and colour from `/DA`, alignment from
 /// `/Q`, repetition from `/Repeat`.
 fn overlay_look(doc: &Document, d: &Dict) -> pdfcraft_annot::OverlayLook {

@@ -158,7 +158,8 @@ impl Automation {
         self.page_texts_from(id, pages, TextSource::Stored)
     }
 
-    fn page_texts_from(&mut self, id: DocId, pages: &[usize], source: TextSource) -> Result<Vec<Arc<PageText>>> {
+    /// [`Self::page_texts`] of the stored file, or of the pages as shown.
+    pub(crate) fn page_texts_from(&mut self, id: DocId, pages: &[usize], source: TextSource) -> Result<Vec<Arc<PageText>>> {
         self.page_text_results_from(id, pages, source, &mut extract_parallel)?
             .into_iter()
             .map(|(p, text)| text.map_err(|e| failed(format!("page {}: {e}", p + 1))))

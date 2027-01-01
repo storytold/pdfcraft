@@ -726,6 +726,30 @@ fn redaction_properties_for_this_run_only_and_cancel() {
     assert_eq!(h.state().redact_prefs.outline, [0.0, 0.0, 1.0], "the run's values stay");
 }
 
+/// #12059: Find text and redact marks a field value that only the page as shown has, once.
+#[test]
+fn the_search_marks_field_values_drawn_by_the_viewer() {
+    // The form with one value and no appearance for it, as a program that fills forms may leave it.
+    let mut form = pdfcraft_cos::Document::open(std::sync::Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
+    let text_field = form
+        .object_numbers()
+        .into_iter()
+        .map(|num| pdfcraft_cos::ObjRef { num, generation: form.generation(num) })
+        .find(|r| form.get(*r).as_dict().is_some_and(|d| d.name(b"FT") == Some(b"Tx".as_slice()) && d.contains(b"Rect")))
+        .expect("a text field");
+    form.update_dict(text_field, |d| {
+        d.remove(b"AP");
+        d.set(b"V".to_vec(), pdfcraft_cos::Object::String(pdfcraft_cos::PdfString::text("Zebulon")));
+    })
+    .unwrap();
+    let bytes = pdfcraft_cos::write_full(&form, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut h = harness();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "filled.pdf", None, bytes).unwrap();
+    h.state_mut().redact_search.text = "Zebulon".into();
+    assert_eq!(h.state_mut().redact_search(&ctx_h), 1);
+}
+
 #[test]
 fn redacting_an_imported_word_list() {
     let memo = pdfcraft_engine::Session::new().create_from_text("memo", "Call Ada today\nAda is private\nPublic line").unwrap().to_vec();

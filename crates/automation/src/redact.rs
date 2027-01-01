@@ -1,13 +1,17 @@
 //! Redaction tools: mark areas, text, patterns or whole pages for redaction, apply the marks
 //! (removing what they cover for good) or clear them.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use pdfcraft_engine::{
     Edit, HIDDEN, Hidden, NewAnnotation, REDACT_MAX_WORDS, REDACT_VALIDATORS, REDACTION_CODE_SETS, RedactPattern, RedactRegex, RedactValidator,
-    RedactionCodeSet, Shape, Style, find_pattern, rect_quad, redact_word_list, redacted_file_name,
+    RedactionCodeSet, Shape, Style, find_pattern, rect_quad, redact_already_marked, redact_word_list, redacted_file_name,
 };
 use serde_json::{Value, json};
 
 use crate::comments::{DEFAULT_AUTHOR, parse_color};
+use crate::text_cache::TextSource;
 use crate::{Args, Automation, Result, ToolError, failed};
 
 impl Automation {
@@ -122,9 +126,19 @@ impl Automation {
                 (None, None) => Vec::new(),
             };
             matched_words = needles.iter().map(|w| (w.clone(), 0)).collect();
-            let texts = self.page_texts(id, &pages)?;
-            let info = self.doc(a)?.info.clone();
-            for (&p, text) in pages.iter().zip(&texts) {
+            // The pages as shown hold the form fields and comments that the file leaves to the viewer
+            // to draw. What only the stored file holds, such as the old look of a field that is drawn
+            // anew, stays searched too.
+            let mut texts: Vec<_> = pages.iter().copied().zip(self.page_texts_from(id, &pages, TextSource::Displayed)?).collect();
+            let doc = self.doc(a)?;
+            let (info, drawn) = (doc.info.clone(), !Arc::ptr_eq(&doc.display, &doc.bytes));
+            let shown = texts.len();
+            if drawn {
+                texts.extend(pages.iter().copied().zip(self.page_texts(id, &pages)?));
+            }
+            let mut marked: HashMap<usize, Vec<[f64; 8]>> = HashMap::new();
+            for (i, (p, text)) in texts.iter().enumerate() {
+                let p = *p;
                 let hits: Vec<(Option<usize>, _)> = match (&user_re, pattern) {
                     (Some(re), _) => {
                         // A page with too many matches fails the call: marking only the first ones
@@ -153,7 +167,11 @@ impl Automation {
                 };
                 for (word, h) in hits {
                     let quads: Vec<[f64; 8]> = text.line_rects(h).into_iter().map(|r| info.pages[p].view_rect_to_quad(r)).collect();
-                    if !quads.is_empty() {
+                    let known = i >= shown && marked.get(&p).is_some_and(|m| redact_already_marked(m, &quads));
+                    if !quads.is_empty() && !known {
+                        if i < shown && drawn {
+                            marked.entry(p).or_default().extend(&quads);
+                        }
                         marks.push((p, quads));
                         if let Some(m) = word.and_then(|i| matched_words.get_mut(i)) {
                             m.1 += 1;
