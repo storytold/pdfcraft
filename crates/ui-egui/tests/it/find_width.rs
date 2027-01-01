@@ -56,11 +56,14 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-/// Click Preferences' row `label` (one scrolling page: brought into view first).
+/// Click the check box `label` on Preferences' shown page (brought into view first), then Apply:
+/// the window holds a change until OK or Apply.
 fn click_row(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
-    h.get_by(|n| !n.is_hidden() && n.role() != egui::accesskit::Role::Label && n.label().as_deref() == Some(label)).scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
     h.run_steps(3);
-    h.get_by(|n| !n.is_hidden() && n.role() != egui::accesskit::Role::Label && n.label().as_deref() == Some(label)).click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    h.run_steps(4);
+    h.get_by_label("Apply").click();
     h.run_steps(4);
 }
 
@@ -78,6 +81,7 @@ fn unticking_ignore_asian_character_width_makes_the_find_bar_match_width() {
 
     h.state_mut().open_preferences();
     h.run_steps(4);
+    crate::support::preferences_page(&mut h, "Search");
     click_row(&mut h, "Ignore Asian character width");
     assert!(!h.state().ignore_asian_width);
     assert_eq!(matches(&h), 0, "with width significant, ASCII is not fullwidth");
