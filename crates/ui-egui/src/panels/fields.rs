@@ -46,16 +46,19 @@ struct GroupItem<'a> {
     rect: [f32; 4],
     /// The name of its on state, which the field's value holds.
     state: Option<&'a str>,
+    /// The button is on. Buttons can share an on state, so the field's value alone does not tell which.
+    on: bool,
     /// The export value; `None` when it is missing or blank.
     export: Option<&'a str>,
     /// Another item of the group has the same export value.
     repeated: bool,
-    /// The form field and widget a selection of this item names.
+    /// The form field and widget a selection of this item names; `None` for an item of a field that is not the first of
+    /// its name, which a selection can't name.
     select: Option<(String, usize)>,
 }
 
 /// The groups of a form by name: every radio button field, and every check box of several widgets. Fields that share
-/// a name are one group; a selection names the first of them, so a later one's items select its widget on their page.
+/// a name are one group; a selection names the first of them, so a later one's items select nothing.
 fn groups(form: &[pdfcraft_engine::FormField]) -> HashMap<&str, Vec<GroupItem<'_>>> {
     let mut first: HashMap<&str, &pdfcraft_engine::FormField> = HashMap::new();
     let mut groups: HashMap<&str, Vec<GroupItem<'_>>> = HashMap::new();
@@ -68,15 +71,15 @@ fn groups(form: &[pdfcraft_engine::FormField]) -> HashMap<&str, Vec<GroupItem<'_
         };
         let items = groups.entry(field.name.as_str()).or_default();
         for (i, widget) in field.widgets.iter().enumerate() {
-            let at = if std::ptr::eq(named, field) { Some(i) } else { named.widgets.iter().position(|w| w.page == widget.page) };
             items.push(GroupItem {
                 kind,
                 page: widget.page,
                 rect: widget.rect.map(|side| side as f32),
                 state: widget.on_state.as_deref(),
+                on: field.widget_on(i),
                 export: field.export_of(i).filter(|export| !export.trim().is_empty()),
                 repeated: false,
-                select: at.map(|at| (field.name.clone(), at)),
+                select: std::ptr::eq(named, field).then(|| (field.name.clone(), i)),
             });
         }
     }
@@ -360,8 +363,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                 list_row = list_row.depth(0);
             }
             if let Some(value) = &field.value {
-                // A group's value reads as its items do.
-                let on = group.and_then(|_| groups.get(field.name.as_str())?.iter().find(|item| item.state == Some(value)));
+                // A group's value reads as its items do: as the one that is on, else as the one the value names.
+                let items = group.and_then(|_| groups.get(field.name.as_str()));
+                let on = items.and_then(|items| items.iter().find(|item| item.on).or_else(|| items.iter().find(|item| item.state == Some(value))));
                 let value = on.and_then(|item| item.export).unwrap_or(value);
                 list_row = list_row.optional(fit_width(&value_preview(value), room(preparing && field.page.is_some(), group.is_some()), &width));
             }
