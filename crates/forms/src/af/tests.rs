@@ -623,6 +623,14 @@ fn escaped_letters_of_a_date_format_are_shown_and_not_typed() {
     for typed in ["14h30", "14:30"] {
         assert_eq!(format_value(&time, typed), "14h30", "{typed}");
     }
+    // A shown word is no month and no "am" when the text is read again.
+    let march = Format::Date(r"dd mmmm yyyy \M\a\r".into());
+    for typed in ["18 October 2026", "18 October 2026 Mar"] {
+        assert_eq!(format_value(&march, typed), "18 October 2026 Mar", "{typed}");
+    }
+    assert_eq!(format_value(&march, "18 Mar 2026"), "18 March 2026 Mar");
+    let noon = Format::Date(r"a\m dd.mm.yyyy HH:MM".into());
+    assert_eq!(format_value(&noon, "am 18.10.2026 12:30"), "am 18.10.2026 12:30");
     // An escaped digit is typed or left out like any other digit of a format.
     let century = Format::Date(r"dd.mm.\2\0yy".into());
     assert_eq!(format_value(&century, "15.05.2026"), "15.05.2026");

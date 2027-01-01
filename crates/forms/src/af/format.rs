@@ -306,6 +306,38 @@ fn without_escapes(fmt: &str) -> String {
     out
 }
 
+/// `text` without the words `fmt` shows as they are, if it uses `\` and `text` has any: read
+/// again, they must not count as a month ("Mar") or as morning and afternoon ("am").
+fn without_shown_words(text: &str, fmt: &str) -> Option<String> {
+    if !fmt.contains('\\') || text.len().max(fmt.len()) > MAX_DATE_TEXT_BYTES {
+        return None;
+    }
+    let mut words: Vec<Vec<char>> = vec![Vec::new()];
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        let shown = if c == '\\' { chars.next() } else { Some(c).filter(|c| !"ymdHhMst".contains(*c)) };
+        match (shown.filter(|c| c.is_alphabetic()), words.last_mut()) {
+            (Some(c), Some(word)) => word.push(c),
+            _ => words.push(Vec::new()),
+        }
+    }
+    let mut typed: Vec<char> = text.chars().collect();
+    let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphabetic());
+    let (mut from, mut found) = (0, false);
+    for word in words.iter().filter(|w| !w.is_empty()) {
+        let at = (from..typed.len()).find(|&i| {
+            let end = i.saturating_add(word.len());
+            typed.get(i..end) == Some(word) && !letter(i.checked_sub(1).and_then(|p| typed.get(p))) && !letter(typed.get(end))
+        });
+        if let Some(at) = at {
+            from = at.saturating_add(word.len());
+            typed.iter_mut().take(from).skip(at).for_each(|c| *c = ' ');
+            found = true;
+        }
+    }
+    found.then(|| typed.into_iter().collect())
+}
+
 /// The fields of a format (year, month, day, hours, minutes, seconds and literal digits), in
 /// order.
 fn order(fmt: &str) -> Vec<Part> {
@@ -381,8 +413,13 @@ pub fn parse_date(text: &str, fmt: &str) -> Option<DateTime> {
 
 /// [`parse_date`] with a two-digit year below `century_split` read as 20xx and the rest as 19xx.
 pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
+    let typed = without_shown_words(text, fmt);
     let fmt = without_escapes(fmt);
-    let fmt = fmt.as_str();
+    typed.and_then(|typed| parse_typed(&typed, &fmt, century_split)).or_else(|| parse_typed(text, &fmt, century_split))
+}
+
+/// [`parse_date_split`] for a format without `\`.
+fn parse_typed(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
     let names = date_names();
     let lists: [&[&str]; 4] = [&names.months, &names.months_short, &names.days, &names.days_short];
     // Weekdays are shown, not typed (see `order`): where the format has one but none was typed, a
