@@ -549,6 +549,50 @@ fn cutting_a_subtree_too_deep_to_copy_keeps_it() {
     assert!(h.state().bookmark_clipboard.is_some(), "the copy is still on the bookmark clipboard");
 }
 
+/// Add a second root beside the deep chain; collapse the chain so both roots are visible.
+fn deep_outline_with_peer(depth: usize) -> Vec<u8> {
+    let pdf = String::from_utf8(deep_outline_pdf(depth)).unwrap();
+    let pdf = pdf.replace("/First 10 0 R /Last 10 0 R /Count 1", "/First 10 0 R /Last 100 0 R /Count 2");
+    let pdf = pdf.replace(
+        "/Title (Top) /Parent 4 0 R /First 11 0 R /Last 11 0 R /Count 1",
+        "/Title (Top) /Parent 4 0 R /Next 100 0 R /First 11 0 R /Last 11 0 R /Count -1",
+    );
+    pdf.replace(
+        "trailer << /Root 1 0 R >>",
+        "100 0 obj << /Title (Peer) /Parent 4 0 R /Prev 10 0 R /Dest [3 0 R /Fit] >> endobj\ntrailer << /Root 1 0 R >>",
+    )
+    .into_bytes()
+}
+
+/// The drop preview and commit must reject moves whose result cannot be represented by the panel.
+#[test]
+fn shared_tree_drop_rejects_overdeep_and_truncated_outlines() {
+    for (depth, source, target, truncated) in
+        [(pdfcraft_render::OUTLINE_DEPTH + 1, "Top", "Peer", false), (pdfcraft_render::OUTLINE_DEPTH + 2, "Peer", "Top", true)]
+    {
+        let mut h = harness();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx_h, "deep.pdf", None, deep_outline_with_peer(depth)).unwrap();
+        h.run_steps(3);
+        let id = h.state().views[h.state().active.unwrap()].id;
+        assert_eq!(h.state().session.get(id).unwrap().info.outline_more, truncated);
+        let before = active_outline(&h);
+        let from = h.get_by_label(source).rect().center();
+        let to = h.get_by_label(target).rect().center();
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in 1..=6 {
+            h.hover_at(from + (to - from) * (step as f32 / 6.0));
+            h.run_steps(1);
+        }
+        h.drop_at(to);
+        h.run_steps(4);
+        assert_eq!(active_outline(&h), before, "invalid move must leave the outline unchanged");
+    }
+}
+
 #[test]
 fn shared_tree_drop_moves_a_bookmark_into_a_leaf_and_undo_restores_it() {
     let mut h = harness();

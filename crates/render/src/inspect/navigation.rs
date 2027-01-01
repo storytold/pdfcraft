@@ -12,7 +12,7 @@ use super::{
 pub(super) const OUTLINE_WINDOW: usize = 10_000;
 
 /// Deepest level `DocInfo::outline` nests (the top level is 0); deeper bookmarks are left out.
-pub(super) const OUTLINE_DEPTH: usize = 32;
+pub const OUTLINE_DEPTH: usize = 32;
 
 impl<'a> Inspector<'a> {
     /// The destination `/OpenAction` opens at (ISO 32000-2 §7.7.2 Table 29): an explicit

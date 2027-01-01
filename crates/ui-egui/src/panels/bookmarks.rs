@@ -14,7 +14,7 @@ use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
-use pdfcraft_render::OutlineItem;
+use pdfcraft_render::{OUTLINE_DEPTH, OutlineItem};
 
 /// What the user asked to do with a bookmark (applied after the panel is drawn).
 #[derive(Clone, Debug, PartialEq)]
@@ -207,7 +207,7 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
         self.0.get(at).is_some_and(|r| !r.item.children.is_empty())
     }
     fn allows_center_drop(&self, at: usize) -> bool {
-        self.0.get(at).is_some_and(|row| row.path.len() < MAX_DEPTH)
+        self.0.get(at).is_some_and(|row| row.path.len() <= OUTLINE_DEPTH)
     }
     fn open(&self, at: usize) -> bool {
         self.0.get(at).is_some_and(|r| r.open)
@@ -221,14 +221,25 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
 impl ItemSource<Vec<usize>> for Rows<'_> {}
 
 /// Translate the shared list's position in the remaining visible rows into a position among siblings.
-fn bookmark_move(outline: &[OutlineItem], rows: &Rows<'_>, moved: &ReorderMove<Vec<usize>>) -> Option<BmAction> {
+fn bookmark_move(outline: &[OutlineItem], outline_more: bool, rows: &Rows<'_>, moved: &ReorderMove<Vec<usize>>) -> Option<BmAction> {
+    // Sibling counts and subtree heights are only reliable for a complete outline.
+    if outline_more {
+        return None;
+    }
     let source = &moved.key;
     let (&from_index, from_parent) = source.split_last()?;
     let parent = moved.parent.as_deref().unwrap_or_default();
     if moved.copy || moved.keys.as_slice() != std::slice::from_ref(source) || parent.starts_with(source) {
         return None;
     }
-    item_at(outline, source)?;
+    let item = item_at(outline, source)?;
+    // The top level is zero. Count the deepest descendant relative to its new parent.
+    fn height(item: &OutlineItem) -> usize {
+        item.children.iter().map(height).max().map_or(0, |h| h + 1)
+    }
+    if parent.len().saturating_add(height(item)) > OUTLINE_DEPTH {
+        return None;
+    }
     let siblings = if parent.is_empty() { outline } else { item_at(outline, parent)?.children.as_slice() };
     let same_parent = from_parent == parent;
     let index = rows
@@ -348,10 +359,10 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .empty(tl!("No matches."))
         .filter(&query, row_key);
 
-    let list = if editable && !searching {
+    let list = if editable && !searching && !info.outline_more {
         list.reorder(ReorderRule::new().into_groups().below_rows_at_top_level())
             .drag_scope(DragScope::Grabbed)
-            .accepts_move(|moved| bookmark_move(outline, &rows, moved).is_some())
+            .accepts_move(|moved| bookmark_move(outline, info.outline_more, &rows, moved).is_some())
     } else {
         list
     };
@@ -408,11 +419,11 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                     }
                 }
             }
-            CollectionEvent::Reorder(edit) if editable && !searching => {
+            CollectionEvent::Reorder(edit) if editable && !searching && !info.outline_more => {
                 if matches!(edit.phase(), Some(GesturePhase::Commit) | None)
                     && let Some(moved) = edit.value()
                 {
-                    result.bookmark = bookmark_move(outline, &rows, moved);
+                    result.bookmark = bookmark_move(outline, info.outline_more, &rows, moved);
                 }
             }
             CollectionEvent::ContextMenu(request) if editable => target = Some(request.key),
@@ -522,9 +533,34 @@ mod tests {
         Rows::collect(&outline, &mut Vec::new(), &|_| false, &mut rows);
         let rows = Rows(rows);
         let moved = ReorderMove::new(vec![0], vec![vec![0]], 1, false).in_group(Some(vec![1]));
-        assert_eq!(bookmark_move(&outline, &rows, &moved), Some(BmAction::Move { from: vec![0], parent: vec![1], index: 1 }));
+        assert_eq!(bookmark_move(&outline, false, &rows, &moved), Some(BmAction::Move { from: vec![0], parent: vec![1], index: 1 }));
         let into_self = ReorderMove::new(vec![1], vec![vec![1]], 1, false).in_group(Some(vec![1, 0]));
-        assert_eq!(bookmark_move(&outline, &rows, &into_self), None);
+        assert_eq!(bookmark_move(&outline, false, &rows, &into_self), None);
+    }
+
+    #[test]
+    fn drop_checks_the_depth_of_hidden_descendants() {
+        let branch = (0..OUTLINE_DEPTH - 1).fold(item(vec![]), |child, _| item(vec![child]));
+        let too_deep = item(vec![branch.clone()]);
+        let outline = [branch, too_deep, item(vec![])];
+        let mut rows = Vec::new();
+        Rows::collect(&outline, &mut Vec::new(), &|_| false, &mut rows);
+        let rows = Rows(rows);
+        let fits = ReorderMove::new(vec![0], vec![vec![0]], 2, false).in_group(Some(vec![2]));
+        assert!(bookmark_move(&outline, false, &rows, &fits).is_some());
+        let exceeds = ReorderMove::new(vec![1], vec![vec![1]], 2, false).in_group(Some(vec![2]));
+        assert_eq!(bookmark_move(&outline, false, &rows, &exceeds), None);
+    }
+
+    #[test]
+    fn drop_cannot_use_truncated_sibling_counts() {
+        let outline = [item(vec![]), item(vec![])];
+        let mut rows = Vec::new();
+        Rows::collect(&outline, &mut Vec::new(), &|_| false, &mut rows);
+        let rows = Rows(rows);
+        let moved = ReorderMove::new(vec![0], vec![vec![0]], 1, false);
+        assert!(bookmark_move(&outline, false, &rows, &moved).is_some());
+        assert_eq!(bookmark_move(&outline, true, &rows, &moved), None);
     }
 
     #[test]
