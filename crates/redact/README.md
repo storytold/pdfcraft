@@ -84,6 +84,12 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   and does not block Apply;
 - the marks themselves, replaced by boxes in their fill colour (and overlay text) drawn into the
   page as a `/PCMark /Redaction` stream;
+- **page thumbnails** (`/Thumb`), which picture the page as it was (#6749): those of the pages with
+  applied marks, whatever the marks cover, and of the other pages that lose an annotation or a
+  field's widget with them; another page naming the same picture loses it too. Other pages keep
+  theirs. A removed picture that is listed anywhere else is emptied, unless a page still shows it (a
+  page outside the page tree, such as a template, counts too);
+  when that can't be told, the operation is refused and nothing changes;
 - **metadata** that repeats the removed text (#2448): `/Info` entries containing it or wholly
   part of it as whole words (three letters or digits at least), and the catalog's and pages'
   XMP streams whose text (element content, attribute values other than `xmlns` declarations,
@@ -218,7 +224,7 @@ name maps such as resource dictionaries. Content is read strictly: a page whose 
 read in full is refused, not cleaned in part. Both make the next save a full rewrite.
 
 `patterns` finds phone numbers, e-mail addresses, credit card numbers (Luhn-checked), US Social
-Security numbers and dates for Search & Redact.
+Security numbers, dates and IPv4 and IPv6 addresses for Search & Redact.
 A phone label such as `Tel.` or `Fax:` also enables Italian international geographic numbers with a slash, such as `Tel. +39 0426/123456` or `Fax: +390426/123456` (#3205 follow-up).
 The country code and national number are matched together, with the significant initial `0` and 6 to 11 national digits described in the [AGCOM numbering plan published by ITU](https://www.itu.int/dms_pub/itu-t/oth/02/02/t020200006b0001pdfe.pdf).
 This narrow case accepts at most one space after `+39` and one slash immediately after the area code; international slash numbers without a phone label, or with country codes other than +39, remain unsupported.

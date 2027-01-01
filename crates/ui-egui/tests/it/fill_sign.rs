@@ -573,6 +573,62 @@ fn the_type_box_text_matches_the_page_zoom_in_a_turned_view() {
     }
 }
 
+/// #10940: text is typed at the size it is placed at, its border too, also on a page whose
+/// `/UserUnit` makes the page's own units larger, in an unturned and a turned view.
+#[test]
+fn text_is_typed_at_the_size_it_is_placed_at_on_a_user_unit_page() {
+    /// The line widths of the frames stroked in the last frame.
+    fn frame_lines(h: &Harness<'static, PdfCraftApp>) -> Vec<f32> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<f32>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 => out.push(r.stroke.width),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+        out
+    }
+    let text = "Ada Lovelace, Countess of Lovelace, wrote this";
+    let mut wrong = Vec::new();
+    for unit in [1, 2] {
+        let fixture = std::str::from_utf8(FIXTURE).unwrap().replace("/Parent 2 0 R >>", &format!("/Parent 2 0 R /UserUnit {unit} >>"));
+        for rotate in ["0", "90"] {
+            let mut h = harness_bytes(fixture.as_bytes());
+            h.set_option("zoom", "100").unwrap();
+            h.set_option("rotate", rotate).unwrap();
+            h.state_mut().fill_text_border = 3.0;
+            h.run_steps(3);
+            h.execute("sign.fill.text");
+            click(&mut h, 40.0, 250.0);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(3);
+            let (typed, lines, editor) = (drawn_sizes(&h, text), frame_lines(&h), type_box_rect(&h));
+            let drawn = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), egui::FontId::proportional(typed[0]), egui::Color32::BLACK).size().x);
+            commit_typed_text(&mut h);
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            let a = doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed");
+            let props = doc.comment_props(a.page, a.index).unwrap();
+            // Lengths of the placed annotation are in the page's own units: on screen, as the page maps them.
+            let on_screen = |length: f64| at(&h, 0.0, 0.0).distance(at(&h, 0.0, length as f32));
+            let (size, line) = (on_screen(props.font_size.expect("a font size")), on_screen(props.width.expect("a border")));
+            let case = format!("UserUnit {unit}, view {rotate}°");
+            if !typed.iter().all(|d| (d - size).abs() < 0.5) {
+                wrong.push(format!("{case}: typed at {typed:?}, placed at {size}"));
+            }
+            if !lines.iter().any(|w| (w - line).abs() < 0.1) {
+                wrong.push(format!("{case}: no frame {line} wide as placed, only {lines:?}"));
+            }
+            if drawn > editor.width() {
+                wrong.push(format!("{case}: the box is {} wide around text {drawn} wide", editor.width()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "typed unlike it is placed:\n{}", wrong.join("\n"));
+}
+
 /// With a placed text selected, the toolbar shows its own border, also after Comment Properties
 /// changed it, and changes only that text: the Border colour button gives its border its own
 /// colour ("Same as text" takes it back), and new text keeps the toolbar's own border.
@@ -1107,6 +1163,27 @@ fn only_the_primary_button_draws_in_the_signature_pad() {
         first_x(&strokes[1]) > first_x(&strokes[0]) + 0.5 * (joined.x - start.x) / pad.width(),
         "the joined stroke starts at the primary press: {strokes:?}"
     );
+}
+
+#[test]
+fn the_add_signature_label_gets_its_own_line_in_a_narrow_panel() {
+    use craft::behavior::dock::{Action, Permissions};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+
+    let mut h = harness();
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().set_left_open(true);
+    h.run_steps(3);
+    let inline = h.get_by_label("Add signature").rect();
+    // With the panel insets, this leaves less room than the icon and text need side by side.
+    Arc::make_mut(&mut h.state_mut().dock).apply(Action::resize_column(PanelId::Tools, inline.width()), false, |_| Permissions::ALL).unwrap();
+    h.run_steps(4);
+    let stacked = h.get_by_label("Add signature").rect();
+    assert!(stacked.width() < inline.width() && stacked.height() > inline.height(), "{inline:?} {stacked:?}");
+    assert!(stacked.bottom() <= h.get_by_label("Add initials").rect().top());
+    h.get_by_label("Add signature").click();
+    h.run_steps(3);
+    assert!(pad_open(&h));
 }
 
 #[test]
@@ -2741,6 +2818,35 @@ fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
     let _ = std::fs::remove_file(&out);
 }
 
+#[test]
+fn the_signature_prompt_suggests_save_as_to_keep_the_original() {
+    let source = std::env::temp_dir().join("pdfcraft-unsigned.pdf");
+    let copy = std::env::temp_dir().join("pdfcraft-signed-copy.pdf");
+    let files = Arc::new(ScriptedFiles::new());
+    let mut h = harness_saving(&files, &source);
+    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    assert!(h.execute("sign.fill.signature"));
+    h.run_steps(2);
+    click(&mut h, 40.0, 300.0);
+    assert!(h.execute("file.save"));
+    h.run_steps(2);
+    let hint = "To keep the unsigned original, choose Cancel, then File > Save as… and use a different file name.";
+    h.get_by_label(hint);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(files.file(&source).is_none());
+    files.queue(Picked::Saved { path: copy.clone(), file_type: None });
+    assert!(h.execute("file.save_as"));
+    h.run_steps(2);
+    assert!(h.query_by_label(hint).is_none());
+    h.get_by_label("Keep editable").click();
+    h.run_steps(4);
+    assert!(files.file(&source).is_none(), "nothing was written to the original");
+    let saved = files.file(&copy).expect("the signed copy was saved");
+    let reopened = harness_bytes(&saved);
+    assert!(reopened.state().session.get(reopened.state().views[0].id).unwrap().info.annotations.iter().any(|a| a.fill_sign));
+}
+
 /// #2149: Cancel saves nothing, and Keep editable with Don't show again turns the question off.
 #[test]
 fn cancelling_the_lock_question_saves_nothing() {
@@ -2941,7 +3047,8 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
     let keeps_date: Row = |h| {
         fill_slot(h, "Fill & Sign: sign").click_secondary();
         h.run_steps(2);
-        fill_flyout_row(h, "Fill  Sign: date").click();
+        assert!(!pad_open(h), "a right click opens the flyout, not the pad over it");
+        fill_flyout_row(h, "Fill & Sign: date").click();
         h.run_steps(2);
         assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Date));
         h.key_press(egui::Key::V);
@@ -2972,6 +3079,35 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
         let mut h = harness();
         row(&mut h);
     }
+}
+
+/// A frame egui lays out again (`request_discard`) shows the toolbar twice, the second time without the click: a right
+/// click in such a frame still opens the flyout without the signature pad, and a left click after it opens the pad.
+#[test]
+fn a_right_click_in_a_frame_laid_out_twice_opens_no_signature_pad() {
+    let mut h = harness();
+    let laid_out_again = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = laid_out_again.clone();
+    h.ctx.on_end_pass(
+        "lay the click's frame out again",
+        std::sync::Arc::new(move |ui: &mut egui::Ui| {
+            if ui.input(|i| i.pointer.secondary_released()) {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ui.ctx().request_discard("the click's frame runs twice");
+            }
+        }),
+    );
+    fill_slot(&h, "Fill & Sign: sign").click_secondary();
+    h.run_steps(2);
+    assert_eq!(laid_out_again.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature), "the right click selects the tool");
+    assert!(!pad_open(&h), "a right click opens the flyout, not the pad over it");
+    fill_flyout_row(&h, "Fill & Sign: date");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    fill_slot(&h, "Fill & Sign: sign").click();
+    h.run_steps(2);
+    assert!(pad_open(&h), "a left click opens the pad");
 }
 
 #[test]
