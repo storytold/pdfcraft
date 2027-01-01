@@ -1915,7 +1915,7 @@ fn the_fields_panel_lists_a_field_on_a_missing_page_as_unplaced() {
 }
 
 /// The Fields panel over a form of groups: `color`, radio buttons whose `/Opt` repeats a value and leaves one blank;
-/// `days`, a check box of two widgets, the second on page 2; `pair`, two check box fields of one name; `only`, a radio
+/// `days`, a check box of two widgets, the second on page 2; `pair`, two check box fields of one name, the second on; `only`, a radio
 /// group of one button; `twins`, radio buttons of one on state, the second on; and `agree` and `who`, which are no groups.
 fn groups_harness(prepare: bool) -> Harness<'static, PdfCraftApp> {
     let button = |parent: u32, page: u32, x: u32, on: &str| {
@@ -1946,7 +1946,7 @@ fn groups_harness(prepare: bool) -> Harness<'static, PdfCraftApp> {
         button(10, 3, 130, "Mon"),
         button(10, 4, 10, "Tue"),
         check_box("pair", "Left", 10),
-        check_box("pair", "Right", 40),
+        check_box("pair", "Right", 40).replace("/AS /Off", "/V /Right /AS /Right"),
         "<< /FT /Btn /Ff 32768 /T (only) /Kids [16 0 R] >>".into(),
         button(15, 3, 160, "Sole"),
         check_box("agree", "Yes", 70),
@@ -2014,6 +2014,7 @@ fn the_fields_panel_opens_a_group_to_its_export_values() {
     let painted = |text: &str| h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text));
     assert!(painted("Green"), "the group's value shows as an export value, not as the state /1");
     assert!(painted("South") && !painted("North"), "of buttons sharing an on state, the value is the one that is on");
+    assert!(painted("Right"), "the value shows when only a later field of the name has one");
 
     let items = |h: &mut Harness<'static, PdfCraftApp>, group: &str| -> Vec<String> {
         open_group(h, group);
@@ -2056,14 +2057,14 @@ fn the_fields_panel_puts_a_groups_collapse_arrow_after_its_name() {
             let arrow = h.get_by_label(&format!("Expand: {group}")).rect();
             let gap = arrow.left() - name.right();
             assert!(gap >= 0.0 && gap < arrow.width(), "{group}'s name ends at {}, its arrow starts at {}", name.right(), arrow.left());
-            if prepare && group != "color" {
+            if prepare && ["days", "only"].contains(&group) {
                 for way in ["Earlier", "Later"] {
                     let at = |name: &str| h.get_by_label(&format!("{way} in tab order: {name}")).rect().center().x;
                     assert!((at(group) - at("agree")).abs() < 1.5, "{group}'s {way} arrow is at {}, agree's at {}", at(group), at("agree"));
                 }
             }
         }
-        // `color` and `who` are the fields with a value.
+        // `color` is a group with a value, `who` another field with one.
         let value_end = |name: &str, value: &str| {
             let is_value = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == value);
             painted().find(|(shape, r)| is_value(shape) && row(name).contains(r.center())).expect("the row paints its value").1.right()

@@ -71,8 +71,10 @@ fn groups(form: &[pdfcraft_engine::FormField]) -> HashMap<&str, Vec<GroupItem<'_
             _ => continue,
         };
         let items = groups.entry(field.name.as_str()).or_default();
-        // Only the first is looked for: `widget_on` can read every widget, so asking it for each is O(widgets²) a frame.
-        let on = (0..field.widgets.len()).find(|&i| field.widget_on(i));
+        // A button whose `/AS` says it is on comes first. `widget_on` reads every widget for a button without an `/AS`, so
+        // asking it for each one before that button would be O(widgets²) a frame.
+        let on = field.widgets.iter().position(|w| w.on_state.is_some() && w.state == w.on_state);
+        let on = on.or_else(|| (0..field.widgets.len()).find(|&i| field.widget_on(i)));
         for (i, widget) in field.widgets.iter().enumerate() {
             items.push(GroupItem {
                 kind,
@@ -369,11 +371,15 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             if tree {
                 list_row = list_row.depth(0);
             }
-            if let Some(value) = &field.value {
-                // A group's value reads as its items do: as the one that is on, else as the one the value names.
-                let items = group.and_then(|_| groups.get(field.name.as_str()));
-                let on = items.and_then(|items| items.iter().find(|item| item.on).or_else(|| items.iter().find(|item| item.state == Some(value))));
-                let value = on.and_then(|item| item.export).unwrap_or(value);
+            // A group's value reads as its items do: as the one that is on, which can be another field's of the name, else
+            // as the one the value names.
+            let items = group.and_then(|_| groups.get(field.name.as_str()));
+            let value = field.value.as_deref();
+            let on = items.and_then(|items| {
+                let named = || items.iter().find(|item| value.is_some() && item.state == value);
+                items.iter().find(|item| item.on).or_else(named)
+            });
+            if let Some(value) = on.and_then(|item| item.export).or(value) {
                 list_row = list_row.optional(fit_width(&value_preview(value), room(preparing && field.page.is_some(), group.is_some()), &width));
             }
             if preparing && field.page.is_some() {
