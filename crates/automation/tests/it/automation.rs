@@ -6917,6 +6917,14 @@ fn creating_from_multiple_files_through_tools() {
     assert!(matches!(a.call("doc_create_multiple", &json!({ "paths": [] })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("doc_create_multiple", &json!({ "paths": ["a.pdf"], "mode": "zip" })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("doc_create_multiple", &json!({ "paths": ["a.pdf"], "mode": "separate" })), Err(ToolError::InvalidArgs(_))));
+    // Pages that would not be used are refused, not answered with the whole file.
+    for refused in [
+        json!({ "paths": ["a.pdf", "notes.txt"], "pages": [3, null], "out": "refused.pdf" }),
+        json!({ "paths": ["a.pdf", "notes.txt"], "pages": ["3", null], "mode": "separate", "out_dir": "refused" }),
+    ] {
+        assert!(matches!(a.call("doc_create_multiple", &refused), Err(ToolError::InvalidArgs(_))), "{refused}");
+    }
+    assert!(!dir.join("refused.pdf").exists() && !dir.join("refused").exists());
 
     // Separate: one PDF per file; PDFs are skipped, a bad file doesn't stop the rest, and an
     // existing file is never overwritten.
