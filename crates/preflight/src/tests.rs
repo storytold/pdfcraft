@@ -623,7 +623,12 @@ fn pdfe_identification_rejects_malformed_qualified_names() {
         assert_eq!(declared(&with_xmp(xml)).pdfe, None, "XML {xml}");
     }
 
-    let valid_unicode = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><é 冰川="ok"><pdfe:á/></é></root>"#;
+    // Keep the combining mark explicit: normalizing to NFC would weaken this regression.
+    let valid_unicode = concat!(
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><é 冰川="ok"><pdfe:a"#,
+        "\u{301}",
+        r#"/></é></root>"#,
+    );
     assert_eq!(declared(&with_xmp(valid_unicode)).pdfe, Some(1));
 }
 
