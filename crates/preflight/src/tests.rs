@@ -2656,7 +2656,8 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
                 "<< /Type /Page /Parent 2 0 R >>",
                 metadata_obj.as_str(),
             ],
-            "/Info << /Creator (Editor) >>",
+            // An empty title says nothing, so it neither hides the packet's nor counts as differing.
+            "/Info << /Creator (Editor) /Title () >>",
         )
     };
     // What isn't a date would end the file's conformance, so it isn't carried over.

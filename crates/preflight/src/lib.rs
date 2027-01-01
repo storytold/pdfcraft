@@ -1291,6 +1291,22 @@ fn info(doc: &Document, key: &str) -> Option<String> {
     i.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text()))
 }
 
+/// Removes the title from the document information. An empty one would differ from a title the new
+/// metadata keeps from the earlier packet (6.6.3).
+fn remove_info_title(doc: &mut Document) -> Result<(), pdfcraft_cos::CosError> {
+    match doc.trailer().get(b"Info").cloned() {
+        Some(Object::Ref(r)) => doc.update_dict(r, |d| {
+            d.remove(b"Title");
+        }),
+        Some(Object::Dict(mut d)) => {
+            d.remove(b"Title");
+            doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(d));
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What [`convert`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
@@ -1583,6 +1599,10 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     // for a file that then passes the checks (#6845).
     let earlier_metadata = cat.get(b"Metadata").cloned();
     let x = xmp::packet(doc, level);
+    if info(doc, "Title").is_some_and(|t| t.is_empty()) && xmp::value(&x, "dc:title").is_some() {
+        remove_info_title(doc)?;
+        fixed.push("Removed the empty title from the document information".into());
+    }
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
     md.set(b"Subtype".to_vec(), Object::name("XML"));
