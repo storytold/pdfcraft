@@ -663,7 +663,7 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     }
     // Part of an IBAN that runs over a line end can look like a number of its own.
     if matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
-        let split = scan(iban, &joined).into_iter().filter(|r| text.get(r.clone()).is_some_and(|t| t.contains(&'\n')));
+        let split = scan(iban, &fold_digits(&joined)).into_iter().filter(|r| text.get(r.clone()).is_some_and(|t| t.contains(&'\n')));
         let inside = marked(text.len(), split);
         found.retain(|r| !any_marked(&inside, r));
     }
@@ -686,7 +686,7 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     let across: Vec<Range<usize>> = find_in(pattern, &joined)
         .into_iter()
         .filter(|r| !any_marked(&part, r) || fits_one(&joined[r.clone()]))
-        .filter_map(|r| if pattern == Pattern::Phone { without_next_line(text, r) } else { Some(r) })
+        .filter_map(|r| if pattern == Pattern::Phone { without_next_line(text, &joined, r) } else { Some(r) })
         .collect();
     let taken = marked(text.len(), across.iter().cloned());
     let mut out = whole;
@@ -698,7 +698,8 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
 
 /// How many digits a phone number written without its country code usually has: 10, or 11 with a
 /// leading 1 or a long area code.
-const NATIONAL_DIGITS: Range<usize> = 10..12;
+/// Abroad they can have 12 (a German mobile number).
+const NATIONAL_DIGITS: Range<usize> = 10..13;
 /// The most digits a number has with its country code (E.164).
 const INTERNATIONAL_DIGITS: usize = 15;
 /// Country codes whose numbers all have one length, or one most of them have, with the digits of
@@ -785,8 +786,9 @@ fn lengthen_cards(text: &[char], joined: &[char], found: &mut [Range<usize>]) {
 
 /// `r`, a phone number read across a line end, up to that line end when what stands before it is a
 /// whole number already ("0299123456", then "35000 Rennes"). `None` when it is a column of plain
-/// numbers, each alone on its line ("35000", then "35200").
-fn without_next_line(text: &[char], r: Range<usize>) -> Option<Range<usize>> {
+/// numbers, each alone on its line ("35000", then "35200"), without a label above ("Tel.", read in
+/// `joined`, the text as one line).
+fn without_next_line(text: &[char], joined: &[char], r: Range<usize>) -> Option<Range<usize>> {
     let found = text.get(r.clone())?;
     let first = found.split(|c| *c == '\n').next()?;
     if first.len() == found.len() {
@@ -798,7 +800,7 @@ fn without_next_line(text: &[char], r: Range<usize>) -> Option<Range<usize>> {
     let at_line_start = r.start.checked_sub(1).is_none_or(|before| text.get(before) == Some(&'\n'));
     let at_line_end = text.get(r.end).is_none_or(|after| *after == '\n');
     let plain = found.iter().all(|c| *c == '\n' || c.is_ascii_digit());
-    (!(at_line_start && at_line_end && plain)).then_some(r)
+    (!(at_line_start && at_line_end && plain) || labelled(joined, r.start)).then_some(r)
 }
 
 /// For each of `len` characters, whether one of `ranges` holds it.
@@ -1051,6 +1053,9 @@ mod tests {
             (Pattern::Phone, "tel 0033 2 99 12 34\n56 fin", vec!["0033 2 99 12 34\n56"]),
             (Pattern::Phone, "Tel.\n0299123456", vec!["0299123456"]),
             (Pattern::Phone, "01 23 45 67 89\n02 99 12\n34 56", vec!["01 23 45 67 89", "02 99 12\n34 56"]),
+            (Pattern::Phone, "Tel.\n0299\n123456", vec!["0299\n123456"]),
+            (Pattern::Phone, "Tel.\n555\n123\n4567", vec!["555\n123\n4567"]),
+            (Pattern::Phone, "tel 0151 1234\n5678", vec!["0151 1234\n5678"]),
             (Pattern::Phone, "+49 2151 1234\n56", vec!["+49 2151 1234\n56"]),
             (Pattern::Phone, "+4921511234\n56", vec!["+4921511234\n56"]),
             (Pattern::Phone, "+49 123456\n789012", vec!["+49 123456\n789012"]),
@@ -1067,6 +1072,8 @@ mod tests {
         }
         // The second line of an IBAN is no phone number.
         assert_eq!(found(Pattern::Phone, "FR76 3000 6000\n0112 3456 7890 189"), Vec::<String>::new());
+        let wide: String = "0112 3456 7890 189".chars().map(|c| c.to_digit(10).and_then(|d| char::from_u32(0xFF10 + d)).unwrap_or(c)).collect();
+        assert_eq!(found(Pattern::Phone, &format!("FR76 3000 6000\n{wide}")), Vec::<String>::new());
     }
 
     #[test]
