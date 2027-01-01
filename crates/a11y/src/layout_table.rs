@@ -94,27 +94,30 @@ impl Retag<'_> {
 
     /// Element `d` as a block when it is a part of the table (`root`: the table itself), with its
     /// direct children converted the same way and its indirect ones queued; `None` otherwise.
-    /// Also returns the deepest nesting reached inside `d`.
-    fn convert(&mut self, d: &Dict, root: bool, depth: usize) -> Result<(Option<Dict>, usize), LayoutTableError> {
+    /// Also returns the deepest nesting reached inside `d` and whether that walk hit an in-progress
+    /// array cycle.
+    fn convert(&mut self, d: &Dict, root: bool, depth: usize) -> Result<(Option<Dict>, usize, bool), LayoutTableError> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
         }
-        let Some(ty) = self.standard(d) else { return Ok((None, depth)) };
+        let Some(ty) = self.standard(d) else { return Ok((None, depth, false)) };
         // As written: a single child is often a reference to it, which must stay one.
         let kids = d.get(b"K").cloned();
         let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k));
-        let Some(block) = block_type(&ty, has_tags, root) else { return Ok((None, depth)) };
+        let Some(block) = block_type(&ty, has_tags, root) else { return Ok((None, depth, false)) };
         let mut out = d.clone();
         out.set(b"S".to_vec(), Object::name(block));
         self.drop_table_attributes(&mut out);
         let mut max_depth = depth;
+        let mut cycled = false;
         if let Some(kids) = kids {
-            let (kids, kids_depth, _) = self.convert_kids(&kids, depth + 1)?;
+            let (kids, kids_depth, kids_cycled) = self.convert_kids(&kids, depth + 1)?;
             max_depth = kids_depth;
+            cycled = kids_cycled;
             out.set(b"K".to_vec(), kids);
         }
         self.changed = self.changed.saturating_add(1);
-        Ok((Some(out), max_depth))
+        Ok((Some(out), max_depth, cycled))
     }
 
     /// Children `k` with direct table parts converted and indirect elements queued (references
@@ -179,8 +182,8 @@ impl Retag<'_> {
                 _ => Ok((k.clone(), depth, false)),
             },
             Object::Dict(d) if d.contains(b"S") => match self.convert(d, false, depth)? {
-                (Some(block), max_depth) => Ok((Object::Dict(block), max_depth, false)),
-                (None, max_depth) => Ok((k.clone(), max_depth, false)),
+                (Some(block), max_depth, cycled) => Ok((Object::Dict(block), max_depth, cycled)),
+                (None, max_depth, cycled) => Ok((k.clone(), max_depth, cycled)),
             },
             _ => Ok((k.clone(), depth, false)),
         }
@@ -237,7 +240,7 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
     // Read everything first, then write: a refused table changes nothing.
     let mut updates: Vec<(ObjRef, Dict)> = Vec::new();
     let mut seen = HashSet::new();
-    if let (Some(block), _) = retag.convert(&element.dict, true, 0)? {
+    if let (Some(block), _, _) = retag.convert(&element.dict, true, 0)? {
         seen.insert(table);
         updates.push((table, block));
     }
@@ -249,7 +252,7 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
             return Err(LayoutTableError::TooLarge);
         }
         let Some(d) = retag.doc.get(r).as_dict().cloned() else { continue };
-        if let (Some(block), _) = retag.convert(&d, false, 0)? {
+        if let (Some(block), _, _) = retag.convert(&d, false, 0)? {
             updates.push((r, block));
         }
     }
@@ -542,5 +545,36 @@ mod tests {
         objects.push(format!("[{x} 0 R]"));
         let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+
+        // Same cycle shape, but X wraps the back-edge in a direct structure element: the cycle
+        // flag must propagate through `convert` so X is not cached with a short height.
+        let mut direct_objects = objects.clone();
+        direct_objects[3] = format!("[<< /S /TR /K {y} 0 R >>]");
+        let mut d = doc("", &direct_objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+        assert_eq!(ty(&d, 4), b"Table", "refused table must stay unchanged");
+
+        // Table /K [A R D1 R], A = [B R C R], B = [A R], C = [], D1..D253 ending at B:
+        // B hits active A during the first walk so B is not cached with a depth omitting C, and
+        // reaching B at depth 255 through D1..D253 still hits MAX_DEPTH.
+        let a = 5u32;
+        let b = 6u32;
+        let c = 7u32;
+        let d_first = 8u32;
+        let d_last = d_first + 252;
+        let mut objects = vec![
+            "<< /S /Document /K [4 0 R] >>".to_string(),
+            format!("<< /S /Table /K [{a} 0 R {d_first} 0 R] >>"),
+            format!("[{b} 0 R {c} 0 R]"),
+            format!("[{a} 0 R]"),
+            "[]".to_string(),
+        ];
+        for n in d_first..d_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{b} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+        assert_eq!(ty(&d, 4), b"Table", "refused table must stay unchanged");
     }
 }
