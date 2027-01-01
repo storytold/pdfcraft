@@ -351,7 +351,10 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
     let to_copy = arrays_to_copy(&planned.shared);
     if !to_copy.is_empty() {
         // The copies need their numbers before anything can refer to them, each other included.
-        copies.extend(to_copy.into_iter().map(|array| (array, doc.add(Object::Null))));
+        // Given in the order the arrays were converted, so the same table always makes the same file.
+        for s in planned.shared.iter().filter(|s| to_copy.contains(&s.array)) {
+            copies.insert(s.array, doc.add(Object::Null));
+        }
         planned = plan(doc, &role_map, table, &element.dict, &copies)?;
     }
     for (r, block) in planned.updates {
@@ -637,6 +640,25 @@ mod tests {
             assert!(types.iter().any(|t| t == b"Div"), "{shape}: the layout table's own rows are converted");
             let nested = types.iter().any(|t| t == b"Table");
             assert_eq!(types.iter().any(|t| t == b"TR"), nested, "{shape}: only a table in a cell keeps its rows");
+        }
+    }
+
+    #[test]
+    fn converting_the_same_table_twice_writes_the_same_file() {
+        // Six shared arrays of rows, each of which gets a copy.
+        let kids: String = (5..11).map(|n| format!("{n} 0 R {n} 0 R ")).collect();
+        let mut objects = vec!["<< /S /Document /K [4 0 R] >>".to_string(), format!("<< /S /Table /K [{kids}] >>")];
+        objects.extend((5..11).map(|n| format!("[<< /S /TR /K [<< /S /TD /K {n} >>] >>]")));
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let convert = || {
+            let mut d = doc("", &objects);
+            layout_table_to_blocks(&mut d, r(4)).unwrap();
+            d.object_numbers().into_iter().map(|n| (n, (*d.get(r(n))).clone())).collect::<Vec<_>>()
+        };
+        let first = convert();
+        assert!(first.len() > objects.len() + 2, "the shared arrays get copies");
+        for _ in 0..8 {
+            assert_eq!(convert(), first);
         }
     }
 
