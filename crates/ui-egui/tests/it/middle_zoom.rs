@@ -44,13 +44,18 @@ fn escape() -> Event {
     Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
 }
 
-fn type_zoom(h: &mut Harness<'static, PdfCraftApp>, percent: &str) {
+/// Types `percent` in the zoom field and leaves it there, not yet entered.
+fn start_typing_zoom(h: &mut Harness<'static, PdfCraftApp>, percent: &str) {
     h.get_by_role_and_label(Role::SpinButton, "Zoom").click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(1);
     h.get_by_role_and_label(Role::SpinButton, "Zoom").type_text(percent);
     h.run_steps(1);
+}
+
+fn type_zoom(h: &mut Harness<'static, PdfCraftApp>, percent: &str) {
+    start_typing_zoom(h, percent);
     h.key_press(Key::Enter);
     h.run_steps(3);
 }
@@ -194,4 +199,68 @@ fn a_press_in_the_same_frame_as_the_release_before_it_starts_a_zoom_drag() {
     one_frame(&mut h, [Event::PointerMoved(top - egui::vec2(0.0, 60.0))]);
     let second = h.state().views[0].zoom();
     assert!(second > first * 1.1, "the second drag zooms on: {first} -> {second}");
+}
+
+#[test]
+fn a_plain_middle_click_leaves_a_half_typed_zoom_alone() {
+    let mut h = harness();
+    type_zoom(&mut h, "100");
+    start_typing_zoom(&mut h, "50");
+    let centre = h.state().views[0].viewport_rect().center();
+    one_frame(&mut h, [Event::PointerMoved(centre)]);
+    one_frame(&mut h, [middle(centre, true)]);
+    h.run_steps(2);
+    one_frame(&mut h, [middle(centre, false)]);
+    h.run_steps(3);
+    assert!((h.state().views[0].zoom() - 1.0).abs() < 1e-6, "zoom {}", h.state().views[0].zoom());
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Zoom").is_focused(), "the field keeps the typing");
+}
+
+#[test]
+fn a_zoom_drag_over_a_half_typed_zoom_counts_from_the_zoom_shown() {
+    let mut h = harness();
+    type_zoom(&mut h, "100");
+    start_typing_zoom(&mut h, "50");
+    let centre = h.state().views[0].viewport_rect().center();
+    drag_up(&mut h, centre, 75.0);
+    // The drag sets the zoom, so the field drops its typing, as for the zoom buttons.
+    assert!(h.state().views[0].zoom() > 1.3, "zoom {}", h.state().views[0].zoom());
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "Zoom").is_focused(), "the drag has the keyboard");
+    one_frame(&mut h, [escape()]);
+    h.run_steps(2);
+    assert!((h.state().views[0].zoom() - 1.0).abs() < 1e-6, "zoom {}", h.state().views[0].zoom());
+}
+
+#[test]
+fn the_middle_button_keeps_select_all() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "Select All of the document");
+    let centre = h.state().views[0].viewport_rect().center();
+    one_frame(&mut h, [Event::PointerMoved(centre)]);
+    one_frame(&mut h, [middle(centre, true)]);
+    one_frame(&mut h, [middle(centre, false)]);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "after a click");
+    drag_up(&mut h, centre, 60.0);
+    assert!(h.state().views[0].all_text_active(), "after a drag");
+}
+
+#[test]
+fn a_zoom_drag_zooms_the_pane_it_is_in_when_the_other_is_active() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    let active = h.state().active.expect("an active tab");
+    let other = 1 - active;
+    let before = (h.state().views[active].zoom(), h.state().views[other].zoom());
+    let centre = h.state().views[other].viewport_rect().center();
+    drag_up(&mut h, centre, 100.0);
+    assert_eq!(h.state().active, Some(active), "the drag does not change the active pane");
+    assert_eq!(h.state().views[active].zoom(), before.0, "the active pane keeps its zoom");
+    assert!(h.state().views[other].zoom() > before.1 * 1.3, "{} -> {}", before.1, h.state().views[other].zoom());
+    one_frame(&mut h, [escape()]);
+    h.run_steps(2);
+    assert!((h.state().views[other].zoom() - before.1).abs() < 1e-4, "Escape takes it back");
 }

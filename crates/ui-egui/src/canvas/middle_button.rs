@@ -116,6 +116,11 @@ impl ActiveDrag {
 }
 
 impl MiddleZoomDrag {
+    /// Whether a drag is held that moved far enough to zoom.
+    pub(crate) fn zooming(&self) -> bool {
+        self.active.is_some_and(|drag| drag.dragged)
+    }
+
     /// Clear any active drag (for example when switching away from the tab or changing mode).
     pub(crate) fn cancel(&mut self) {
         self.active = None;

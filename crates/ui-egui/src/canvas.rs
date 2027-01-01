@@ -1688,8 +1688,11 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     let mut tool_view = None;
     if let Some(pass) = body.pass {
         if let PressPhase::Down { start, .. } = &pass.press.phase {
-            // A press nobody's part took, on the page or the gap between pages, ends Select All of the document.
-            session.all_text = false;
+            // A press nobody's part took, on the page or the gap between pages, ends Select All of the document. The
+            // middle button only moves the view.
+            if start.button != PointerButton::Middle {
+                session.all_text = false;
+            }
             if start.button == PointerButton::Primary {
                 out.pressed_page = body.pages.iter().find(|p| p.rect.contains(start.origin)).map(|p| p.page);
             }
@@ -2357,15 +2360,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    let canvas_id = out.canvas.response.id;
     if zoom_drag_started {
-        // Escape belongs to the drag. The canvas's own captured press would take it first, so that press ends here; a
-        // text field would keep it, so the keyboard leaves a control outside the page view, as for the canvas's own
-        // middle-button auto-scroll. An editor on the page keeps the keyboard.
-        let canvas_id = out.canvas.response.id;
+        // Escape belongs to the drag: the canvas's own captured press would take it first, so that press ends here.
         craft::ui::primitives::cancel_press_of(ui.ctx(), canvas_id);
-        if focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root != canvas_id && rec.stop.arena != Some(canvas_id)) {
-            focus::request(ui.ctx(), FocusTarget::Id(canvas_id));
-        }
+    }
+    // A text field would keep the Escape, so once the drag zooms (a plain click does not) the keyboard leaves a control
+    // outside the page view. An open form field keeps the keyboard, and its Escape.
+    if view.middle_zoom.zooming() && focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root != canvas_id && rec.stop.arena != Some(canvas_id)) {
+        focus::request(ui.ctx(), FocusTarget::Id(canvas_id));
     }
     if let Some(outer) = ruler_outer {
         let pointer =
