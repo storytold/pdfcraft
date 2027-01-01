@@ -195,7 +195,40 @@ fn dct_data(doc: &Document, budget: &mut ImageBudget, s: &Stream, ncomp: usize, 
     if bpc != 8 || !budget.pay_jpeg((w as u64).saturating_mul(h as u64).saturating_mul(ncomp as u64), &s.raw) {
         return None;
     }
-    jpeg_samples(doc, s, ncomp, w, h)
+    if matches!(
+        s.dict.get(b"Filter"),
+        Some(Object::Array(a))
+            if a.len() == 2
+                && a[0].as_name() == Some(b"FlateDecode".as_slice())
+                && a[1].as_name() == Some(b"DCTDecode".as_slice())
+    ) {
+        // Only the exact two-filter layout is supported here.
+        // Parameterized variants remain fail-closed.
+        if s.dict.contains(b"DecodeParms") {
+            return None;
+        }
+
+        let direct = doc.with_direct_parms(s);
+        let chain = direct.filters();
+        let Some(((pdfcraft_filters::Filter::Dct, _), prefix)) =
+            chain.split_last()
+        else {
+            return None;
+        };
+
+        let raw = budget
+            .decode_chain(prefix, &s.raw, pdfcraft_cos::MAX_DECODED)
+            .ok()?;
+
+        let mut jpeg = s.clone();
+        jpeg.raw = raw.into();
+        jpeg.dict
+            .set(b"Filter".to_vec(), Object::name("DCTDecode"));
+
+        jpeg_samples(doc, &jpeg, ncomp, w, h)
+    } else {
+        jpeg_samples(doc, s, ncomp, w, h)
+    }
 }
 
 /// Pays for the pixels of image `s` of `held` decoded bytes when its `/Width` or `/Height` is a
@@ -269,7 +302,11 @@ fn filters(s: &Stream) -> Option<(bool, bool, bool)> {
             let chain: Vec<&Object> = a.iter().filter(|f| !crypt(f)).collect();
             match chain.split_last() {
                 Some((last, before)) if fax(last) || jbig2(last) => before.iter().all(|f| readable(f)).then_some((fax(last), jbig2(last), false)),
-                Some((last, _)) if dct(last) => (chain.len() == 1).then_some((false, false, true)),
+                Some((last, before)) if dct(last) => (chain.len() == 1
+    || (chain.len() == 2
+        && before.len() == 1
+        && before[0].as_name() == Some(b"FlateDecode".as_slice())))
+    .then_some((false, false, true)),
                 _ => chain.iter().all(|f| readable(f)).then_some((false, false, false)),
             }
         }
