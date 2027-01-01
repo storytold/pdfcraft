@@ -634,8 +634,9 @@ fn fold_soft_hyphens(text: &[char]) -> Vec<char> {
 
 /// Whether `found`, a phone match of the reading with dash variants left as they are, is a whole
 /// number of its own: a `+` country code, an area code with its leading 0 ("030 12345678"), or the
-/// North American grouping (3-3-4, with a leading country digit, or ten digits in one group). A run of digits that only has the length of a phone
-/// number ("43 (1995) 1987") is the head of something else.
+/// grouping of ten digits in North America (3-3-4, also with a leading country digit) or India (5-5),
+/// or ten digits in one group. A run of digits that only has the length of a phone number
+/// ("43 (1995) 1987") is the head of something else.
 fn whole_phone(found: &[char]) -> bool {
     if found.first() == Some(&'+') {
         return true;
@@ -643,7 +644,7 @@ fn whole_phone(found: &[char]) -> bool {
     let groups: Vec<usize> = found.split(|c| !c.is_ascii_digit()).map(<[char]>::len).filter(|&n| n > 0).collect();
     // A date and hour ("01.10.2026 12") also starts with a 0.
     let area_code = found.iter().find(|c| c.is_ascii_digit()) == Some(&'0') && groups.first().is_some_and(|&n| n >= 2) && date(found, 0).is_none();
-    area_code || matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
+    area_code || matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [5, 5] | [10])
 }
 
 fn scan(f: fn(&[char], usize) -> Option<usize>, text: &[char]) -> Vec<Range<usize>> {
@@ -778,6 +779,7 @@ mod tests {
         assert_eq!(found(Pattern::CreditCard, two), [two]);
         // So is each of two phone numbers, and a year range still is none.
         assert_eq!(found(Pattern::Phone, "030 12345678\u{AD}030 87654321"), ["030 12345678", "030 87654321"]);
+        assert_eq!(found(Pattern::Phone, "98765 43210\u{AD}98765 43211"), ["98765 43210", "98765 43211"]);
         assert_eq!(found(Pattern::Phone, "Vol. 43 (1995) 1987\u{AD}1999"), Vec::<String>::new());
         assert_eq!(found(Pattern::Phone, "01.10.2026 12\u{2013}14"), Vec::<String>::new());
     }
