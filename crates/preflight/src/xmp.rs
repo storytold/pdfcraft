@@ -259,17 +259,21 @@ const DC: &str = "http://purl.org/dc/elements/1.1/";
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 
-/// The text of a property or array item: of its `rdf:value` when it has qualifiers (ISO 16684-1
-/// 7.9.2.5), which may stand in an `rdf:Description`; a URI may be given as `rdf:resource`.
-fn text_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> String {
+/// The element that holds the value of a property or array item: its `rdf:value` when it has
+/// qualifiers (ISO 16684-1 7.9.2.5), which may stand in an `rdf:Description`.
+fn value_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> (&'a craft_xml::El, NsScope<'a>) {
     let child =
         |el: &'a craft_xml::El, scope: &NsScope<'a>, local| el.elements().map(|c| (c, scope.child(c))).find(|(c, scope)| scope.is(c, RDF, local));
     let (node, scope) = child(el, scope, "Description").unwrap_or_else(|| (el, scope.clone()));
-    if let Some(v) = scope.attr(node, RDF, "value") {
-        return v.trim().to_owned();
-    }
-    let (node, scope) = child(node, &scope, "value").unwrap_or((node, scope));
-    scope.attr(node, RDF, "resource").map_or_else(|| node.text(), Into::into).trim().to_owned()
+    child(node, &scope, "value").unwrap_or((node, scope))
+}
+
+/// The text of a property or array item. `rdf:value` may be an attribute too, and a URI may be
+/// given as `rdf:resource`.
+fn text_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> String {
+    let (node, scope) = value_of(el, scope);
+    let attr = scope.attr(node, RDF, "value").or_else(|| scope.attr(node, RDF, "resource"));
+    attr.map_or_else(|| node.text(), Into::into).trim().to_owned()
 }
 
 /// The values the document's own packet gives a property, by its expanded name: each item of an
@@ -289,13 +293,14 @@ fn stated(root: &craft_xml::El, ns: &str, local: &str) -> Vec<String> {
             return vec![v.trim().to_owned()];
         }
         let Some(property) = description.elements().find(|p| scope.child(p).is(p, ns, local)) else { continue };
-        let scope = scope.child(property);
-        let array = property.elements().find(|a| {
+        let outer = scope.child(property);
+        let (holder, scope) = value_of(property, &outer);
+        let array = holder.elements().find(|a| {
             let scope = scope.child(a);
             ["Alt", "Seq", "Bag"].iter().any(|kind| scope.is(a, RDF, kind))
         });
         let Some(array) = array else {
-            return vec![text_of(property, &scope)];
+            return vec![text_of(property, &outer)];
         };
         let scope = scope.child(array);
         let item = |li| text_of(li, &scope.child(li));

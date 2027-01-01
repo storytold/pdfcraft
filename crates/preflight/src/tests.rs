@@ -2675,6 +2675,12 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
     // A UTF-16 packet states the same.
     let utf16: Vec<u8> = format!("\u{feff}{packet}").encode_utf16().flat_map(u16::to_be_bytes).collect();
     assert_eq!(xmp::packet(&with_packet(&utf16), Level::A2b), written);
+    // So does one whose list of authors has a qualifier of its own.
+    let qualified = packet
+        .replace("<d:creator><r:Seq>", "<d:creator r:parseType=\"Resource\"><r:value><r:Seq>")
+        .replace("</r:Seq></d:creator>", "</r:Seq></r:value><q:order xmlns:q=\"http://example.org/\">by name</q:order></d:creator>");
+    assert_ne!(qualified, packet);
+    assert_eq!(xmp::packet(&with_packet(qualified.as_bytes()), Level::A2b), written);
     let mut doc = with_packet(packet.replace("last week", "2024-02").as_bytes());
     let r = convert(&mut doc, Level::A2b).unwrap();
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
