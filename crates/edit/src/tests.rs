@@ -10603,6 +10603,24 @@ fn justified_text_in_a_composite_font_fills_each_row_with_adjustments_after_its_
     assert!(ops.iter().filter(|o| o.is("Tw")).all(|o| o.operands.first().and_then(|n| n.as_f64()) == Some(0.0)), "{ops:?}");
 }
 
+/// #12042: a letter outside WinAnsi sets the box in the embedded face, whose codes have two bytes.
+#[test]
+fn added_text_is_justified_in_the_embedded_face_too() {
+    let plain = "One two three four five six seven eight nine ten eleven twelve";
+    for text in [plain.to_owned(), plain.replace("two", "dwo\u{142}"), plain.replace("nine", "\u{436}\u{436}")] {
+        let mut doc = text_page("");
+        let item = AddedText { rect: [72.0, 100.0, 200.0, 700.0], text: text.clone(), align: added::Align::Justify, ..AddedText::default() };
+        add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert!(lines.len() > 2, "{lines:?}");
+        for l in &lines[..lines.len() - 1] {
+            assert!((l.rect[2] - 200.0).abs() < 1.0, "{:?} ends at {}", l.text, l.rect[2]);
+        }
+        let read: Vec<&str> = lines.iter().flat_map(|l| l.text.split_whitespace()).collect();
+        assert_eq!(read.join(" "), text);
+    }
+}
+
 #[test]
 fn group_moves_preserve_encoded_glyphs_and_refuse_vertical_cmaps() {
     let mut doc = text_page("BT /F1 12 Tf 40 400 Td <004100420043> Tj ET");

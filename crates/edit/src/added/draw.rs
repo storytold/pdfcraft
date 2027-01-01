@@ -61,6 +61,31 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
     (x, tw)
 }
 
+/// Show `text`, which `metrics` encodes as `encoded`, with each of its spaces `tw` wider. Word
+/// spacing reaches only the single-byte code 32 (ISO 32000-1 §9.3.3): in a font that stores a space
+/// another way, a `TJ` adjustment follows each space instead.
+fn show_encoded(out: &mut Vec<u8>, metrics: &pdfcraft_fonts::pdf::Metrics, text: &str, encoded: &[u8], tw: f64, size: f64) {
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let reached = || metrics.encode(" ").is_some_and(|s| metrics.codes(&s).iter().all(|(code, len)| metrics.is_space(*code, *len)));
+    let pieces = if tw == 0.0 || reached() {
+        None
+    } else {
+        text.split_inclusive(' ').map(|piece| Some((piece.ends_with(' '), metrics.encode(piece)?))).collect::<Option<Vec<_>>>()
+    };
+    let Some(pieces) = pieces else {
+        out.extend(format!("{} Tw <{}> Tj\n", n(tw), hex(encoded)).bytes());
+        return;
+    };
+    out.extend_from_slice(b"0 Tw [");
+    for (stretched, piece) in pieces {
+        out.extend(format!("<{}>", hex(&piece)).bytes());
+        if stretched {
+            out.extend(format!(" {} ", n(-1000.0 * tw / size)).bytes());
+        }
+    }
+    out.extend_from_slice(b"] TJ\n");
+}
+
 /// Draw a text item that has Arabic, Hebrew or Thai in it. Each line is laid out in display order; their glyphs
 /// come from Type 3 fonts drawn from the craft-fonts face's outlines (no font file is embedded),
 /// with a ToUnicode map for copy and search. Other text uses the item's standard font.
@@ -98,7 +123,6 @@ pub(super) fn draw_laid_shaped(
     // A run the shaped layout leaves as a `Piece::Latin` but that WinAnsi cannot encode (Greek or
     // Cyrillic) is drawn with the bundled Inter face, embedded, so it is not silently lost to
     // WinAnsi `?`. The face is added only when a run needs it, so pure Hebrew stays as before.
-    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let needs = laid.iter().any(|(_, _, _, pieces, _)| pieces.iter().any(|p| matches!(p, Piece::Latin(s) if piece_needs_inter_face(s))));
     let inter: Option<(String, pdfcraft_fonts::pdf::Metrics)> = if needs {
         match pdfcraft_fonts::document_latin_fonts(t.bold).into_iter().next() {
@@ -139,12 +163,8 @@ pub(super) fn draw_laid_shaped(
                     // The face has no soft hyphen: draw it as a hyphen, as `draw_inter_face` does.
                     let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(&s.replace('\u{ad}', "-")));
                     if let (Some((name, metrics)), Some(encoded)) = (inter_pick, encoded) {
-                        out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
-                        for &b in &encoded {
-                            out.push(HEX_DIGITS[(b >> 4) as usize]);
-                            out.push(HEX_DIGITS[(b & 0x0F) as usize]);
-                        }
-                        out.extend_from_slice(b"> Tj\n");
+                        out.extend(format!("/{name} {} Tf 1 0 0 1 {} {} Tm ", n(t.size), n(pen), n(y)).bytes());
+                        show_encoded(out, metrics, &s.replace('\u{ad}', "-"), &encoded, tw, t.size);
                         let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
                         pen += glyph_w + t.char_spacing * s.chars().count() as f64 + tw * s.matches(' ').count() as f64;
                         current = None;
@@ -310,7 +330,6 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec
         out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
     }
     let paragraphs: Vec<usize> = all.iter().map(|(_, p)| *p).collect();
-    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     for (i, (line, _)) in all.iter().enumerate() {
         let encoded = metrics.encode(&show(line)).ok_or_else(|| {
             let unencodable = line.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
@@ -321,12 +340,8 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec
         let spaces = line.matches(' ').count();
         let (x, tw) = placed(t, r, &paragraphs, i, w, spaces, false);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
-        out.extend(format!("1 0 0 1 {} {} Tm {} Tw <", n(x), n(y), n(tw)).bytes());
-        for &b in &encoded {
-            out.push(HEX_DIGITS[(b >> 4) as usize]);
-            out.push(HEX_DIGITS[(b & 0x0F) as usize]);
-        }
-        out.extend_from_slice(b"> Tj\n");
+        out.extend(format!("1 0 0 1 {} {} Tm ", n(x), n(y)).bytes());
+        show_encoded(&mut out, &metrics, &show(line), &encoded, tw, t.size);
     }
     out.extend_from_slice(b"ET\n");
     out.extend_from_slice(b"Q\n");
@@ -390,7 +405,6 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
                 }
                 let paragraphs: Vec<usize> = all.iter().map(|(_, p)| *p).collect();
-                const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
                 for (i, (line, _)) in all.iter().enumerate() {
                     let encoded = metrics.encode(line).ok_or_else(|| {
                         let unencodable = line.chars().find(|c| metrics.encode(&c.to_string()).is_none()).unwrap_or('?');
@@ -404,12 +418,8 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     let spaces = line.matches(' ').count();
                     let (x, tw) = placed(t, r, &paragraphs, i, w, spaces, false);
                     let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
-                    out.extend(format!("1 0 0 1 {} {} Tm {} Tw <", n(x), n(y), n(tw)).bytes());
-                    for &b in &encoded {
-                        out.push(HEX_DIGITS[(b >> 4) as usize]);
-                        out.push(HEX_DIGITS[(b & 0x0F) as usize]);
-                    }
-                    out.extend_from_slice(b"> Tj\n");
+                    out.extend(format!("1 0 0 1 {} {} Tm ", n(x), n(y)).bytes());
+                    show_encoded(&mut out, &metrics, line, &encoded, tw, t.size);
                 }
                 out.extend_from_slice(b"ET\n");
                 out.extend_from_slice(b"Q\n");
