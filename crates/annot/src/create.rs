@@ -118,7 +118,12 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
             }
             let pad = half + appearance::arrow_size(style.width) + 1.0;
             let lead = grow(bounds([*knee, *point].into_iter()).unwrap_or_default(), pad);
-            [r[0].min(lead[0]), r[1].min(lead[1]), r[2].max(lead[2]), r[3].max(lead[3])]
+            let outer = [r[0].min(lead[0]), r[1].min(lead[1]), r[2].max(lead[2]), r[3].max(lead[3])];
+            let rd = [r[0] - outer[0], r[1] - outer[1], outer[2] - r[2], outer[3] - r[3]];
+            if pdfcraft_geom::inset_box(outer, rd).is_none() {
+                return Err(bad("callout"));
+            }
+            outer
         }
         Shape::Caret { rect } => {
             let r = normalize(*rect);

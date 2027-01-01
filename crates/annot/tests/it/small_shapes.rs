@@ -134,3 +134,16 @@ fn a_tall_narrow_sign_here_tag_keeps_its_point_inside_and_its_label_a_positive_s
         }
     }
 }
+
+#[test]
+fn a_custom_stamp_keeps_any_positive_size_when_resized() {
+    let mut doc = blank(1);
+    let picture = doc.add(Object::Dict(Dict::new()));
+    let shape = Shape::CustomStamp { rect: square(40.0), name: "Logo".into(), picture, image: true, size: (40.0, 40.0), line: None };
+    add_annotation(&mut doc, &new(shape, 1.0), &meta()).expect("adds");
+    let thin = [1.0, 1.0, 1.01, 1.00075];
+    set_rect(&mut doc, 0, 0, thin, &meta()).expect("a thin picture is kept");
+    assert!(set_rect(&mut doc, 0, 0, square(0.0), &meta()).is_err(), "no size is refused");
+    let (_, back) = save_and_reopen(&doc, ALL_SAVES[0]);
+    assert_eq!(nums(&back, &first(&back), b"Rect").expect("a /Rect"), thin);
+}

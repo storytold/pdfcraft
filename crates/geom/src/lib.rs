@@ -12,6 +12,15 @@ pub mod quad_points;
 /// streams write numbers to three decimals, so less reads as zero there.
 pub const MIN_ANNOTATION_SPAN: f64 = 0.001;
 
+/// The box `rect` (normalised) inset by `rd` (left, bottom, right, top) as a reader holding every
+/// number as `f32` sees it, when it keeps [`MIN_ANNOTATION_SPAN`] on both axes. Writers and
+/// readers of a text box share this rule, so a box one accepts the other keeps.
+pub fn inset_box(rect: [f64; 4], rd: [f64; 4]) -> Option<[f64; 4]> {
+    let [r, d] = [rect, rd].map(|v| v.map(|x| f64::from(x as f32)));
+    let tb = [r[0] + d[0], r[1] + d[1], r[2] - d[2], r[3] - d[3]].map(|x| f64::from(x as f32));
+    (tb[2] - tb[0] >= MIN_ANNOTATION_SPAN && tb[3] - tb[1] >= MIN_ANNOTATION_SPAN).then_some(tb)
+}
+
 /// An axis-aligned rectangle in PDF user space (points).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct PageRect {

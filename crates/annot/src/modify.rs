@@ -794,7 +794,9 @@ pub fn set_rect(doc: &mut Document, page: usize, index: usize, rect: [f64; 4], m
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     if subtype == "Stamp" {
         let rect = normalize(rect);
-        if !finite(&rect) || !boxed(rect) {
+        // A custom stamp's picture is scaled by viewers, so any positive size keeps it.
+        let fits = if d.contains(b"PCPicture") { rect[2] > rect[0] && rect[3] > rect[1] } else { boxed(rect) };
+        if !finite(&rect) || !fits {
             return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
         }
         doc.update_dict(r, |d| {

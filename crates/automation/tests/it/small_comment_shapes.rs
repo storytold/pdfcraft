@@ -148,3 +148,31 @@ fn tiny_shapes_flatten_and_render_without_error() {
     a.call("page_render", &json!({ "doc": doc, "page": 1 })).expect("the saved file renders");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A callout the writer accepts near the smallest span still lists its text box once saved and
+/// reopened, whatever `f32` does to its numbers.
+#[test]
+fn a_callout_near_the_smallest_span_keeps_its_text_box_after_a_reopen() {
+    let dir = workdir("callout-edge");
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let mut added = 0;
+    for i in 0..24 {
+        let side = 0.001 + 0.000001 * f64::from(i) * 4.0;
+        let (x, y) = (100.3 + 0.7 * f64::from(i), 100.0 + 20.0 * f64::from(i));
+        let args = json!({ "doc": doc, "page": 1, "type": "callout", "rect": [x, y, x + side, y + side], "to": [x - 20.0, y - 20.0], "contents": "x", "author": "Ada" });
+        if a.call("comment_add", &args).is_ok() {
+            added += 1;
+        }
+    }
+    assert!(added >= 12, "most are accepted: {added}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edge.pdf" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "edge.pdf" }))["doc"].as_u64().unwrap();
+    let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
+    let comments = list["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), added, "{list}");
+    for c in comments {
+        assert!(!c["text_box"].is_null(), "an accepted callout lists its text box: {c}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
