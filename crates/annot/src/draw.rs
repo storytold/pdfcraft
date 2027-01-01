@@ -82,7 +82,6 @@ fn is_drawn_from_points(doc: &Document, d: &Dict) -> bool {
 
 /// Store an appearance [`build_listed_by`] built from `d` on the annotation `r`.
 pub(crate) fn store_built(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Result<(), AnnotError> {
-    built.refuse_lost_text_box(d)?;
     apply_appearance(doc, r, d, built)
 }
 
