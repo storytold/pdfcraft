@@ -62,6 +62,8 @@ type SaveThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 pub struct PendingLock {
     pub id: DocId,
     pub(crate) target: SaveTarget,
+    /// The save the person chose, which the answered save keeps (#9995).
+    chosen: SaveTarget,
     /// What was to run once the document is written (close its tab, quit).
     after: SaveThen,
     /// What runs when the save does not happen after all.
@@ -188,7 +190,7 @@ impl PdfCraftApp {
                 failed(self, ctx);
                 return false;
             }
-            crate::dialogs::signature::ask_lock(self, PendingLock { id, target, after: Box::new(after), failed: Box::new(failed) });
+            crate::dialogs::signature::ask_lock(self, PendingLock { id, target, chosen, after: Box::new(after), failed: Box::new(failed) });
             return false;
         }
         let Some(doc) = self.session.get(id) else {
@@ -555,7 +557,7 @@ impl PdfCraftApp {
             }
         }
         if let Some(index) = self.views.iter().position(|v| v.id == p.id) {
-            self.save_then(ctx, index, p.target, p.after, p.failed);
+            self.save_chosen(ctx, index, p.target, p.chosen, p.after, p.failed);
         } else {
             (p.failed)(self, ctx);
         }
