@@ -4797,6 +4797,8 @@ fn removing_white_margins_names_the_pages_it_could_not_measure() {
     let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "remove_white_margins": true }));
     assert_eq!(r["unmeasured_pages"], json!([1]), "{r}");
     assert_eq!(r["trimmed_pages"], json!([2]), "{r}");
+    let note = r["measure_note"].as_str().unwrap_or_default();
+    assert!(note.contains("very small or faint") && note.contains("cannot draw"), "the result states the measure's limits: {r}");
     let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "remove_white_margins": true }));
     assert_eq!(r["unmeasured_pages"], json!([]), "a measured page is not listed, trimmed or not: {r}");
 }

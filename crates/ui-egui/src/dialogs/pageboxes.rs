@@ -8,7 +8,7 @@ use craft::pages::{PageRange, PageScope};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::dialog_id;
-use craft::ui::display::{Picture, PictureSize};
+use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind};
@@ -403,6 +403,11 @@ impl PdfCraftApp {
             ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit))
                 .caption_column(true)
                 .values(Bind::bound(fields))
+                .below(|ui, fields| {
+                    if fields.bool("remove_white") == Some(true) {
+                        Text::new(tl!("Measured from how each page is drawn, so very small or faint marks can be missed, and so can a picture that can't be drawn.")).show(ui);
+                    }
+                })
                 .shaped(|dialog| {
                     dialog
                         .resizable(true)

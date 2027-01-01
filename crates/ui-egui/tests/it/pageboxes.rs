@@ -293,6 +293,23 @@ fn set_page_boxes_cuts_its_preview_at_the_body_end_in_a_short_window() {
     assert!(scrolled.height() >= 120.0, "the preview shows whole at its least height: {scrolled:?}");
 }
 
+/// Ticking Remove white margins shows that the measure is approximate, and the dialog still fits the window, full size
+/// or short, with OK in view.
+#[test]
+fn set_page_boxes_says_the_white_margin_measure_is_approximate() {
+    for window in [FULL_HD, egui::vec2(1920.0, 560.0)] {
+        let mut h = open_page_boxes(window, None);
+        assert!(h.query_by_label_contains("very small or faint marks can be missed").is_none(), "nothing to say before the box is ticked");
+        h.get_by_label("Remove white margins").click();
+        h.run_steps(4);
+        let note = h.query_by_label_contains("very small or faint marks can be missed").expect("the approximation is stated");
+        let (dialog, _, ok) = preview_rects(&h);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+        assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
+        assert!(note.rect().width() > 0.0 && dialog.intersects(note.rect()), "the note is in the dialog: {:?}", note.rect());
+    }
+}
+
 #[test]
 fn set_page_boxes_margin_inputs_align() {
     for scale in [None, Some("150")] {
