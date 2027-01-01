@@ -629,6 +629,11 @@ fn escaped_letters_of_a_date_format_are_shown_and_not_typed() {
         assert_eq!(format_value(&march, typed), "18 October 2026 Mar", "{typed}");
     }
     assert_eq!(format_value(&march, "18 Mar 2026"), "18 March 2026 Mar");
+    let at = Format::Date(r"yyyy mmmm dd HH:MM \M\a\r".into());
+    assert_eq!(format_value(&at, "2026 Mar 5 12:15"), "2026 March 05 12:15 Mar", "the shown word left out");
+    let evening = Format::Time(r"hh tt \p\m".into());
+    assert_eq!(format_value(&evening, "05 pm"), "05 pm pm", "the shown word left out");
+    assert_eq!(format_value(&evening, "05 am pm"), "05 am pm");
     let noon = Format::Date(r"a\m dd.mm.yyyy HH:MM".into());
     assert_eq!(format_value(&noon, "am 18.10.2026 12:30"), "am 18.10.2026 12:30");
     // An escaped digit is typed or left out like any other digit of a format.

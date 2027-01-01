@@ -415,7 +415,18 @@ pub fn parse_date(text: &str, fmt: &str) -> Option<DateTime> {
 pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
     let typed = without_shown_words(text, fmt);
     let fmt = without_escapes(fmt);
-    typed.and_then(|typed| parse_typed(&typed, &fmt, century_split)).or_else(|| parse_typed(text, &fmt, century_split))
+    let whole = || parse_typed(text, &fmt, century_split);
+    let Some(typed) = typed else { return whole() };
+    let names = date_names();
+    let is_month = |word: &str| month_named(word, &names).is_some();
+    let is_half = |word: &str| ["am", "pm", "a", "p"].iter().any(|half| word.eq_ignore_ascii_case(half));
+    let has = |t: &str, field: &dyn Fn(&str) -> bool| t.split(|c: char| !c.is_alphabetic()).any(field);
+    let lost = |field: &dyn Fn(&str) -> bool| has(text, field) && !has(&typed, field);
+    // Without the shown words the month or the half of the day is gone: what was typed may be just
+    // that, with the shown word left out.
+    let taken = (fmt.contains("mmm") && lost(&is_month)) || (fmt.contains('t') && lost(&is_half));
+    let own = taken.then(whole).flatten();
+    own.or_else(|| parse_typed(&typed, &fmt, century_split)).or_else(whole)
 }
 
 /// [`parse_date_split`] for a format without `\`.
