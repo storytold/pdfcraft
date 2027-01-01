@@ -1,7 +1,7 @@
 //! Overprint preview: whether a document opens with it, and switching it per document.
 //!
 //! The preview itself is the renderer's (`RenderConfig::overprint_preview`). A document opens with it by the
-//! session's [`OverprintDefault`]; none does until the default says so (`PdfX` picks the files made for print
+//! session's [`OverprintDefault`]; none does until the user chooses otherwise (`PdfX` picks the files made for print
 //! exchange: a PDF/X output intent, ISO 32000-2 §14.11.5).
 
 use pdfcraft_cos::Document as Cos;
@@ -12,13 +12,13 @@ use pdfcraft_render::RenderPool;
 /// Output intents read when looking for a PDF/X one; a real file lists one or two.
 const MAX_INTENTS: usize = 64;
 
-/// Which documents open with overprint preview on.
+/// Which documents open with overprint preview on; a session starts with `Never`, so the preview is opt-in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverprintDefault {
     /// Files with a PDF/X output intent.
-    #[default]
     PdfX,
     Always,
+    #[default]
     Never,
 }
 
@@ -129,10 +129,19 @@ mod tests {
     }
 
     #[test]
-    fn pdfx_files_open_with_the_preview_by_default_and_others_without() {
-        assert!(opened(OverprintDefault::default(), PDFX));
-        assert!(!opened(OverprintDefault::default(), PDFA));
-        assert!(!opened(OverprintDefault::default(), ""));
+    fn a_fresh_session_opens_a_pdfx_file_with_the_preview_off() {
+        assert_eq!(OverprintDefault::default(), OverprintDefault::Never);
+        let mut session = Session::default();
+        let id = session.open("t.pdf", None, file(PDFX), None).expect("opens");
+        assert_eq!(session.overprint_preview(id), Some(false));
+        assert_eq!(session.overprint_default(), OverprintDefault::Never);
+    }
+
+    #[test]
+    fn choosing_pdfx_turns_the_preview_on_for_a_pdfx_file_and_not_others() {
+        assert!(opened(OverprintDefault::PdfX, PDFX));
+        assert!(!opened(OverprintDefault::PdfX, PDFA));
+        assert!(!opened(OverprintDefault::PdfX, ""));
     }
 
     #[test]
@@ -165,6 +174,7 @@ mod tests {
             content.len()
         );
         let mut session = Session::default();
+        session.set_overprint_default(OverprintDefault::PdfX);
         let id = session.open("x.pdf", None, Arc::new(pdf.into_bytes()), None).expect("opens");
         let export = |session: &Session| crate::export::Exporter::new(session.get(id).expect("open")).png(0, 72.0).expect("exports");
         let picture = |session: &Session| {

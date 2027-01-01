@@ -81,7 +81,7 @@ fn the_switch_in_print_production_turns_the_preview_on_and_off() {
 
 #[test]
 fn the_switch_shows_the_state_a_pdfx_file_opens_with() {
-    let mut h = harness(Some(PDFX), None);
+    let mut h = harness(Some(PDFX), Some(OverprintDefault::PdfX));
     assert_eq!(on(&h), Some(true));
     show_group(&mut h);
     let node = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Overprint preview");
@@ -121,7 +121,7 @@ fn the_choice_is_remembered_and_a_damaged_one_is_ignored() {
     let mut h = harness(None, Some(OverprintDefault::Never));
     let saved = h.state().settings_snapshot();
     let mut next = crate::control::new_app();
-    assert_eq!(next.session.overprint_default(), OverprintDefault::PdfX, "a fresh install opens PDF/X files with it");
+    assert_eq!(next.session.overprint_default(), OverprintDefault::Never, "a fresh install opens no file with it");
     next.apply_settings(&saved);
     assert_eq!(next.session.overprint_default(), OverprintDefault::Never, "the choice survives a restart");
 
@@ -144,7 +144,7 @@ fn mixed_pixels(h: &mut H) -> usize {
 #[test]
 fn the_page_view_draws_overlapping_inks_mixed_only_while_the_preview_is_on() {
     let _gpu = crate::gpu();
-    let mut h = harness(Some(OVERLAP), None);
+    let mut h = harness(Some(OVERLAP), Some(OverprintDefault::PdfX));
     assert!(mixed_pixels(&mut h) > 1000, "a PDF/X file opens with the overlap mixed");
     show_group(&mut h);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Overprint preview").click();
@@ -204,7 +204,7 @@ fn overlap_with_type3() -> &'static [u8] {
 #[test]
 fn a_page_drawn_with_the_preview_still_shows_its_render_warnings() {
     let _gpu = crate::gpu();
-    let mut h = harness(Some(overlap_with_type3()), None);
+    let mut h = harness(Some(overlap_with_type3()), Some(OverprintDefault::PdfX));
     assert_eq!(on(&h), Some(true), "a PDF/X file opens with the preview");
     assert!(mixed_pixels(&mut h) > 1000, "the page is drawn ink by ink");
     h.get_by_label_contains("a Type 3 font has no widths");

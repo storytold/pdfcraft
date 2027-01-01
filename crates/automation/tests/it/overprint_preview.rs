@@ -1,6 +1,6 @@
 //! `view_overprint_preview`: `page_render` draws the page ink by ink, so an ink set to overprint
 //! mixes with the one under it instead of knocking it out (ISO 32000-2 §8.6.7), and files that
-//! declare PDF/X (§14.11.5) open with the preview on.
+//! declare PDF/X (§14.11.5) open with the preview on once the default is `pdfx`.
 
 use std::path::PathBuf;
 
@@ -79,8 +79,12 @@ fn the_switch_is_reachable_as_the_command_view_overprint_preview() {
 }
 
 #[test]
-fn pdfx_files_open_with_the_preview_unless_the_default_says_otherwise() {
+fn pdfx_files_open_with_the_preview_only_once_the_default_says_pdfx() {
     let (dir, mut a) = setup("pdfx");
+    let first = ok(&mut a, "doc_open", json!({ "path": "pdfx.pdf" }))["doc"].as_u64().unwrap();
+    let state = ok(&mut a, "view_overprint_preview", json!({ "doc": first }));
+    assert_eq!((state["on"].clone(), state["pdfx"].clone(), state["default"].clone()), (json!(false), json!(true), json!("never")), "{state}");
+    ok(&mut a, "view_overprint_preview", json!({ "doc": first, "default": "pdfx" }));
     let pdfx = ok(&mut a, "doc_open", json!({ "path": "pdfx.pdf" }))["doc"].as_u64().unwrap();
     let state = ok(&mut a, "view_overprint_preview", json!({ "doc": pdfx }));
     assert_eq!((state["on"].clone(), state["pdfx"].clone()), (json!(true), json!(true)), "{state}");
@@ -101,6 +105,6 @@ fn a_rejected_call_changes_neither_setting() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].as_u64().unwrap();
     assert!(a.call("view_overprint_preview", &json!({ "doc": doc, "default": "never", "on": "bad" })).is_err());
     let state = ok(&mut a, "view_overprint_preview", json!({ "doc": doc }));
-    assert_eq!((state["default"].clone(), state["on"].clone()), (json!("pdfx"), json!(false)), "{state}");
+    assert_eq!((state["default"].clone(), state["on"].clone()), (json!("never"), json!(false)), "{state}");
     let _ = std::fs::remove_dir_all(dir);
 }
