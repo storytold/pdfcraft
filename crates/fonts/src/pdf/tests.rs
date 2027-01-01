@@ -2099,7 +2099,8 @@ fn a_used_cmap_has_the_codes_that_its_user_leaves_out() {
 /// entry.
 #[test]
 fn the_dictionary_of_a_cmap_comes_before_its_operator() {
-    for (uses, cid) in [("1", 2), ("2", 2), ("3", 7), ("4", 7), ("5", 7), ("6", 3), ("0", 7), ("99", 7), ("/Unknown", 7), ("", 7)] {
+    for (uses, cid) in [("1", 2), ("2", 2), ("3", 7), ("4", 7), ("5", 7), ("6", 3), ("0", 7), ("99", 7), ("/Unknown", 7), ("", 7), ("7", 2), ("8", 7)]
+    {
         let cmaps = [
             (uses, "/Identity-H usecmap"),
             ("", "1 begincidchar <0007> 2 endcidchar"),
@@ -2108,6 +2109,9 @@ fn the_dictionary_of_a_cmap_comes_before_its_operator() {
             ("", "/Unknown usecmap"),
             ("", BROKEN),
             ("", "1 beginnotdefrange <0000> <00FF> 3 endnotdefrange"),
+            // A bad entry before a good one, and alone.
+            ("", "2 begincidchar <ZZ> 1 <0007> 2 endcidchar"),
+            ("", "1 beginbfchar <ZZ> <0041> endbfchar 1 begincidchar <ZZ> 1 endcidchar"),
         ];
         assert_eq!(cids(&encoded_by(&cmaps, ""), &[0, 7]), [(cid, 2)], "/UseCMap {uses}");
     }

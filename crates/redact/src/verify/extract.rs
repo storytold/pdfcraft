@@ -46,7 +46,7 @@ pub(super) struct Decoder {
     pub(super) map: HashMap<u32, String>,
     /// The embedded `/Encoding` of a composite font.
     encoding: Option<Encoding>,
-    /// Bytes per code where `encoding` doesn't say it.
+    /// Bytes per code of a font without `encoding`.
     pub(super) width: usize,
     /// No way to read these codes as text (composite font without a mapping).
     pub(super) opaque: bool,
@@ -141,21 +141,22 @@ impl Encoding {
         Ok(())
     }
 
-    /// How many bytes the first code of `bytes` has; `None` when no CMap says it.
-    fn code_len(&self, bytes: &[u8], ctx: &Ctx) -> Result<Option<usize>, ()> {
+    /// How many bytes the first code of `bytes` has: two when no CMap says it.
+    fn code_len(&self, bytes: &[u8], ctx: &Ctx) -> Result<usize, ()> {
         if let Some((shortest, _)) = self.spaces.first() {
             for (lo, hi) in &self.spaces {
                 if !ctx.charge(1) {
                     return Err(());
                 }
                 if bytes.get(..lo.len()).is_some_and(|code| code.iter().zip(lo.iter().zip(hi)).all(|(b, (lo, hi))| (lo..=hi).contains(&b))) {
-                    return Ok(Some(lo.len()));
+                    return Ok(lo.len());
                 }
             }
-            return Ok(Some(shortest.len()));
+            return Ok(shortest.len());
         }
         let mapped = |code: u32, len: u8| [&self.cids, &self.notdefs].into_iter().any(|map| map.contains_key(&(usize::from(len), code)));
-        self.named.as_ref().map(|named| named.try_code_len(bytes, mapped, || ctx.charge(1).then_some(()).ok_or(()))).transpose()
+        let Some(named) = &self.named else { return Ok(2) };
+        named.try_code_len(bytes, mapped, || ctx.charge(1).then_some(()).ok_or(()))
     }
 
     /// The CID of the code `code` of `len` bytes: the code itself when no CMap has CIDs, and otherwise 0
@@ -239,7 +240,7 @@ impl Decoder {
         let mut rest = s;
         while !rest.is_empty() {
             let own = match &self.encoding {
-                Some(encoding) => encoding.code_len(rest, ctx)?,
+                Some(encoding) => Some(encoding.code_len(rest, ctx)?),
                 None => None,
             };
             let w = own.unwrap_or(self.width).max(1);
@@ -1154,6 +1155,20 @@ mod tests {
         };
         assert_eq!(read(&many(MAX_CODESPACES - 2)), Ok(vec![None, text]));
         assert_eq!(read(&many(MAX_CODESPACES - 1)), Err(()));
+    }
+
+    /// The codespace of a `/ToUnicode` map doesn't count where the font embeds an encoding. One without
+    /// a codespace has codes of two bytes.
+    #[test]
+    fn an_encoding_without_a_codespace_has_two_byte_codes() {
+        let ctx = Ctx::new(Default::default());
+        let mut font = Dict::new();
+        font.set(b"Subtype".to_vec(), Object::name("Type0"));
+        font.set(b"Encoding".to_vec(), program("1 begincidchar <0041> 7 endcidchar"));
+        font.set(b"ToUnicode".to_vec(), program("1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <0041> <0041> endbfchar"));
+        let codes = Decoder::new(&Document::new_empty(), &font, &ctx).and_then(|d| d.split(&[0, 0x41], &ctx));
+        let codes = codes.map(|codes| codes.into_iter().map(|s| (s.cid, s.text)).collect::<Vec<_>>());
+        assert_eq!(codes, Ok(vec![(7, Some("A".to_owned()))]));
     }
 
     /// The `/Encoding` gives the length of the codes and the CIDs that the widths are listed by, also

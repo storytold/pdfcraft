@@ -8,7 +8,7 @@ use std::sync::Arc;
 use craft_pdf::interpret::hayro_cmap::{BfString, CMap, CMapName, load_embedded};
 use pdfcraft_cos::{Document, Object, Stream};
 
-use super::{Lexer, Tok};
+use super::{Lexer, Tok, Unicode, parse_cmap, scan_to_unicode};
 
 /// The most CMaps of a chain that are read, the font's own included. The renderer has the same limit.
 pub const MAX_CMAP_CHAIN: usize = 16;
@@ -219,8 +219,8 @@ pub fn cmap_chain<E>(doc: &Document, cmap: &Object, mut decode: impl FnMut(&Stre
         }
     }
     while let Some(program) = programs.pop() {
-        let (operator, entries) = scan(&program);
         if !has_entries {
+            let operator = named_by_operator(&program);
             chain.clear();
             // `programs` holds the CMaps before this one, and the named one comes after it.
             if programs.len() + 1 < MAX_CMAP_CHAIN {
@@ -228,43 +228,37 @@ pub fn cmap_chain<E>(doc: &Document, cmap: &Object, mut decode: impl FnMut(&Stre
             } else {
                 complete &= operator.is_none();
             }
-            has_entries = !chain.is_empty();
+            // Only a CMap that uses this one asks for its entries.
+            has_entries = !chain.is_empty() || !programs.is_empty() && has_entry(&program);
         }
-        has_entries |= entries;
         chain.push(UsedCmap::Program(program));
     }
     chain.reverse();
     Ok(CmapChain { cmaps: chain, complete })
 }
 
-/// The name that the last `usecmap` operator of a CMap program has, without its `/`, and whether the
-/// program has a codespace range or a mapping.
-fn scan(program: &[u8]) -> (Option<&[u8]>, bool) {
-    let (mut used, mut entries) = (None, false);
+/// The name that the last `usecmap` operator of a CMap program has, without its `/`.
+fn named_by_operator(program: &[u8]) -> Option<&[u8]> {
+    let mut used = None;
     let mut before: &[u8] = b"";
     for token in Lexer::new(program) {
-        let word: &[u8] = match token {
-            Tok::Word(word) => word,
-            Tok::Hex(code) => {
-                entries |= code.is_some()
-                    && matches!(
-                        before,
-                        b"begincodespacerange"
-                            | b"begincidrange"
-                            | b"begincidchar"
-                            | b"beginnotdefrange"
-                            | b"beginnotdefchar"
-                            | b"beginbfrange"
-                            | b"beginbfchar"
-                    );
-                b""
-            }
-            Tok::Open | Tok::Close => b"",
-        };
+        let word = if let Tok::Word(word) = token { word } else { b"" };
         if word == b"usecmap" {
             used = before.strip_prefix(b"/").or(used);
         }
         before = word;
     }
-    (used, entries)
+    used
+}
+
+/// Whether a CMap program has a codespace range or a mapping that can be read.
+fn has_entry(program: &[u8]) -> bool {
+    let mut texts = Unicode::default();
+    // Enough for the first entry, whichever form it has.
+    scan_to_unicode(program, &mut texts, &mut 2);
+    if !texts.explicit.is_empty() || !texts.ranges.is_empty() {
+        return true;
+    }
+    let (spaces, cids, _, notdefs, _) = parse_cmap(program);
+    !spaces.is_empty() || !cids.is_empty() || !notdefs.is_empty()
 }
