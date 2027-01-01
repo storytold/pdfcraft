@@ -9240,12 +9240,7 @@ fn masked_rgb_image_preserves_uncovered_pixels() {
     use pdfcraft_cos::{Dict, Object, Stream};
 
     // Four RGB pixels: red, green, blue, yellow.
-    let pixels: [u8; 12] = [
-        255, 0, 0,
-        0, 255, 0,
-        0, 0, 255,
-        255, 255, 0,
-    ];
+    let pixels: [u8; 12] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
 
     // Four opacity samples: opaque, opaque, transparent, opaque.
     let alpha: [u8; 4] = [255, 255, 0, 255];
@@ -9268,10 +9263,7 @@ fn masked_rgb_image_preserves_uncovered_pixels() {
 
     let mut doc = Document::new_empty();
 
-    let mask_ref = doc.add(Object::Stream(Stream::from_raw(
-        mask_dict,
-        alpha.to_vec(),
-    )));
+    let mask_ref = doc.add(Object::Stream(Stream::from_raw(mask_dict, alpha.to_vec())));
 
     image_dict.set(b"SMask".to_vec(), Object::Ref(mask_ref));
 
@@ -9280,18 +9272,10 @@ fn masked_rgb_image_preserves_uncovered_pixels() {
     // Cover the second pixel only.
     let rect = [[0.25, 0.0, 0.5, 1.0]];
 
-    let result = crate::image::clear_with_mask(
-        &doc,
-        &image,
-        &pdfcraft_content::Matrix::IDENTITY,
-        &rect,
-        &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX),
-    );
+    let result =
+        crate::image::clear_with_mask(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &rect, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX));
 
-    assert!(
-        matches!(result, Ok(Some(_))),
-        "A supported masked image should be partially rewritten, not removed whole"
-    );
+    assert!(matches!(result, Ok(Some(_))), "A supported masked image should be partially rewritten, not removed whole");
     let (replacement_image, replacement_mask) = result.unwrap().unwrap();
 
     assert_eq!(
@@ -9302,11 +9286,7 @@ fn masked_rgb_image_preserves_uncovered_pixels() {
 
     let replacement_mask = replacement_mask.expect("replacement mask required");
 
-    assert_eq!(
-        replacement_mask.decoded().expect("replacement mask decode"),
-        [255, 0, 0, 255],
-        "only the second opacity sample should be cleared"
-    );
+    assert_eq!(replacement_mask.decoded().expect("replacement mask decode"), [255, 0, 0, 255], "only the second opacity sample should be cleared");
 }
 
 #[test]
@@ -9319,11 +9299,7 @@ fn jbig2_double_resolution_soft_mask_clears_covered_samples() {
     // Four opaque pixels per row, packed as one-bit samples.
     let original_mask = [0xF0u8, 0xF0];
 
-    let encoded = pdfcraft_filters::encode_jbig2(
-        &original_mask,
-        4,
-        2,
-    ).expect("JBIG2 encoding");
+    let encoded = pdfcraft_filters::encode_jbig2(&original_mask, 4, 2).expect("JBIG2 encoding");
 
     let mut mask_dict = Dict::new();
     mask_dict.set(b"Type".to_vec(), Object::name("XObject"));
@@ -9336,9 +9312,7 @@ fn jbig2_double_resolution_soft_mask_clears_covered_samples() {
 
     let mut doc = Document::new_empty();
 
-    let mask_ref = doc.add(Object::Stream(
-        Stream::from_raw(mask_dict, encoded)
-    ));
+    let mask_ref = doc.add(Object::Stream(Stream::from_raw(mask_dict, encoded)));
 
     let mut image_dict = Dict::new();
     image_dict.set(b"Type".to_vec(), Object::name("XObject"));
@@ -9354,33 +9328,18 @@ fn jbig2_double_resolution_soft_mask_clears_covered_samples() {
     // Redact the left half of the image.
     let rect = [[0.0, 0.0, 0.5, 1.0]];
 
-    let result = crate::image::clear_with_mask(
-        &doc,
-        &image,
-        &pdfcraft_content::Matrix::IDENTITY,
-        &rect,
-        &mut ImageBudget::with_work(u64::MAX),
-    ).expect("masked image should be supported")
-     .expect("masked image should be rewritten");
+    let result = crate::image::clear_with_mask(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &rect, &mut ImageBudget::with_work(u64::MAX))
+        .expect("masked image should be supported")
+        .expect("masked image should be rewritten");
 
     let (new_image, new_mask) = result;
     let new_mask = new_mask.expect("replacement mask required");
 
-    assert_eq!(
-        new_image.decoded().expect("RGB decode"),
-        [0, 0, 0, 40, 50, 60],
-        "covered RGB samples must be cleared"
-    );
+    assert_eq!(new_image.decoded().expect("RGB decode"), [0, 0, 0, 40, 50, 60], "covered RGB samples must be cleared");
 
-    let decoded_mask = ImageBudget::with_work(u64::MAX)
-        .decode(&doc, &new_mask, 1024)
-        .expect("replacement mask decode");
+    let decoded_mask = ImageBudget::with_work(u64::MAX).decode(&doc, &new_mask, 1024).expect("replacement mask decode");
 
-    assert_eq!(
-        &decoded_mask[..2],
-        &[0x30, 0x30],
-        "covered mask bits must be cleared; uncovered bits preserved"
-    );
+    assert_eq!(&decoded_mask[..2], &[0x30, 0x30], "covered mask bits must be cleared; uncovered bits preserved");
 }
 
 #[test]
@@ -9392,9 +9351,7 @@ fn inverted_jbig2_soft_mask_with_color_key_is_cleared() {
     // Inverted Decode: zero bits are opaque.
     let mask_samples = [0x00u8, 0x00];
 
-    let encoded = pdfcraft_filters::encode_jbig2(
-        &mask_samples, 4, 2
-    ).expect("JBIG2 encoding");
+    let encoded = pdfcraft_filters::encode_jbig2(&mask_samples, 4, 2).expect("JBIG2 encoding");
 
     let mut mask_dict = Dict::new();
     mask_dict.set(b"Type".to_vec(), Object::name("XObject"));
@@ -9404,15 +9361,10 @@ fn inverted_jbig2_soft_mask_with_color_key_is_cleared() {
     mask_dict.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
     mask_dict.set(b"BitsPerComponent".to_vec(), Object::Int(1));
     mask_dict.set(b"Filter".to_vec(), Object::name("JBIG2Decode"));
-    mask_dict.set(
-        b"Decode".to_vec(),
-        Object::Array(vec![Object::Int(1), Object::Int(0)])
-    );
+    mask_dict.set(b"Decode".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(0)]));
 
     let mut doc = Document::new_empty();
-    let mask_ref = doc.add(Object::Stream(
-        Stream::from_raw(mask_dict, encoded)
-    ));
+    let mask_ref = doc.add(Object::Stream(Stream::from_raw(mask_dict, encoded)));
 
     let mut image_dict = Dict::new();
     image_dict.set(b"Type".to_vec(), Object::name("XObject"));
@@ -9421,10 +9373,7 @@ fn inverted_jbig2_soft_mask_with_color_key_is_cleared() {
     image_dict.set(b"Height".to_vec(), Object::Int(1));
     image_dict.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
     image_dict.set(b"BitsPerComponent".to_vec(), Object::Int(8));
-    image_dict.set(
-        b"Mask".to_vec(),
-        Object::Array(vec![Object::Int(9), Object::Int(9)])
-    );
+    image_dict.set(b"Mask".to_vec(), Object::Array(vec![Object::Int(9), Object::Int(9)]));
     image_dict.set(b"SMask".to_vec(), Object::Ref(mask_ref));
 
     let image = Stream::from_raw(image_dict, rgb.to_vec());
@@ -9435,40 +9384,24 @@ fn inverted_jbig2_soft_mask_with_color_key_is_cleared() {
         &pdfcraft_content::Matrix::IDENTITY,
         &[[0.0, 0.0, 0.5, 1.0]],
         &mut ImageBudget::with_work(u64::MAX),
-    ).expect("supported combined mask")
-     .expect("replacement required");
+    )
+    .expect("supported combined mask")
+    .expect("replacement required");
 
     let (new_image, new_mask) = result;
     let new_mask = new_mask.expect("replacement mask required");
 
-    assert_eq!(
-        new_image.decoded().unwrap(),
-        [0, 0, 0, 40, 50, 60]
-    );
+    assert_eq!(new_image.decoded().unwrap(), [0, 0, 0, 40, 50, 60]);
 
-    assert!(
-        !new_image.dict.contains(b"Mask"),
-        "obsolete color-key mask must not survive"
-    );
+    assert!(!new_image.dict.contains(b"Mask"), "obsolete color-key mask must not survive");
 
-    let decode = new_mask
-        .dict
-        .get(b"Decode")
-        .expect("replacement Decode required")
-        .as_array()
-        .expect("Decode must be an array");
+    let decode = new_mask.dict.get(b"Decode").expect("replacement Decode required").as_array().expect("Decode must be an array");
 
     assert_eq!(decode.len(), 2);
     assert_eq!(decode[0].as_f64(), Some(1.0));
     assert_eq!(decode[1].as_f64(), Some(0.0));
 
-    let decoded = ImageBudget::with_work(u64::MAX)
-        .decode(&doc, &new_mask, 1024)
-        .expect("replacement JBIG2 mask decode");
+    let decoded = ImageBudget::with_work(u64::MAX).decode(&doc, &new_mask, 1024).expect("replacement JBIG2 mask decode");
 
-    assert_eq!(
-        &decoded[..2],
-        &[0xC0, 0xC0],
-        "covered bits must become transparent; uncovered bits stay opaque"
-    );
+    assert_eq!(&decoded[..2], &[0xC0, 0xC0], "covered bits must become transparent; uncovered bits stay opaque");
 }
