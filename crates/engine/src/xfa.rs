@@ -1447,11 +1447,11 @@ fn unshown_fields(live: &LiveForm, by_som: &HashMap<String, String>, targets: Op
     out
 }
 
-/// Widget field names in `doc` whose XFA SOM path matches `names` (including descendants of an
-/// ancestor target such as `form`), respecting explicit SOM indexes.
-pub(crate) fn matching_widget_names(doc: &pdfcraft_cos::Document, names: &[String]) -> Vec<String> {
+/// Widget `(name, obj)` pairs in `doc` whose XFA SOM path matches `names` (including descendants
+/// of an ancestor target such as `form`), respecting explicit SOM indexes.
+pub(crate) fn matching_widget_objects(doc: &pdfcraft_cos::Document, names: &[String]) -> Vec<(String, pdfcraft_cos::ObjRef)> {
     let targets = ResetTargets::new_indexed(names);
-    pdfcraft_xfa::fields_by_som(doc).into_iter().filter(|(som, _)| targets.matches(som)).map(|(_, name)| name).collect()
+    pdfcraft_xfa::field_objects_by_som(doc).into_iter().filter(|(som, _)| targets.matches(som)).map(|(_, pair)| pair).collect()
 }
 
 /// Returns the first name in `names` that matches neither any unshown field or exclusion group
@@ -1473,10 +1473,19 @@ pub(crate) fn missing_unshown_field(doc: &pdfcraft_cos::Document, tpl: &Template
         .cloned()
 }
 
+/// Outcome of [`reset_unshown`].
+#[derive(Default)]
+pub(crate) struct ResetUnshown {
+    pub(crate) needs_relayout: bool,
+    pub(crate) written: Vec<crate::xfa_form::WrittenField>,
+    pub(crate) skipped: std::collections::HashSet<pdfcraft_cos::ObjRef>,
+}
+
 /// Reset a laid-out XFA form's non-widget fields (drawn non-interactive fields, barcodes,
 /// hidden fields, exclusion groups and embedded floating fields) to their template defaults
 /// in the XFA datasets, matching `names` (`None`: the whole form; `Some(&[])`: none).
-/// Returns whether any drawn or embedded field's value changed, requiring a relayout.
+/// Also syncs any editable widget copies sharing a `match="global"` data node with a reset
+/// non-widget field so they reflect the default immediately and do not overwrite datasets back.
 pub(crate) fn reset_unshown(
     doc: &mut pdfcraft_cos::Document,
     cached: Option<&Template>,
@@ -1484,9 +1493,9 @@ pub(crate) fn reset_unshown(
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
     warnings: &mut Vec<String>,
     errors: &mut Vec<String>,
-) -> Result<bool, String> {
+) -> Result<ResetUnshown, String> {
     if pdfcraft_xfa::existing_layout(doc).is_none() || names.is_some_and(<[String]>::is_empty) {
-        return Ok(false);
+        return Ok(ResetUnshown::default());
     }
     let tpl = match cached {
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
@@ -1498,7 +1507,9 @@ pub(crate) fn reset_unshown(
     let uses = pdfcraft_xfa::page_area_uses(doc, &tpl);
     let live = pdfcraft_xfa::form_tree_paged(&tpl, data.as_ref(), &ov, &uses);
     let targets = names.map(ResetTargets::new_indexed);
+    let has_shared = pdfcraft_xfa::has_shared_bindings(&tpl);
     let mut ops = Vec::new();
+    let mut shared_nodes: std::collections::HashSet<(pdfcraft_xfa::DataPath, Option<String>)> = std::collections::HashSet::new();
     let mut needs_relayout = false;
 
     for som in unshown_fields(&live, &by_som, targets.as_ref()) {
@@ -1507,9 +1518,18 @@ pub(crate) fn reset_unshown(
         }
         let Some(text) = pdfcraft_xfa::reset_default(&tpl, &som) else { continue };
         let path = pdfcraft_xfa::data_path(&tpl, &som);
-        if data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
+        let shared = has_shared.then(|| pdfcraft_xfa::shared_bind(&tpl, &som)).flatten();
+        let differs = data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text;
+        if differs {
             needs_relayout |= pdfcraft_xfa::path_is_embedded(&tpl, &path) || pdfcraft_xfa::path_is_drawn(&tpl, &path);
-            ops.push(pdfcraft_xfa::DataOp::Value { path, text });
+        }
+        if differs || shared.is_some() {
+            ops.push(pdfcraft_xfa::DataOp::Value { path: path.clone(), text });
+        }
+        if let Some(bind) = shared
+            && !path.is_empty()
+        {
+            shared_nodes.insert((path, bind));
         }
     }
 
@@ -1517,6 +1537,7 @@ pub(crate) fn reset_unshown(
         if by_som.contains_key(&som) || !targets.as_ref().is_none_or(|t| t.matches_plain(&som)) {
             continue;
         }
+        let shared = has_shared.then(|| pdfcraft_xfa::shared_bind(&tpl, &som)).flatten();
         let step_names: Vec<String> = pdfcraft_xfa::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
         let paths = data.as_ref().map(|d| d.paths_named(&step_names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
         for path in paths {
@@ -1527,9 +1548,17 @@ pub(crate) fn reset_unshown(
                     continue;
                 }
             }
-            if data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
+            let differs = data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default;
+            if differs {
                 needs_relayout = true;
-                ops.push(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
+            }
+            if differs || shared.is_some() {
+                ops.push(pdfcraft_xfa::DataOp::Value { path: path.clone(), text: default.clone() });
+            }
+            if let Some(bind) = &shared
+                && !path.is_empty()
+            {
+                shared_nodes.insert((path, bind.clone()));
             }
         }
     }
@@ -1539,12 +1568,18 @@ pub(crate) fn reset_unshown(
         if r.stream.is_some() {
             *datasets = r.stream;
             warnings.extend(r.warnings);
-        } else {
+        } else if !r.warnings.is_empty() {
             errors.extend(r.warnings);
-            return Ok(false);
+            return Ok(ResetUnshown::default());
         }
     }
-    Ok(needs_relayout)
+
+    let synced = crate::xfa_form::sync_shared_widgets_from_datasets(doc, &tpl, &shared_nodes)?;
+    errors.extend(synced.warnings);
+    if synced.changed_any {
+        needs_relayout |= shared_nodes.iter().any(|(path, _)| pdfcraft_xfa::path_is_embedded(&tpl, path) || pdfcraft_xfa::path_is_drawn(&tpl, path));
+    }
+    Ok(ResetUnshown { needs_relayout, written: synced.written, skipped: synced.skipped })
 }
 
 /// Non-widget, non-link annotations on each page, indexed by 0-based page position.

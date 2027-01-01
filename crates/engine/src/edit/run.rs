@@ -364,6 +364,13 @@ pub(crate) struct EditCtx {
     /// A reset changed a drawn or embedded non-widget XFA field: lay the form out again once
     /// calculations have run.
     pub(crate) xfa_needs_relayout: bool,
+    /// Resolved widget targets written by each named `Edit::ResetForm` on a laid-out XFA form,
+    /// in execution order, so `finish_edit` shares reset values across `match="global"` copies
+    /// in exact batch order.
+    pub(crate) xfa_reset_written: std::collections::VecDeque<Vec<crate::xfa_form::WrittenField>>,
+    /// Shared widget copies that refused a reset value from a non-widget copy; skipped when
+    /// syncing datasets so their stale value does not overwrite the reset.
+    pub(crate) xfa_reset_skipped: std::collections::HashSet<pdfcraft_cos::ObjRef>,
     pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
@@ -445,6 +452,8 @@ impl EditCtx {
             xfa_answers: Default::default(),
             xfa_relaid: false,
             xfa_needs_relayout: false,
+            xfa_reset_written: std::collections::VecDeque::new(),
+            xfa_reset_skipped: std::collections::HashSet::new(),
             xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
             pages: 0,
@@ -707,6 +716,7 @@ fn unembed_fonts(
 fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &mut EditCtx) -> Result<(), EditError> {
     let xfa_laid_out = pdfcraft_xfa::existing_layout(doc).is_some();
     let parsed_tpl;
+    let mut resolved_written: Vec<crate::xfa_form::WrittenField> = Vec::new();
     let (widget_names, unshown_names, tpl) = if xfa_laid_out && let Some(requested) = names {
         let fields: std::collections::HashSet<String> = pdfcraft_forms::fields(doc).into_iter().map(|f| f.name).collect();
         let mut widgets = Vec::new();
@@ -718,16 +728,18 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
                 if seen.insert(name.clone()) {
                     widgets.push(name.clone());
                 }
+                resolved_written.push((name.clone(), None));
                 continue;
             }
             selectors.push(name.clone());
             let mut matched_widget = false;
-            for expanded in xfa::matching_widget_names(doc, std::slice::from_ref(name)) {
+            for (expanded, obj) in xfa::matching_widget_objects(doc, std::slice::from_ref(name)) {
                 if fields.contains(&expanded) {
                     matched_widget = true;
                     if seen.insert(expanded.clone()) {
-                        widgets.push(expanded);
+                        widgets.push(expanded.clone());
                     }
+                    resolved_written.push((expanded, Some(obj)));
                 }
             }
             if !matched_widget {
@@ -771,8 +783,14 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
     }
     if xfa_laid_out {
         let unshown_target = unshown_names.as_deref().or(names);
-        cx.xfa_needs_relayout |= xfa::reset_unshown(doc, tpl, unshown_target, &mut cx.xfa_datasets, &mut cx.xfa_out.console, &mut cx.xfa_out.errors)
+        let unshown = xfa::reset_unshown(doc, tpl, unshown_target, &mut cx.xfa_datasets, &mut cx.xfa_out.console, &mut cx.xfa_out.errors)
             .map_err(EditError::Write)?;
+        cx.xfa_needs_relayout |= unshown.needs_relayout;
+        resolved_written.extend(unshown.written);
+        cx.xfa_reset_skipped.extend(unshown.skipped);
+        if names.is_some() {
+            cx.xfa_reset_written.push_back(resolved_written);
+        }
     }
     Ok(())
 }
