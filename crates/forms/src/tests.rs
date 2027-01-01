@@ -401,6 +401,79 @@ fn a_button_caption_is_drawn_in_its_fields_font_size_and_color() {
     assert!(auto.contains("/Helv 14.00 Tf") && auto.contains(" 0 g"), "{auto}");
 }
 
+/// A `/DA` names its font in a string, which keeps the `#xx` escapes a name in a dictionary
+/// loses: `/F#20x_1` is the `/DR` font `F x_1`, the name an import renames a font to when the one
+/// it wanted is taken (#7279). The appearance is drawn in that font, its resource named `F x_1`
+/// and its content writing the name escaped, so a viewer finds it.
+#[test]
+fn a_da_font_name_written_with_escapes_is_the_font_the_dr_lists() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R /F#20x_1 7 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (renamed) /V (abc) /DA (/F#20x_1 12 Tf 0 g) /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut doc = document(&objs);
+    redraw_field(&mut doc, "renamed").unwrap();
+    let all = fields(&doc);
+    let w = &field(&all, "renamed").widgets[0];
+    let (font, shown) = appearance_text(&doc, w, b"F x_1");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]), "the /DR font, not Helvetica");
+    assert_eq!(shown, [b"abc".to_vec()]);
+    let drawn = ap(&doc, w);
+    assert!(drawn.contains("/F#20x_1 12 Tf"), "the content names the font escaped: {drawn}");
+}
+
+/// A `/DA` font name whose `#xx` escapes decode to non-UTF-8 bytes (`/A#FF` -> `b"A\xFF"`) still
+/// matches the `/DR` dictionary key through value edits, size-only edits, and button redraws.
+#[test]
+fn a_non_utf8_da_font_name_survives_value_and_size_edits() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R /A#FF 8 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (raw) /V (abc) /DA (/A#FF 12 Tf 0 g) /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (btn) /Ff 65536 /DA (/A#FF 9 Tf 0 g) /MK << /CA (Go) >> /Rect [50 650 140 670] /P 3 0 R >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "raw", &FieldValue::Text("hello".into())).unwrap();
+    let all = fields(&doc);
+    let w = &field(&all, "raw").widgets[0];
+    let (font, shown) = appearance_text(&doc, w, b"A\xff");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]));
+    assert_eq!(shown, [b"hello".to_vec()]);
+    let drawn = ap(&doc, w);
+    assert!(drawn.contains("/A#FF 12 Tf"), "the content names the font escaped: {drawn}");
+
+    set_props(&mut doc, "raw", &FieldProps { font_size: Some(14.0), ..Default::default() }).unwrap();
+    let doc_reopened = reopen(&doc);
+    let all = fields(&doc_reopened);
+    let f = field(&all, "raw");
+    assert_eq!(f.da, "/A#FF 14 Tf 0 g");
+    let w = &f.widgets[0];
+    let (font, shown) = appearance_text(&doc_reopened, w, b"A\xff");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]));
+    assert_eq!(shown, [b"hello".to_vec()]);
+    let drawn = ap(&doc_reopened, w);
+    assert!(drawn.contains("/A#FF 14 Tf"), "the content names the font escaped: {drawn}");
+
+    redraw_field(&mut doc, "btn").unwrap();
+    let all = fields(&doc);
+    let btn_w = &field(&all, "btn").widgets[0];
+    let (font, shown) = appearance_text(&doc, btn_w, b"A\xff");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]));
+    assert_eq!(shown, [b"Go".to_vec()]);
+    let drawn = ap(&doc, btn_w);
+    assert!(drawn.contains("/A#FF 9.00 Tf"), "the button content names the font escaped: {drawn}");
+}
+
 /// A button caption in a font whose UCS-2 CMap holds 签 is not reported; once `set_props` adds a
 /// character beyond U+FFFF, the caption is still drawn in that font and `undrawn_fields` reports
 /// the character.
@@ -1740,6 +1813,35 @@ fn a_pdfa_form_keeps_the_value_without_asking_viewers_to_redraw() {
     assert_eq!(field(&fields(&doc), "name").value, ["张三"]);
     assert_eq!(undrawn_fields(&doc), [("name".to_string(), '张')]);
     assert!(!need_appearances(&doc), "PDF/A forbids /NeedAppearances");
+}
+
+/// A push button drawn for display because it has no appearance is marked with the caption
+/// character its font can't draw, with an icon beside the caption or without; one whose caption
+/// is drawable, or that shows its icon only, isn't.
+#[test]
+fn a_push_button_drawn_for_display_is_marked_with_what_its_font_cannot_draw() {
+    let icon = "/I << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>";
+    for (mk, mark) in [
+        ("/CA <FEFF7B7E>".to_string(), Some('签')),
+        (format!("/CA <FEFF7B7E> /TP 2 {icon}"), Some('签')),
+        ("/CA (Sign)".to_string(), None),
+        ("/CA <FEFF7B7E> /TP 1".to_string(), None),
+        (format!("/CA <FEFF7B7E> /TP 1 {icon}"), None),
+    ] {
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /DA (/Helv 10 Tf 0 g) /MK << {mk} >> /Rect [50 700 200 730] /P 3 0 R >>"
+            ),
+        ]);
+        let shown = with_field_appearances(&doc).expect("the button is drawn");
+        let w = fields(&shown)[0].widgets[0].obj;
+        assert_eq!(shown.get(w).as_dict().and_then(pdfcraft_fonts::undrawn_mark), mark, "{mk}");
+    }
 }
 
 /// A button caption Helvetica can't draw is kept and marked like a value; redrawing a value another
@@ -8968,6 +9070,75 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
 
+#[test]
+fn apply_script_changes_each_compares_each_change_against_current_value() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (A) /Rect [50 700 200 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (X) /Rect [50 660 200 680] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (Y) /Rect [50 620 200 640] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let results = apply_script_changes_each(
+        &mut doc,
+        &[
+            FieldChange { name: "f".into(), value: Some(vec!["B".into()]), ..Default::default() },
+            FieldChange { name: "f".into(), value: Some(vec!["A".into()]), ..Default::default() },
+        ],
+        &mut NoScripts,
+    )
+    .unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(field(&fields(&doc), "f").value, ["A"]);
+
+    let dup1 = pdfcraft_cos::ObjRef::new(6, 0);
+    let dup2 = pdfcraft_cos::ObjRef::new(7, 0);
+    let results = apply_script_changes_each(
+        &mut doc,
+        &[
+            FieldChange { name: "dup".into(), object: Some(dup1), value: Some(vec!["Z".into()]), ..Default::default() },
+            FieldChange { name: "dup".into(), object: Some(dup1), value: Some(vec!["X".into()]), ..Default::default() },
+        ],
+        &mut NoScripts,
+    )
+    .unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let all = fields(&doc);
+    assert_eq!(all.iter().find(|f| f.obj == dup1).unwrap().value, ["X"]);
+    assert_eq!(all.iter().find(|f| f.obj == dup2).unwrap().value, ["Y"]);
+}
+
+#[test]
+fn a_choice_option_with_an_empty_export_reads_as_selected_distinct_from_cleared() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (combo) /Opt [[() (None)] [(A) (Alpha)]] /V (A) /I [1] /Rect [50 700 200 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 0 /T (list) /Opt [[() (None)] [(A) (Alpha)]] /V (A) /I [1] /Rect [50 620 200 680] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    for name in ["combo", "list"] {
+        set_value(&mut doc, name, &FieldValue::Choice(vec![String::new()])).unwrap();
+        let reopened = reopen(&doc);
+        let all = fields(&reopened);
+        let f = field(&all, name);
+        assert_eq!(f.value, [String::new()], "{name}: selected empty export");
+        assert_eq!(f.selected, [0], "{name}: option 0 selected");
+
+        set_value(&mut doc, name, &FieldValue::Choice(Vec::new())).unwrap();
+        let reopened = reopen(&doc);
+        let all = fields(&reopened);
+        let f = field(&all, name);
+        assert!(f.value.is_empty(), "{name}: cleared value");
+        assert!(f.selected.is_empty(), "{name}: cleared selection");
+    }
+}
+
 /// #10370: Properties sets alignment on the field, and a kid widget's own `/Q`, which the drawing reads first, takes
 /// the new alignment too, so the text moves.
 #[test]
@@ -8991,4 +9162,25 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let doc = reopen(&doc);
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
+}
+
+/// A text field whose value its font cannot draw keeps the mark when its appearance is drawn
+/// again from the cache, not only when it is built.
+#[test]
+fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /NeedAppearances true /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (cn) /DA (/Helv 10 Tf 0 g) /V <FEFF7B7E> /Rect [50 600 200 615] /P 3 0 R >>".into(),
+    ];
+    let doc = document(&objs);
+    let mut cache = FieldAppearanceCache::default();
+    for round in 0..2 {
+        let copy = with_field_appearances_cached(&doc, &mut cache).expect("a field to draw");
+        assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+    }
+    assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
