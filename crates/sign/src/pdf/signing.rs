@@ -1,4 +1,4 @@
-use super::listing::{DigestCache, mk_rotation, nums, sig_fields, text, walk_sig_fields};
+use super::listing::{DigestCache, MAX_ENTRIES, mk_rotation, nums, sig_fields, stored_name_too_long, text, walk_sig_fields};
 use super::{Certificate, Dict, DigestAlg, DigitalId, Document, HashSet, ObjRef, Object, PdfString, SaveOptions, SignError, SignedData, Stream};
 
 // ── signing ─────────────────────────────────────────────────────────────────────────────────
@@ -233,13 +233,42 @@ pub fn sign_with_timestamp(
 /// certificate chain is typically 4–8 KiB; the token is also size-capped on parsing).
 const TOKEN_RESERVE: usize = 16 * 1024;
 
-/// The names of the fields the form lists itself, whatever their type. A new field is one of them
-/// and may share none of their names (ISO 32000-2 §12.7.4.2: fields of one name have one type).
-fn top_level_names(doc: &Document, root: ObjRef) -> Vec<String> {
+/// What the names of new signature fields start with; a number follows.
+const NEW_FIELD_NAME: &str = "Signature";
+
+/// The names starting like a new field's that fields of any type already have at the top level, where
+/// a new field goes: fields of one name must be of one type (ISO 32000-2 §12.7.4.2). A parent without
+/// a name adds nothing to the names of its kids, so those count as well. Reads at most [`MAX_ENTRIES`]
+/// fields.
+fn taken_names(doc: &Document, root: ObjRef) -> HashSet<String> {
+    let mut taken = HashSet::new();
     let catalog = doc.get(root);
-    let Some(form) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|f| doc.resolve(f)) else { return Vec::new() };
-    let Some(fields) = form.as_dict().and_then(|f| f.get(b"Fields")).map(|f| doc.resolve(f)) else { return Vec::new() };
-    fields.as_array().into_iter().flatten().filter_map(|f| text(doc, doc.resolve(f).as_dict()?, b"T")).collect()
+    let Some(form) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|f| doc.resolve(f)) else { return taken };
+    let (mut stack, mut seen, mut left) = (Vec::new(), HashSet::new(), MAX_ENTRIES);
+    let mut add = |stack: &mut Vec<Object>, holder: &Dict, key: &[u8]| {
+        let list = holder.get(key).map(|l| doc.resolve(l));
+        let before = stack.len();
+        stack.extend(list.as_deref().and_then(Object::as_array).into_iter().flatten().take(left).cloned());
+        left = left.saturating_sub(stack.len().saturating_sub(before));
+    };
+    if let Some(form) = form.as_dict() {
+        add(&mut stack, form, b"Fields");
+    }
+    while let Some(field) = stack.pop() {
+        if field.as_ref().is_some_and(|r| !seen.insert(r)) {
+            continue;
+        }
+        let field = doc.resolve(&field);
+        let Some(field) = field.as_dict().filter(|f| !stored_name_too_long(doc, f)) else { continue };
+        match text(doc, field, b"T") {
+            Some(name) if name.starts_with(NEW_FIELD_NAME) => {
+                taken.insert(name);
+            }
+            Some(_) => {}
+            None => add(&mut stack, field, b"Kids"),
+        }
+    }
+    taken
 }
 
 fn sign_inner(
@@ -364,12 +393,12 @@ fn sign_inner(
         }
         None => {
             let page = *pages.get(opts.page).ok_or_else(|| SignError::Pdf(format!("page {} does not exist", opts.page + 1)))?;
-            let top = top_level_names(&doc, root);
-            let taken: HashSet<&str> = all_fields.iter().map(|f| f.name.as_str()).chain(top.iter().map(String::as_str)).collect();
+            let mut taken = taken_names(&doc, root);
+            taken.extend(all_fields.iter().map(|f| f.name.clone()));
             let fname = opts
                 .new_field_name
                 .clone()
-                .unwrap_or_else(|| (1..).map(|i| format!("Signature{i}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default());
+                .unwrap_or_else(|| (1..).map(|i| format!("{NEW_FIELD_NAME}{i}")).find(|n| !taken.contains(n)).unwrap_or_default());
             let rect = opts.rect.unwrap_or([0.0; 4]);
             let mut w = Dict::new();
             w.set(b"Type".to_vec(), Object::name("Annot"));
