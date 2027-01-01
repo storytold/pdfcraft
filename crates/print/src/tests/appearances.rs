@@ -285,6 +285,40 @@ fn indirect_annotation_states_keep_their_printed_appearances() {
     }
 }
 
+/// A normal appearance and a selected state can name a Form through standalone reference
+/// objects. Synthesized artwork from widget_fixture must still be imposed after reopening.
+#[test]
+fn normal_appearance_reference_chains_keep_printed_artwork() {
+    chained_appearance(false);
+}
+
+#[test]
+fn state_appearance_reference_chains_keep_printed_artwork() {
+    chained_appearance(true);
+}
+
+fn chained_appearance(state_dictionary: bool) {
+    let (mut doc, ap, annot) = widget_fixture(Some(Object::name("Form")), None);
+    let control = render(impose(&doc, &print_settings(Content::Document)).unwrap());
+    assert_eq!(pixel(&control, 30, 70), [0, 255, 0, 255]);
+    let chain = reference_chain(&mut doc, Object::Ref(ap), 2);
+    let normal = if state_dictionary { Object::Dict(Dict::from_iter([(b"Yes".to_vec(), chain)])) } else { chain };
+    doc.update_dict(annot, |d| {
+        d.set(b"AP".to_vec(), Object::Dict(Dict::from_iter([(b"N".to_vec(), normal)])));
+        if state_dictionary {
+            d.set(b"AS".to_vec(), Object::name("Yes"));
+        }
+    })
+    .unwrap();
+    let options = SaveOptions { object_streams: false, ..SaveOptions::default() };
+    let doc = Document::open(Arc::new(write_full(&doc, &options).unwrap())).unwrap();
+    let before = write_full(&doc, &options).unwrap();
+    let printed = render(impose(&doc, &print_settings(Content::Document)).unwrap());
+    assert_eq!(pixel(&printed, 30, 70), [0, 255, 0, 255], "printed appearance must retain its artwork");
+    assert_eq!(printed.rgba, control.rgba, "printed reference-chain appearance matches direct control");
+    assert_eq!(write_full(&doc, &options).unwrap(), before, "source objects unchanged");
+}
+
 /// Standalone indirect objects can contain further references, including rectangle arrays,
 /// individual coordinates and AS names. Printing must match the equivalent direct values.
 #[test]
