@@ -427,9 +427,11 @@ fn render_in(
     // A depth key that compares with no other (coordinates past f64's range make one) leaves layers
     // that can't be merged: all of it is drawn again as one run. It was charged, and allowed, above.
     if layers.len() > 1 && unordered.load(Ordering::Relaxed) {
+        // The old layers go before the new one is made, so memory stays within the layers' own.
+        layers.clear();
         let mut whole = layer();
         draw_run(0..total, &mut whole, &WorkLimit::new(most_work))?;
-        layers = vec![whole];
+        layers.push(whole);
     }
     let mut layers = layers.into_iter();
     let (mut rgba, mut depth) = layers.next().unwrap_or_else(layer);
