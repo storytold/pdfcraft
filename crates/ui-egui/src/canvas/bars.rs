@@ -359,6 +359,7 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             pdfcraft_render::RenderWarning::Type3WidthsMissing => {
                 tl!("a Type 3 font has no widths, so its glyphs are spaced by their procedures")
             }
+            pdfcraft_render::RenderWarning::ImageNotDrawn => tl!("a picture couldn't be decoded, so it isn't drawn"),
             // Content truncation has its own bar above, which also covers search and copy.
             pdfcraft_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
         })

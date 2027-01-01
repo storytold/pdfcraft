@@ -79,9 +79,11 @@ pub fn measuring_renders_started() -> usize {
 fn render_whole(r: &mut PageRenderer, page: usize, scale: f32, tile: Option<Tile>) -> Result<RenderedPage, Unmeasured> {
     RENDERS_STARTED.with(|n| n.set(n.get().saturating_add(1)));
     let shot = guard(|| r.render(RenderRequest { page, scale, tile, ..Default::default() })).map_err(|_| Unmeasured)?;
-    // A render that skipped content for its limits shows less than the page holds: cropping to it
-    // could hide what it left out, so the page keeps its box.
-    if shot.error.is_some() || shot.width == 0 || shot.height == 0 || shot.warnings.contains(&RenderWarning::ContentTruncated) {
+    // A render that left content out (a limit, a picture it could not decode or whose colour table
+    // is unusable) shows less than the page holds: cropping to it could hide what it left out, so
+    // the page keeps its box.
+    let left_out = |w: &RenderWarning| matches!(w, RenderWarning::ContentTruncated | RenderWarning::ImageNotDrawn | RenderWarning::MalformedIndexedImage);
+    if shot.error.is_some() || shot.width == 0 || shot.height == 0 || shot.warnings.iter().any(left_out) {
         return Err(Unmeasured);
     }
     Ok(shot)

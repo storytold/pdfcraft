@@ -5166,6 +5166,48 @@ fn remove_white_margins_at_a_high_user_unit_keeps_a_real_inset_and_drops_a_repea
     assert_eq!(s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()], before, "the repeat added no step: one undo goes back to the start");
 }
 
+/// One page with a black square at (20, 20) and a picture over (100, 100)-(180, 180), the picture's
+/// dictionary entries and data given; the square is all a render that leaves the picture out shows.
+fn page_with_picture(entries: &str, data: &[u8]) -> Vec<u8> {
+    let content = "0 0 0 rg 20 20 40 40 re f q 80 0 0 80 100 100 cm /Im Do Q";
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /XObject /Subtype /Image {entries} /Length {} >> stream\n",
+        content.len(),
+        data.len()
+    )
+    .into_bytes();
+    pdf.extend_from_slice(data);
+    pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+    pdf
+}
+
+/// #11984 (review): a page with a picture the renderer could not draw is not measured (it keeps its
+/// box and is named), whatever made the picture fail; the same page with a picture that draws is.
+#[test]
+fn remove_white_margins_leaves_a_page_whose_picture_was_not_drawn() {
+    let garbage = [0xffu8; 64];
+    let gray = "/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let failing: [(&str, String, &[u8]); 7] = [
+        ("past the decoder's size", "/Width 65535 /Height 65535 /BitsPerComponent 1 /ColorSpace /DeviceGray".into(), &[0]),
+        ("stencil mask that does not decode", "/Width 16 /Height 16 /ImageMask true /Filter /LZWDecode".into(), &garbage),
+        ("LZW that does not decode", format!("{gray} /Filter /LZWDecode"), &garbage),
+        ("JPEG that does not decode", format!("{gray} /Filter /DCTDecode"), &garbage),
+        ("JPEG 2000 that does not decode", format!("{gray} /Filter /JPXDecode"), &garbage),
+        ("JBIG2 that does not decode", "/Width 16 /Height 16 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode".into(), &garbage),
+        ("Indexed with no colour table", "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 1]".into(), &[0]),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    for (what, entries, data) in failing {
+        let id = s.open("p.pdf", None, Arc::new(page_with_picture(&entries, data)), None).unwrap();
+        let found = s.get(id).unwrap().white_margin_crops(&[0]);
+        assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "{what}");
+    }
+    let id = s.open("ok.pdf", None, Arc::new(page_with_picture(gray, &[0, 0, 0, 0])), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0]);
+    assert!(found.unmeasured.is_empty() && found.rects.len() == 1, "a picture that draws is measured: {found:?}");
+    assert!(found.rects[0].1[2] >= 179.0, "and its black is inside the bounds: {found:?}");
+}
+
 /// #1156 (review): a page whose render skipped content for its limits is not measured, because a
 /// crop to what the partial render shows would hide what it left out. The page keeps its box.
 #[test]
