@@ -741,6 +741,16 @@ fn editable_word(w: &PlacedWord, info: &PageInfo) -> PlacedWord {
     }
 }
 
+/// Whether `images` cover enough of the page's `crop` box to be a scan of it: a quarter, so that one
+/// with wide margins, or cut into strips, counts as well.
+fn are_a_scan(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
+    let crop = crop.map(f64::from);
+    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let shown = |r: [f64; 4]| [r[0].max(crop[0]), r[1].max(crop[1]), r[2].min(crop[2]), r[3].min(crop[3])];
+    let covered: f64 = images.iter().map(|i| area(shown(i.visible_rect.unwrap_or(i.rect)))).sum();
+    covered >= area(crop) / 4.0
+}
+
 impl OcrJob {
     /// The pixels-per-point this job renders `page` at (the real render dpi is this times 72).
     /// The Verify screen uses it to express a region picked on its own preview in the pixels
@@ -1050,9 +1060,14 @@ impl Session {
                 if seen.get(p) != Some(&true) {
                     return None;
                 }
-                doc.page_images(p)
+                let mut images = doc.page_images(p);
+                images.retain(|i| i.width > 1 && i.height > 1);
+                // A page with only a logo or a small photo is no scan: its text has no resolution.
+                if !are_a_scan(&images, doc.info.pages.get(p)?.crop) {
+                    return None;
+                }
+                images
                     .iter()
-                    .filter(|i| i.width > 1 && i.height > 1)
                     .map(|i| {
                         let m = i.matrix;
                         let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
@@ -2451,6 +2466,22 @@ mod tests {
             selected.render_scale(0),
             all.render_scale(0)
         );
+    }
+
+    /// A small picture on a page doesn't make it a scan: the page is read at the chosen dpi, as it
+    /// is without the picture. One that fills the page does.
+    #[test]
+    fn a_small_picture_does_not_lower_the_resolution_of_its_page() {
+        let mut s = Session::new();
+        let text = s.create_from_text("t", "Outlined lettering").unwrap();
+        let id = s.open("flyer.pdf", None, text, None).unwrap();
+        let logo = std::sync::Arc::new(export::encode_png(40, 20, &[255; 40 * 20 * 4]).unwrap());
+        let job = |s: &Session| s.ocr_job(id, &[0], OcrSettings { dpi: 300.0, ..Default::default() }).unwrap().render_scale(0);
+        let alone = job(&s);
+        s.apply(id, Edit::AddImage { page: 0, rect: Some([72.0, 700.0, 112.0, 720.0]), name: "logo.png".into(), bytes: logo.clone() }).unwrap();
+        assert_eq!(job(&s), alone);
+        s.apply(id, Edit::AddImage { page: 0, rect: Some([0.0, 0.0, 600.0, 700.0]), name: "scan.png".into(), bytes: logo }).unwrap();
+        assert!(job(&s) < alone, "a picture that fills the page is its scan");
     }
 
     /// Scans whose page box is their pixel size (one point per pixel, #1848) are read with
