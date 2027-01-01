@@ -515,14 +515,22 @@ const MAX_URL_CHARS: usize = 2048;
 fn letter_before_address(c: char) -> bool {
     let script = matches!(
         u32::from(c),
-        0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF
+        0x0E00..=0x0EFF
+            | 0x1000..=0x109F
+            | 0x1780..=0x17FF
+            | 0x2E80..=0x9FFF
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x20000..=0x3FFFF
     );
     script && c.is_alphanumeric()
 }
 
-/// East Asian punctuation ("，", "。", "）", "」"): no space follows it, so it ends an address.
+/// East Asian stops, quotes and brackets ("，", "。", "）", "」"): no space follows them, so they
+/// end an address. Symbols such as "＋" can be part of one.
 fn east_asian_punctuation(c: char) -> bool {
-    matches!(c, '\u{3001}'..='\u{303F}' | '\u{FF01}'..='\u{FF65}') && !c.is_alphanumeric()
+    "、。〈〉《》「」『』【】〔〕〖〗〘〙〚〛〝〞〟！＂＇（），．：；＜＞？［］｛｝｟｠｡｢｣､".contains(c)
 }
 
 /// Find web addresses in text: `http(s)://…`, `www.…` and bare e-mail addresses become
@@ -551,8 +559,16 @@ pub(crate) fn find_urls_with_scan_observer(chars: &[char], mut observe: impl FnM
         |start: usize, pat: &str| pat.chars().enumerate().all(|(k, p)| chars.get(start + k).is_some_and(|c| c.eq_ignore_ascii_case(&p)));
     let mut out = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        let boundary = i == 0 || chars.get(i - 1).is_some_and(|c| !c.is_alphanumeric() || letter_before_address(*c));
+    // Whether `i` is past the "://" of an address that is none of ours.
+    let mut other_address = false;
+    while let Some(&c) = chars.get(i) {
+        if starts_with(i, "://") {
+            other_address = true;
+        } else if !url_char(c) || east_asian_punctuation(c) {
+            other_address = false;
+        }
+        let after_letter = |c: char| !other_address && letter_before_address(c);
+        let boundary = i == 0 || chars.get(i - 1).is_some_and(|c| !c.is_alphanumeric() || after_letter(*c));
         let www = starts_with(i, "www.") && !inside_address(i, "/\\:@.-_~%+=&#");
         if boundary && (starts_with(i, "http://") || starts_with(i, "https://") || www) {
             let mut j = i;
@@ -584,6 +600,7 @@ pub(crate) fn find_urls_with_scan_observer(chars: &[char], mut observe: impl FnM
             if depth > 0 {
                 j = opened;
             } else if too_long {
+                other_address = true;
                 i = j;
                 continue;
             }
