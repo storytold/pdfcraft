@@ -5134,6 +5134,22 @@ fn a_second_remove_white_margins_on_a_large_user_unit_page_adds_no_undo_step() {
     }
 }
 
+/// The tolerance comes from the crop box the page is measured in, not from a far larger media box.
+#[test]
+fn remove_white_margins_trims_a_small_crop_box_on_a_huge_media_box() {
+    let page = "/MediaBox [0 0 100000000 100000000] /CropBox [0 0 300 400]";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("huge.pdf", None, Arc::new(drawn_pages(&[(page, "0 0 0 rg 10 10 280 380 re f")])), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0]);
+    assert_eq!((found.rects.len(), found.unmeasured.len()), (1, 0));
+    let rect = found.rects[0].1;
+    s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: found.rects }).unwrap();
+    let crop = s.get(id).unwrap().page_boxes()[0][PageBox::Crop.index()];
+    for (got, (want, ink)) in crop.iter().zip(rect.iter().zip([10.0, 10.0, 290.0, 390.0])) {
+        assert!((got - want).abs() < 0.01 && (got - ink).abs() < 2.0, "{crop:?}");
+    }
+}
+
 /// A one-page PDF whose content stream paints a black rectangle and then runs on in spaces far past
 /// the decoder's budget, so the render skips the rest and says so. The deflate stream is written
 /// by hand (a fixed-Huffman block: the ops as literals, then 258-byte copies of the last space).
