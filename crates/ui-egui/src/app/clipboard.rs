@@ -211,8 +211,8 @@ impl PdfCraftApp {
         // same: its copy starts rather than copying the selected comments.
         let text_selected =
             self.views.get(i).is_some_and(|v| v.selection_waits_for_text().is_some() || v.selected_text().is_some_and(|t| !t.is_empty()));
-        if !text_selected && self.copy_selected_comments(i) {
-            return true;
+        if !text_selected && self.views.get(i).is_some_and(|v| !v.session.comments.selection().is_empty()) {
+            return self.copy_selected_comments(i);
         }
         if self.copy_selected_text(i) || self.copy_picked_image(i) {
             return true;
@@ -428,18 +428,17 @@ impl PdfCraftApp {
         true
     }
 
-    /// A text pasted onto the canvas: XFDF with comments, or the readable text of comments copied here
-    /// (`own`, see [`Self::own_comments`]), is pasted as comments. The app's own copy is used only
-    /// when the clipboard holds nothing legible (a word copied in another app since is that word,
-    /// not the comments copied before it).
+    /// A text pasted onto the canvas: a matching comment payload takes precedence over legacy XFDF text,
+    /// which may itself be the note of a copied comment. An explicit empty event retains the legacy in-app
+    /// paste route; whitespace-only text is still a delivered text, not an empty event.
     fn paste_comment_text(&mut self, ctx: &egui::Context, i: usize, text: String, own: Option<String>) -> bool {
-        if pdfcraft_engine::is_xfdf_comments(&text) {
-            self.paste_comments(ctx, i, Some(text), None);
-            true
-        } else if let Some(xfdf) = own {
+        if let Some(xfdf) = own {
             self.paste_comments(ctx, i, Some(xfdf), None);
             true
-        } else if text.trim().is_empty() {
+        } else if pdfcraft_engine::is_xfdf_comments(&text) {
+            self.paste_comments(ctx, i, Some(text), None);
+            true
+        } else if text.is_empty() {
             if self.comment_clipboard.is_some() {
                 self.paste_comments(ctx, i, None, None);
                 true
@@ -453,7 +452,7 @@ impl PdfCraftApp {
 
     /// Copy the selected comments of tab `i` as XFDF, each with its replies: into the app's
     /// clipboard (for Paste in any tab or window) and onto the system clipboard as readable text
-    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected.
+    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected or the write fails.
     pub fn copy_selected_comments(&mut self, i: usize) -> bool {
         let Some(view) = self.views.get(i) else { return false };
         let keys = view.session.comments.selection();
@@ -465,8 +464,11 @@ impl PdfCraftApp {
             Ok(xfdf) => {
                 self.cancel_text_copies();
                 let readable = self.comments_readable(i, &keys);
-                self.put_comments(&xfdf, readable.as_deref());
-                self.comment_clip_text = readable.as_deref().map(comment_clip::normal);
+                // Do not associate a failed or fenced write with the clipboard's existing text.
+                if self.clipboard.is_synthetic() || !self.put_comments(&xfdf, readable.as_deref()) {
+                    return false;
+                }
+                self.comment_clip_text = readable.as_deref().map(comment_clip::normal).filter(|text| !text.is_empty());
                 self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
                 true
             }
@@ -643,6 +645,25 @@ mod review_tests {
         assert_eq!(app.comment_clip_text.as_deref(), Some("Rectangle"));
         assert!(app.put_text("Rectangle"));
         assert_eq!(app.comment_clip_text, None);
+    }
+
+    #[test]
+    fn a_fenced_comment_copy_does_not_replace_the_users_clipboard_association() {
+        let ctx = &egui::Context::default();
+        let (mut app, writes) = app_with_clipboard();
+        let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+        let style = pdfcraft_engine::Style::default_for(&shape);
+        let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
+        app.views[0].session.comments.select_only((0, 0));
+        assert!(app.copy_selected_comments(0));
+        let before = app.comment_clipboard.as_ref().unwrap().xfdf.clone();
+        let text = app.comment_clip_text.clone();
+        app.clipboard.set_synthetic(true);
+        assert!(!app.copy_selected_comments(0));
+        assert_eq!(app.comment_clipboard.as_ref().unwrap().xfdf, before);
+        assert_eq!(app.comment_clip_text, text);
+        assert_eq!(writes.lock().unwrap().len(), 1);
     }
 
     #[test]

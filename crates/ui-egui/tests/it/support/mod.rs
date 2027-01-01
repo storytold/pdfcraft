@@ -195,6 +195,7 @@ struct Recorded {
     carries_text_only: bool,
     offered: Option<Vec<Flavor>>,
     refused: Option<&'static str>,
+    owns: Option<bool>,
 }
 
 impl Recorded {
@@ -207,7 +208,18 @@ impl RecordingClipboard {
     /// A clipboard that refuses a write offering a flavour of `mime`; the attempt is recorded.
     pub fn refusing(mime: &'static str) -> Self {
         let clipboard = Self::default();
-        clipboard.lock().refused = Some(mime);
+        clipboard.refuse_writes_of(mime);
+        clipboard
+    }
+
+    pub fn refuse_writes_of(&self, mime: &'static str) {
+        self.lock().refused = Some(mime);
+    }
+
+    /// A clipboard with a reliable owner-change signal, like a native desktop.
+    pub fn tracking_owner() -> Self {
+        let clipboard = Self::default();
+        clipboard.lock().owns = Some(false);
         clipboard
     }
 
@@ -238,6 +250,9 @@ impl RecordingClipboard {
         state.held = Some(text.to_owned());
         state.flavors = vec![Flavor::text(text)];
         state.offered = None;
+        if state.owns.is_some() {
+            state.owns = Some(false);
+        }
     }
 
     /// The bytes of the flavour `mime` held, if any.
@@ -278,6 +293,9 @@ impl ClipboardBackend for RecordingClipboard {
         let written = flavors.iter().position(|f| f.mime == TEXT).unwrap_or(0);
         state.held = flavors.get(written).filter(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
         state.flavors = flavors.to_vec();
+        if state.owns.is_some() {
+            state.owns = Some(true);
+        }
         Ok(written)
     }
 
@@ -307,6 +325,10 @@ impl ClipboardBackend for RecordingClipboard {
 
     fn readable_any_time(&self) -> bool {
         !self.lock().text_only
+    }
+
+    fn owns(&mut self) -> Option<bool> {
+        self.lock().owns
     }
 }
 

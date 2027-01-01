@@ -153,14 +153,24 @@ impl PdfCraftApp {
     /// when it is readable now, holds one and `text` is its text or absent; else the app's own copy when `text` is the
     /// readable text written with it and nothing has been copied since.
     pub(super) fn own_comments(&mut self, text: Option<&str>) -> Option<String> {
-        let text = text.map(normal).filter(|t| !t.is_empty());
+        let text = text.map(normal);
         if self.clipboard.readable_any_time()
             && let Some(xfdf) = self.system_comments(text.as_deref())
         {
             return Some(xfdf);
         }
         let (clip, written) = (self.comment_clipboard.as_ref()?, self.comment_clip_text.as_deref()?);
-        (text.as_deref() == Some(written)).then(|| clip.xfdf.clone())
+        if text.as_deref() != Some(written) {
+            return None;
+        }
+        // Identical text is not proof of ownership. Use the backend's owner or numbered-write
+        // signal when it has one; a window-only or web clipboard may know nothing beyond the text.
+        if self.clipboard.backend_mut().owns() == Some(false)
+            || (self.clipboard.backend_mut().process_wide().is_some() && !self.clipboard.holds_ours())
+        {
+            return None;
+        }
+        Some(clip.xfdf.clone())
     }
 
     fn system_comments(&mut self, text: Option<&str>) -> Option<String> {

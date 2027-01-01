@@ -494,3 +494,72 @@ fn on_a_clipboard_read_only_by_paste_the_readable_text_pastes_the_apps_own_comme
     paste_text(&mut h, &clipboard.copied().unwrap());
     assert_eq!(pasting(&h), Some(1));
 }
+
+#[test]
+fn xfdf_inside_a_note_pastes_the_note_not_its_contents() {
+    let clipboard = RecordingClipboard::default();
+    let inner = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots></annots></xfdf>"#;
+    let note = format!("/Subtype /Text /Rect [150 100 170 120] /Contents ({inner})");
+    let mut h = harness(page(&[note]), &clipboard);
+    copy_comment(&mut h, 160.0, 110.0);
+    assert_eq!(clipboard.copied().as_deref(), Some(inner));
+    assert!(pdfcraft_engine::is_xfdf_comments(inner));
+    paste_text(&mut h, inner);
+    assert_eq!(pasting(&h), Some(1), "the copied note must be the pasted annotation");
+}
+
+#[test]
+fn a_rejected_copy_never_associates_an_unrelated_identical_text_with_comments() {
+    let clipboard = RecordingClipboard::refusing(COMMENTS_MIME);
+    clipboard.copy_elsewhere("Rectangle");
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    let point = at(&h, 170.0, 115.0);
+    click(&mut h, point, PointerButton::Primary);
+    let copied = h.execute("comment.copy");
+    h.run_steps(2);
+    assert!(clipboard.flavor(COMMENTS_MIME).is_none());
+    assert!(h.state().comment_clipboard.is_none(), "a failed copy does not replace the previous bundle");
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), None, "the attempted copy failed");
+    assert!(!copied, "the failed copy is not reported as successful");
+}
+
+#[test]
+fn whitespace_paste_does_not_match_an_older_comment_payload() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    let mut other = harness(page(&[]), &clipboard);
+    paste_text(&mut other, " \r\n");
+    assert_eq!(pasting(&other), None, "a whitespace-only event is not an absent event");
+    paste_text(&mut h, " \r\n");
+    assert_eq!(pasting(&h), None, "nor may whitespace resurrect the in-app copy");
+}
+
+#[test]
+fn a_new_external_copy_of_identical_text_does_not_resurrect_a_comment_when_ownership_is_known() {
+    let clipboard = RecordingClipboard::tracking_owner();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    clipboard.copy_elsewhere("Rectangle");
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), None, "the owner changed even though the text is identical");
+}
+
+#[test]
+fn a_rejected_copy_preserves_the_previous_successful_comment_bundle() {
+    let clipboard = RecordingClipboard::default();
+    let mut h = harness(page(&[BOX.to_owned(), "/Subtype /Square /Rect [20 20 60 60]".to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    let previous = clipboard.flavor(COMMENTS_MIME).expect("first copy");
+    clipboard.refuse_writes_of(COMMENTS_MIME);
+    let point = at(&h, 40.0, 40.0);
+    click(&mut h, point, PointerButton::Primary);
+    let copied = h.execute("edit.copy");
+    h.run_steps(2);
+    assert_eq!(clipboard.flavor(COMMENTS_MIME).as_deref(), Some(previous.as_slice()));
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.xfdf.as_bytes()), Some(previous.as_slice()));
+    assert!(!copied, "the failed copy is not reported as successful");
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), Some(1));
+}
