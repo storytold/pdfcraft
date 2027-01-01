@@ -1308,6 +1308,26 @@ fn actions_tab_adds_and_removes_actions() {
     );
 }
 
+/// Add says what an action lacks until its value is changed, not for the one frame of the click.
+#[test]
+fn actions_tab_says_what_an_action_lacks() {
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "city");
+    tab(&mut h, "Actions");
+    add_action(&mut h, "Mouse Up", "Go to a page view", "two");
+    h.run_steps(5);
+    h.get_by_label("Enter a page number");
+    h.get_by_label("No actions");
+    retype(&mut h, "Value:", "2");
+    h.run_steps(2);
+    assert!(h.query_by_label("Enter a page number").is_none());
+    h.get_by_label("Add").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("No actions").is_none());
+}
+
 #[test]
 fn actions_tab_edits_the_script_of_an_existing_action() {
     use pdfcraft_engine::{FieldAction, FieldTrigger};

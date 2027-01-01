@@ -206,6 +206,10 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
         let kinds: Vec<Entry<usize>> = ACTION_KINDS.iter().enumerate().map(|(i, k)| Entry::new(i, tl!(k))).collect();
         select_row(ui, "action-kind", tl!("Select Action:"), &mut d.new_action.kind, &kinds);
     });
+    if d.refused_action.as_ref() != Some(&d.new_action) {
+        d.refused_action = None;
+    }
+    let lacks = d.refused_action.as_ref().and_then(|a| a.action().err());
     let a = &mut d.new_action;
     if a.kind == 0 {
         code_row(ui, "action-text", tl!("Script:"), &mut a.text, 3, SCRIPT_LINES);
@@ -218,7 +222,11 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
             5 | 6 => tl!("Field names (comma-separated)"),
             _ => tl!("URL to submit to"),
         };
-        Field::new(tl!("Value:")).id_salt("action-text").show(ui, |ui, _| {
+        let mut field = Field::new(tl!("Value:")).id_salt("action-text");
+        if let Some(lacks) = lacks {
+            field = field.help(Help::Status(Tone::Bad, tl!(&lacks).to_owned().into()));
+        }
+        field.show(ui, |ui, _| {
             TextField::new(tl!("Value:"), Bind::bound(&mut a.text)).placeholder(hint).show(ui);
         });
     }
@@ -234,7 +242,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
                 d.new_action.text.clear();
                 d.editing = None;
             }
-            Err(e) => note(ui, tl!(&e).to_owned()),
+            Err(_) => d.refused_action = Some(d.new_action.clone()),
         }
     }
     if discard {
