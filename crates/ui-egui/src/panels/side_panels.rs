@@ -364,7 +364,7 @@ fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::R
 /// toolbar from `before`, its rect when they began: a toolbar put somewhere while the placement waits (for the window
 /// controls to come back, say) stays where it was put.
 fn keep_a_placed_toolbar(app: &mut PdfCraftApp, before: Option<egui::Rect>) {
-    if app.place_toolbar && toolbar_rect(&app.dock) != before {
+    if app.place_toolbar && toolbar_rect(&app.dock).map(|rect| rect.min) != before.map(|rect| rect.min) {
         app.place_toolbar = false;
     }
 }
@@ -625,7 +625,10 @@ impl PanelSpecs<PanelId> for DockSpecs {
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
+                // A titled header names every panel of its group, and the rail's nine names push the panel menu out of it.
+                // With the menu at its start the header names the open panel alone.
                 let mut spec = PanelSpec::new(label)
+                    .menu_at_start()
                     .icon(IconSpec::svg(IconId::new(icon)))
                     .command(crate::menus::panel_command(panel.name()))
                     .limits(self.panel_limits(panel));
@@ -958,6 +961,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
     let rtl = Env::of(ui).direction.is_rtl();
     let area = output.float_space.as_ref().map(|space| space.area);
+    let fitted_at = toolbar_rect(&app.dock).map(|rect| rect.min);
     let mut moved = place && place_toolbar_by_the_page(app, &output.columns, area, rtl);
     // The toolbar follows the page edge while it is hidden too (Home, Read mode), so it is beside that edge when it
     // shows again: a rail moved on Home moves the edge once a document opens.
@@ -972,12 +976,18 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     }
     let before = right_of(&app.dock);
     let toolbar_before = toolbar_rect(&app.dock);
-    let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
+    let actions: Vec<_> = output.actions.into_iter().chain(output.requested).collect();
+    let actions = fit_the_toolbar_in_place(actions, fitted_at, toolbar_before);
     if !actions.is_empty() {
         let dock = Arc::make_mut(&mut app.dock);
         for action in actions {
             // The area drops what the workspace refuses; one refused here is stale, not the user's mistake.
-            drop(dock.apply(action, false, permissions));
+            if close_in_a_split(dock, &action, app.rail_side) {
+                continue;
+            }
+            if let Some(action) = keep_rail_icons(action) {
+                drop(dock.apply(action, false, permissions));
+            }
         }
     }
     keep_a_placed_toolbar(app, toolbar_before);
@@ -988,6 +998,54 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if let Some(panel) = open_side(&app.dock).and_then(PanelId::side) {
         app.last_right = panel;
     }
+}
+
+/// The dock proposes the size of a window its content fits as a move to that size where it measured the window, `measured`.
+/// The app may have moved the toolbar since, to `placed`, so its fit takes the size there instead of moving it back.
+fn fit_the_toolbar_in_place(mut actions: Vec<Action<PanelId>>, measured: Option<egui::Pos2>, placed: Option<egui::Rect>) -> Vec<Action<PanelId>> {
+    let (Some(measured), Some(placed)) = (measured, placed) else { return actions };
+    for action in &mut actions {
+        if let Action::MoveFloating { panel: PanelId::Toolbar, rect, .. } = action
+            && (rect.min - measured).length() < 0.5
+        {
+            *rect = egui::Rect::from_min_size(placed.min, rect.size());
+        }
+    }
+    actions
+}
+
+/// A split tab has no column to collapse. Its close button and its group's Close Tab Group return it to the rail,
+/// keeping any other panel the user was reading in front.
+fn return_to_rail(dock: &mut Workspace<PanelId>, panel: PanelId, side: DockSide) -> Result<(), DockError> {
+    let edge = rail_edge(side);
+    let group = dock_columns(dock, edge).iter().flat_map(|column| &column.groups).find(|group| group.panels.iter().any(|p| SIDE.contains(p)));
+    let (target, finish) = if let Some(group) = group
+        && let Some(&active) = group.active_panel()
+    {
+        let before = SIDE.iter().skip_while(|p| **p != panel).find(|p| group.panels.contains(p)).copied();
+        let target = Target::at(active, DockPlacement::tab(before));
+        let finish = if dock.layout().panel_state(&active) == PanelState::Front { Action::activate(active) } else { Action::set_iconic(panel, true) };
+        (target, finish)
+    } else {
+        (panel_edge_target(dock, panel, edge), Action::set_iconic(panel, true))
+    };
+    dock.apply_all([Action::move_panel(panel, target), finish], false, permissions).map(drop)
+}
+
+/// A close of a side panel in a split returns the panel to the rail: Close its own tab, Close Tab Group every side
+/// panel of the group. False for any other action, which the caller applies.
+fn close_in_a_split(dock: &mut Workspace<PanelId>, action: &Action<PanelId>, side: DockSide) -> bool {
+    let (Action::Close { panel, .. } | Action::CloseGroup { panel, .. }) = action else {
+        return false;
+    };
+    if !SIDE.contains(panel) || !matches!(dock.layout().place(panel), Some(PanelPlace::Node(_))) {
+        return false;
+    }
+    let closed = dock.layout().closed_by(action).unwrap_or_else(|_| vec![*panel]);
+    for panel in closed.into_iter().filter(|p| SIDE.contains(p)) {
+        let _ = return_to_rail(dock, panel, side);
+    }
+    true
 }
 
 /// A side panel's close collapses the rail to its icons instead of taking panels out of the layout, which would drop
@@ -1023,22 +1081,27 @@ fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<()
     set_shown(Arc::make_mut(&mut app.dock), panel, visible).map_err(|_| refused())
 }
 
-/// Shows or hides `panel` in `workspace`. A side panel stays in the layout as an icon of its column: showing it
-/// expands the column with it in front, hiding it collapses the column to its icons. One closed from its tab comes
-/// back to its recorded place first.
+/// A side panel in a column collapses to an icon. A panel docked at the document's edge
+/// sits in the split tree instead and closes back to its recorded place (#11133).
 fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) -> Result<(), DockError> {
     let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
     if panel.side().is_none() {
         return workspace.set_visible(panel, visible, fallback, false, permissions);
     }
     if visible {
-        workspace.set_visible(panel, true, fallback, false, permissions)?;
-        return workspace.apply(Action::set_iconic(panel, false), false, permissions).map(drop);
-    }
-    if workspace.layout().panel_state(&panel) != PanelState::Front {
+        // The dock records an edge drop as a split on close. Allow that split when
+        // restoring a side panel without changing what can be dropped on the document.
+        workspace.set_visible(panel, true, fallback, false, |id| {
+            if *id == PanelId::Document { permissions(id).accepts_splits(true) } else { permissions(id) }
+        })?;
+    } else if workspace.layout().panel_state(&panel) != PanelState::Front {
         return Ok(());
     }
-    workspace.apply(Action::set_iconic(panel, true), false, permissions).map(drop)
+    if matches!(workspace.layout().place(&panel), Some(PanelPlace::Node(_))) {
+        // A split tab has no column to expand. set_visible already activated it.
+        return if visible { Ok(()) } else { workspace.set_visible(panel, false, fallback, false, permissions) };
+    }
+    workspace.apply(Action::set_iconic(panel, !visible), false, permissions).map(drop)
 }
 
 /// The side panel `workspace` has open, `None` when every side panel is closed.
@@ -1058,6 +1121,15 @@ pub(crate) fn panel_visible(app: &PdfCraftApp, panel: LeftPanel) -> bool {
     app.left == panel && app.dock.layout().contains(&PanelId::Tools)
 }
 
+/// The side-panel icons sit outside a toolbar docked at the same edge.
+fn panel_edge_target(dock: &Workspace<PanelId>, panel: PanelId, edge: DockEdge) -> Target<PanelId> {
+    if SIDE.contains(&panel) && edge_of(dock, PanelId::Toolbar) == Some(edge) {
+        Target::at(PanelId::Toolbar, DockPlacement::column(false))
+    } else {
+        edge_target(dock, edge)
+    }
+}
+
 /// Moves the column holding `panel` to the `edge` dock.
 fn move_to_edge(app: &mut PdfCraftApp, panel: PanelId, edge: DockEdge) -> Result<(), String> {
     if !app.dock.layout().contains(&panel) {
@@ -1066,11 +1138,7 @@ fn move_to_edge(app: &mut PdfCraftApp, panel: PanelId, edge: DockEdge) -> Result
     if edge_of(&app.dock, panel) == Some(edge) {
         return Ok(());
     }
-    let to = if SIDE.contains(&panel) && edge_of(&app.dock, PanelId::Toolbar) == Some(edge) {
-        Target::at(PanelId::Toolbar, DockPlacement::column(false))
-    } else {
-        edge_target(&app.dock, edge)
-    };
+    let to = panel_edge_target(&app.dock, panel, edge);
     Arc::make_mut(&mut app.dock).apply(Action::move_column(panel, to), false, permissions).map(drop).map_err(|_| refused())
 }
 
@@ -1432,6 +1500,23 @@ mod tests {
         assert_eq!(active_side_tab(&workspace), Some(SIDE[3]));
     }
 
+    /// The dock's fit is proposed where it measured the toolbar, give or take the rounding of its trip through the float
+    /// area's space. A move to anywhere else is the user's and stays.
+    #[test]
+    fn the_toolbars_fit_follows_it_past_rounding_and_its_moves_do_not() {
+        let size = egui::vec2(48.0, 300.0);
+        let measured = egui::pos2(210.1, 14.3);
+        let placed = egui::Rect::from_min_size(egui::pos2(260.0, 14.3), egui::vec2(48.0, 400.0));
+        let fitted = |at: egui::Pos2| {
+            let proposed = vec![Action::move_floating(PanelId::Toolbar, egui::Rect::from_min_size(at, size))];
+            fit_the_toolbar_in_place(proposed, Some(measured), Some(placed))
+        };
+        let at = |at: egui::Pos2| vec![Action::move_floating(PanelId::Toolbar, egui::Rect::from_min_size(at, size))];
+        assert_eq!(fitted(measured), at(placed.min));
+        assert_eq!(fitted(measured + egui::vec2(0.0001, -0.0001)), at(placed.min));
+        assert_eq!(fitted(measured + egui::vec2(3.0, 0.0)), at(measured + egui::vec2(3.0, 0.0)));
+    }
+
     #[test]
     fn new_workspace_floats_the_toolbar() {
         for side in [DockSide::Start, DockSide::End] {
@@ -1754,6 +1839,54 @@ mod tests {
         let snapshot = moved.state().settings_snapshot();
         let restored = harness(move |app| app.apply_settings(&snapshot));
         assert!(tools_x(&restored) > 700.0);
+    }
+
+    #[test]
+    fn returning_a_split_tab_keeps_the_open_rail_panel_in_front() {
+        let mut workspace = default_workspace(DockSide::Start);
+        set_shown(&mut workspace, PanelId::Comments, true).unwrap();
+        let target = Target::at(PanelId::Document, DockPlacement::Edge(DockSide::Bottom));
+        workspace.apply(Action::move_panel(PanelId::Bookmarks, target), false, permissions).unwrap();
+        return_to_rail(&mut workspace, PanelId::Bookmarks, DockSide::Start).unwrap();
+        assert_eq!(workspace.layout().panel_state(&PanelId::Comments), PanelState::Front);
+        assert_eq!(workspace.layout().panel_state(&PanelId::Bookmarks), PanelState::Open);
+        assert_eq!(edge_of(&workspace, PanelId::Bookmarks), Some(DockEdge::Start));
+    }
+
+    #[test]
+    fn a_returning_panel_rebuilds_the_rail_outside_the_toolbar() {
+        let mut dock = default_workspace(DockSide::End);
+        let beside_rail = Target::at(PanelId::Bookmarks, DockPlacement::column(true));
+        dock.apply(Action::move_column(PanelId::Toolbar, beside_rail), false, permissions).unwrap();
+        let other_edge = edge_target(&dock, DockEdge::Start);
+        dock.apply(Action::move_column(PanelId::Comments, other_edge), false, permissions).unwrap();
+        let above = Target::at(PanelId::Document, DockPlacement::Edge(DockSide::Top));
+        dock.apply(Action::move_panel(PanelId::Bookmarks, above), false, permissions).unwrap();
+        return_to_rail(&mut dock, PanelId::Bookmarks, DockSide::End).unwrap();
+        let order: Vec<_> = dock_columns(&dock, DockEdge::End).iter().flat_map(|column| column.panels().copied()).collect();
+        assert_eq!(order, [PanelId::Bookmarks, PanelId::Toolbar]);
+    }
+
+    #[test]
+    fn close_tab_group_on_a_split_returns_every_side_panel_to_the_rail() {
+        let mut workspace = default_workspace(DockSide::Start);
+        let above = Target::at(PanelId::Document, DockPlacement::Edge(DockSide::Bottom));
+        workspace.apply(Action::move_panel(PanelId::Bookmarks, above), false, permissions).unwrap();
+        let beside = Target::at(PanelId::Bookmarks, DockPlacement::tab(None));
+        workspace.apply(Action::move_panel(PanelId::Comments, beside), false, permissions).unwrap();
+        assert!(close_in_a_split(&mut workspace, &Action::close_group(PanelId::Bookmarks), DockSide::Start));
+        for panel in [PanelId::Bookmarks, PanelId::Comments] {
+            assert_eq!(edge_of(&workspace, panel), Some(DockEdge::Start), "{panel:?} stayed in the split");
+            assert_eq!(workspace.layout().panel_state(&panel), PanelState::Open, "{panel:?} stayed in front");
+        }
+    }
+
+    #[test]
+    fn closing_a_rail_panel_is_not_a_split_close() {
+        let mut workspace = default_workspace(DockSide::Start);
+        for action in [Action::close(PanelId::Bookmarks), Action::close_group(PanelId::Bookmarks)] {
+            assert!(!close_in_a_split(&mut workspace, &action, DockSide::Start));
+        }
     }
 
     /// A side panel closed from its tab, its group's menu or Close Others keeps every rail icon to reopen it by.

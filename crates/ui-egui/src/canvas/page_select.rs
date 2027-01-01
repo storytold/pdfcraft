@@ -254,7 +254,7 @@ impl CanvasTool for PageSelectTool<'_> {
         {
             use craft::ui::primitives::{PaintShape, StrokeWidth};
             let rect = egui::Rect::from_two_pos(placed.to_screen(from), placed.to_screen(to));
-            draw.stroke(&PaintShape::Rect(rect, egui::CornerRadius::ZERO), StrokeWidth::Thin, style.color(style.tokens.color.accent.solid));
+            draw.stroke(&PaintShape::Rect(rect, egui::CornerRadius::ZERO), StrokeWidth::Thin, style.color(style.tokens.color.accent.indicator));
         }
     }
 
