@@ -312,22 +312,37 @@ fn without_shown_words(text: &str, fmt: &str) -> Option<String> {
     if !fmt.contains('\\') || text.len().max(fmt.len()) > MAX_DATE_TEXT_BYTES {
         return None;
     }
-    let mut words: Vec<Vec<char>> = vec![Vec::new()];
+    // Each word, and whether a field shown as a name ("mmmm", "tt") touches its start and its end.
+    let mut words: Vec<(Vec<char>, [bool; 2])> = vec![Default::default()];
+    let mut name = false;
     let mut chars = fmt.chars();
     while let Some(c) = chars.next() {
         let shown = if c == '\\' { chars.next() } else { Some(c).filter(|c| !"ymdHhMst".contains(*c)) };
         match (shown.filter(|c| c.is_alphabetic()), words.last_mut()) {
-            (Some(c), Some(word)) => word.push(c),
-            _ => words.push(Vec::new()),
+            (Some(shown), Some((word, attached))) => {
+                if word.is_empty() {
+                    attached[0] = name;
+                }
+                word.push(shown);
+            }
+            (_, last) => {
+                name = "mdt".contains(c);
+                if let Some((_, attached)) = last {
+                    attached[1] = name;
+                }
+                words.push(Default::default());
+            }
         }
     }
     let mut typed: Vec<char> = text.chars().collect();
     let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphabetic());
     let (mut from, mut found) = (0, false);
-    for word in words.iter().filter(|w| !w.is_empty()) {
+    for (word, attached) in words.iter().filter(|(w, _)| !w.is_empty()) {
         let at = (from..typed.len()).find(|&i| {
             let end = i.saturating_add(word.len());
-            typed.get(i..end) == Some(word) && !letter(i.checked_sub(1).and_then(|p| typed.get(p))) && !letter(typed.get(end))
+            typed.get(i..end) == Some(word)
+                && (attached[0] || !letter(i.checked_sub(1).and_then(|p| typed.get(p))))
+                && (attached[1] || !letter(typed.get(end)))
         });
         if let Some(at) = at {
             from = at.saturating_add(word.len());
@@ -424,8 +439,11 @@ pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Opt
     let lost = |field: &dyn Fn(&str) -> bool| has(text, field) && !has(&typed, field);
     // A month typed by name has as many numbers before it as the format has before its month.
     let in_place = || {
-        let before = text.split(|c: char| !c.is_alphabetic()).find(|word| is_month(word)).and_then(|word| text.split(word).next());
-        let typed = before.map(|b| b.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).count());
+        let before = text
+            .char_indices()
+            .filter_map(|(at, _)| text.split_at_checked(at))
+            .find(|(before, rest)| !before.ends_with(char::is_alphabetic) && rest.split(|c: char| !c.is_alphabetic()).next().is_some_and(is_month));
+        let typed = before.map(|(b, _)| b.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).count());
         let fields: Vec<char> = order(&fmt).iter().map(|p| p.kind).take_while(|k| *k != 'm').collect();
         // Literal digits may be left out.
         typed.is_some_and(|n| n <= fields.len() && n >= fields.iter().filter(|k| **k != '#').count())

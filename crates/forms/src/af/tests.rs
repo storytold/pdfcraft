@@ -634,6 +634,13 @@ fn escaped_letters_of_a_date_format_are_shown_and_not_typed() {
     for typed in ["2026 10 5 Mar", "2026 October 5 Mar"] {
         assert_eq!(format_value(&at, typed), "2026 October 05 00:00 Mar", "{typed}");
     }
+    let marching = Format::Date(r"\M\a\r\c\h\i\n\g yyyy mmmm dd HH:MM \M\a\r".into());
+    assert_eq!(format_value(&marching, "Marching 2026 Mar 5 12:15"), "Marching 2026 March 05 12:15 Mar");
+    // A letter shown right after a month's name is no part of it.
+    let attached = Format::Date(r"mmmm\r dd yyyy".into());
+    for typed in ["10/18/2026", "Octoberr 18 2026", "October 18 2026"] {
+        assert_eq!(format_value(&attached, typed), "Octoberr 18 2026", "{typed}");
+    }
     let evening = Format::Time(r"hh tt \p\m".into());
     assert_eq!(format_value(&evening, "05 pm"), "05 pm pm", "the shown word left out");
     assert_eq!(format_value(&evening, "05 am pm"), "05 am pm");
