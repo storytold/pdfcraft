@@ -158,9 +158,11 @@ pub(crate) fn parse_ratio(text: &str) -> Option<f64> {
 fn ratio_number(text: &str) -> Option<f64> {
     let text = text.trim();
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    let mut groups = text.split_once('.').map_or(text, |(whole, _)| whole).split(',');
+    let (whole, decimals) = text.split_once('.').unwrap_or((text, ""));
+    let mut groups = whole.split(',');
     let first = groups.next().unwrap_or_default();
-    let thousands = (1..=3).contains(&first.len()) && !first.starts_with('0') && digits(first) && groups.all(|g| g.len() == 3 && digits(g));
+    let grouped = (1..=3).contains(&first.len()) && !first.starts_with('0') && digits(first) && groups.all(|g| g.len() == 3 && digits(g));
+    let thousands = grouped && !decimals.contains(',');
     text.replace(',', if thousands { "" } else { "." }).parse().ok()
 }
 /// The N of 1:N this panel accepts. The lower bound keeps the real distance (N / 1000 m) within the
@@ -1198,13 +1200,14 @@ mod tests {
         assert_eq!(parse_ratio("1:1,000"), Some(1000.0));
         assert_eq!(parse_ratio("1 : 2,500"), Some(2500.0));
         assert_eq!(parse_ratio("1,000,000"), Some(1e6));
+        assert_eq!(parse_ratio("1:1,000.5"), Some(1000.5));
     }
 
     #[test]
     fn invalid_ratios_are_refused() {
         for bad in [
             "", " ", ":", "1:", ":50", "1:0", "0", "-5", "1:-5", "0:5", "abc", "1:abc", "1:50:2", "1:inf", "NaN", "1e12", "1:1e12", "1:0.0001",
-            "1:1e-6", "1:1,23,4",
+            "1:1e-6", "1:1,23,4", "1:1.2,3",
         ] {
             assert_eq!(parse_ratio(bad), None, "{bad:?}");
         }
