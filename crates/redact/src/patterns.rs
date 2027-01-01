@@ -633,15 +633,16 @@ fn fold_soft_hyphens(text: &[char]) -> Vec<char> {
 }
 
 /// Whether `found`, a phone match of the reading with dash variants left as they are, is a whole
-/// number of its own: a `+` country code, or the North American grouping (3-3-4, with a leading
-/// country digit, or ten digits in one group). A run of digits that only has the length of a phone
+/// number of its own: a `+` country code, an area code with its leading 0 ("030 12345678"), or the
+/// North American grouping (3-3-4, with a leading country digit, or ten digits in one group). A run of digits that only has the length of a phone
 /// number ("43 (1995) 1987") is the head of something else.
 fn whole_phone(found: &[char]) -> bool {
     if found.first() == Some(&'+') {
         return true;
     }
     let groups: Vec<usize> = found.split(|c| !c.is_ascii_digit()).map(<[char]>::len).filter(|&n| n > 0).collect();
-    matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
+    let area_code = found.iter().find(|c| c.is_ascii_digit()) == Some(&'0') && groups.first().is_some_and(|&n| n >= 2);
+    area_code || matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
 }
 
 fn scan(f: fn(&[char], usize) -> Option<usize>, text: &[char]) -> Vec<Range<usize>> {
@@ -774,6 +775,9 @@ mod tests {
         assert_eq!(found(Pattern::Email, two), [two]);
         let two = "4111 1111 1111 1111\u{AD}4111 1111 1111 1111";
         assert_eq!(found(Pattern::CreditCard, two), [two]);
+        // So is each of two phone numbers, and a year range still is none.
+        assert_eq!(found(Pattern::Phone, "030 12345678\u{AD}030 87654321"), ["030 12345678", "030 87654321"]);
+        assert_eq!(found(Pattern::Phone, "Vol. 43 (1995) 1987\u{AD}1999"), Vec::<String>::new());
     }
 
     #[test]
