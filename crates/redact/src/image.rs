@@ -295,6 +295,7 @@ pub(crate) fn clear_with_mask(
     // Accept only the standard mapping or the exact inverted 1-bit mapping.
     let inverted = match mask.dict.get(b"Decode") {
         None => false,
+        Some(Object::Array(a)) if a.len() == 2 && a[0].as_f64() == Some(0.0) && a[1].as_f64() == Some(1.0) => false,
         Some(Object::Array(a))
             if a.len() == 2
                 && a[0].as_f64() == Some(1.0)
