@@ -227,6 +227,9 @@ pub struct Annot3d {
     pub page: usize,
     /// Zero-based position in the page's raw `/Annots` array.
     pub index: usize,
+    /// The annotation's object number and generation, which stay its own when pages move or others come and go;
+    /// `None` for one written straight into `/Annots`.
+    pub object: Option<(u32, u16)>,
     /// User space, normalized so `rect[0] <= rect[2]` and `rect[1] <= rect[3]`.
     pub rect: [f32; 4],
     pub format: Format3d,

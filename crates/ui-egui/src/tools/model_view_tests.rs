@@ -17,13 +17,21 @@ type App = Harness<'static, PdfCraftApp>;
 
 /// A page (200 × 300) with one model in 20..180 × 20..180, its data `hex` of `subtype`, and `extra` in its annotation.
 fn pdf(subtype: &str, hex: &str, extra: &str) -> Vec<u8> {
-    let objs = [
+    pages(subtype, hex, &[extra])
+}
+
+/// A page for each of `extras`, as [`pdf`] has it, all showing the same model stream.
+fn pages(subtype: &str, hex: &str, extras: &[&str]) -> Vec<u8> {
+    let kids: String = (0..extras.len()).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect();
+    let mut objs = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_owned(),
-        format!("<< /Type /Annot /Subtype /3D /Rect [20 20 180 180] /3DD 5 0 R {extra} >>"),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} /MediaBox [0 0 200 300] >>", extras.len()),
         format!("<< /Type /3D /Subtype /{subtype} /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1),
     ];
+    for (i, extra) in extras.iter().enumerate() {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /Annots [{} 0 R] >>", 5 + 2 * i));
+        objs.push(format!("<< /Type /Annot /Subtype /3D /Rect [20 20 180 180] /3DD 3 0 R {extra} >>"));
+    }
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -322,6 +330,92 @@ fn an_edit_keeps_the_view_of_a_model_that_is_still_there() {
     assert_ne!(generation(&h), before);
     assert!(shows(&h));
     assert_eq!(camera(&h), turned);
+}
+
+/// Two pages show the same model, from different saved views: moving the pages takes each model's view with it.
+#[test]
+fn a_model_goes_with_its_page_when_the_pages_move() {
+    let side = TOP.replace("/OS 0.25", "/OS 0.5");
+    let (mut h, jobs) = open(pages("PRC", TRIANGLE, &[TOP, &side]));
+    settle(&mut h, &jobs);
+    let middle = at(&h, 100.0, 100.0);
+    click(&mut h, middle);
+    settle(&mut h, &jobs);
+    let (from, to) = (at(&h, 100.0, 100.0), at(&h, 140.0, 100.0));
+    drag(&mut h, from, to, PointerButton::Primary, Modifiers::NONE);
+    settle(&mut h, &jobs);
+    let views = |h: &App, key| match &models(h).models.get(&key)?.state {
+        State::Ready(view) => Some((view.orbit, view.home)),
+        _ => None,
+    };
+    let turned = views(&h, MODEL).expect("the first page's model shows");
+    assert_ne!(turned.0, turned.1);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::MovePages { pages: vec![1], to: 0 }), "the second page comes first");
+    settle(&mut h, &jobs);
+    assert!(!models(&h).models.contains_key(&MODEL), "the one now first was never clicked");
+    assert_eq!(views(&h, (1, 0)), Some(turned));
+}
+
+/// A picture still being drawn for a model that is then read anew must not show as the new one's.
+#[test]
+fn a_picture_of_the_model_read_before_is_not_taken_for_the_new_one() {
+    let (mut h, _jobs) = showing();
+    let ctx = h.ctx.clone();
+    let views = &mut h.state_mut().views[0].session.models;
+    let look = views.models[&MODEL].asked.unwrap();
+    let before = views.models[&MODEL].id;
+    let again = Model { asked: Some(look), ..Model::new(take_id(&mut views.next_id)) };
+    views.models.insert(MODEL, again);
+    let queue = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions { lanes: 0, ..QueueOptions::default() });
+    let picture = || Ok(ColorImage::filled([1, 1], egui::Color32::RED));
+    queue.submit(before, Priority::VISIBLE, move |_| (look, picture()));
+    queue.run_inline(1);
+    views.draws = Some(queue);
+    views.take_draws(&ctx);
+    assert!(views.models[&MODEL].texture.is_none(), "the old model's picture");
+    let now = views.models[&MODEL].id;
+    let queue = views.draws.as_ref().unwrap();
+    queue.submit(now, Priority::VISIBLE, move |_| (look, picture()));
+    queue.run_inline(1);
+    views.take_draws(&ctx);
+    assert!(views.models[&MODEL].texture.is_some(), "its own");
+}
+
+/// The button comes up under another tool, which the model never hears of: the drag is over all the same.
+#[test]
+fn a_drag_ends_when_the_tool_changes() {
+    let (mut h, jobs) = showing();
+    let (from, to) = (at(&h, 100.0, 100.0), at(&h, 140.0, 100.0));
+    h.hover_at(from);
+    h.run_steps(1);
+    button(&mut h, from, true, PointerButton::Primary, Modifiers::NONE);
+    h.hover_at(to);
+    h.run_steps(2);
+    assert!(models(&h).models[&MODEL].grabbed.is_some(), "dragged");
+    h.state_mut().quick_tool = crate::QuickTool::Hand;
+    h.run_steps(2);
+    button(&mut h, to, false, PointerButton::Primary, Modifiers::NONE);
+    h.state_mut().quick_tool = crate::QuickTool::Select;
+    settle(&mut h, &jobs);
+    assert!(models(&h).models[&MODEL].grabbed.is_none());
+}
+
+/// A model that can't be shown has nothing to zoom, so the wheel over it still scrolls the page once it is clicked.
+#[test]
+fn the_wheel_scrolls_the_page_over_a_model_that_failed() {
+    let (mut h, jobs) = open(pdf("PRC", "505243", AT_ONCE));
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "zoom", "240").unwrap();
+    settle(&mut h, &jobs);
+    let middle = at(&h, 100.0, 100.0);
+    click(&mut h, middle);
+    settle(&mut h, &jobs);
+    assert!(models(&h).is_focused(MODEL) && matches!(models(&h).shown(MODEL), Shown::Failed(_)));
+    let (page, middle) = (at(&h, 0.0, 0.0), at(&h, 100.0, 100.0));
+    scroll(&mut h, middle, -1.0);
+    settle(&mut h, &jobs);
+    assert_ne!(at(&h, 0.0, 0.0), page);
 }
 
 /// On a page turned a quarter to the right the model lies on its side, and a drag still turns it the way the pointer goes.

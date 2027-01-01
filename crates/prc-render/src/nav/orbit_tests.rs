@@ -307,7 +307,7 @@ fn saved_views() -> Vec<Camera> {
         .flat_map(|(dir, up)| {
             [Projection::Perspective { fov_y: 47.0 }, Projection::Orthographic { height: 3.0 }].map(|projection| {
                 let target = [0.3, -0.2, 0.1];
-                Camera { eye: sub(target, scale(dir, 6.0)), target, up, projection }
+                Camera { eye: sub(target, scale(dir, 6.0)), target, up, projection, near: None }
             })
         })
         .collect()
@@ -360,4 +360,37 @@ fn a_dragged_picture_follows_the_pointer() {
         // Half picture heights: right by 0.5 and down by 0.2.
         assert!((after[0] - before[0] - 0.5).abs() < 1e-9 && (after[1] - before[1] + 0.2).abs() < 1e-9, "{before:?} to {after:?}");
     }
+}
+
+/// A file can save a view wider than 179 degrees.
+#[test]
+fn a_very_wide_view_is_dragged_and_zoomed_with_the_pointer_too() {
+    let bounds = cube();
+    let camera = Camera { projection: Projection::Perspective { fov_y: 179.5 }, ..saved_views()[0] };
+    let mut orbit = Orbit::from_camera(&camera, [0.0; 3]).unwrap();
+    let before = shows(&orbit.camera(&bounds, 2.0, 1.4).unwrap(), [0.0; 3]);
+    orbit.drag_by(&bounds, 2.0, 1.4, [0.25, 0.1]);
+    let dragged = shows(&orbit.camera(&bounds, 2.0, 1.4).unwrap(), [0.0; 3]);
+    assert!((dragged[0] - before[0] - 0.5).abs() < 1e-9 && (dragged[1] - before[1] + 0.2).abs() < 1e-9, "{before:?} to {dragged:?}");
+    // The point turned about, at half picture heights `dragged`, is under the pointer there.
+    orbit.zoom_at(&bounds, 2.0, 1.4, 1.7, dragged.map(|v| v / 2.0));
+    let zoomed = shows(&orbit.camera(&bounds, 2.0, 1.4).unwrap(), [0.0; 3]);
+    assert!((zoomed[0] - dragged[0]).abs() < 1e-9 && (zoomed[1] - dragged[1]).abs() < 1e-9, "{dragged:?} to {zoomed:?}");
+}
+
+/// The saved view's own target is 10 ahead and the model's centre 200,000: what lies 1 ahead must still show.
+#[test]
+fn turning_about_a_far_point_does_not_clip_what_the_saved_view_shows() {
+    let projection = Projection::Perspective { fov_y: 30.0 };
+    let camera = Camera { eye: [0.0; 3], target: [0.0, 0.0, 10.0], up: [0.0, 1.0, 0.0], projection, near: None };
+    let bounds = Bounds { min: [-1.0, -1.0, 1.0], max: [1.0, 1.0, 399_999.0] };
+    let mut orbit = Orbit::from_camera(&camera, bounds.centre()).unwrap();
+    let first = orbit.camera(&bounds, 2e5, 1.0).unwrap();
+    assert!((near(&first) - near(&camera)).abs() < 1e-12, "{first:?}");
+    // Halfway to the point it starts half as far off, as any view does.
+    orbit.zoom_at(&bounds, 2e5, 1.0, 2.0, [0.0; 2]);
+    assert!((near(&orbit.camera(&bounds, 2e5, 1.0).unwrap()) - near(&camera) / 2.0).abs() < 1e-12);
+    // Fitted again, it is the default for its own target.
+    orbit.refit();
+    assert_eq!(orbit.camera(&bounds, 2e5, 1.0).unwrap().near, None);
 }

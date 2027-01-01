@@ -1763,6 +1763,10 @@ fn model_input(ui: &egui::Ui, session: &mut PageSession, cx: &PageBodyCx<'_>, bo
     let geo = cx.geometry(body);
     let now = ui.input(|i| i.time);
     session.models.note_focus(parts.active);
+    // Under another tool the models take no presses, so the end of a drag would not reach them.
+    if cx.tool != QuickTool::Select || cx.preparing {
+        session.models.let_go();
+    }
     if let Some((Owner::Model3d { index }, page)) = parts.activated {
         session.models.activate((page, index));
     }

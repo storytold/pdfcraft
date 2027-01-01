@@ -18,6 +18,11 @@ pub(crate) struct Corner {
 /// The perspective near plane, as a fraction of the eye-to-target distance.
 pub(crate) const NEAR_FRACTION: f64 = 1e-4;
 
+/// Where `camera`'s perspective view starts to show the model: its own distance, or the default for its target.
+pub(crate) fn near(camera: &Camera) -> f64 {
+    camera.near.filter(|n| n.is_finite() && *n > 0.0).unwrap_or_else(|| length(sub(camera.target, camera.eye)) * NEAR_FRACTION)
+}
+
 pub(crate) enum View {
     /// `focal` = 1 / tan(fov_y / 2); `near` = the clip distance.
     Perspective {
@@ -45,8 +50,7 @@ impl View {
                 if !focal.is_finite() {
                     return Err(RenderError::Camera("the field of view is too small"));
                 }
-                let distance = length(sub(camera.target, camera.eye));
-                Ok(View::Perspective { focal, aspect, near: (distance * NEAR_FRACTION).max(f64::MIN_POSITIVE) })
+                Ok(View::Perspective { focal, aspect, near: near(camera).max(f64::MIN_POSITIVE) })
             }
             Projection::Orthographic { height } => {
                 if !(height.is_finite() && height > 0.0) {

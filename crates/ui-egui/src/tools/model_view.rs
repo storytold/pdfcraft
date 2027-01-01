@@ -56,11 +56,14 @@ pub(crate) enum ModelStep {
 pub(crate) struct ModelViews {
     models: HashMap<ModelKey, Model>,
     /// Reads models, one at a time; keyed by the document's edit generation too, since an edit can renumber them.
-    reads: Option<JobQueue<(ModelKey, u64), Result<Read, Unreadable>>>,
-    /// Draws pictures, one at a time.
-    draws: Option<JobQueue<ModelKey, Drawn>>,
-    /// The edit generation the models were read, or last checked, at.
-    generation: u64,
+    reads: Option<JobQueue<(ModelKey, Option<u64>), Result<Read, Unreadable>>>,
+    /// Draws pictures, one at a time; keyed by [`Model::id`], so none is taken for a model read since.
+    draws: Option<JobQueue<u64, Drawn>>,
+    /// The edit generation the models were read, or last checked, at, and the annotations listed then.
+    generation: Option<u64>,
+    listed: Vec<Annot3d>,
+    /// The next [`Model::id`].
+    next_id: u64,
     /// The model that has the key focus, which the wheel zooms.
     focused: Option<ModelKey>,
 }
@@ -103,6 +106,8 @@ struct Scene {
 }
 
 struct Model {
+    /// Its own, and another once it is read anew.
+    id: u64,
     state: State,
     /// Whether a job to read it, or to check that it is still this model, has been asked for at this generation.
     asked_read: bool,
@@ -231,7 +236,8 @@ impl ModelViews {
     /// Shows the model `key`; one that failed is read again.
     pub(crate) fn activate(&mut self, key: ModelKey) {
         if self.models.get(&key).is_none_or(|m| matches!(m.state, State::Failed(_))) {
-            self.models.insert(key, Model::new());
+            let model = Model::new(take_id(&mut self.next_id));
+            self.models.insert(key, model);
         }
     }
 
@@ -263,8 +269,10 @@ impl ModelViews {
                 return;
             }
         };
-        // By where the pointer is, so a pass that reads the same phase twice moves the model once.
-        let last = model.grabbed.replace(pos).unwrap_or(start.origin);
+        // By where the pointer is, so a pass that reads the same phase twice moves the model once. A drag let go of
+        // (`let_go`) and then read again goes on from where the pointer is.
+        let from = if matches!(press.phase, PressPhase::DragStart { .. }) { start.origin } else { pos };
+        let last = model.grabbed.replace(pos).unwrap_or(from);
         let State::Ready(view) = &mut model.state else { return };
         if pos == last {
             return;
@@ -276,6 +284,13 @@ impl ModelViews {
             view.turn(by.map(|v| v * std::f64::consts::PI));
         }
         model.moving_until = now + SETTLE;
+    }
+
+    /// Ends any drag: its release will not come.
+    pub(crate) fn let_go(&mut self) {
+        for model in self.models.values_mut() {
+            model.grabbed = None;
+        }
     }
 
     /// Zooms the model `key` by `scroll` points of wheel about the screen point `at`.
@@ -361,28 +376,38 @@ impl ModelViews {
             model.asked = Some(look);
             let scene = Arc::clone(&view.scene);
             let queue = self.draws.get_or_insert_with(|| JobQueue::new(Arc::clone(jobs), wake.clone(), options("draw-3d-model")));
-            queue.submit((annot.page, annot.index), Priority::VISIBLE, move |_| (look, scene.draw(&look)));
+            queue.submit(model.id, Priority::VISIBLE, move |_| (look, scene.draw(&look)));
         }
         // A job that ran at once (the web, or a host that runs them inline) shows in this pass.
         self.take_draws(ctx);
         self.forget_old(now);
+        if let Some(queue) = &self.draws {
+            queue.reprioritize(|id, priority| self.models.values().any(|m| m.id == *id).then_some(priority));
+        }
     }
 
-    /// After an edit, a model the document no longer lists is dropped, and the others are read again to tell whether
-    /// each is still the model at its place. They show meanwhile.
+    /// After an edit, each model goes with its annotation to where that now is, and is dropped when the document no
+    /// longer lists it. Those left are read again to tell whether each is still the same model. They show meanwhile.
     fn check_edits(&mut self, doc: &pdfcraft_engine::Document) {
         let generation = doc.edit_generation();
-        if self.generation == generation {
+        if self.generation == Some(generation) {
             return;
         }
-        self.generation = generation;
-        let listed = &doc.info.annots_3d;
-        self.models.retain(|key, _| listed.iter().any(|a| (a.page, a.index) == *key && a.format == Format3d::Prc));
-        for model in self.models.values_mut() {
-            model.asked_read = false;
+        self.generation = Some(generation);
+        let before = std::mem::replace(&mut self.listed, doc.info.annots_3d.clone());
+        for (key, mut model) in std::mem::take(&mut self.models) {
+            let was = before.iter().find(|a| (a.page, a.index) == key);
+            let same = self.listed.iter().filter(|a| a.format == Format3d::Prc && was.is_none_or(|was| same_annotation(was, a)));
+            // An annotation can be listed twice: its place now is the one it had, if that is still it.
+            let now = same.map(|a| (a.page, a.index)).min_by_key(|now| *now != key);
+            // One asked for before the first look at the list has only its place to go by.
+            if let Some(now) = now.filter(|now| was.is_some() || *now == key) {
+                model.asked_read = false;
+                self.models.insert(now, model);
+            }
         }
         if let Some(queue) = &self.reads {
-            queue.reprioritize(|(_, at), priority| (*at == generation).then_some(priority));
+            queue.reprioritize(|(_, at), priority| (*at == Some(generation)).then_some(priority));
         }
     }
 
@@ -412,7 +437,7 @@ impl ModelViews {
                 Ok(Read::New(scene)) => View::opening(scene, annot).map_or_else(State::Failed, |view| State::Ready(Box::new(view))),
                 Err(why) => State::Failed(why.text()),
             };
-            *model = Model { state, asked_read: true, seen: model.seen, ..Model::new() };
+            *model = Model { state, asked_read: true, seen: model.seen, ..Model::new(take_id(&mut self.next_id)) };
         }
     }
 
@@ -422,8 +447,8 @@ impl ModelViews {
         queue.run_inline(1);
         while let Some(done) = queue.try_recv() {
             let (look, picture) = done.result;
-            // A picture of a model since read again, or of one no longer shown, was asked for by neither.
-            let Some(model) = self.models.get_mut(&done.key).filter(|m| m.asked.is_some()) else { continue };
+            // One asked for a model since read anew, or no longer shown, is no one's.
+            let Some(model) = self.models.values_mut().find(|m| m.id == done.key) else { continue };
             match picture {
                 Ok(image) => {
                     match &mut model.texture {
@@ -456,13 +481,28 @@ impl ModelViews {
     }
 }
 
+fn take_id(next: &mut u64) -> u64 {
+    *next += 1;
+    *next
+}
+
+/// Whether `now`, listed after an edit, is the annotation `was`, listed before it. One that is no object of its own is
+/// told by where and how it shows.
+fn same_annotation(was: &Annot3d, now: &Annot3d) -> bool {
+    match (was.object, now.object) {
+        (None, None) => was.page == now.page && was.rect == now.rect && was.view == now.view,
+        (was, now) => was == now,
+    }
+}
+
 fn options(name: &'static str) -> QueueOptions {
     QueueOptions { lanes: if cfg!(target_arch = "wasm32") { 0 } else { 1 }, name, ..QueueOptions::default() }
 }
 
 impl Model {
-    fn new() -> Self {
+    fn new(id: u64) -> Self {
         Model {
+            id,
             state: State::Loading,
             asked_read: false,
             texture: None,
@@ -595,7 +635,9 @@ pub(crate) fn parts(views: &ModelViews, info: &DocInfo, page: usize, xf: &PageXf
             let notice = views.shown(key).notice(model.format);
             let title = tl!("3D model (PRC)");
             let part = part.named(if notice.is_empty() { title.to_owned() } else { format!("{title}: {notice}") });
-            let zooms = views.is_focused(key) && pointer.is_some_and(|at| bounds.contains(at));
+            // One not shown, loading or failed has nothing to zoom: the page scrolls.
+            let ready = matches!(views.models.get(&key), Some(Model { state: State::Ready(_), .. }));
+            let zooms = ready && views.is_focused(key) && pointer.is_some_and(|at| bounds.contains(at));
             Some(if zooms { part.takes_wheel() } else { part })
         })
         .filter(|part| matches!(&part.shape, HitShape::Rect(rect) if rect.is_positive()))

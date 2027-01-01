@@ -80,6 +80,8 @@ pub struct Camera {
     pub up: [f64; 3],
     /// The projection.
     pub projection: Projection,
+    /// How far from the eye a perspective view starts to show the model; `None` for 1/10,000 of the way to the target.
+    pub near: Option<f64>,
 }
 
 /// An axis-aligned box around every point a set of meshes draws.
@@ -213,7 +215,7 @@ impl Camera {
         if !lens_usable {
             return Err(RenderError::Camera("the view's scale is out of range"));
         }
-        let camera = Camera { eye, target, up, projection };
+        let camera = Camera { eye, target, up, projection, near: None };
         camera.basis()?;
         Ok(camera)
     }
@@ -267,7 +269,7 @@ impl Camera {
             let height = ((y1 - y0).max((x1 - x0) / aspect) * FIT_MARGIN).max(floor);
             (Projection::Orthographic { height }, 2.0 * radius)
         };
-        let camera = Camera { eye: sub(target, scale(dir, distance)), target, up, projection };
+        let camera = Camera { eye: sub(target, scale(dir, distance)), target, up, projection, near: None };
         camera.basis()?;
         Ok(camera)
     }
@@ -367,7 +369,7 @@ pub enum RenderError {
 /// nearer surfaces hide farther ones. Opaque triangles are drawn first; translucent ones are then
 /// blended over them, hidden by nearer opaque surfaces but not by each other, in mesh order; fully
 /// transparent ones are not drawn. Triangles with a non-finite or out-of-range vertex are skipped.
-/// A perspective camera clips at a near plane 1/10,000 of the way from the eye to the target, so
+/// A perspective camera clips at its [`Camera::near`], by default 1/10,000 of the way from the eye to the target, so
 /// what lies behind the eye, or in front of it but nearer than that, is not drawn; an orthographic
 /// camera does not clip.
 ///

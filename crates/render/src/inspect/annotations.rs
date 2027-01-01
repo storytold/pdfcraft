@@ -197,13 +197,13 @@ fn spend_remote(target: LinkTarget, budget: &mut usize) -> Option<LinkTarget> {
 impl<'a> Inspector<'a> {
     /// Lists annotation `d`, of `subtype`, in `info.annots_3d` when it is a shown 3D annotation,
     /// up to [`MAX_ANNOTS_3D`]. Hidden (2) and NoView (32) annotations are not shown (§12.5.3).
-    fn list_model_3d(&self, info: &mut DocInfo, page: usize, index: usize, d: &Dictionary, subtype: &str) {
+    fn list_model_3d(&self, info: &mut DocInfo, (page, index): (usize, usize), entry: &Object, d: &Dictionary, subtype: &str) {
         if subtype != "3D" {
             return;
         }
         let flags = d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0);
         if flags & (2 | 32) == 0 && info.annots_3d.len() < MAX_ANNOTS_3D {
-            info.annots_3d.push(self.model_3d(page, index, d));
+            info.annots_3d.push(self.model_3d(page, index, entry, d));
         }
     }
 
@@ -221,18 +221,19 @@ impl<'a> Inspector<'a> {
     /// `DocInfo::annots_3d` are, whether or not that list shows it. `None` when the entry isn't a
     /// 3D annotation by the list's `/Type` and `/Subtype` rules.
     pub(super) fn annot_3d_at(&self, page: usize, index: usize) -> Option<Annot3d> {
-        let d = self.dict(self.annotations_on(page)?.get(index)?)?;
+        let entry = self.annotations_on(page)?.get(index)?;
+        let d = self.dict(entry)?;
         if self.not_an_annotation(d) || self.name(d, b"Subtype").as_deref() != Some("3D") {
             return None;
         }
-        Some(self.model_3d(page, index, d))
+        Some(self.model_3d(page, index, entry, d))
     }
 
     /// The format of a 3D annotation's model: its `/3DD` stream's `/Subtype`, following one 3D
     /// reference dictionary (`/Type /3DRef`, a stream another annotation shares; §13.6.3) to the
     /// stream its `/3D` names, as `pdfcraft_annot::model_3d` does. Only a dictionary is a
     /// reference, and only a stream is a model, so both read the same stream or none.
-    fn model_3d(&self, page: usize, index: usize, annot: &Dictionary) -> Annot3d {
+    fn model_3d(&self, page: usize, index: usize, entry: &Object, annot: &Dictionary) -> Annot3d {
         let rect = self.rect4(annot.get(b"Rect").unwrap_or(&Object::Null));
         // Only the stream's dictionary is read: the model's data is not copied and kept.
         let stream = annot.get(b"3DD").ok().and_then(|o| self.model_stream(o, true));
@@ -249,7 +250,8 @@ impl<'a> Inspector<'a> {
         };
         let activation = annot.get(b"3DA").ok().and_then(|a| self.dict(a)).and_then(|a| self.name(a, b"A"));
         let activates_itself = matches!(activation.as_deref(), Some("PO" | "PV"));
-        Annot3d { page, index, rect, format, view: chosen.and_then(|v| self.view_3d(v)), activates_itself }
+        let object = entry.as_reference().ok();
+        Annot3d { page, index, object, rect, format, view: chosen.and_then(|v| self.view_3d(v)), activates_itself }
     }
 
     /// The dictionary of the 3D stream `o` names: the stream itself, or, when `follow` and `o` is a 3D
@@ -456,7 +458,7 @@ impl<'a> Inspector<'a> {
                 continue;
             }
             // A 3D annotation is listed as a model, then skipped as a non-comment below.
-            self.list_model_3d(info, page, index, d, &subtype);
+            self.list_model_3d(info, (page, index), a, d, &subtype);
             // Not comments: form widgets, pop-ups and non-markup annotations such as the
             // Screen annotation that drives a LaTeX `animate` player (keep in step with
             // `pdfcraft_annot::is_comment_subtype`).

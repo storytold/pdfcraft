@@ -31,7 +31,7 @@ orbit.camera(&Bounds, nav::reach(&[WorldMesh], &Bounds), aspect) -> Result<Camer
 - A triangle's own colour wins over its mesh's, which wins over `RenderOptions::colour`.
 - Opaque triangles are drawn first, then translucent ones blended over them; alpha 0 is not drawn.
 - `Lighting::Headlight` (default) shades by the angle to the view direction; `Lighting::Unlit` draws flat colour.
-- Perspective triangles are clipped at a near plane 1/10,000 of the eye-to-target distance from the eye; orthographic views are not clipped.
+- Perspective triangles are clipped at a near plane `Camera::near` from the eye, by default 1/10,000 of the eye-to-target distance; orthographic views are not clipped.
 - `MAX_RENDER_PIXELS` (2^24, about 16 MP) bounds the image: at most 64 MB of RGBA plus 128 MB of depth.
   A large render's worker threads (at most 8, one on wasm32) take up to 256 MB more while it runs, whatever the image; the
   pixels don't depend on how many there are.

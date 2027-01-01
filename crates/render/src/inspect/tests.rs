@@ -842,16 +842,64 @@ fn models_3d_are_listed_with_their_format_and_view_and_not_as_comments() {
         info.annots_3d,
         [
             // `/3DV /D`: the stream's `/DV`, its second view.
-            Annot3d { page: 0, index: 1, rect: [50.0, 50.0, 750.0, 550.0], format: Format3d::Prc, view: Some(default), activates_itself: true },
+            Annot3d {
+                page: 0,
+                index: 1,
+                object: Some((6, 0)),
+                rect: [50.0, 50.0, 750.0, 550.0],
+                format: Format3d::Prc,
+                view: Some(default),
+                activates_itself: true
+            },
             // No data, so no views to name.
-            Annot3d { page: 0, index: 2, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::Unknown, view: None, activates_itself: false },
-            Annot3d { page: 1, index: 0, rect: [100.0, 200.0, 300.0, 400.0], format: Format3d::U3d, view: Some(front), activates_itself: false },
+            Annot3d {
+                page: 0,
+                index: 2,
+                object: Some((7, 0)),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                format: Format3d::Unknown,
+                view: None,
+                activates_itself: false
+            },
+            Annot3d {
+                page: 1,
+                index: 0,
+                object: Some((8, 0)),
+                rect: [100.0, 200.0, 300.0, 400.0],
+                format: Format3d::U3d,
+                view: Some(front),
+                activates_itself: false
+            },
             // No `/3DV`: the shared stream's `/DV`, its second view.
-            Annot3d { page: 1, index: 1, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::U3d, view: Some(default), activates_itself: true },
+            Annot3d {
+                page: 1,
+                index: 1,
+                object: Some((13, 0)),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                format: Format3d::U3d,
+                view: Some(default),
+                activates_itself: true
+            },
             // A stream is the model itself, so its `/3D` is not followed to the PRC stream.
-            Annot3d { page: 1, index: 2, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::U3d, view: None, activates_itself: false },
+            Annot3d {
+                page: 1,
+                index: 2,
+                object: Some((14, 0)),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                format: Format3d::U3d,
+                view: None,
+                activates_itself: false
+            },
             // A reference to a dictionary names no model.
-            Annot3d { page: 1, index: 3, rect: [0.0, 0.0, 10.0, 10.0], format: Format3d::Unknown, view: None, activates_itself: false },
+            Annot3d {
+                page: 1,
+                index: 3,
+                object: Some((15, 0)),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                format: Format3d::Unknown,
+                view: None,
+                activates_itself: false
+            },
         ]
     );
     assert_eq!(info.annotations.iter().map(|a| a.subtype.as_str()).collect::<Vec<_>>(), ["Text"]);

@@ -22,7 +22,7 @@ fn painted(m: WorldMesh, colour: Option<[u8; 4]>) -> WorldMesh {
 }
 
 fn ortho(height: f64) -> Camera {
-    Camera { eye: [0.0, 0.0, 10.0], target: [0.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height } }
+    Camera { eye: [0.0, 0.0, 10.0], target: [0.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height }, near: None }
 }
 
 fn small() -> RenderOptions {
@@ -280,7 +280,8 @@ fn a_huge_square_is_drawn() {
 
 #[test]
 fn a_camera_very_far_away_still_draws() {
-    let camera = Camera { eye: [0.0, 0.0, 1e200], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 30.0 } };
+    let camera =
+        Camera { eye: [0.0, 0.0, 1e200], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 30.0 }, near: None };
     let image = render(&[quad(0.0, 1e199, 0.0)], &camera, &small()).unwrap();
     // The headlight meets the square almost head-on at the centre pixel.
     let [r, _, _, a] = pixel(&image, 20, 20);
@@ -338,7 +339,8 @@ fn an_on_screen_triangle_is_drawn_when_projecting_it_would_overflow() {
     let wide = RenderOptions { width: 30, height: 10, ..RenderOptions::default() };
     let drawn = |image: &Image| image.rgba.chunks(4).filter(|px| px != &[255, 255, 255, 255]).count();
     // A tiny field of view: x times the focal length (about 1.1e300) overflows, though x over z does not.
-    let camera = Camera { eye: [0.0; 3], target: [0.0, 0.0, 1e308], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 1e-298 } };
+    let camera =
+        Camera { eye: [0.0; 3], target: [0.0, 0.0, 1e308], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 1e-298 }, near: None };
     let far = mesh(vec![[1.5e8, -3e7, 1e308], [2.5e8, -3e7, 1e308], [2e8, 3e7, 1e308]], vec![[0, 1, 2]]);
     assert!(drawn(&render(&[WorldMesh::new(far)], &camera, &wide).unwrap()) > 0);
     // Half the orthographic height times the aspect ratio overflows.
@@ -427,9 +429,10 @@ fn drawing_on_several_cores_gives_the_same_picture_as_on_one() {
         meshes.push(painted(WorldMesh::new(mesh(positions, triangles)), Some([(k * 6) as u8, 200, 90, alpha])));
     }
     let options = RenderOptions { width: 61, height: 47, ..RenderOptions::default() };
-    for camera in
-        [ortho(5.0), Camera { eye: [1.0, -2.0, 6.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 50.0 } }]
-    {
+    for camera in [
+        ortho(5.0),
+        Camera { eye: [1.0, -2.0, 6.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 50.0 }, near: None },
+    ] {
         let one = render_in(&meshes, &camera, &options, Some(1), MAX_RENDER_WORK).unwrap();
         for workers in [2, 3, 7] {
             assert_eq!(render_in(&meshes, &camera, &options, Some(workers), MAX_RENDER_WORK).unwrap(), one, "{workers} workers");
@@ -478,7 +481,8 @@ fn a_pixel_with_no_usable_depth_is_the_same_on_any_number_of_cores() {
     let (a, b, c) = ([-1.6e308, 0.0, -1.2e308], [-1.2e308, 0.0, -1.6e308], [-1.4e308, -2e307, -1.4e308]);
     let one_of = |corners| WorldMesh::new(mesh(corners, vec![[0, 1, 2]]));
     let meshes = [one_of(vec![a; 3]), painted(one_of(vec![a, b, c]), Some([200, 0, 0, 255]))];
-    let camera = Camera { eye: [0.0; 3], target: [1.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height: 1e308 } };
+    let camera =
+        Camera { eye: [0.0; 3], target: [1.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height: 1e308 }, near: None };
     let options = RenderOptions { width: 64, height: 63, lighting: Lighting::Unlit, ..RenderOptions::default() };
     let one = render_in(&meshes, &camera, &options, Some(1), MAX_RENDER_WORK).unwrap();
     assert!(one.rgba.chunks(4).any(|px| px == [200, 0, 0, 255]), "some of it shows");

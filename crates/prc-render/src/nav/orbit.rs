@@ -8,6 +8,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use super::axes::{Axis, Upright};
 use crate::WorldMesh;
+use crate::raster::near;
 use crate::render::{Bounds, Camera, Projection, RenderError, vertices};
 use crate::vec3::{Vec3, add, cross, dot, length, normalize, scale, sub};
 
@@ -84,6 +85,8 @@ struct Anchor {
     point: Vec3,
     distance: f64,
     offset: [f64; 2],
+    /// Where the view anchored starts to show the model ([`Camera::near`]), which the point picked doesn't change.
+    near: Option<f64>,
 }
 
 impl Anchor {
@@ -275,7 +278,8 @@ impl Orbit {
         };
         let taken = distance.is_finite() && distance > 0.0 && offset.iter().all(|c| c.is_finite());
         if taken {
-            self.anchor = Some(Anchor { point, distance, offset });
+            let near = matches!(camera.projection, Projection::Perspective { .. }).then(|| near(camera));
+            self.anchor = Some(Anchor { point, distance, offset, near });
             (self.zoom, self.pan) = (1.0, [0.0; 2]);
         }
         taken
@@ -339,6 +343,7 @@ impl Orbit {
         let target = add(camera.target, scale(add(scale(right, x), scale(image_up, y)), radius(bounds)));
         camera.eye = add(target, scale(sub(camera.eye, camera.target), 1.0 / self.zoom));
         camera.target = target;
+        camera.near = camera.near.map(|near| near / self.zoom);
         if let Projection::Orthographic { height } = camera.projection {
             camera.projection = Projection::Orthographic { height: height / self.zoom };
         }
@@ -401,7 +406,7 @@ fn fitted(centre: Vec3, reach: f64, dir: Vec3, up: Vec3, (perspective, fov_y): (
     } else {
         (2.0 * r, Projection::Orthographic { height: 2.0 * r / aspect.min(1.0) })
     };
-    Camera { eye: sub(centre, scale(dir, distance)), target: centre, up, projection }
+    Camera { eye: sub(centre, scale(dir, distance)), target: centre, up, projection, near: None }
 }
 
 /// The camera looking along `dir` that shows `anchor`'s point at its depth and offset.
@@ -412,7 +417,7 @@ fn about(anchor: Anchor, dir: Vec3, (right, image_up): (Vec3, Vec3), up: Vec3, (
     } else {
         Projection::Orthographic { height: 2.0 * anchor.distance * half_fov(fov_y).tan() }
     };
-    Camera { eye: sub(base, scale(dir, anchor.distance)), target: base, up, projection }
+    Camera { eye: sub(base, scale(dir, anchor.distance)), target: base, up, projection, near: anchor.near }
 }
 
 /// The model's radius, or 1 for a model with no extent.
@@ -427,7 +432,7 @@ fn radius(bounds: &Bounds) -> f64 {
 fn visible_height(camera: &Camera) -> f64 {
     match camera.projection {
         Projection::Orthographic { height } => height,
-        Projection::Perspective { fov_y } => 2.0 * length(sub(camera.eye, camera.target)) * (fov_y.min(179.0).to_radians() / 2.0).tan(),
+        Projection::Perspective { fov_y } => 2.0 * length(sub(camera.eye, camera.target)) * half_fov(fov_y).tan(),
     }
 }
 
