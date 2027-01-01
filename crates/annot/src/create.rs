@@ -315,6 +315,17 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
+/// Give the border style `bs` (`/BS`) these dash lengths: `/S /D` with its `/D` (Table 168), solid for none.
+pub(crate) fn set_dash(bs: &mut Dict, dash: &[f64]) {
+    if dash.is_empty() {
+        bs.set(b"S".to_vec(), Object::name("S"));
+        bs.remove(b"D");
+    } else {
+        bs.set(b"S".to_vec(), Object::name("D"));
+        bs.set(b"D".to_vec(), Object::Array(dash.iter().copied().map(Object::Real).collect()));
+    }
+}
+
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
@@ -332,9 +343,11 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     set_part_keys(&mut d, appearance::PartOpacity { line, fill, text });
     let border = |d: &mut Dict| {
         let mut bs = Dict::new();
-        bs.set(b"W".to_vec(), Object::Real(style.width.max(0.0)));
-        bs.set(b"S".to_vec(), Object::name("S"));
+        let width = style.width.max(0.0);
+        bs.set(b"W".to_vec(), Object::Real(width));
+        set_dash(&mut bs, &style.line.pattern(width));
         d.set(b"BS".to_vec(), Object::Dict(bs));
+        style.line.mark(d);
     };
     let mut popup = None;
     match &new.shape {

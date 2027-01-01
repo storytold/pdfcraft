@@ -1,5 +1,5 @@
 use super::create::normalize;
-use super::{Dict, ObjRef, appearance};
+use super::{Dict, ObjRef, Object, appearance};
 
 pub type Rgb = [f64; 3];
 
@@ -602,6 +602,103 @@ pub struct Style {
     pub fill_opacity: Option<f64>,
     /// A text box's text's own opacity, 0–1 (`/PCTextOpacity`); `None`: as the fill's.
     pub text_opacity: Option<f64>,
+    /// The line's pattern (`/BS /S /D` with its `/D`).
+    pub line: LineType,
+}
+
+/// A line's pattern: solid, or one of the drafting line types, its dashes scaled with the line's
+/// weight so a heavy line still reads as dashed. Written as a dashed border (`/BS /S /D`), which
+/// every viewer draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineType {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    DashDot,
+    Centre,
+    Hidden,
+}
+
+impl LineType {
+    pub const ALL: [LineType; 6] = [Self::Solid, Self::Dashed, Self::Dotted, Self::DashDot, Self::Centre, Self::Hidden];
+
+    /// Its name in settings and files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dashed => "dashed",
+            Self::Dotted => "dotted",
+            Self::DashDot => "dashdot",
+            Self::Centre => "centre",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "solid" => Self::Solid,
+            "dashed" => Self::Dashed,
+            "dotted" => Self::Dotted,
+            "dashdot" | "dash-dot" => Self::DashDot,
+            "centre" | "center" => Self::Centre,
+            "hidden" => Self::Hidden,
+            _ => return None,
+        })
+    }
+
+    /// Dash and gap lengths for a weight of one point.
+    fn base(self) -> &'static [f64] {
+        match self {
+            Self::Solid => &[],
+            Self::Dashed => &[4.0, 2.0],
+            Self::Dotted => &[1.0, 1.5],
+            Self::DashDot => &[6.0, 2.0, 1.0, 2.0],
+            Self::Centre => &[10.0, 2.0, 2.0, 2.0],
+            Self::Hidden => &[2.0, 1.5],
+        }
+    }
+
+    /// The dash array (points) for a line `width` points wide: the pattern scaled by the weight
+    /// (at least one point); empty for a solid line.
+    pub fn pattern(self, width: f64) -> Vec<f64> {
+        let k = if width.is_finite() { width.max(1.0) } else { 1.0 };
+        self.base().iter().map(|v| v * k).collect()
+    }
+
+    /// Say in the comment `d` that its dash is this type's (`/PCLineType`), so a new weight may scale it: another
+    /// program's dash can have the same lengths.
+    pub(crate) fn mark(self, d: &mut Dict) {
+        if self == Self::Solid {
+            d.remove(b"PCLineType");
+        } else {
+            d.set(b"PCLineType".to_vec(), Object::name(self.key()));
+        }
+    }
+
+    /// The type whose dash PdfCraft gave the comment `d`, when `dash` on a line `width` wide still is that.
+    pub(crate) fn marked(d: &Dict, dash: &[f64], width: f64) -> Option<Self> {
+        let key = String::from_utf8_lossy(d.name(b"PCLineType")?).into_owned();
+        Self::exact(dash, width).filter(|t| t.key() == key)
+    }
+
+    /// The line type whose pattern `dash` is on a line `width` wide; `None` for any other dash.
+    fn exact(dash: &[f64], width: f64) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| {
+            let p = t.pattern(width);
+            p.len() == dash.len() && p.iter().zip(dash).all(|(a, b)| (a - b).abs() < 1e-3)
+        })
+    }
+
+    /// The line type the comment `d` is shown with: Solid without a dash, Dashed for a dash of another program's.
+    pub(crate) fn of(d: &Dict) -> Self {
+        appearance::dash_lengths(d).map_or(Self::Solid, |dash| Self::marked(d, &dash, appearance::border_width(d)).unwrap_or(Self::Dashed))
+    }
+
+    /// Whether the comment `d` has a dash of another program's.
+    pub(crate) fn is_foreign(d: &Dict) -> bool {
+        appearance::dash_lengths(d).is_some_and(|dash| Self::marked(d, &dash, appearance::border_width(d)).is_none())
+    }
 }
 
 /// The style properties changed by one annotation edit. `None` leaves a property unchanged.
@@ -611,11 +708,12 @@ pub struct StyleChange {
     pub opacity: Option<f64>,
     pub width: Option<f64>,
     pub endings: Option<Vec<LineEnding>>,
+    pub line: Option<LineType>,
 }
 
 impl StyleChange {
     pub fn new(color: Option<Rgb>, opacity: Option<f64>, width: Option<f64>, endings: Option<Vec<LineEnding>>) -> Self {
-        Self { color, opacity, width, endings }
+        Self { color, opacity, width, endings, line: None }
     }
 }
 
@@ -642,6 +740,7 @@ impl Default for Style {
             text_opacity: None,
             border_color: None,
             border_shape: BorderShape::Rectangle,
+            line: LineType::Solid,
         }
     }
 }

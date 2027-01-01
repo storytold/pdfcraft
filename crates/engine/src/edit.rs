@@ -297,6 +297,8 @@ pub enum Edit {
         width: Option<f64>,
         /// Line or polyline: two endings. Callout: one. `None` leaves `/LE` unchanged.
         endings: Option<Vec<pdfcraft_annot::LineEnding>>,
+        /// The line's pattern, for a comment drawn with a line.
+        line: Option<pdfcraft_annot::LineType>,
     },
     /// Fill a rectangle, oval or polygon comment, or remove its fill (`None`).
     FillAnnotation {

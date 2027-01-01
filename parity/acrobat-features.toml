@@ -4084,8 +4084,8 @@ milestone = "M5"
 status = "shipped"
 commands = ["comment.note"]
 tools = ["comment_edit"]
-evidence = ["crates/annot/src/tests.rs::restyle_and_resize_redraw_the_appearance", "crates/ui-egui/tests/it/comments.rs::the_opacity_set_for_a_tool_goes_into_its_new_comments", "crates/ui-egui/tests/it/comments.rs::the_quick_bar_colour_changes_the_selected_comment", "crates/ui-egui/tests/it/comments.rs::the_quick_bar_colour_changes_the_selected_arrow"]
-notes = "quick-bar colour swatches immediately recolour a selected comment made with the active tool, and set the tool default; fill colour (rectangle, oval, polygon, cloud), opacity (10–100 %) and line thickness per tool; colour from the context menu"
+evidence = ["crates/annot/src/tests.rs::restyle_and_resize_redraw_the_appearance", "crates/ui-egui/tests/it/comments.rs::the_opacity_set_for_a_tool_goes_into_its_new_comments", "crates/ui-egui/tests/it/comments.rs::the_quick_bar_colour_changes_the_selected_comment", "crates/ui-egui/tests/it/comments.rs::the_quick_bar_colour_changes_the_selected_arrow", "crates/ui-egui/tests/it/comments.rs::a_shape_takes_a_pen_weight_and_a_line_type", "crates/annot/src/tests.rs::line_types_are_dashed_borders_that_follow_the_weight", "crates/automation/tests/it/automation.rs::lines_and_measurements_take_a_line_type_through_the_tools"]
+notes = "quick-bar colour swatches immediately recolour a selected comment made with the active tool, and set the tool default; fill colour (rectangle, oval, polygon, cloud), opacity (10–100 %) and line thickness per tool; a pen weight in mm and a line type (solid, dashed, dotted, dash-dot, centre, hidden: `/BS /S /D`, its dashes scaled with the weight) per tool and for the selected comment, also in Comment Properties and comment_add/comment_edit line_type; colour from the context menu"
 
 [[feature]]
 id = "comment.lock-comment"
