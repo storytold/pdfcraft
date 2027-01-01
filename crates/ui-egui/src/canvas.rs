@@ -287,6 +287,8 @@ pub struct DocView {
     grid_reveal: Option<usize>,
     /// The bookmarks open in the Bookmarks panel, by their path in the outline.
     pub(crate) bookmarks_open: OpenSet<Vec<usize>>,
+    /// The radio button and check box groups open in the Fields panel, by name.
+    pub(crate) fields_open: OpenSet<String>,
     /// How many Apply redactions steps are in effect in this view. While it is above 0, Save
     /// proposes the name with `_Redacted` ([`pdfcraft_engine::redacted_file_name`]), and while it is
     /// above `redactions_downloaded`, Save asks where.
@@ -715,6 +717,7 @@ impl DocView {
             panel_rotation_followed: 0,
             grid_reveal: None,
             bookmarks_open: crate::panels::bookmarks::opened_as_filed(&info.outline),
+            fields_open: OpenSet::new(),
             redactions_applied: 0,
             redactions_undone_after_save: 0,
             saved_redactions_cut_off: false,

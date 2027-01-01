@@ -1,17 +1,23 @@
 //! The Fields panel: the document's form fields by page, each page's in tab order. While preparing
 //! a form a field can move earlier or later in its page's tab order (Acrobat: Order Tabs Manually).
+//! A radio button or check box group is one row that opens to its items, each named by its export value.
 // PLAN: assumed `super::right::PanelResult` (pdf-chrome-w13).
 
-use std::collections::HashMap;
+mod group_name;
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::Text;
-use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
+use craft::ui::list::{List, ListRow, OpenSet, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::primitives::IconSpec;
+use pdfcraft_engine::FormFieldKind;
 use pdfcraft_render::{DocInfo, Field, FieldKind};
 
+use self::group_name::GroupName;
 use super::right::PanelResult;
 use super::{Nav, empty_state};
 use crate::PdfCraftApp;
@@ -27,18 +33,126 @@ const LATER: TrailingPart = TrailingPart::new(1);
 enum FieldRow {
     /// A page's heading; `None` is "Unplaced".
     Page(Option<usize>),
-    /// A field on a page.
+    /// A field on a page, or the head of a group.
     Field { name: String, page: Option<usize>, dup: usize },
+    /// An item of the group `group`, by its position in the group.
+    Item { group: String, index: usize },
+}
+
+/// One button of a radio button or check box group.
+struct GroupItem<'a> {
+    kind: FieldKind,
+    page: Option<usize>,
+    rect: [f32; 4],
+    /// The name of its on state, which the field's value holds.
+    state: Option<&'a str>,
+    /// The export value; `None` when it is missing or blank.
+    export: Option<&'a str>,
+    /// Another item of the group has the same export value.
+    repeated: bool,
+    /// The form field and widget a selection of this item names.
+    select: Option<(String, usize)>,
+}
+
+/// The groups of a form by name: every radio button field, and every check box of several widgets. Fields that share
+/// a name are one group; a selection names the first of them, so a later one's items select its widget on their page.
+fn groups(form: &[pdfcraft_engine::FormField]) -> HashMap<&str, Vec<GroupItem<'_>>> {
+    let mut first: HashMap<&str, &pdfcraft_engine::FormField> = HashMap::new();
+    let mut groups: HashMap<&str, Vec<GroupItem<'_>>> = HashMap::new();
+    for field in form {
+        let named = *first.entry(field.name.as_str()).or_insert(field);
+        let kind = match field.kind {
+            FormFieldKind::Radio => FieldKind::Radio,
+            FormFieldKind::CheckBox => FieldKind::CheckBox,
+            _ => continue,
+        };
+        let items = groups.entry(field.name.as_str()).or_default();
+        for (i, widget) in field.widgets.iter().enumerate() {
+            let at = if std::ptr::eq(named, field) { Some(i) } else { named.widgets.iter().position(|w| w.page == widget.page) };
+            items.push(GroupItem {
+                kind,
+                page: widget.page,
+                rect: widget.rect.map(|side| side as f32),
+                state: widget.on_state.as_deref(),
+                export: field.export_of(i).filter(|export| !export.trim().is_empty()),
+                repeated: false,
+                select: at.map(|at| (field.name.clone(), at)),
+            });
+        }
+    }
+    groups.retain(|_, items| items.len() > 1 || items.iter().any(|item| item.kind == FieldKind::Radio));
+    for items in groups.values_mut() {
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        for export in items.iter().filter_map(|item| item.export) {
+            *uses.entry(export).or_insert(0) += 1;
+        }
+        for item in items.iter_mut() {
+            item.repeated = item.export.and_then(|export| uses.get(export)).is_some_and(|&n| n > 1);
+        }
+    }
+    groups
+}
+
+/// The row of item `index` of a group: its export value, or its number in the group when it has none. Items that
+/// share an export value show their number too.
+fn item_row(item: &GroupItem<'_>, index: usize) -> ListRow<'static> {
+    let n = (index + 1).to_string();
+    let Some(export) = item.export else {
+        return ListRow::new(crate::i18n::fmt(tl!("Item {n} (no export value)"), &[("n", &n)]));
+    };
+    let row = ListRow::new(export.to_string());
+    if !item.repeated {
+        return row;
+    }
+    let number = crate::i18n::fmt(tl!("Item {n}"), &[("n", &n)]);
+    row.accessible_name(format!("{export}, {number}")).trailing(number)
+}
+
+/// What a row shows.
+enum Shown<'a> {
+    Heading,
+    Field(&'a Field),
+    /// A group's head, and whether its items show under it.
+    Group(&'a Field, bool),
+    /// An item, with its group's field.
+    Item(&'a Field, &'a GroupItem<'a>),
 }
 
 /// One row with what it stands for.
 struct Row<'a> {
     key: FieldRow,
-    /// The field; `None` for a heading.
-    field: Option<&'a Field>,
-    /// The form field and widget a selection of this row names; `None` when the form has no widget of it
-    /// on its page.
-    select: Option<(String, usize)>,
+    shown: Shown<'a>,
+    /// The form fields and widgets a selection of this row names: every item's for a group. Empty for a heading, and
+    /// when the form has no widget of the field on its page.
+    select: Vec<(String, usize)>,
+}
+
+impl<'a> Row<'a> {
+    /// The field the row shows or belongs to; `None` for a heading.
+    fn field(&self) -> Option<&'a Field> {
+        match self.shown {
+            Shown::Heading => None,
+            Shown::Field(field) | Shown::Group(field, _) | Shown::Item(field, _) => Some(field),
+        }
+    }
+
+    /// Where the row's widget is: a group's is its first.
+    fn place(&self) -> Option<(usize, [f32; 4])> {
+        match self.shown {
+            Shown::Heading => None,
+            Shown::Field(field) | Shown::Group(field, _) => field.page.zip(field.rect),
+            Shown::Item(_, item) => item.page.map(|page| (page, item.rect)),
+        }
+    }
+
+    /// Whether the row shows selected while `picked` is. A closed group does when any of its items is, as they have
+    /// no row of their own then.
+    fn is_selected(&self, picked: &HashSet<&(String, usize)>) -> bool {
+        match self.shown {
+            Shown::Group(_, false) => self.select.iter().any(|key| picked.contains(key)),
+            _ => !self.select.is_empty() && self.select.iter().all(|key| picked.contains(key)),
+        }
+    }
 }
 
 /// The rows in display order, with each key's position.
@@ -48,25 +162,77 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(fields: &'a [Field], form: &[pdfcraft_engine::FormField]) -> Self {
+    fn new(
+        fields: &'a [Field],
+        form: &[pdfcraft_engine::FormField],
+        groups: &'a HashMap<&'a str, Vec<GroupItem<'a>>>,
+        open: &OpenSet<String>,
+    ) -> Self {
         let mut rows = Vec::new();
+        let mut listed: HashSet<&str> = HashSet::new();
         for (page, page_rows) in field_rows(fields, form) {
-            rows.push(Row { key: FieldRow::Page(page), field: None, select: None });
+            // A page whose every field is in a group listed on an earlier page gets no heading.
+            let mut heading = Some(Row { key: FieldRow::Page(page), shown: Shown::Heading, select: Vec::new() });
             let mut seen: HashMap<&str, usize> = HashMap::new();
             for (field, select) in page_rows {
+                let button = matches!(field.kind, FieldKind::Radio | FieldKind::CheckBox);
+                let items = groups.get(field.name.as_str()).filter(|_| button);
+                if items.is_some() && !listed.insert(field.name.as_str()) {
+                    continue;
+                }
+                rows.extend(heading.take());
                 let dup = seen.entry(field.name.as_str()).or_insert(0);
                 let key = FieldRow::Field { name: field.name.clone(), page, dup: *dup };
                 *dup += 1;
-                rows.push(Row { key, field: Some(field), select });
+                let Some(items) = items else {
+                    rows.push(Row { key, shown: Shown::Field(field), select: select.into_iter().collect() });
+                    continue;
+                };
+                let open = open.is_open(&field.name);
+                rows.push(Row { key, shown: Shown::Group(field, open), select: unique(items.iter().filter_map(|item| item.select.clone())) });
+                if open {
+                    rows.extend(items.iter().enumerate().map(|(index, item)| Row {
+                        key: FieldRow::Item { group: field.name.clone(), index },
+                        shown: Shown::Item(field, item),
+                        select: item.select.clone().into_iter().collect(),
+                    }));
+                }
             }
         }
         let at = rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)).collect();
         Rows { rows, at }
     }
 
+    /// The form fields and widgets selected after `change`, when `picked` are before it.
+    fn changed(&self, picked: &HashSet<&(String, usize)>, change: &SelectionChange<FieldRow>) -> Vec<(String, usize)> {
+        let of = |key: &FieldRow| self.get(key).map(|row| row.select.as_slice()).unwrap_or_default();
+        let current = || unique(self.rows.iter().flat_map(|row| &row.select).filter(|key| picked.contains(key)).cloned());
+        match change {
+            SelectionChange::Set(keys) => unique(keys.iter().flat_map(of).cloned()),
+            SelectionChange::Toggle(key) => {
+                let (mut keys, toggled) = (current(), of(key));
+                if toggled.iter().all(|key| picked.contains(key)) {
+                    keys.retain(|key| !toggled.contains(key));
+                    keys
+                } else {
+                    keys.extend_from_slice(toggled);
+                    unique(keys)
+                }
+            }
+            SelectionChange::Clear => Vec::new(),
+            _ => current(),
+        }
+    }
+
     fn get(&self, key: &FieldRow) -> Option<&Row<'a>> {
         self.at.get(key).and_then(|&i| self.rows.get(i))
     }
+}
+
+/// `keys` without repeats, in order.
+fn unique(keys: impl IntoIterator<Item = (String, usize)>) -> Vec<(String, usize)> {
+    let mut seen = HashSet::new();
+    keys.into_iter().filter(|key| seen.insert(key.clone())).collect()
 }
 
 impl DisplayOrder<FieldRow> for Rows<'_> {
@@ -83,7 +249,23 @@ impl DisplayOrder<FieldRow> for Rows<'_> {
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        self.rows.get(at).and_then(|r| r.field).map(|f| std::borrow::Cow::Borrowed(f.name.as_str()))
+        match self.rows.get(at)?.shown {
+            Shown::Heading => None,
+            Shown::Field(field) | Shown::Group(field, _) => Some(std::borrow::Cow::Borrowed(field.name.as_str())),
+            Shown::Item(_, item) => item.export.map(std::borrow::Cow::Borrowed),
+        }
+    }
+
+    fn depth(&self, at: usize) -> usize {
+        usize::from(matches!(self.rows.get(at), Some(Row { shown: Shown::Item(..), .. })))
+    }
+
+    fn has_children(&self, at: usize) -> bool {
+        matches!(self.rows.get(at), Some(Row { shown: Shown::Group(..), .. }))
+    }
+
+    fn open(&self, at: usize) -> bool {
+        matches!(self.rows.get(at), Some(Row { shown: Shown::Group(_, true), .. }))
     }
 }
 
@@ -109,25 +291,6 @@ fn kind_icon(kind: &FieldKind) -> IconId {
     }
 }
 
-/// The rows a selection change leaves selected: `current` with `change` applied.
-fn changed(current: Vec<FieldRow>, change: &SelectionChange<FieldRow>) -> Vec<FieldRow> {
-    match change {
-        SelectionChange::Set(keys) => keys.clone(),
-        SelectionChange::Toggle(key) => {
-            let mut keys = current;
-            match keys.iter().position(|k| k == key) {
-                Some(i) => {
-                    keys.remove(i);
-                }
-                None => keys.push(key.clone()),
-            }
-            keys
-        }
-        SelectionChange::Clear => Vec::new(),
-        _ => current,
-    }
-}
-
 /// Show the Fields panel for the active document.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let mut result = PanelResult::default();
@@ -150,13 +313,14 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             result.field_properties = selection.selected.clone();
         }
     }
-    let rows = Rows::new(&info.fields, doc.form.as_slice());
+    let groups = groups(doc.form.as_slice());
+    let rows = Rows::new(&info.fields, doc.form.as_slice(), &groups, &view.fields_open);
     // What the list shows is the selection as this pass found it; the events below change `selection`.
     let (lead, also) = (selection.selected.clone(), selection.also.clone());
-    let is_selected = |row: &Row<'_>| row.select.as_ref().is_some_and(|key| lead.as_ref() == Some(key) || also.contains(key));
+    let picked: HashSet<&(String, usize)> = lead.iter().chain(&also).collect();
     let shown = Selection::new(
-        rows.rows.iter().filter(|r| is_selected(r)).map(|r| r.key.clone()).collect(),
-        rows.rows.iter().find(|r| r.select.is_some() && r.select.as_ref() == lead.as_ref()).map(|r| r.key.clone()),
+        rows.rows.iter().filter(|r| r.is_selected(&picked)).map(|r| r.key.clone()).collect(),
+        rows.rows.iter().find(|r| r.is_selected(&picked) && lead.as_ref().is_some_and(|lead| r.select.contains(lead))).map(|r| r.key.clone()),
         None,
     );
     let mode = if preparing { SelectMode::Multi } else { SelectMode::None };
@@ -166,21 +330,40 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let painter = ui.painter().clone();
     let font = egui::TextStyle::Body.resolve(ui.style());
     let (row_width, arrows) = (ui.available_width(), 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.x));
-    // Only a placed field's row gets the arrows.
-    let room = |arrowed: bool| (row_width - if arrowed { arrows } else { 0.0 }) * 0.5;
+    let disclosure = ui.spacing().interact_size.y;
+    // Only a placed field's row gets the arrows, and only a group's the disclosure.
+    let room = |arrowed: bool, group: bool| (row_width - if arrowed { arrows } else { 0.0 } - if group { disclosure } else { 0.0 }) * 0.5;
     let width = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
-    let out = List::<FieldRow>::new(tl!("Fields").to_string()).select(mode).selection(Bind::given(shown)).natural_height(true).show_items(
+    // The group whose collapse arrow was pressed.
+    let pressed = Cell::new(None::<&String>);
+    // A form without groups is a flat list.
+    let tree = rows.rows.iter().any(|r| matches!(r.shown, Shown::Group(..)));
+    let out = List::<FieldRow>::new(tl!("Fields").to_string()).tree(tree).select(mode).selection(Bind::given(shown)).natural_height(true).show_items(
         ui,
         &rows,
         &mut |key, _| {
             let Some(row) = rows.get(key) else { return ListRow::new("") };
-            let Some(field) = row.field else {
-                let page = if let FieldRow::Page(p) = &row.key { *p } else { None };
-                return ListRow::new(heading(info, page)).section_heading();
+            let (field, group) = match row.shown {
+                Shown::Heading => {
+                    let page = if let FieldRow::Page(p) = &row.key { *p } else { None };
+                    return ListRow::new(heading(info, page)).section_heading();
+                }
+                Shown::Item(field, item) => {
+                    let index = if let FieldRow::Item { index, .. } = &row.key { *index } else { 0 };
+                    return item_row(item, index).depth(1).icon(IconSpec::svg(kind_icon(&item.kind))).tooltip(field_tip(field));
+                }
+                Shown::Field(field) => (field, None),
+                Shown::Group(field, open) => (field, Some(open)),
             };
             let mut list_row = ListRow::new(field.name.clone()).icon(IconSpec::svg(kind_icon(&field.kind))).tooltip(field_tip(field));
+            if tree {
+                list_row = list_row.depth(0);
+            }
             if let Some(value) = &field.value {
-                list_row = list_row.optional(fit_width(&value_preview(value), room(preparing && field.page.is_some()), &width));
+                // A group's value reads as its items do.
+                let on = group.and_then(|_| groups.get(field.name.as_str())?.iter().find(|item| item.state == Some(value)));
+                let value = on.and_then(|item| item.export).unwrap_or(value);
+                list_row = list_row.optional(fit_width(&value_preview(value), room(preparing && field.page.is_some(), group.is_some()), &width));
             }
             if preparing && field.page.is_some() {
                 // Each arrow names the field it moves.
@@ -189,13 +372,24 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                     .trailing_part(EARLIER, TrailingFace::Icon(IconSpec::svg(IconId::new("chevron_up"))), named("Earlier in tab order"))
                     .trailing_part(LATER, TrailingFace::Icon(IconSpec::svg(IconId::new("chevron_down"))), named("Later in tab order"));
             }
+            if let Some(open) = group {
+                let pressed = &pressed;
+                list_row = list_row.label_field(GroupName::new(&field.name, open), move |arrow| {
+                    if arrow.pressed {
+                        pressed.set(Some(&field.name));
+                    }
+                });
+            }
             list_row
         },
     );
+    if let Some(name) = pressed.get() {
+        let open = view.fields_open.is_open(name);
+        view.fields_open.set(name, !open);
+    }
     let mut flashed = false;
     let mut flash = |key: &FieldRow, result: &mut PanelResult| {
-        if let Some(Row { field: Some(f), .. }) = rows.get(key)
-            && let (Some(p), Some(r)) = (f.page, f.rect)
+        if let Some((p, r)) = rows.get(key).and_then(Row::place)
             && !flashed
         {
             result.nav = Some(Nav::Flash(p, r));
@@ -206,12 +400,18 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         match event {
             CollectionEvent::Selection { change, .. } => {
                 if preparing {
-                    let current = rows.rows.iter().filter(|r| is_selected(r)).map(|r| r.key.clone()).collect();
-                    let keys: Vec<(String, usize)> =
-                        changed(current, change).iter().filter_map(|k| rows.get(k).and_then(|r| r.select.clone())).collect();
+                    let keys = rows.changed(&picked, change);
+                    // The first widget of the row the change ends on: a group is edited from its first item.
+                    let (ends_on, alone) = match change {
+                        SelectionChange::Set(set) => (set.last(), set.len() == 1),
+                        SelectionChange::Toggle(key) => (Some(key), false),
+                        _ => (None, false),
+                    };
+                    let ends_on = ends_on.and_then(|key| rows.get(key)).and_then(|row| row.select.first()).filter(|key| keys.contains(key));
                     // The anchor of Align and Match Size stays the field selected first while it stays selected, as
                     // `PrepareView::select` keeps it for clicks on the page.
-                    let lead = selection.selected.clone().filter(|lead| keys.contains(lead)).or_else(|| keys.last().cloned());
+                    let kept = selection.selected.as_ref().filter(|lead| !alone && keys.contains(lead));
+                    let lead = kept.or(ends_on).or(keys.last()).cloned();
                     selection.also = keys.into_iter().filter(|key| Some(key) != lead.as_ref()).collect();
                     selection.selected = lead;
                 }
@@ -223,16 +423,24 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             }
             CollectionEvent::LeadMoved { key, by: LeadSource::Pointer } => flash(key, &mut result),
             CollectionEvent::Activate(key) if preparing => {
-                if let Some(select) = rows.get(key).and_then(|r| r.select.clone()) {
-                    if !is_selected(rows.get(key).unwrap_or(&rows.rows[0])) {
+                if let Some(row) = rows.get(key)
+                    && let Some((select, rest)) = row.select.split_first()
+                {
+                    if !row.is_selected(&picked) {
                         selection.selected = Some(select.clone());
-                        selection.also.clear();
+                        selection.also = rest.to_vec();
                     }
-                    result.field_properties = Some(select);
+                    result.field_properties = Some(select.clone());
+                }
+            }
+            CollectionEvent::Open(change) => {
+                if let FieldRow::Field { name, .. } = &change.key {
+                    let names: Vec<String> = groups.keys().map(|name| name.to_string()).collect();
+                    view.fields_open.apply(name, change.open, change.all, names.iter());
                 }
             }
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) => {
-                if let Some(Row { field: Some(f), .. }) = rows.get(key) {
+                if let Some(f) = rows.get(key).and_then(Row::field) {
                     let earlier = *part == EARLIER;
                     if earlier || *part == LATER {
                         result.edit = Some(pdfcraft_engine::Edit::MoveInTabOrder { name: f.name.clone(), earlier });
