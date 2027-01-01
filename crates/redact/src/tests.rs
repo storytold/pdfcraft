@@ -4814,14 +4814,20 @@ fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
     // Object 10: indirect nested expression [/Not 8 0 R]
     // Object 11: /MC1 -> /OCGs [7] /P /AnyOn /VE with 33 nested Not around 7 (depth 32, valid -> odd Not hides G_on)
     // Object 12: /MC2 -> /OCGs [7] /P /AnyOn /VE with 34 nested Not around 7 (depth 33 > 32, malformed -> /AnyOn keeps visible)
+    // Object 13: /X0 -> Form XObject with /OC 9 0 R (same malformed /VE with /AnyOn fallback -> stays visible)
+    let xobj = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /OC 9 0 R",
+        b"BT /F1 10 Tf 10 200 Td (VISIBLE-XOBJ-POLICY-FALLBACK) Tj ET",
+    );
     let mut doc = one_page(
         concat!(
             "/OC /MC0 BDC BT /F1 12 Tf 72 720 Td (VISIBLE-POLICY-FALLBACK) Tj ET EMC\n",
             "/OC /MC1 BDC BT /F1 12 Tf 72 640 Td (SECRET-DEPTH-32) Tj ET EMC\n",
             "/OC /MC2 BDC BT /F1 12 Tf 72 560 Td (VISIBLE-DEPTH-33) Tj ET EMC\n",
+            "/X0 Do\n",
         )
         .as_bytes(),
-        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 12 0 R >>",
+        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 12 0 R >> /XObject << /X0 13 0 R >>",
         vec![
             b"<< /Type /OCG /Name (G_on) >>".to_vec(),
             b"<< /Type /OCG /Name (G_off) >>".to_vec(),
@@ -4829,6 +4835,7 @@ fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
             b"[/Not 8 0 R]".to_vec(),
             b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
             b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+            xobj,
         ],
     );
     doc.update_dict(ObjRef::new(11, 0), |d| {
@@ -4858,11 +4865,18 @@ fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
     .unwrap();
 
     remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
-    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let saved = Document::open(Arc::new(bytes.clone())).unwrap();
     let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
     assert!(text.contains("VISIBLE-POLICY-FALLBACK"), "explicit /AnyOn fallback must keep visible content: {text}");
     assert!(!text.contains("SECRET-DEPTH-32"), "33 nested arrays (depth 32) must still be evaluated and hidden: {text}");
     assert!(text.contains("VISIBLE-DEPTH-33"), "34 nested arrays (depth 33 > 32) must fall back to /AnyOn and stay visible: {text}");
+    assert!(
+        bytes.windows(b"VISIBLE-XOBJ-POLICY-FALLBACK".len()).any(|w| w == b"VISIBLE-XOBJ-POLICY-FALLBACK"),
+        "explicit /AnyOn fallback must keep visible XObject payload"
+    );
+    let page_content = content(&saved, 0);
+    assert!(page_content.contains("/X0 Do"), "explicit /AnyOn fallback must keep /X0 Do: {page_content}");
 }
 
 #[test]
