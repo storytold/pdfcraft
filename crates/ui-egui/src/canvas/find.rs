@@ -48,8 +48,18 @@ pub struct Revealed {
     pub query: String,
     pub whole_word: bool,
     pub match_case: bool,
+    /// Preferences ▸ Search ▸ Ignore Asian character width: changing it searches again, so it is part of the search.
+    pub ignore_width: bool,
     /// The match itself, not its index, which moves when an earlier page's matches arrive.
     pub current: Option<FindMatch>,
+}
+
+impl Revealed {
+    /// Whether `other` is the same search (query and every option), whatever its current match: a different search
+    /// shows the list's first row when it has no listed current match.
+    pub fn same_search(&self, other: &Revealed) -> bool {
+        (&self.query, self.whole_word, self.match_case, self.ignore_width) == (&other.query, other.whole_word, other.match_case, other.ignore_width)
+    }
 }
 
 impl Find {
@@ -343,5 +353,26 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     if out.stepped {
         // The bar already stepped the matches.
         view.show_current_match();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Revealed;
+
+    fn shown(query: &str, whole_word: bool, match_case: bool, ignore_width: bool) -> Revealed {
+        Revealed { query: query.into(), whole_word, match_case, ignore_width, current: None }
+    }
+
+    /// Toggling Ignore Asian character width searches again, so the Search panel's list treats it as a new search
+    /// (and shows its first row) as it does for the query and the other options.
+    #[test]
+    fn every_find_option_makes_a_new_search() {
+        let last = shown("abc", false, false, true);
+        assert!(last.same_search(&shown("abc", false, false, true)));
+        assert!(!last.same_search(&shown("abd", false, false, true)), "the query");
+        assert!(!last.same_search(&shown("abc", true, false, true)), "whole words only");
+        assert!(!last.same_search(&shown("abc", false, true, true)), "case-sensitive");
+        assert!(!last.same_search(&shown("abc", false, false, false)), "ignore Asian character width");
     }
 }
