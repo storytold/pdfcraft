@@ -1,0 +1,110 @@
+//! Preferences ▸ Show text block outlines (#11948): which closed paragraphs Edit text & images frames.
+
+use egui::{Pos2, Rect};
+use egui_kittest::Harness;
+use pdfcraft_ui_egui::{PdfCraftApp, TextOutlines};
+
+/// Two paragraphs far apart on a 300 × 300 pt page.
+const PDF: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >> endobj
+4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+5 0 obj << /Length 70 >>
+stream
+BT /F1 24 Tf 20 220 Td (Top) Tj ET BT /F1 24 Tf 20 120 Td (Bottom) Tj ET
+endstream
+endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+type H = Harness<'static, PdfCraftApp>;
+
+/// Edit text & images on [`PDF`] with the saved choice `outlines`, and the two paragraphs' boxes on screen.
+fn editing(outlines: TextOutlines) -> (H, [Rect; 2]) {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        // The choice goes through the saved settings, as it does over a restart.
+        let mut before = crate::control::new_app();
+        before.text_outlines = outlines;
+        let mut app = crate::control::new_app();
+        app.apply_settings(&before.settings_snapshot());
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "two.pdf", None, PDF.to_vec()).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(crate::support::AppHarness::execute(&mut h, "edit.edit_text"));
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let k = page.width() / 300.0;
+    let mut blocks = h.state().session.get(h.state().views[0].id).unwrap().text_blocks(0);
+    blocks.sort_by(|a, b| b.rect[1].total_cmp(&a.rect[1]));
+    assert_eq!(blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Top", "Bottom"]);
+    let screen = |i: usize| {
+        let [x0, y0, x1, y1] = blocks[i].rect.map(|v| v as f32 * k);
+        Rect::from_min_max(egui::pos2(page.left() + x0, page.top() + page.width() - y1), egui::pos2(page.left() + x1, page.top() + page.width() - y0))
+    };
+    let boxes = [screen(0), screen(1)];
+    (h, boxes)
+}
+
+/// Whether a frame is drawn around the paragraph at `b`: a shape as wide as it that stays close to it.
+fn framed(h: &H, b: Rect) -> bool {
+    h.output().shapes.iter().any(|s| {
+        let drawn = s.shape.visual_bounding_rect();
+        !matches!(s.shape, egui::Shape::Text(_)) && drawn.width() >= b.width() && b.expand(10.0).contains_rect(drawn)
+    })
+}
+
+fn hover(h: &mut H, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(3);
+}
+
+fn click(h: &mut H, at: Pos2) {
+    hover(h, at);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(4);
+}
+
+fn open_text(h: &H) -> Option<String> {
+    h.state().views[0].session.line_editor.as_ref().map(|e| e.text.clone())
+}
+
+#[test]
+fn the_outlines_preference_picks_the_framed_paragraphs_and_leaves_all_editable() {
+    for (outlines, away, over) in [
+        (TextOutlines::Always, [true, true], [true, true]),
+        (TextOutlines::Hover, [false, false], [false, true]),
+        (TextOutlines::Selected, [false, false], [false, false]),
+    ] {
+        let (mut h, [top, bottom]) = editing(outlines);
+        let frames = |h: &H| [framed(h, top), framed(h, bottom)];
+        hover(&mut h, egui::pos2(top.right() + 100.0, (top.bottom() + bottom.top()) / 2.0));
+        assert_eq!(frames(&h), away, "{outlines:?}: the pointer on no paragraph");
+        hover(&mut h, bottom.center());
+        assert_eq!(frames(&h), over, "{outlines:?}: the pointer on the bottom paragraph");
+
+        click(&mut h, bottom.center());
+        assert_eq!(open_text(&h).as_deref(), Some("Bottom"), "{outlines:?}: a click opens the paragraph");
+        assert!(framed(&h, bottom), "{outlines:?}: the open paragraph has its frame");
+
+        // The next paragraph is found and opened the same way while this one is open.
+        hover(&mut h, top.center());
+        assert_eq!(framed(&h, top), outlines != TextOutlines::Selected, "{outlines:?}: the pointer on the top paragraph");
+        click(&mut h, top.center());
+        assert_eq!(open_text(&h).as_deref(), Some("Top"), "{outlines:?}: a click opens the other paragraph");
+    }
+}
+
+#[test]
+fn add_text_opens_a_paragraph_that_has_no_outline() {
+    let (mut h, [_, bottom]) = editing(TextOutlines::Selected);
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::AddText;
+    h.run_steps(2);
+    click(&mut h, bottom.center());
+    assert_eq!(open_text(&h).as_deref(), Some("Bottom"));
+}

@@ -499,6 +499,9 @@ impl PdfCraftApp {
                 };
                 self.sync_open_show_page_boxes();
             }
+            ("text-outlines", _) => {
+                self.text_outlines = crate::TextOutlines::parse(value).ok_or("text-outlines must be always, hover or selected")?;
+            }
             ("selection_footer_percent", _) => {
                 let percent = value.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("selection_footer_percent must be an integer from 0 to 100")?;
                 self.set_selection_footer_percent(percent);

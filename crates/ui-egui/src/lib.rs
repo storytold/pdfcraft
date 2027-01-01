@@ -52,7 +52,7 @@ pub use create_ui::Clip;
 pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
 mod shown_boxes;
-pub use edit_text_ui::{CropMode, ImageSelection};
+pub use edit_text_ui::{CropMode, ImageSelection, TextOutlines};
 mod editing;
 mod home;
 mod hotbar;
@@ -311,6 +311,8 @@ pub struct PdfCraftApp {
     pub units: units::Unit,
     /// Whether page-defined art, trim and bleed boxes are shown.
     pub show_page_boxes: bool,
+    /// Preferences ▸ Show text block outlines: which closed paragraphs Edit text outlines.
+    pub text_outlines: TextOutlines,
     /// The paper Create ▸ Blank page makes (#5644): the system region's.
     pub blank_paper: paper::Paper,
     /// Explicit CLI/control mode lasts for this session and is never persisted.

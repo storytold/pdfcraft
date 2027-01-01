@@ -34,6 +34,13 @@ moved because an earlier row wrapped, are rewritten, and formatting a selection 
 only the rows it covers. Changing the whole paragraph's formatting, width or position rewrites
 every row.
 
+**Preferences → Documents and view → Show text block outlines** chooses which of the text
+blocks that aren't open have an outline: **Always** all of them (the default), **On hover or
+selection** the one under the pointer, **Selected only** none. An open or selected block keeps
+its frame, and a click opens any block, whichever is chosen. The width handles belong to the
+block under the pointer, so **Selected only** hides them too. The choice is kept across
+documents and restarts (control channel: `text-outlines always|hover|selected`).
+
 Add Text also opens existing text when it is clicked; a blank-space click starts a new item.
 Both text tools retype an added text item with one click. Draft boxes grow to the page edge
 before wrapping, and the saved item uses that width. A single visual source row grows across font/style boundaries;

@@ -145,6 +145,12 @@ fn cases() -> Vec<Case> {
             applied: |a| a.units == Unit::Millimetres,
         },
         Case {
+            name: "text block outlines",
+            page: "Documents and view",
+            edit: |h| choose(h, "Show text block outlines", "Selected only"),
+            applied: |a| a.text_outlines == pdfcraft_ui_egui::TextOutlines::Selected,
+        },
+        Case {
             name: "tools side and rail side",
             page: "General & Interface",
             edit: |h| {
