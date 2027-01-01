@@ -422,9 +422,17 @@ pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Opt
     let is_half = |word: &str| ["am", "pm", "a", "p"].iter().any(|half| word.eq_ignore_ascii_case(half));
     let has = |t: &str, field: &dyn Fn(&str) -> bool| t.split(|c: char| !c.is_alphabetic()).any(field);
     let lost = |field: &dyn Fn(&str) -> bool| has(text, field) && !has(&typed, field);
+    // A month typed by name has as many numbers before it as the format has before its month.
+    let in_place = || {
+        let before = text.split(|c: char| !c.is_alphabetic()).find(|word| is_month(word)).and_then(|word| text.split(word).next());
+        let typed = before.map(|b| b.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).count());
+        let fields: Vec<char> = order(&fmt).iter().map(|p| p.kind).take_while(|k| *k != 'm').collect();
+        // Literal digits may be left out.
+        typed.is_some_and(|n| n <= fields.len() && n >= fields.iter().filter(|k| **k != '#').count())
+    };
     // Without the shown words the month or the half of the day is gone: what was typed may be just
     // that, with the shown word left out.
-    let taken = (fmt.contains("mmm") && lost(&is_month)) || (fmt.contains('t') && lost(&is_half));
+    let taken = (fmt.contains("mmm") && lost(&is_month) && in_place()) || (fmt.contains('t') && lost(&is_half));
     let own = taken.then(whole).flatten();
     own.or_else(|| parse_typed(&typed, &fmt, century_split)).or_else(whole)
 }
