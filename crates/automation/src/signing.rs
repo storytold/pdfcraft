@@ -275,9 +275,7 @@ impl Automation {
         });
         // Signing refuses this too; said here, before a preSign script changes the form.
         if lock_document && self.session.get(doc_id).is_some_and(|d| d.info.xfa.is_some()) {
-            return Err(failed(
-                "this is an XFA form, and PdfCraft can't yet tell when a locked XFA form's data changes, so it can't lock the document; leave out lock_document",
-            ));
+            return Err(failed("this is an XFA form, and PdfCraft can't lock XFA forms yet; leave out lock_document"));
         }
         // Each field's value and whether it is read-only, to tell what the preSign scripts changed.
         let values = |me: &Automation| -> std::collections::BTreeMap<String, (Vec<String>, bool)> {

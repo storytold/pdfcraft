@@ -85,7 +85,7 @@ pub struct SignOptions {
     pub certify: Option<u8>,
     /// Lock the document after signing: this approval signature permits no later change (ISO
     /// 32000-2 §12.8.2.4). Refused together with `certify`, whose level 1 says the same, and for an
-    /// XFA form: a change to its XFA data isn't checked against the lock.
+    /// XFA form, which can't be locked yet.
     pub lock_document: bool,
     pub appearance: Appearance,
     /// The words of the labels the visible signature shows.
@@ -187,9 +187,8 @@ const CERTIFY_SIGNED: &str = "this document is already signed, so it can't be ce
 const CERTIFY_LOCKED: &str =
     "a certification sets the changes it permits itself, so it can't also lock the document (certify it with no changes allowed instead)";
 
-/// Why an XFA form can't be locked. Its values are also in its XFA data, and validation compares
-/// only the PDF fields with a lock, so it would call a changed value permitted.
-const XFA_LOCKED: &str = "this is an XFA form, and PdfCraft can't yet tell when a locked XFA form's data changes, so it can't lock the document (sign it without locking instead)";
+/// What locking an XFA form is refused with.
+const XFA_LOCKED: &str = "this is an XFA form, and PdfCraft can't lock XFA forms yet (sign it without locking instead)";
 
 /// Whether the form carries XFA data.
 fn has_xfa(doc: &Document) -> bool {

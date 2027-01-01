@@ -343,8 +343,7 @@ fn a_certification_cannot_also_lock_the_document() {
     assert!(refused.contains("can't also lock the document"), "{refused}");
 }
 
-/// An XFA form keeps its values in its XFA data too, which validation doesn't compare with a lock:
-/// locking it is refused, however the form holds its XFA. Signing it without a lock still works.
+/// Locking an XFA form is refused, however the form holds its XFA. Signing it without a lock still works.
 #[test]
 fn an_xfa_form_cannot_be_locked() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();

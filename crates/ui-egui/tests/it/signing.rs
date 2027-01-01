@@ -669,7 +669,7 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
     // An XFA form can't be locked: refused, nothing signed.
     support::outside_menus(&h, "Sign").click();
     h.run_steps(3);
-    h.get_by_label_contains("so the document can't be locked");
+    h.get_by_label_contains("PdfCraft can't lock XFA forms yet");
     assert!(!dir.join("contract_signed.pdf").exists());
     h.state_mut().sign_draft.as_mut().unwrap().lock_document = false;
     h.run_steps(2);

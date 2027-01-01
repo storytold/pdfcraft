@@ -520,7 +520,7 @@ impl PdfCraftApp {
         let d = self.sign_draft.as_ref().ok_or("nothing to sign")?;
         // Signing refuses this too; said here, before the save panel opens.
         if d.lock_document && self.session.get(doc_id).is_some_and(|d| d.info.xfa.is_some()) {
-            return Err("This is an XFA form. PdfCraft can't yet tell when a locked XFA form's data changes, so the document can't be locked. Turn off Lock document after signing.".into());
+            return Err("This is an XFA form. PdfCraft can't lock XFA forms yet. Turn off Lock document after signing.".into());
         }
         let entry = d.selected.and_then(|i| self.digital_ids.get(i)).filter(|e| e.unusable.is_none()).cloned().ok_or("Choose a digital ID.")?;
         let id = if entry.path.starts_with("keychain:") {
