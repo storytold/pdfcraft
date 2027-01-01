@@ -150,7 +150,7 @@ pub(crate) fn backdrops_left_off_message(pages: &[usize]) -> String {
 
 /// `one` or `many` with `{pages}` replaced by `pages` (0-based, ascending) as 1-based runs
 /// ("1-3, 6"), so the message says which pages it means.
-fn pages_phrase(pages: &[usize], one: &str, many: &str) -> String {
+pub(crate) fn pages_phrase(pages: &[usize], one: &str, many: &str) -> String {
     // `count` 0 never matches a list that isn't empty, so the list is always written out.
     let runs = crate::combine_ui::range_of(pages, 0);
     let mut parts: Vec<&str> = runs.split(", ").take(LISTED_PAGE_RUNS + 1).collect();

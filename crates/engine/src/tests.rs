@@ -5056,7 +5056,7 @@ fn white_margins_can_lose_a_mark_smaller_than_the_stated_size_on_the_largest_pag
     assert_eq!(crop_of_page([14400.0, 14400.0], "0 g 8999.95 8999.95 0.1 0.1 re f"), []);
 }
 
-/// A page over 800,000 pt a side would need a lower scale than the renderer draws, and a sliver more tiles than are
+/// A page over 800,000 x 800,000 pt in area would need a lower scale than the renderer draws, and a sliver more tiles than are
 /// spent on one page: neither can be measured, so they keep their boxes instead of being cropped to blank paper.
 #[test]
 fn white_margins_leave_a_page_too_large_to_measure() {

@@ -324,7 +324,7 @@ fn content_bounds_with(
 pub struct WhiteMarginCrops {
     /// The user-space bounds of each page that shows something. Blank pages are left out and keep their boxes.
     pub rects: Vec<(usize, [f64; 4])>,
-    /// The pages (0-based) that could not be measured, too large or too detailed. They keep their boxes.
+    /// The pages (0-based) that could not be measured: too large, too detailed, or not drawn in full. They keep their boxes.
     pub unmeasured: Vec<usize>,
 }
 

@@ -8,6 +8,7 @@ use pdfcraft_engine::{DocId, EditError, PageBox, WhiteMarginCrops};
 
 use super::job_count::JobCount;
 use crate::PdfCraftApp;
+use crate::marks_ui::pages_phrase;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
 /// A running measurement: its document, the document state it measured, and the count the job and the card share.
@@ -128,25 +129,18 @@ impl PdfCraftApp {
         }
         // One notice, so neither fact replaces the other.
         let outside = (run.which == PageBox::Media).then(|| self.boxes_outside_notice(run.doc, &run.pages)).flatten();
-        let text = [unmeasured_text(crops.unmeasured.len()), outside].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let text = [unmeasured_text(&crops.unmeasured), outside].into_iter().flatten().collect::<Vec<_>>().join(" ");
         if !text.is_empty() {
             self.notify(text);
         }
     }
 }
 
-/// The notice for `count` pages that were too large or too detailed to measure. `None` when none.
-fn unmeasured_text(count: usize) -> Option<String> {
-    if count == 0 {
-        return None;
-    }
-    let lang = crate::i18n::current();
-    Some(crate::i18n::trn(
-        lang,
-        count as u64,
-        "{n} page was too large or too detailed to measure and kept its box.",
-        "{n} pages were too large or too detailed to measure and kept their boxes.",
-    ))
+/// The notice naming the `pages` (0-based) that could not be measured. `None` when none.
+fn unmeasured_text(pages: &[usize]) -> Option<String> {
+    let one = tl!("Page {pages} could not be measured and kept its box.");
+    let many = tl!("Pages {pages} could not be measured and kept their boxes.");
+    (!pages.is_empty()).then(|| pages_phrase(pages, one, many))
 }
 
 #[cfg(test)]

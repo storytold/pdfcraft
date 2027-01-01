@@ -773,7 +773,7 @@ fn remove_white_margins_says_which_pages_it_could_not_measure() {
     settle_white_margins(&mut h);
     h.run_steps(4);
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("1 page was too large or too detailed to measure"), "{notice}");
+    assert!(notice.contains("Page 2 could not be measured and kept its box."), "{notice}");
     assert_eq!(size(&h, 1), (1_000_000.0, 1_000_000.0), "the page keeps its box");
 }
 
@@ -791,7 +791,7 @@ fn remove_white_margins_says_so_when_no_page_could_be_measured() {
     settle_white_margins(&mut h);
     h.run_steps(4);
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("2 pages were too large or too detailed to measure"), "{notice}");
+    assert!(notice.contains("Pages 1-2 could not be measured and kept their boxes."), "{notice}");
     assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "nothing was cropped");
 }
 
@@ -808,7 +808,7 @@ fn remove_white_margins_on_the_media_box_says_both_unmeasured_and_outside() {
     settle_white_margins(&mut h);
     h.run_steps(4);
     let notices = crate::support::shown_notices(&h);
-    let both = notices.iter().any(|n| n.contains("too large or too detailed") && n.contains("CropBox"));
+    let both = notices.iter().any(|n| n.contains("Page 2 could not be measured") && n.contains("CropBox"));
     assert!(both, "one notice says both: {notices:?}");
 }
 
