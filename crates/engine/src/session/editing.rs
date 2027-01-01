@@ -39,10 +39,15 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
         Edit::RemoveWhiteMargins { which, mut rects } => {
             let boxes = pdfcraft_organize::page_boxes(&editor.cos).unwrap_or_default();
             let units = pdfcraft_model::pages(&editor.cos).iter().map(|p| p.user_unit(&editor.cos)).collect::<Vec<_>>();
-            // The measure is good to a thousandth of a point; boxes are in user space, a unit being `/UserUnit` points.
+            // The measure is good to a thousandth of a point (boxes are in user space, a unit being `/UserUnit`
+            // points), and no better than two steps of the single-precision numbers it passes through.
             rects.retain(|(p, r)| {
-                let tolerance = 1e-3 / units.get(*p).copied().unwrap_or(1.0).max(1.0);
-                boxes.get(*p).is_none_or(|b| (0..4).any(|k| (b[which.index()][k] - r[k]).abs() > tolerance))
+                let unit = units.get(*p).copied().unwrap_or(1.0).max(1.0);
+                boxes.get(*p).is_none_or(|b| {
+                    let extent = b[pdfcraft_organize::PageBox::Media.index()].iter().chain(r).fold(0.0_f64, |m, v| m.max(v.abs()));
+                    let tolerance = (1e-3 / unit).max(extent * 2.0 * f64::from(f32::EPSILON));
+                    (0..4).any(|k| (b[which.index()][k] - r[k]).abs() > tolerance)
+                })
             });
             if rects.is_empty() {
                 return None;

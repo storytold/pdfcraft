@@ -341,8 +341,8 @@ fn cut_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
 }
 
 /// The bar naming pages with a render warning other than content truncation (#4340): a colour
-/// painted in a fallback colour, a malformed indexed image, or a Type 3 font spaced by its own
-/// procedures. Dismissing it covers the pages warned so far; a page warned later shows it again.
+/// painted in a fallback colour, a malformed indexed image, a picture that couldn't be decoded, or a
+/// Type 3 font spaced by its own procedures. Dismissing it covers the pages warned so far; a page warned later shows it again.
 fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
     let warned = view.reports.warned_pages();
     let Some((first, kinds)) = warned.iter().find(|(page, _)| !view.warn_notice_dismissed.contains(page)) else { return };
@@ -359,7 +359,9 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             pdfcraft_render::RenderWarning::Type3WidthsMissing => {
                 tl!("a Type 3 font has no widths, so its glyphs are spaced by their procedures")
             }
-            pdfcraft_render::RenderWarning::ImageNotDrawn => tl!("a picture couldn't be decoded, so it isn't drawn"),
+            pdfcraft_render::RenderWarning::ImageNotDecoded => {
+                tl!("a picture or its mask couldn't be decoded, so it may be missing or drawn wrongly")
+            }
             // Content truncation has its own bar above, which also covers search and copy.
             pdfcraft_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
         })

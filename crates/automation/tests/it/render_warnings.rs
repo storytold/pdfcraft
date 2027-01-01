@@ -124,6 +124,33 @@ fn page_render_reports_a_recovered_malformed_indexed_image() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #11984 (review): a picture whose mask does not decode is still drawn, so the warning says only that
+/// it may be missing or drawn wrongly.
+#[test]
+fn page_render_reports_a_picture_whose_mask_does_not_decode() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-render-warnings-mask-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let content = "q 200 0 0 200 0 0 cm /Im Do Q";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 6 0 R /Filter /ASCIIHexDecode /Length 3 >> stream\n00>\nendstream endobj\n\
+         6 0 obj << /Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode /Length 7 >> stream\ngarbage\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    std::fs::write(dir.join("mask.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = open(&mut a, "mask.pdf");
+    let out = a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap();
+    let Some(Content::Json(report)) = out.get(1) else { panic!("expected the warnings as JSON: {out:?}") };
+    assert_eq!(report["warnings"], json!(["a picture or its mask could not be decoded, so it may be missing or drawn wrongly"]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The warning a page left incomplete gives, worded as `pdfcraft-cli render` prints it.
 const INCOMPLETE: &str = "content past the page's safety budget, or a picture whose JBIG2 mask is past a decoder limit, was skipped";
 

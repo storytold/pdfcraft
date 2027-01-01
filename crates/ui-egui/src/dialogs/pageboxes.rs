@@ -405,7 +405,7 @@ impl PdfCraftApp {
                 .values(Bind::bound(fields))
                 .below(|ui, fields| {
                     if fields.bool("remove_white") == Some(true) {
-                        Text::new(tl!("Measured from how each page is drawn, so very small or faint marks can be missed, and so can a picture that can't be drawn.")).show(ui);
+                        Text::new(tl!("Measured from how each page is drawn, so very small or faint marks can be missed, and so can a picture or text that can't be drawn.")).show(ui);
                     }
                 })
                 .shaped(|dialog| {

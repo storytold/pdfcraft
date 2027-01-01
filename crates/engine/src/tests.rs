@@ -5112,6 +5112,28 @@ fn a_second_remove_white_margins_on_a_user_unit_page_changes_nothing() {
     assert_eq!(s.get(id).unwrap().page_boxes(), trimmed);
 }
 
+/// #11984 (review): on a large page with a `/UserUnit` the measure of a trimmed page differs from the
+/// trim by single-precision rounding, more than a thousandth of a point; a second run still changes nothing.
+#[test]
+fn a_second_remove_white_margins_on_a_large_user_unit_page_adds_no_undo_step() {
+    for (page, fill) in [
+        ("/MediaBox [0 0 1400 1400] /UserUnit 10", "0 0 0 rg 533.4 143.6 502.1 911.5 re f"),
+        ("/MediaBox [0 0 19200 19200] /UserUnit 1.5", "0 0 0 rg 6104 3251.4 11233.9 11292.6 re f"),
+    ] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("large.pdf", None, Arc::new(drawn_pages(&[(page, fill)])), None).unwrap();
+        let untrimmed = s.get(id).unwrap().page_boxes();
+        for _ in 0..2 {
+            let found = s.get(id).unwrap().white_margin_crops(&[0]);
+            assert_eq!((found.rects.len(), found.unmeasured.len()), (1, 0), "{page}");
+            s.apply(id, Edit::RemoveWhiteMargins { which: PageBox::Crop, rects: found.rects }).unwrap();
+        }
+        assert_ne!(s.get(id).unwrap().page_boxes(), untrimmed, "{page}");
+        s.undo(id).unwrap();
+        assert_eq!(s.get(id).unwrap().page_boxes(), untrimmed, "one undo takes the trim back: {page}");
+    }
+}
+
 /// A one-page PDF whose content stream paints a black rectangle and then runs on in spaces far past
 /// the decoder's budget, so the render skips the rest and says so. The deflate stream is written
 /// by hand (a fixed-Huffman block: the ops as literals, then 258-byte copies of the last space).
@@ -5167,8 +5189,8 @@ fn remove_white_margins_at_a_high_user_unit_keeps_a_real_inset_and_drops_a_repea
 }
 
 /// One page with a black square at (20, 20) and a picture over (100, 100)-(180, 180), the picture's
-/// dictionary entries and data given; the square is all a render that leaves the picture out shows.
-fn page_with_picture(entries: &str, data: &[u8]) -> Vec<u8> {
+/// dictionary entries and data and any `more` objects given; the square is all a render that leaves the picture out shows.
+fn page_with_picture(entries: &str, data: &[u8], more: &str) -> Vec<u8> {
     let content = "0 0 0 rg 20 20 40 40 re f q 80 0 0 80 100 100 cm /Im Do Q";
     let mut pdf = format!(
         "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /XObject /Subtype /Image {entries} /Length {} >> stream\n",
@@ -5177,7 +5199,7 @@ fn page_with_picture(entries: &str, data: &[u8]) -> Vec<u8> {
     )
     .into_bytes();
     pdf.extend_from_slice(data);
-    pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+    pdf.extend_from_slice(format!("\nendstream endobj\n{more}trailer << /Root 1 0 R >>\n%%EOF\n").as_bytes());
     pdf
 }
 
@@ -5198,11 +5220,17 @@ fn remove_white_margins_leaves_a_page_whose_picture_was_not_drawn() {
     ];
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     for (what, entries, data) in failing {
-        let id = s.open("p.pdf", None, Arc::new(page_with_picture(&entries, data)), None).unwrap();
+        let id = s.open("p.pdf", None, Arc::new(page_with_picture(&entries, data, "")), None).unwrap();
         let found = s.get(id).unwrap().white_margin_crops(&[0]);
         assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "{what}");
     }
-    let id = s.open("ok.pdf", None, Arc::new(page_with_picture(gray, &[0, 0, 0, 0])), None).unwrap();
+    // A picture whose mask alone does not decode may still be drawn, without it: the page is not measured either.
+    let mask = "6 0 obj << /Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode /Length 7 >> stream\ngarbage\nendstream endobj\n";
+    let source = page_with_picture(&format!("{gray} /SMask 6 0 R"), &[0, 0, 0, 0], mask);
+    let id = s.open("mask.pdf", None, Arc::new(source), None).unwrap();
+    let found = s.get(id).unwrap().white_margin_crops(&[0]);
+    assert_eq!((found.rects, found.unmeasured), (vec![], vec![0]), "mask that does not decode");
+    let id = s.open("ok.pdf", None, Arc::new(page_with_picture(gray, &[0, 0, 0, 0], "")), None).unwrap();
     let found = s.get(id).unwrap().white_margin_crops(&[0]);
     assert!(found.unmeasured.is_empty() && found.rects.len() == 1, "a picture that draws is measured: {found:?}");
     assert!(found.rects[0].1[2] >= 179.0, "and its black is inside the bounds: {found:?}");

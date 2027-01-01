@@ -144,7 +144,7 @@ impl Automation {
         out["trimmed_pages"] = json!(trimmed);
         out["unmeasured_pages"] = json!(unmeasured);
         out["measure_note"] = json!(
-            "Measured from how each page is drawn: very small or faint marks can be missed, and so can a picture the renderer cannot draw. A page whose render reports that it left something out is in unmeasured_pages and keeps its box."
+            "Measured from how each page is drawn: very small or faint marks can be missed, and so can a picture or text the renderer cannot draw. A page whose render reports that it left something out is in unmeasured_pages and keeps its box."
         );
         out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
         self.report_boxes_outside(a, &mut out, which, pages)?;

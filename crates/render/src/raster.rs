@@ -299,9 +299,10 @@ pub enum RenderWarning {
     /// A Type 3 font without the `/Widths` it requires (ISO 32000-2 Table 110) was used; its
     /// glyphs were spaced by the widths their glyph procedures give.
     Type3WidthsMissing,
-    /// A picture was left out because it could not be decoded or drawn: a decoder error, an
-    /// unsupported or damaged filter, or a size past the decoder's bound. Reported once per page.
-    ImageNotDrawn,
+    /// A picture or its mask could not be decoded: a decoder error, an unsupported or damaged
+    /// filter, or a size past the decoder's bound. The picture is missing, or (when only its mask
+    /// failed) may be drawn without the mask. Reported once per page.
+    ImageNotDecoded,
 }
 
 /// Counters for work performed by a renderer or render pool.
@@ -539,7 +540,7 @@ fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<Rend
             // exhausted budget: each warning is recorded once per page.
             let warning = match warning {
                 InterpreterWarning::ContentTruncated => RenderWarning::ContentTruncated,
-                InterpreterWarning::ImageDecodeFailure => RenderWarning::ImageNotDrawn,
+                InterpreterWarning::ImageDecodeFailure => RenderWarning::ImageNotDecoded,
                 InterpreterWarning::UnsupportedFont => return,
             };
             let mut warnings = lock(&target);

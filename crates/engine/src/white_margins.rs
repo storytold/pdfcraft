@@ -83,7 +83,7 @@ fn render_whole(r: &mut PageRenderer, page: usize, scale: f32, tile: Option<Tile
     // is unusable) shows less than the page holds: cropping to it could hide what it left out, so
     // the page keeps its box.
     let left_out =
-        |w: &RenderWarning| matches!(w, RenderWarning::ContentTruncated | RenderWarning::ImageNotDrawn | RenderWarning::MalformedIndexedImage);
+        |w: &RenderWarning| matches!(w, RenderWarning::ContentTruncated | RenderWarning::ImageNotDecoded | RenderWarning::MalformedIndexedImage);
     if shot.error.is_some() || shot.width == 0 || shot.height == 0 || shot.warnings.iter().any(left_out) {
         return Err(Unmeasured);
     }
