@@ -563,6 +563,7 @@ pub fn notation_js(expr: &str) -> String {
 }
 
 /// Evaluate simplified field notation: + - * / and parentheses over numbers and field names.
+/// `None` for what isn't notation; a division by 0 is not finite.
 pub(super) fn eval_notation(src: &str, value_of: &dyn Fn(&str) -> f64) -> Option<f64> {
     #[derive(Debug, Clone, PartialEq)]
     enum T {
@@ -624,7 +625,7 @@ pub(super) fn eval_notation(src: &str, value_of: &dyn Fn(&str) -> f64) -> Option
     }
     let mut i = 0;
     let v = expr(&toks, &mut i, 0)?;
-    (i == toks.len() && v.is_finite()).then_some(v)
+    (i == toks.len()).then_some(v)
 }
 
 /// Most field values one `AFSimple_Calculate` list may expand to (a form has some thousands).
@@ -634,6 +635,9 @@ const MAX_EXPANDED_VALUES: usize = 1 << 20;
 /// (`values(name)` returns every field named `name` or below it, for groups).
 pub fn calculate(c: &Calculate, values: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
     let num = |s: &String| make_number(s).unwrap_or(0.0);
+    // A result that is no number, as of a division by an empty field, is 0. Without a result the
+    // field would keep the one from before.
+    let result = |v: f64| Some(if v.is_finite() { js_number(v) } else { "0".into() });
     match c {
         // A custom script is the JavaScript engine's to run.
         Calculate::None | Calculate::Custom(_) => None,
@@ -657,11 +661,11 @@ pub fn calculate(c: &Calculate, values: &dyn Fn(&str) -> Vec<String>) -> Option<
                 return None;
             }
             let v = if *op == CalcOp::Average { if n == 0 { 0.0 } else { v / n as f64 } } else { v };
-            Some(if v.is_finite() { js_number(v) } else { "0".into() })
+            result(v)
         }
         Calculate::Notation(expr) => {
             let v = eval_notation(expr, &|name| values(name).first().map(num).unwrap_or(0.0))?;
-            Some(js_number(v))
+            result(v)
         }
     }
 }
