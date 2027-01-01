@@ -1,6 +1,6 @@
 [package]
 name = "pdfcraft-redact"
-description = "Redaction (architecture Â§11.2): marks, apply (glyphs, images, vectors, XObjects, annotations, fields), verification"
+description = "Redaction (architecture §11.2): marks, apply (glyphs, images, vectors, XObjects, annotations, fields), verification"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
