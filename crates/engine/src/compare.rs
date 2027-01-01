@@ -540,7 +540,8 @@ impl crate::Document {
                             text: b.text,
                             rect: visible_rect(b.rect),
                             size: b.size * unit,
-                            bold,
+                            // Or as reading tells it: by the font's weight or ForceBold flag, which its name may not say.
+                            bold: b.bold || bold,
                             // Or as reading tells it: by the face's name or italic angle, or letters its matrix leans.
                             italic: b.italic || italic,
                             color: b.color,

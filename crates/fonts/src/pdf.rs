@@ -1063,7 +1063,8 @@ fn be(b: &[u8]) -> u32 {
 
 fn style_from_name(name: &str) -> (bool, bool) {
     let name = name.to_ascii_lowercase();
-    let name = name.split_once('+').map_or(name.as_str(), |(_, n)| n);
+    // "Academico" and "Academica" are no demi faces.
+    let name = name.split_once('+').map_or(name.as_str(), |(_, n)| n).replace("academi", "");
     (
         ["bold", "black", "heavy", "semibold", "demi"].iter().any(|s| name.contains(s)),
         ["italic", "oblique", "slanted"].iter().any(|s| name.contains(s)),
