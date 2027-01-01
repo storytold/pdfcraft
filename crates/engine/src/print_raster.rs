@@ -32,11 +32,11 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         let mut cos = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), config.password.as_deref()).map_err(|e| e.to_string())?;
         pdfcraft_print::keep_printed(&mut cos, content);
         // The layers as the vector print sets them: as shown, then the Print event's auto state.
-        let layers = print_layer_states(&cos, &doc.info.layers);
+        let layers = print_layer_states(&cos, &crate::layers::layers_in(&cos, &doc.info.layers));
         Ok((write_incremental(&cos, &SaveOptions::default()).map_err(|e| e.to_string())?, layers))
     })??;
     if let Some(layers) = layers {
-        config.layers = std::sync::Arc::new(layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
+        config.layers = crate::layers::shown_layers(&layers);
     }
     let mut renderer = PageRenderer::new(std::sync::Arc::new(printed), config);
     // Every page of the image document shares one resolution, so its pages keep the

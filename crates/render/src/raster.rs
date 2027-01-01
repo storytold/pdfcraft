@@ -28,6 +28,8 @@ use craft_pdf::interpret::hayro_cmap::CidFamily;
 use craft_pdf::interpret::{ExtendedWarning, InterpreterSettings, InterpreterWarning};
 use craft_pdf::raster::{self as shared_raster, Options as RasterOptions, RenderCache};
 use craft_pdf::syntax::Pdf;
+use craft_pdf::syntax::object::dict::keys::{OCGS, OCPROPERTIES};
+use craft_pdf::syntax::object::{Array, Dict, ObjectIdentifier};
 #[cfg(test)]
 use hayro::vello_cpu::color::palette::css::WHITE;
 #[cfg(test)]
@@ -66,8 +68,11 @@ impl Stopwatch {
 pub struct RenderConfig {
     /// User or owner password for encrypted documents.
     pub password: Option<Arc<str>>,
-    /// Layer (optional content group) visibility overrides: (object number, generation, visible).
-    pub layers: Arc<Vec<(i32, i32, bool)>>,
+    /// Whether each layer (optional content group) is shown, in the order the file lists them
+    /// (`DocInfo::layers`); one past the end keeps the file's own state. By position, not by object
+    /// number: one configuration draws several copies of a document (the working file, the display
+    /// copy), and a copy written anew has other numbers, but its layers in the same order.
+    pub layers: Arc<Vec<bool>>,
     /// View ▸ Hide all comments: markup annotations aren't drawn (fields and links still are).
     pub hide_comments: bool,
     /// Annotations shown or hidden for viewing in place of their Hidden and NoView flags (object
@@ -104,7 +109,7 @@ pub struct RenderConfig {
     /// Layer visibility overrides for print-preview rasters ([`PRINT_TAG`]), when the document
     /// prints its layers differently from how they are shown (the Print event's auto state, ISO
     /// 32000-2 §8.11.4.4): the preview shows the page as it prints. `None`: previews use `layers`.
-    pub print_layers: Option<Arc<Vec<(i32, i32, bool)>>>,
+    pub print_layers: Option<Arc<Vec<bool>>>,
 }
 
 impl RenderConfig {
@@ -120,13 +125,14 @@ impl RenderConfig {
     /// Build interpreter settings with layer and comment preferences and a font resolver that
     /// tries bundled Japanese faces, then opt-in installed CJK faces, then standard substitutes.
     /// Passwords belong to parser construction; request-specific preview overrides are applied
-    /// by `render_page`, which also preserves the caller's warning and cancellation hooks.
-    fn settings(&self) -> InterpreterSettings {
+    /// by `render_page`, which also preserves the caller's warning and cancellation hooks. Layers
+    /// are found in the file drawn, `pdf`: without one they keep their own state.
+    fn settings(&self, pdf: Option<&Pdf>) -> InterpreterSettings {
         let defaults = InterpreterSettings::default();
         let standard = defaults.font_resolver.clone();
         let system_fonts = self.system_fonts;
         InterpreterSettings {
-            ocg_overrides: self.layers.clone(),
+            ocg_overrides: pdf.map(|pdf| layer_overrides(pdf, &self.layers)).unwrap_or_default(),
             view_auto_state: !self.for_print,
             hide_comments: self.hide_comments,
             annotation_overrides: self.annotations.clone(),
@@ -390,6 +396,24 @@ pub fn device_pixels(pt: f32, scale: f32) -> u32 {
     if px.is_finite() { px.ceil().max(1.0) as u32 } else { 1 }
 }
 
+/// `shown` ([`RenderConfig::layers`]) by the object numbers `pdf` has for its layers, which are
+/// listed as the inspection lists them: a group listed twice is one layer, and one that is not a
+/// dictionary is none.
+fn layer_overrides(pdf: &Pdf, shown: &[bool]) -> Arc<Vec<(i32, i32, bool)>> {
+    if shown.is_empty() {
+        return Arc::default();
+    }
+    let listed = || {
+        let xref = pdf.xref();
+        let groups = xref.get::<Dict<'_>>(xref.root_id()).and_then(|root| root.get::<Dict<'_>>(OCPROPERTIES)).and_then(|p| p.get::<Array<'_>>(OCGS));
+        let mut seen = std::collections::HashSet::new();
+        let ids = groups.iter().flat_map(|groups| groups.raw_iter()).filter_map(|group| group.as_obj_ref()).map(ObjectIdentifier::from);
+        let layers = ids.filter(|id| xref.get::<Dict<'_>>(*id).is_some() && seen.insert(*id));
+        layers.zip(shown).map(|(id, shown)| (id.obj_number, id.gen_number, *shown)).collect()
+    };
+    Arc::new(catch_unwind(AssertUnwindSafe(listed)).unwrap_or_default())
+}
+
 /// Render one page with a caller-owned parser and cache. Panics inside the renderer are caught
 /// and reported as `Err((message, panicked))`.
 type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
@@ -415,8 +439,8 @@ fn render_page<'a>(
     let live = !settings.annotation_overrides.is_empty() || !settings.appearance_overrides.is_empty();
     let (settings, cache) = if print && (config.system_fonts || print_layers.is_some() || live) {
         print_settings = InterpreterSettings {
-            font_resolver: RenderConfig { system_fonts: false, ..config.clone() }.settings().font_resolver,
-            ocg_overrides: print_layers.cloned().unwrap_or_else(|| settings.ocg_overrides.clone()),
+            font_resolver: RenderConfig { system_fonts: false, ..config.clone() }.settings(None).font_resolver,
+            ocg_overrides: print_layers.map_or_else(|| settings.ocg_overrides.clone(), |layers| layer_overrides(pdf, layers)),
             annotation_overrides: Arc::default(),
             appearance_overrides: Arc::default(),
             ..settings.clone()
@@ -579,7 +603,7 @@ pub struct PageRenderer {
 impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         let pdf = load(&bytes, config.password.as_deref());
-        let settings = config.settings();
+        let settings = config.settings(pdf.as_ref().ok());
         Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
     }
 

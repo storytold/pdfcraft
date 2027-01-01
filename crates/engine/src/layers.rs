@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_render::{Layer, LayerOp, RenderPool};
+use pdfcraft_render::{DocInfo, Layer, LayerOp, LinkTarget, OutlineItem, RenderPool};
 
 use crate::{Document, render_threads};
 
@@ -129,8 +129,7 @@ pub(crate) fn set_default_layer_state(cos: &mut pdfcraft_cos::Document, layers: 
 
 /// Render `doc` with the layer visibility in its `info.layers`.
 pub(crate) fn use_layer_choices(doc: &mut Document) {
-    let overrides: Vec<(i32, i32, bool)> = doc.info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect();
-    doc.config.layers = Arc::new(overrides);
+    doc.config.layers = shown_layers(&doc.info.layers);
     doc.config.print_layers = print_preview_layers(doc.editor.as_ref().map(|e| &e.cos), &doc.info.layers);
     doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::live_scripts::screen_config(doc));
 }
@@ -138,9 +137,66 @@ pub(crate) fn use_layer_choices(doc: &mut Document) {
 /// The layer overrides a print preview draws with (`RenderConfig::print_layers`): the layers as
 /// they print ([`print_layer_states`]), so the preview shows the page as it prints. `None` when
 /// the document has no auto state for printing (or no structure to read it from).
-pub(crate) fn print_preview_layers(cos: Option<&pdfcraft_cos::Document>, layers: &[Layer]) -> Option<Arc<Vec<(i32, i32, bool)>>> {
-    let printed = print_layer_states(cos?, layers)?;
-    Some(Arc::new(printed.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect()))
+pub(crate) fn print_preview_layers(cos: Option<&pdfcraft_cos::Document>, layers: &[Layer]) -> Option<Arc<Vec<bool>>> {
+    Some(shown_layers(&print_layer_states(cos?, layers)?))
+}
+
+/// The visibility of `layers` as the renderer takes it (`RenderConfig::layers`).
+pub(crate) fn shown_layers(layers: &[Layer]) -> Arc<Vec<bool>> {
+    Arc::new(layers.iter().map(|l| l.visible).collect())
+}
+
+/// The optional content groups `cos` lists as layers, in order (what the inspection reads: a group
+/// listed twice is one layer, and one that is not a dictionary is none).
+pub(crate) fn layer_ids(cos: &pdfcraft_cos::Document) -> Vec<(u32, u16)> {
+    let props =
+        cos.trailer().get(b"Root").map(|r| cos.resolve(r)).and_then(|r| r.as_dict().and_then(|r| r.get(b"OCProperties").map(|p| cos.resolve(p))));
+    let groups = props.as_deref().and_then(|p| p.as_dict()).and_then(|p| p.get(b"OCGs").map(|g| cos.resolve(g)));
+    let mut ids: Vec<(u32, u16)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for group in groups.as_deref().and_then(|g| g.as_array()).into_iter().flatten() {
+        let Some(id) = group.as_ref().map(|id| (id.num, id.generation)) else { continue };
+        if cos.resolve(group).as_dict().is_some() && seen.insert(id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// `layers` with the object numbers they have in `cos`, another copy of the same document.
+pub(crate) fn layers_in(cos: &pdfcraft_cos::Document, layers: &[Layer]) -> Vec<Layer> {
+    let ids = layer_ids(cos);
+    let same = ids.len() == layers.len();
+    layers.iter().enumerate().map(|(i, l)| Layer { id: if same { ids[i] } else { l.id }, ..l.clone() }).collect()
+}
+
+/// Name the layers in `info`, read from a file written from `cos`, by the numbers they have in
+/// `cos`. They differ when the whole file had to be written anew (after a redaction or a deleted
+/// page, each time), and then from one edit to the next, while the numbers in `cos` stay.
+pub(crate) fn name_layers_as_in(info: &mut DocInfo, cos: &pdfcraft_cos::Document) {
+    let ids = layer_ids(cos);
+    if ids.len() != info.layers.len() || ids.iter().eq(info.layers.iter().map(|l| &l.id)) {
+        return;
+    }
+    let numbers: std::collections::HashMap<(u32, u16), (u32, u16)> = info.layers.iter().map(|l| l.id).zip(ids).collect();
+    let rename = |id: &mut (u32, u16)| {
+        if let Some(number) = numbers.get(id) {
+            *id = *number;
+        }
+    };
+    info.layers.iter_mut().for_each(|l| rename(&mut l.id));
+    info.layer_groups.iter_mut().flatten().for_each(rename);
+    let mut targets: Vec<&mut LinkTarget> = info.links.iter_mut().flat_map(|l| std::iter::once(&mut l.target).chain(&mut l.next)).collect();
+    let mut bookmarks: Vec<&mut OutlineItem> = info.outline.iter_mut().collect();
+    while let Some(bookmark) = bookmarks.pop() {
+        targets.extend(&mut bookmark.action);
+        bookmarks.extend(&mut bookmark.children);
+    }
+    for target in targets {
+        if let LinkTarget::SetLayers { changes, .. } = target {
+            changes.iter_mut().for_each(|(_, id)| rename(id));
+        }
+    }
 }
 
 /// Apply a set-layer-visibility action to `layers`, one change at a time, so a toggle flips the
