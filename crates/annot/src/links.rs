@@ -509,6 +509,22 @@ fn email_at(chars: &[char], start: usize) -> Option<(usize, String)> {
 /// not a pass over the rest of the page each.
 const MAX_URL_CHARS: usize = 2048;
 
+/// A letter of a script written without spaces between words, or, as Korean, often without one
+/// before an address: Thai, Lao, Burmese, Khmer, Han, kana, bopomofo and Hangul. An address can
+/// start right after it.
+fn letter_before_address(c: char) -> bool {
+    let script = matches!(
+        u32::from(c),
+        0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF
+    );
+    script && c.is_alphanumeric()
+}
+
+/// East Asian punctuation ("，", "。", "）", "」"): no space follows it, so it ends an address.
+fn east_asian_punctuation(c: char) -> bool {
+    matches!(c, '\u{3001}'..='\u{303F}' | '\u{FF01}'..='\u{FF65}') && !c.is_alphanumeric()
+}
+
 /// Find web addresses in text: `http(s)://…`, `www.…` and bare e-mail addresses become
 /// `mailto:`. Returns character ranges and the URI for each.
 ///
@@ -536,7 +552,7 @@ pub(crate) fn find_urls_with_scan_observer(chars: &[char], mut observe: impl FnM
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        let boundary = i == 0 || chars.get(i - 1).is_some_and(|c| !c.is_alphanumeric());
+        let boundary = i == 0 || chars.get(i - 1).is_some_and(|c| !c.is_alphanumeric() || letter_before_address(*c));
         let www = starts_with(i, "www.") && !inside_address(i, "/\\:@.-_~%+=&#");
         if boundary && (starts_with(i, "http://") || starts_with(i, "https://") || www) {
             let mut j = i;
@@ -557,6 +573,7 @@ pub(crate) fn find_urls_with_scan_observer(chars: &[char], mut observe: impl FnM
                         depth = depth.saturating_add(1);
                     }
                     Some(')') if depth > 0 => depth -= 1,
+                    Some(c) if east_asian_punctuation(*c) => break,
                     Some(c) if url_char(*c) => {}
                     _ => break,
                 }
