@@ -1452,6 +1452,16 @@ thread_local! {
 /// A page's words in reading order, their boxes mapped from view space by `map` (and ordered
 /// again, so that [x0, y0, x1, y1] holds whatever way `map` turns them).
 pub(crate) fn words_with(text: &pdfcraft_render::PageText, map: impl Fn(f32, f32) -> [f32; 2]) -> Vec<(String, [f32; 4])> {
+    words_ending(text, map, |_, _| false)
+}
+
+/// [`words_with`], where a word also ends between the text it has so far and the next glyph's when
+/// `ends` says so.
+pub(crate) fn words_ending(
+    text: &pdfcraft_render::PageText,
+    map: impl Fn(f32, f32) -> [f32; 2],
+    ends: impl Fn(&str, &str) -> bool,
+) -> Vec<(String, [f32; 4])> {
     let mut words: Vec<(String, [f32; 4])> = Vec::new();
     let mut last_line = u32::MAX;
     // A space glyph ends the word before it.
@@ -1471,7 +1481,7 @@ pub(crate) fn words_with(text: &pdfcraft_render::PageText, map: impl Fn(f32, f32
         gap = false;
         last_line = line;
         match words.last_mut() {
-            Some((w, r)) if !breaks => {
+            Some((w, r)) if !breaks && !ends(w, &g.text) => {
                 w.push_str(&g.text);
                 r[0] = r[0].min(g.rect[0]);
                 r[1] = r[1].min(g.rect[1]);
