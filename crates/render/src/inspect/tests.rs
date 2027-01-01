@@ -1030,7 +1030,10 @@ trailer << /Root 1 0 R >>
         let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
         let layer = info.layers.first().expect("one layer").id;
         let link = &info.links.first().expect("one link").target;
-        assert!(matches!(link, LinkTarget::SetLayers { changes, .. } if *changes == [(LayerOp::Off, layer)]), "/OCGs {listed}, /State {target}: {link:?}");
+        assert!(
+            matches!(link, LinkTarget::SetLayers { changes, .. } if *changes == [(LayerOp::Off, layer)]),
+            "/OCGs {listed}, /State {target}: {link:?}"
+        );
     }
 }
 

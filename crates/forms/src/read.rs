@@ -57,7 +57,7 @@ fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Dec
                                 _ => None,
                             }
                         }
-                        Object::Ref(r) => changes.extend(op.map(|op| (op, (r.num, r.generation)))),
+                        Object::Ref(r) => changes.extend(op.zip(resolved_ref(doc, *r)).map(|(op, r)| (op, (r.num, r.generation)))),
                         _ => {}
                     }
                 }
@@ -68,6 +68,18 @@ fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Dec
         b"JavaScript" => af::button_script(&script(doc, &action, scripts)?),
         _ => return None,
     })
+}
+
+/// The object `r` ends at, past objects that are only a reference to another: the id a layer has in
+/// the document's list, whichever reference an action names it by. `None` for a loop.
+fn resolved_ref(doc: &Document, mut r: ObjRef) -> Option<ObjRef> {
+    for _ in 0..64 {
+        match &*doc.get(r) {
+            Object::Ref(next) => r = *next,
+            _ => return Some(r),
+        }
+    }
+    None
 }
 
 /// The field names targeted by a `ResetForm` (`/Fields`) or `Hide` (`/T`) action entry: a field
