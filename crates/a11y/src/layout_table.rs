@@ -53,14 +53,15 @@ struct Retag<'a> {
     active: HashSet<ObjRef>,
     /// Total items visited in uncached indirect array walks (bounds repeated cyclic walks).
     array_visits: usize,
-    /// Indirect arrays listed again, whose later listings stay references: converted under their own
-    /// number at the end, so those listings read as blocks too.
-    relisted: HashSet<ObjRef>,
-    /// The relisted arrays still to convert.
-    rewrite: Vec<ObjRef>,
-    /// Whether the relisted arrays are being converted: an array in one stays a reference and is
-    /// converted under its own number as well, so each is written once however often it is listed.
-    rewriting: bool,
+    /// The converted copy of each shared array that changes: every listing in the table refers to
+    /// it, and the array itself stays as written for whatever else lists it (a data table).
+    copies: &'a HashMap<ObjRef, ObjRef>,
+    /// Indirect arrays listed again, and the arrays those list.
+    shared: HashSet<ObjRef>,
+    /// The shared arrays still to convert on their own.
+    unconverted: Vec<ObjRef>,
+    /// The arrays the shared array now being converted lists; `None` while the table is walked.
+    links: Option<Vec<ObjRef>>,
     /// How many elements changed.
     changed: usize,
 }
@@ -128,18 +129,19 @@ impl Retag<'_> {
         Ok((Some(out), max_depth, cycled))
     }
 
-    /// Convert the indirect array `r` under its own number as well.
-    fn relist(&mut self, r: ObjRef) {
-        if self.relisted.insert(r) {
-            self.rewrite.push(r);
+    /// The indirect array `r` listed again: a reference to its copy, or to itself without one. It
+    /// is converted on its own later.
+    fn share(&mut self, r: ObjRef) -> Object {
+        if self.shared.insert(r) {
+            self.unconverted.push(r);
         }
+        Object::Ref(self.copies.get(&r).copied().unwrap_or(r))
     }
 
     /// Children `k` with direct table parts converted and indirect elements queued (references
     /// stay references; an indirect array of children is written out only when a direct table
-    /// part in it changed, and only where it is first listed: later listings keep the reference,
-    /// and the array is relisted). Also returns the deepest nesting
-    /// reached inside `k` and whether that walk hit an in-progress array cycle.
+    /// part in it changed, and a shared one as a reference to its copy). Also returns the deepest
+    /// nesting reached inside `k` and whether that walk hit an in-progress array cycle.
     fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<(Object, usize, bool), LayoutTableError> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
@@ -162,9 +164,9 @@ impl Retag<'_> {
                     self.queue.push(*r);
                     Ok((k.clone(), depth, false))
                 }
-                Object::Array(_) if self.rewriting => {
-                    self.relist(*r);
-                    Ok((k.clone(), depth, false))
+                Object::Array(_) if self.links.is_some() => {
+                    self.links.iter_mut().for_each(|links| links.push(*r));
+                    Ok((self.share(*r), depth, false))
                 }
                 array @ Object::Array(_) => {
                     let child_depth = depth + 1;
@@ -173,15 +175,13 @@ impl Retag<'_> {
                         if reached > MAX_DEPTH {
                             return Err(LayoutTableError::TooLarge);
                         }
-                        self.relist(*r);
-                        return Ok((k.clone(), reached, false));
+                        return Ok((self.share(*r), reached, false));
                     }
                     if child_depth > MAX_DEPTH {
                         return Err(LayoutTableError::TooLarge);
                     }
                     if !self.active.insert(*r) {
-                        self.relist(*r);
-                        return Ok((k.clone(), child_depth, true));
+                        return Ok((self.share(*r), child_depth, true));
                     }
                     let width = match array {
                         Object::Array(items) => items.len(),
@@ -198,7 +198,11 @@ impl Retag<'_> {
                     if !cycled {
                         self.arrays.insert(*r, reached - child_depth);
                     }
-                    let out = if converted == *array { k.clone() } else { converted };
+                    let out = match self.copies.get(r) {
+                        Some(copy) => Object::Ref(*copy),
+                        None if converted == *array => k.clone(),
+                        None => converted,
+                    };
                     Ok((out, reached, cycled))
                 }
                 _ => Ok((k.clone(), depth, false)),
@@ -245,35 +249,46 @@ impl Retag<'_> {
     }
 }
 
-/// Turn layout table `table` (a reachable indirect tag whose type is Table after the role map) into
-/// Div and P elements as the module documentation says; returns how many elements changed. Tables
-/// nested in its cells stay tables.
-pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize, LayoutTableError> {
-    let walked = alt::elements(doc);
-    let truncated = walked.truncated;
-    let Some(element) = walked.list.into_iter().find(|e| e.object == table) else {
-        return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
-    };
-    let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+/// What a conversion writes.
+struct Plan {
+    /// The elements that change, as blocks.
+    updates: Vec<(ObjRef, Dict)>,
+    /// The shared arrays (see [`Retag::shared`]), converted.
+    shared: Vec<SharedArray>,
+    /// How many elements change.
+    changed: usize,
+}
+
+struct SharedArray {
+    array: ObjRef,
+    converted: Object,
+    /// Whether converting it changed anything.
+    changed: bool,
+    /// The arrays it lists.
+    links: Vec<ObjRef>,
+}
+
+/// The conversion of table `table` (`dict`), with its shared arrays referred to by their `copies`.
+fn plan(doc: &Document, role_map: &Dict, table: ObjRef, dict: &Dict, copies: &HashMap<ObjRef, ObjRef>) -> Result<Plan, LayoutTableError> {
     let mut retag = Retag {
-        doc: &*doc,
-        role_map,
+        doc,
+        role_map: role_map.clone(),
         queue: Vec::new(),
         arrays: HashMap::new(),
         active: HashSet::new(),
         array_visits: 0,
-        relisted: HashSet::new(),
-        rewrite: Vec::new(),
-        rewriting: false,
+        copies,
+        shared: HashSet::new(),
+        unconverted: Vec::new(),
+        links: None,
         changed: 0,
     };
-    if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
+    if retag.standard(dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
-    // Read everything first, then write: a refused table changes nothing.
     let mut updates: Vec<(ObjRef, Dict)> = Vec::new();
     let mut seen = HashSet::new();
-    if let (Some(block), _, _) = retag.convert(&element.dict, true, 0)? {
+    if let (Some(block), _, _) = retag.convert(dict, true, 0)? {
         seen.insert(table);
         updates.push((table, block));
     }
@@ -289,24 +304,65 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
             updates.push((r, block));
         }
     }
-    // The parts in relisted arrays are already counted.
+    // The parts in shared arrays were counted when the table was walked.
     let changed = retag.changed;
-    retag.rewriting = true;
-    let mut arrays: Vec<(ObjRef, Object)> = Vec::new();
-    while let Some(r) = retag.rewrite.pop() {
-        let array = retag.doc.get(r);
-        let (converted, _, _) = retag.convert_kids(&array, 0)?;
-        if converted != *array {
-            arrays.push((r, converted));
+    let mut shared = Vec::new();
+    while let Some(array) = retag.unconverted.pop() {
+        let written = retag.doc.get(array);
+        retag.links = Some(Vec::new());
+        let (converted, _, _) = retag.convert_kids(&written, 0)?;
+        let links = retag.links.take().unwrap_or_default();
+        shared.push(SharedArray { array, changed: converted != *written, converted, links });
+    }
+    Ok(Plan { updates, shared, changed })
+}
+
+/// The shared arrays that need a copy: those that change, and those that lead to one that does.
+fn arrays_to_copy(shared: &[SharedArray]) -> HashSet<ObjRef> {
+    let mut listed_by: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+    for s in shared {
+        for link in &s.links {
+            listed_by.entry(*link).or_default().push(s.array);
         }
     }
-    for (r, block) in updates {
+    let mut out = HashSet::new();
+    let mut queue: Vec<ObjRef> = shared.iter().filter(|s| s.changed).map(|s| s.array).collect();
+    while let Some(array) = queue.pop() {
+        if out.insert(array) {
+            queue.extend(listed_by.remove(&array).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Turn layout table `table` (a reachable indirect tag whose type is Table after the role map) into
+/// Div and P elements as the module documentation says; returns how many elements changed. Tables
+/// nested in its cells stay tables.
+pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize, LayoutTableError> {
+    let walked = alt::elements(doc);
+    let truncated = walked.truncated;
+    let Some(element) = walked.list.into_iter().find(|e| e.object == table) else {
+        return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
+    };
+    let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    // Read everything first, then write: a refused table changes nothing.
+    let mut copies = HashMap::new();
+    let mut planned = plan(doc, &role_map, table, &element.dict, &copies)?;
+    let to_copy = arrays_to_copy(&planned.shared);
+    if !to_copy.is_empty() {
+        // The copies need their numbers before anything can refer to them, each other included.
+        copies.extend(to_copy.into_iter().map(|array| (array, doc.add(Object::Null))));
+        planned = plan(doc, &role_map, table, &element.dict, &copies)?;
+    }
+    for (r, block) in planned.updates {
         doc.update_dict(r, |d| *d = block)?;
     }
-    for (r, array) in arrays {
-        doc.set_existing(r, array)?;
+    for s in planned.shared {
+        if let Some(copy) = copies.get(&s.array) {
+            doc.set(*copy, s.converted);
+        }
     }
-    Ok(changed)
+    Ok(planned.changed)
 }
 
 #[cfg(test)]
@@ -547,6 +603,40 @@ mod tests {
             direct_types(&d, dict(&d, 4).get(b"K").unwrap(), &mut HashSet::new(), &mut types);
             assert!(types.iter().any(|t| t == b"Div") && types.iter().any(|t| t == b"P"), "{shape}: the row and cell are kept as blocks");
             assert!(!types.iter().any(|t| t == b"TR" || t == b"TD"), "{shape}: no listing keeps a table part");
+        }
+    }
+
+    #[test]
+    fn a_shared_array_of_rows_stays_as_written_for_another_table() {
+        // Table 4 lists the rows in array 5 twice; data table 6 lists them too.
+        let rows = "[<< /S /TR /K [<< /S /TD /K 0 >>] >>]";
+        let cell = |table: &str| format!("<< /S /TR /K [<< /S /TD /K {table} >>] >>");
+        for (shape, objects) in [
+            ("beside the layout table", ["[4 0 R 6 0 R]", "[5 0 R 5 0 R]", rows, ""]),
+            ("in a cell of the layout table", ["[4 0 R]", "[5 0 R 5 0 R 7 0 R]", rows, &cell("6 0 R")]),
+            ("through a second shared array", ["[4 0 R 6 0 R]", "[7 0 R 7 0 R]", rows, "[5 0 R 5 0 R]"]),
+            ("in a cell of the shared row", ["[4 0 R]", "[5 0 R 5 0 R]", &format!("[{}]", cell("<< /S /Table /K 7 0 R >>")), rows]),
+        ] {
+            let [top, kids, shared, other] = objects;
+            let mut d = doc(
+                "",
+                &[
+                    &format!("<< /S /Document /K {top} >>"),
+                    &format!("<< /S /Table /K {kids} >>"),
+                    shared,
+                    "<< /S /Table /K 5 0 R >>",
+                    if other.is_empty() { "[]" } else { other },
+                ],
+            );
+            let before: Vec<Object> = [5, 6].map(|n| (*d.get(r(n))).clone()).to_vec();
+            layout_table_to_blocks(&mut d, r(4)).unwrap();
+            let after: Vec<Object> = [5, 6].map(|n| (*d.get(r(n))).clone()).to_vec();
+            assert_eq!(after, before, "{shape}: the other table and the rows it lists are not changed");
+            let mut types = Vec::new();
+            direct_types(&d, dict(&d, 4).get(b"K").unwrap(), &mut HashSet::new(), &mut types);
+            assert!(types.iter().any(|t| t == b"Div"), "{shape}: the layout table's own rows are converted");
+            let nested = types.iter().any(|t| t == b"Table");
+            assert_eq!(types.iter().any(|t| t == b"TR"), nested, "{shape}: only a table in a cell keeps its rows");
         }
     }
 
