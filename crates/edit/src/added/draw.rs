@@ -160,6 +160,7 @@ pub(super) fn draw_laid_shaped(
                     // A run WinAnsi cannot encode (Greek or Cyrillic) is drawn with the bundled Inter
                     // face; every other run stays on the standard font as before.
                     let inter_pick = inter.as_ref().filter(|_| piece_needs_inter_face(s));
+                    // `run_width` measures the run the same way.
                     // The face has no soft hyphen: draw it as a hyphen, as `draw_inter_face` does.
                     let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(&s.replace('\u{ad}', "-")));
                     if let (Some((name, metrics)), Some(encoded)) = (inter_pick, encoded) {
@@ -280,7 +281,7 @@ fn needs_inter_face(t: &AddedText) -> bool {
 /// Whether a run the shaped layout leaves as a `Piece::Latin` must be drawn with the bundled Inter
 /// face instead of WinAnsi: it holds a character WinAnsi cannot encode that the shaped face does
 /// not shape (Greek or Cyrillic). WinAnsi-encodable and shaped-script runs stay on WinAnsi.
-fn piece_needs_inter_face(s: &str) -> bool {
+pub(super) fn piece_needs_inter_face(s: &str) -> bool {
     s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
 }
 

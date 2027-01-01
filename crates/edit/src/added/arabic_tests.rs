@@ -285,3 +285,49 @@ fn latin_in_a_shaped_item_uses_the_collision_free_font_name() {
     assert_eq!(latin, b"PCFHelvetica1");
     assert_eq!(fonts.get(&latin).unwrap().as_dict().unwrap().name(b"BaseFont"), Some(b"Helvetica".as_slice()));
 }
+
+/// #12042: in an item with Hebrew, a Cyrillic run is drawn in the embedded face. Its justified lines
+/// are measured in that face too, so they end at the right edge.
+#[test]
+fn a_justified_cyrillic_paragraph_beside_hebrew_ends_at_the_right_edge() {
+    for bold in [false, true] {
+        let text = "\u{448}\u{449}\u{44e} one \u{436}\u{436} two \u{44e}\u{448} three four \u{449}\u{449}\u{449} five six ".repeat(3);
+        let t = AddedText {
+            rect: [72.0, 100.0, 200.0, 700.0],
+            text: format!("{}\n\u{5d0}", text.trim_end()),
+            align: Align::Justify,
+            bold,
+            ..AddedText::default()
+        };
+        let laid: Vec<LaidLine> = layout::wrapped(&t)
+            .into_iter()
+            .filter(|(_, _, paragraph)| *paragraph == 0)
+            .map(|(line, rtl, paragraph)| {
+                let (pieces, w) = layout::shaped_layout(&t, &line, rtl).unwrap();
+                (line, rtl, paragraph, pieces, w)
+            })
+            .collect();
+        let mut doc = Document::new_empty();
+        let (mut fonts, mut out) = (Dict::new(), Vec::new());
+        draw_laid_shaped(&mut doc, &t, &laid, &Dict::new(), &mut fonts, &mut out, |_, _| Ok(boxed(0.5))).unwrap();
+        let (mut x, mut font, mut edges) = (0.0, None, Vec::new());
+        for op in pdfcraft_content::parse(&out).ops {
+            if op.is("Tm") {
+                x = op.operands[4].as_f64().unwrap();
+            } else if op.is("Tf") {
+                font = fonts.get(op.operands[0].as_name().unwrap()).and_then(|f| doc.dict(f));
+            } else if op.is("TJ") {
+                let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, font.as_ref().expect("the embedded face"));
+                for part in op.operands[0].as_array().unwrap() {
+                    x += match part.as_string() {
+                        Some(s) => metrics.codes(&s.bytes).iter().map(|(code, _)| metrics.width(*code)).sum::<f64>() * t.size,
+                        None => -part.as_f64().unwrap() / 1000.0 * t.size,
+                    };
+                }
+                edges.push(x);
+            }
+        }
+        assert!(edges.len() > 2, "{} of {} lines are stretched in the face", edges.len(), laid.len());
+        assert!(edges.iter().all(|x| (x - 200.0).abs() < 0.5), "{edges:?}");
+    }
+}
