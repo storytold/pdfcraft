@@ -143,9 +143,11 @@ impl PdfCraftApp {
 
     /// Puts copied comments on the system clipboard in one write: `readable` as text, and `xfdf` in PdfCraft's format.
     pub(super) fn put_comments(&mut self, xfdf: &str, readable: Option<&str>) -> bool {
-        let mut flavors: Vec<Flavor> = readable.map(Flavor::text).into_iter().collect();
         COMMENTS.register();
-        flavors.push(COMMENTS.flavor(xfdf.as_bytes().to_vec()));
+        // X11 checks ownership using the first flavour (plus text/HTML). Lead with the comments
+        // so an external copy of the same readable text without XFDF cannot look like ours.
+        let mut flavors = vec![COMMENTS.flavor(xfdf.as_bytes().to_vec())];
+        flavors.extend(readable.map(Flavor::text));
         self.put_flavors(&flavors)
     }
 

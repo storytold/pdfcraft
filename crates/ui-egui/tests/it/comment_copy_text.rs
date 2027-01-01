@@ -560,6 +560,22 @@ fn a_new_external_copy_of_identical_text_does_not_resurrect_a_comment_when_owner
 }
 
 #[test]
+fn an_external_identical_text_copy_loses_our_x11_content_fingerprint() {
+    let clipboard = RecordingClipboard::fingerprinting_owner();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Rectangle"));
+    assert!(clipboard.flavor(COMMENTS_MIME).is_some());
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), Some(1), "the rich copy still pastes");
+    h.state_mut().views[0].session.comments.paste = None;
+    clipboard.copy_elsewhere("Rectangle");
+    assert!(clipboard.flavor(COMMENTS_MIME).is_none());
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), None, "the owner fingerprint must distinguish identical plain text");
+}
+
+#[test]
 fn a_rejected_copy_keeps_the_new_comments_for_the_app_and_the_old_text_is_not_theirs() {
     let clipboard = RecordingClipboard::default();
     let mut h = harness(page(&[BOX.to_owned(), "/Subtype /Square /Rect [20 20 60 60]".to_owned()]), &clipboard);

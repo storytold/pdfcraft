@@ -196,9 +196,16 @@ struct Recorded {
     offered: Option<Vec<Flavor>>,
     refused: Option<&'static str>,
     owns: Option<bool>,
+    fingerprinting: bool,
+    fingerprint: Option<(String, Vec<u8>, Option<String>)>,
 }
 
 impl Recorded {
+    // X11 compares the first offered flavour along with text (and HTML, absent in these tests).
+    fn fingerprint(&self) -> Option<(String, Vec<u8>, Option<String>)> {
+        self.flavors.first().map(|f| (f.mime.to_string(), f.data.clone(), self.held.clone()))
+    }
+
     fn visible(&self) -> &[Flavor] {
         self.offered.as_deref().unwrap_or(&self.flavors)
     }
@@ -220,6 +227,13 @@ impl RecordingClipboard {
     pub fn tracking_owner() -> Self {
         let clipboard = Self::default();
         clipboard.lock().owns = Some(false);
+        clipboard
+    }
+
+    /// A clipboard that estimates ownership by content fingerprints, like X11.
+    pub fn fingerprinting_owner() -> Self {
+        let clipboard = Self::default();
+        clipboard.lock().fingerprinting = true;
         clipboard
     }
 
@@ -293,6 +307,9 @@ impl ClipboardBackend for RecordingClipboard {
         let written = flavors.iter().position(|f| f.mime == TEXT).unwrap_or(0);
         state.held = flavors.get(written).filter(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
         state.flavors = flavors.to_vec();
+        if state.fingerprinting {
+            state.fingerprint = state.fingerprint();
+        }
         if state.owns.is_some() {
             state.owns = Some(true);
         }
@@ -328,7 +345,11 @@ impl ClipboardBackend for RecordingClipboard {
     }
 
     fn owns(&mut self) -> Option<bool> {
-        self.lock().owns
+        let state = self.lock();
+        if state.fingerprinting {
+            return Some(state.fingerprint.is_some() && state.fingerprint == state.fingerprint());
+        }
+        state.owns
     }
 }
 
