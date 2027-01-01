@@ -23,6 +23,28 @@ const FORM: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// An `/XFA` entry that resolves to null is no entry (ISO 32000-1 §7.3.9): the form is an ordinary
+/// one, and can be locked.
+#[test]
+fn a_form_with_a_null_xfa_entry_can_be_locked() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-automation-lock-null-xfa-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let form = std::str::from_utf8(FORM).unwrap();
+    // Written directly, as a reference to a null object, and as a reference to no object.
+    for (i, xfa) in ["null", "6 0 R", "9 0 R"].into_iter().enumerate() {
+        let pdf = form.replace("/AcroForm << ", &format!("/AcroForm << /XFA {xfa} ")).replace("trailer", "6 0 obj null endobj\ntrailer");
+        std::fs::write(dir.join(format!("{i}.pdf")), pdf).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": format!("{i}.pdf") }))["doc"].clone();
+        let args = json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "lock_document": true, "out": format!("locked-{i}.pdf") });
+        let r = ok(&mut a, "sign_document", args);
+        assert_ne!(r["signature"]["status"], "invalid", "{xfa}: {r}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn sign_document_locks_the_document_when_asked() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-automation-lock-document-{}", std::process::id()));
