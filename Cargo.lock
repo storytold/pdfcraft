@@ -7105,6 +7105,7 @@ dependencies = [
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-edit",
+ "pdfcraft-fonts",
  "pdfcraft-model",
  "pdfcraft-organize",
  "pdfcraft-redact",

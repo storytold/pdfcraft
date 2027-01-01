@@ -6576,13 +6576,19 @@ fn fill_and_sign_through_tools() {
     ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "date", "at": [20, 280], "format": "d \\de mmmm", "language": "es" }));
     assert!(page_text(&mut a, doc)[0].contains("14 de noviembre"));
     assert!(matches!(a.call("fill_sign_date_format", &json!({ "format": "yyy" })), Err(ToolError::InvalidArgs(_))));
-    // A date the PDF's text font can't hold is refused, not saved as "?".
-    match a.call("fill_sign_add", &json!({ "doc": doc, "page": 1, "type": "date", "at": [20, 300], "format": "dddd", "language": "ja" })) {
-        Err(ToolError::InvalidArgs(e)) => assert!(e.contains("火曜日") && e.contains("can't be written into the PDF yet"), "{e}"),
-        other => panic!("expected a refusal, got {other:?}"),
+    // A date the PDF's text font can't hold is refused without craft-fonts; drawable with CJK embedded.
+    if pdfcraft_fonts::document_cjk_font().is_some() {
+        ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "date", "at": [20, 300], "format": "dddd", "language": "ja" }));
+        let f = ok(&mut a, "fill_sign_date_format", json!({ "format": "dddd", "language": "ja" }));
+        assert_eq!((f["today"].as_str(), f["unwritable"].as_str()), (Some("火曜日"), Some("")));
+    } else {
+        match a.call("fill_sign_add", &json!({ "doc": doc, "page": 1, "type": "date", "at": [20, 300], "format": "dddd", "language": "ja" })) {
+            Err(ToolError::InvalidArgs(e)) => assert!(e.contains("火曜日") && e.contains("can't be written into the PDF yet"), "{e}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let f = ok(&mut a, "fill_sign_date_format", json!({ "format": "dddd", "language": "ja" }));
+        assert_eq!((f["today"].as_str(), f["unwritable"].as_str()), (Some("火曜日"), Some("火曜日")));
     }
-    let f = ok(&mut a, "fill_sign_date_format", json!({ "format": "dddd", "language": "ja" }));
-    assert_eq!((f["today"].as_str(), f["unwritable"].as_str()), (Some("火曜日"), Some("火曜日")));
     ok(&mut a, "fill_sign_date_format", json!({ "format": "d. mmmm yyyy", "language": "cs" }));
     assert!(matches!(a.call("fill_sign_date_format", &json!({ "format": "dd", "language": "xx" })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(
@@ -6596,7 +6602,8 @@ fn fill_and_sign_through_tools() {
         Err(ToolError::InvalidArgs(_))
     ));
     let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
-    assert_eq!(list["count"], 7);
+    let expected_comments = if pdfcraft_fonts::document_cjk_font().is_some() { 8 } else { 7 };
+    assert_eq!(list["count"], expected_comments);
     assert!(matches!(a.call("fill_sign_add", &json!({ "doc": doc, "page": 1, "type": "text", "at": [1, 1] })), Err(ToolError::InvalidArgs(_))));
 }
 
@@ -6915,6 +6922,26 @@ fn creating_from_text_refuses_what_the_font_cannot_draw() {
     // #959: page_add_text refuses it too.
     let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
     refused(a.call("page_add_text", &json!({ "doc": doc, "page": 1, "text": "ABC 제안서 시험", "at": [20, 20] })));
+}
+
+/// #7185: Add Text refuses Hangul (outside supported scope): names the code point, adds nothing,
+/// and leaves the open document unchanged. No Hangul font support is required.
+#[test]
+fn hangul_in_page_add_text_is_refused_without_changing_the_document() {
+    let dir = workdir("hangul-add-text-refused");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    let on_disk_before = std::fs::read(dir.join("a.pdf")).unwrap();
+    let pages_before = page_text(&mut a, doc);
+    assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
+    let hangul = "안녕";
+    let err = a.call("page_add_text", &json!({"doc": doc, "page": 1, "text": hangul, "at": [20, 20], "size": 12})).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("U+C548") && msg.contains("can't draw"), "clear refusal for the first Hangul syllable: {msg}");
+    assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
+    assert_eq!(page_text(&mut a, doc), pages_before);
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc": doc}))["document"]["dirty"], false);
+    assert_eq!(std::fs::read(dir.join("a.pdf")).unwrap(), on_disk_before);
 }
 
 #[test]
@@ -9799,16 +9826,28 @@ fn text_the_standard_fonts_cannot_draw_is_never_silent_through_tools() {
     let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "who": "Ada" } }));
     assert!(out.get("warnings").is_none(), "{out}");
     let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "who": "张三" } }));
-    warned(&out, &["form field \"who\"", "\"张\" (U+5F20)", "other PDF viewers redraw the field"]);
+    if pdfcraft_fonts::document_cjk_font().is_some() {
+        assert!(out.get("warnings").is_none(), "{out}");
+    } else {
+        warned(&out, &["form field \"who\"", "\"张\" (U+5F20)", "other PDF viewers redraw the field"]);
+    }
     let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
     assert_eq!(fields["fields"][0]["value"], "张三", "{fields}");
     let out = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "button", "rect": [20, 60, 120, 82], "caption": "提交" }));
     warned(&out, &["\"提\" (U+63D0)"]);
-    // Comments and Fill & Sign text: kept, and said.
+    // Comments and Fill & Sign text: Han draws when craft-fonts is built in; otherwise kept and warned.
     let out = ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [10, 200, 190, 240], "contents": "欢迎" }));
-    warned(&out, &["a comment on page 1", "\"欢\" (U+6B22)", "every viewer"]);
+    if pdfcraft_fonts::document_cjk_font().is_some() {
+        assert!(out.get("warnings").is_none(), "{out}");
+    } else {
+        warned(&out, &["a comment on page 1", "\"欢\" (U+6B22)", "every viewer"]);
+    }
     let out = ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 300], "text": "签名" }));
-    warned(&out, &["U+7B7E"]);
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        warned(&out, &["U+7B7E"]);
+    } else {
+        assert!(out.get("warnings").is_none(), "{out}");
+    }
     // A sticky note draws an icon, not its text: nothing to say.
     let out = ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "note", "at": [40, 40], "contents": "签名 OK", "author": "Ada" }));
     assert!(out.get("warnings").is_none(), "{out}");

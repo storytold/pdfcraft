@@ -2,9 +2,11 @@
 //! result (skipped without the OCR models: `cargo xtask models`).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
+use craft::ui::dialog::{HeldOk, dialog_id};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
@@ -25,11 +27,49 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog.
+fn recognize_undo_label(h: &Harness<'_, PdfCraftApp>) -> Option<String> {
+    let (_, doc) = h.state().active_ids()?;
+    h.state().session.get(doc)?.can_undo().map(str::to_string)
+}
+
+/// Presses OK of the open Recognize Text dialog (held OK: confirm files, the app answers, then a
+/// second confirm closes). Returns only once the run has started, is running, or has finished.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
     use craft::ui::dialog::{HeldOk, dialog_id};
     let ctx = h.ctx.clone();
     let id = dialog_id("ocr.recognize");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        h.run_steps(2);
+        if pdfcraft_engine::ocr::engine_unavailable_reason(h.state().ocr_draft.engine).is_none() {
+            break;
+        }
+    }
+    assert!(pdfcraft_engine::ocr::engine_unavailable_reason(h.state().ocr_draft.engine).is_none(), "an engine must be available for this test");
+    assert!(h.state().dialogs.is_open::<craft::ui::patterns::form_dialogs::HostedParamDialog>(), "the Recognize Text dialog is open");
+    let undo_before = recognize_undo_label(h);
+    h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx);
+    while Instant::now() < deadline {
+        h.run_steps(3);
+        if let Some(held) = h.state().dialogs.held_state(id) {
+            match held {
+                HeldOk::Accepted => {
+                    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx));
+                    h.run_steps(3);
+                    return;
+                }
+                HeldOk::Refused(_) => panic!("the held OK was refused"),
+                _ => {}
+            }
+        }
+        if h.state().ocr_run.is_some() {
+            return;
+        }
+        if recognize_undo_label(h).as_deref() == Some("Recognize text") && undo_before.as_deref() != Some("Recognize text") {
+            return;
+        }
+    }
+    panic!("Recognize Text did not file, start, or finish within {:?}", deadline);
     // Recognize Text holds OK until the app has accepted the request. The first
     // confirmation files it rather than closing the dialog.
     assert!(!h.state_mut().dialogs.confirm_by_id(&ctx, id), "held OK must not close before the app answers");

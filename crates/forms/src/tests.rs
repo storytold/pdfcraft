@@ -1501,12 +1501,51 @@ fn japanese_choices_use_the_unicode_cid_font() {
     assert!(addr.windows(4).any(|x| x == utf16("日本").as_slice()));
     let (sub, sub_fonts) = raw("subset");
     assert!(String::from_utf8_lossy(&sub).contains("/Helv "), "{}", String::from_utf8_lossy(&sub));
-    assert!(sub.windows(4).any(|x| x == b"(??)"), "{}", String::from_utf8_lossy(&sub));
-    assert_eq!(sub_fonts, ["Helv"]);
     assert_eq!(field(&all, "subset").value, ["令和"]);
-    // Only that widget is marked: the CID fonts drew theirs.
-    assert_eq!(undrawn_fields(&doc), [("subset".to_string(), '令')]);
-    assert!(need_appearances(&doc));
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        assert!(sub.windows(4).any(|x| x == b"(??)"), "{}", String::from_utf8_lossy(&sub));
+        assert_eq!(sub_fonts, ["Helv"]);
+        assert_eq!(undrawn_fields(&doc), [("subset".to_string(), '令')]);
+        assert!(need_appearances(&doc));
+    } else {
+        assert!(!sub.windows(3).any(|x| x == b"(?)"), "{}", String::from_utf8_lossy(&sub));
+        assert!(sub_fonts.iter().any(|n| n.starts_with("PCCj")), "{sub_fonts:?}");
+        assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc));
+    }
+}
+
+/// A Unicode CID `/DA` keeps Han the CMap holds; Greek beside it uses the bundled face, not PCCj
+/// for the Han (#6822-style, Sol F1).
+#[test]
+fn unicode_cid_font_keeps_its_han_when_greek_needs_bundled_face() {
+    if pdfcraft_fonts::document_latin_fonts(false).is_empty() || pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R /HeiseiMin-W3 7 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (line) /DA (/HeiseiMin-W3 10 Tf 0 g) /Rect [50 600 200 620] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UTF16-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> >>] >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let text = "张Γ";
+    set_value(&mut doc, "line", &FieldValue::Text(text.into())).unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let w = &field(&all, "line").widgets[0];
+    let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap();
+    assert!(ap.contains("/HeiseiMin-W3 10 Tf"), "{ap}");
+    assert!(!fonts.iter().any(|(k, _)| k.starts_with(b"PCCj")), "{fonts:?}");
+    let han_utf16: Vec<u8> = "张".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert!(ap.as_bytes().windows(han_utf16.len()).any(|w| w == han_utf16.as_slice()), "{ap}");
+    assert!(!ap.contains("/PCCj"), "{ap}");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(doc.get(w.obj).as_dict().unwrap()), None);
 }
 
 /// Text a field's font can't hold is kept, as Acrobat keeps it: the value is stored as typed, the
@@ -1534,26 +1573,50 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
         let mark = doc.get(w.obj).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
         (String::from_utf8_lossy(&s.decoded().unwrap()).into_owned(), mark)
     };
-    // A WinAnsi field: the Chinese value is kept and marked; Helvetica draws `?` for it.
     assert!(!need_appearances(&doc));
+    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    // A WinAnsi field: with a CJK face, Han draws via Type3 PCCj beside Helvetica; without one,
+    // the value is kept and marked while Helvetica draws `?` for it.
     set_value(&mut doc, "name", &FieldValue::Text("签名 Ada".into())).unwrap();
     assert_eq!(field(&fields(&doc), "name").value, ["签名 Ada"]);
     let (ap, mark) = shown(&doc, "name");
-    assert!(ap.contains("(?? Ada) Tj"), "{ap}");
-    assert_eq!(mark, Some('签'));
-    assert!(need_appearances(&doc), "other viewers are asked to redraw the form");
+    if has_cjk {
+        assert!(!ap.contains('?') && ap.contains("/PCCj"), "{ap}");
+        assert_eq!(mark, None);
+        assert!(!need_appearances(&doc));
+    } else {
+        assert!(ap.contains("(?? Ada) Tj"), "{ap}");
+        assert_eq!(mark, Some('签'));
+        assert!(need_appearances(&doc), "other viewers are asked to redraw the form");
+    }
     // A choice whose label Helvetica can't draw, the same way.
     set_value(&mut doc, "city", &FieldValue::Text("北N京".into())).unwrap();
-    assert_eq!(shown(&doc, "city").1, Some('北'));
-    // A UCS-2 CMap holds 签, so nothing is marked, but not a character beyond U+FFFF.
+    assert_eq!(shown(&doc, "city").1, (!has_cjk).then_some('北'));
+    // A UCS-2 CMap holds 签, so nothing is marked; a character beyond U+FFFF is drawn with PCCj when
+    // a CJK face is available, otherwise marked and drawn as `?`.
     set_value(&mut doc, "cn", &FieldValue::Text("签名".into())).unwrap();
     assert_eq!(shown(&doc, "cn").1, None);
     set_value(&mut doc, "cn", &FieldValue::Text("𠀋".into())).unwrap();
     assert_eq!(field(&fields(&doc), "cn").value, ["𠀋"]);
-    assert_eq!(shown(&doc, "cn").1, Some('𠀋'));
+    let (ap_cn, mark_cn) = shown(&doc, "cn");
+    let ext_b_embeddable = pdfcraft_fonts::cjk_has('\u{2000B}');
+    if ext_b_embeddable {
+        assert!(!ap_cn.contains('?') && ap_cn.contains("/PCCj"), "{ap_cn}");
+        assert_eq!(mark_cn, None);
+    } else {
+        assert_eq!(mark_cn, Some('𠀋'));
+        assert!(ap_cn.contains('?'), "{ap_cn}");
+        assert!(!ap_cn.contains("/PCCj"), "{ap_cn}");
+    }
     let mut undrawn = undrawn_fields(&doc);
     undrawn.sort();
-    assert_eq!(undrawn, [("city".to_string(), '北'), ("cn".to_string(), '𠀋'), ("name".to_string(), '签')]);
+    if has_cjk && ext_b_embeddable {
+        assert!(undrawn.is_empty());
+    } else if has_cjk {
+        assert_eq!(undrawn, [("cn".to_string(), '\u{2000B}')]);
+    } else {
+        assert_eq!(undrawn, [("city".to_string(), '北'), ("cn".to_string(), '𠀋'), ("name".to_string(), '签')]);
+    }
     // Drawable text clears the mark; a line break in a single-line value is a space, not `?`.
     set_value(&mut doc, "name", &FieldValue::Text("Ada\nLovelace".into())).unwrap();
     let (ap, mark) = shown(&doc, "name");
@@ -1562,7 +1625,210 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
     // Kept through a save.
     let doc = reopen(&doc);
     assert_eq!(field(&fields(&doc), "city").value, ["北N京"]);
+    assert_eq!(need_appearances(&doc), !has_cjk);
+}
+
+/// Chinese typed into a field whose `/DA` font (Helvetica, WinAnsi) can't hold it is drawn from the
+/// bundled CJK face beside the field's font, as Thai and Greek are (#6822-style). The `/V` is kept
+/// as typed; nothing is marked and other viewers aren't asked to redraw. Without a CJK face, the
+/// value is kept and marked so other viewers redraw it.
+#[test]
+fn chinese_a_field_font_cannot_hold_is_drawn_from_the_cjk_face() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R /Cour 9 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /V (Ada) /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (mixed) /Ff 4096 /DA (/Helv 10 Tf 0 g) /Rect [50 600 350 660] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (mono) /DA (/Cour 10 Tf 0 g) /Rect [50 500 100 520] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let han = "姓名：张三";
+    let mixed = "Name: 张三\nok";
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        set_value(&mut doc, "name", &FieldValue::Text(han.into())).unwrap();
+        assert_eq!(field(&fields(&doc), "name").value, [han]);
+        assert_eq!(undrawn_fields(&doc), [("name".to_string(), '姓')]);
+        assert!(need_appearances(&doc));
+        return;
+    }
+    set_value(&mut doc, "name", &FieldValue::Text(han.into())).unwrap();
+    set_value(&mut doc, "mixed", &FieldValue::Text(mixed.into())).unwrap();
+    let doc = reopen(&doc);
+    assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc));
+    for (name, expected_value) in [("name", han), ("mixed", mixed)] {
+        let all = fields(&doc);
+        let f = field(&all, name);
+        assert_eq!(f.value, [expected_value]);
+        let w = &f.widgets[0];
+        let wd = doc.get(w.obj).as_dict().unwrap().clone();
+        assert!(wd.get(b"DA").and_then(|o| o.as_string()).is_some_and(|s| s.to_text().starts_with("/Helv ")));
+        let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+        assert!(!ap.contains('?') && ap.contains("/PCCj"), "{ap}");
+        if name == "mixed" {
+            assert!(ap.contains("(Name: ) Tj") && ap.contains("(ok) Tj"), "{ap}");
+        }
+        let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap();
+        let font = fonts.get(b"PCCj1").and_then(|f| f.as_dict()).unwrap();
+        assert_eq!(font.name(b"Subtype"), Some(&b"Type3"[..]));
+        let Object::Stream(cmap) = &*doc.get(font.reference(b"ToUnicode").unwrap()) else { panic!("ToUnicode is a stream object") };
+        let cmap = String::from_utf8_lossy(&cmap.decoded().unwrap()).into_owned();
+        assert!(cmap.contains("<5F20>") && cmap.contains("<4E09>"), "{cmap}");
+    }
+    // `TextBox::fits` measures non-CJK text in the field's own simple font (Courier), matching
+    // `value_overflow` (in a 50 pt wide box with 4 pt padding = 46 pt room: "iiiiii 张" is 6*6 + 10
+    // = 52 pt in Courier, which overflows, whereas Helvetica would wrongly treat it as ~29 pt).
+    let mut doc = doc;
+    let wide_in_courier = "iiiiii 张";
+    set_value(&mut doc, "mono", &FieldValue::Text(wide_in_courier.into())).unwrap();
+    let all = fields(&doc);
+    let mono = field(&all, "mono");
+    let tb = appearance::text_box(&doc, mono, &mono.widgets[0]);
+    assert!(appearance::value_overflow(&doc, mono, &mono.widgets[0]).is_some());
+    assert!(!tb.fits(wide_in_courier), "TextBox::fits must agree with Courier appearance overflow");
+    // A wide character the CJK face lacks (Hangul) is kept and marked while Han beside it draws.
+    if !pdfcraft_fonts::cjk_has('한') {
+        set_value(&mut doc, "name", &FieldValue::Text("张三 한글".into())).unwrap();
+        assert_eq!(field(&fields(&doc), "name").value, ["张三 한글"]);
+        assert_eq!(undrawn_fields(&doc), [("name".to_string(), '한')]);
+        assert!(need_appearances(&doc));
+    }
+}
+
+fn helv_name_field_objs() -> Vec<String> {
+    vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /Rect [50 680 550 740] /P 3 0 R >>".into(),
+    ]
+}
+
+fn deterministic_han_samples(pool: &[char], n: usize) -> Vec<String> {
+    let mut state = 0xDEC0_5EED_u64;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let len = 1 + (state % 16) as usize;
+        let mut s = String::with_capacity(len);
+        for _ in 0..len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            s.push(pool[(state as usize) % pool.len()]);
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn assert_han_helv_name_field(objs: &[String], text: &str, context: &str) {
+    let missing: Vec<char> = text.chars().filter(|c| pdfcraft_fonts::is_cjk_wide(*c) && !pdfcraft_fonts::cjk_has(*c)).collect();
+    let mut doc = document(objs);
+    set_value(&mut doc, "name", &FieldValue::Text(text.into())).unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let f = field(&all, "name");
+    assert_eq!(f.value, [text], "{context}: value");
+    if !missing.is_empty() {
+        assert_eq!(
+            undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
+            vec![("name", missing[0])],
+            "{context}: one undrawn mark for the field"
+        );
+        let has_embeddable = text.chars().any(|c| pdfcraft_fonts::is_cjk_wide(c) && pdfcraft_fonts::cjk_has(c));
+        if has_embeddable {
+            let w = &f.widgets[0];
+            let wd = doc.get(w.obj).as_dict().unwrap().clone();
+            let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+            let Object::Stream(s) = &*doc.get(n) else { panic!() };
+            let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+            assert!(ap.contains("/PCCj"), "{context}: embeddable Han should still use PCCj when {text}\n{ap}");
+        }
+        return;
+    }
+    assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc), "{context}: {text}");
+    let w = &f.widgets[0];
+    let wd = doc.get(w.obj).as_dict().unwrap().clone();
+    let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(!ap.contains('?') && ap.contains("/PCCj"), "{context}: {text}\n{ap}");
+}
+
+/// One thousand pseudo-random strings from embeddable Han in the CJK unified block.
+#[test]
+fn thousand_embeddable_han_samples_in_helv_fields() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let pool: Vec<char> = ('\u{4e00}'..='\u{9fff}').filter(|c| pdfcraft_fonts::cjk_has(*c)).collect();
+    assert!(pool.len() > 200, "craft-fonts should expose many Han glyphs, got {}", pool.len());
+    let objs = helv_name_field_objs();
+    for (i, text) in deterministic_han_samples(&pool, 1000).into_iter().enumerate() {
+        assert_han_helv_name_field(&objs, &text, &format!("sample-{i}"));
+    }
+}
+
+/// Comb and password fields must not route Han through the CJK gate (no Type3 `/PCCj` beside Helv).
+#[test]
+fn comb_and_password_helv_fields_do_not_draw_han_via_pccj() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (comb) /DA (/Helv 12 Tf 0 g) /Ff 16777216 /MaxLen 5 /Rect [50 600 250 622] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (pin) /DA (/Helv 12 Tf 0 g) /Ff 8192 /Rect [50 500 250 522] /P 3 0 R >>".into(),
+    ];
+    let han = "张三";
+    let mut doc = document(&objs);
+    set_value(&mut doc, "comb", &FieldValue::Text(han.into())).unwrap();
+    set_value(&mut doc, "pin", &FieldValue::Text(han.into())).unwrap();
+    let ap_of = |doc: &Document, name: &str| {
+        let all = fields(doc);
+        let w = &field(&all, name).widgets[0];
+        let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+    };
+    let comb_ap = ap_of(&doc, "comb");
+    assert!(!comb_ap.contains("/PCCj"), "comb: {comb_ap}");
+    assert_eq!(undrawn_fields(&doc), [("comb".to_string(), '张')]);
     assert!(need_appearances(&doc));
+    let pin_ap = ap_of(&doc, "pin");
+    assert!(!pin_ap.contains("/PCCj"), "password: {pin_ap}");
+    assert!(pin_ap.contains("(*) Tj") || pin_ap.matches('*').count() >= 2, "password masks value: {pin_ap}");
+}
+
+/// Simplified and Traditional samples in a Helv field: `/V` round-trip, no undrawn when every
+/// wide character has a craft-fonts glyph, `/AP` uses PCCj without `?`. Skips when built without
+/// `CRAFT_FONTS_DIR`.
+#[test]
+fn han_word_samples_draw_in_helv_fields_when_cjk_embedded() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let samples: &[(&str, &[&str])] = &[
+        ("hans", &["签名测试", "张三李四王五", "欢迎光临中国", "软件硬件云计算", "北京市海淀区", "学习普通话"]),
+        ("hant", &["簽名測試臺灣", "張三李四王五", "歡迎光臨中國", "軟體硬體網路", "臺北市士林區", "學習普通話"]),
+        ("mixed", &["简体繁體對照：软件／軟體", "北京／臺北 上海／高雄"]),
+    ];
+    let objs = helv_name_field_objs();
+    for (script, lines) in samples {
+        for text in *lines {
+            assert_han_helv_name_field(&objs, text, script);
+        }
+    }
 }
 
 /// Thai typed into a field whose `/DA` font (Helvetica, WinAnsi) can't hold it is drawn from the
@@ -1692,8 +1958,8 @@ fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
     assert!(has(&ap, &shown), "{}", String::from_utf8_lossy(&ap));
     // A character the bundled face lacks is still drawn as `?` and reported, beside drawn Greek.
     let mut doc = doc;
-    set_value(&mut doc, "greek", &FieldValue::Text("Γειά 北".into())).unwrap();
-    assert_eq!(undrawn_fields(&doc), [("greek".to_string(), '北')]);
+    set_value(&mut doc, "greek", &FieldValue::Text("Γειά ☃".into())).unwrap();
+    assert_eq!(undrawn_fields(&doc), [("greek".to_string(), '☃')]);
     assert!(need_appearances(&doc));
 }
 
@@ -1713,9 +1979,9 @@ fn a_pdfa_form_keeps_the_value_without_asking_viewers_to_redraw() {
     ];
     let mut doc = document(&objs);
     assert!(declares_pdfa(&doc));
-    set_value(&mut doc, "name", &FieldValue::Text("张三".into())).unwrap();
-    assert_eq!(field(&fields(&doc), "name").value, ["张三"]);
-    assert_eq!(undrawn_fields(&doc), [("name".to_string(), '张')]);
+    set_value(&mut doc, "name", &FieldValue::Text("Ada ☃".into())).unwrap();
+    assert_eq!(field(&fields(&doc), "name").value, ["Ada ☃"]);
+    assert_eq!(undrawn_fields(&doc), [("name".to_string(), '☃')]);
     assert!(!need_appearances(&doc), "PDF/A forbids /NeedAppearances");
 }
 
@@ -1759,11 +2025,11 @@ fn captions_and_redrawn_values_are_kept_and_marked() {
     assert!(need_appearances(&doc));
     // A value stored by another program that Helvetica can't draw.
     let name = field(&fields(&doc), "name").clone();
-    doc.update_dict(name.obj, |d| d.set(b"V".to_vec(), PdfString::text("张三"))).unwrap();
+    doc.update_dict(name.obj, |d| d.set(b"V".to_vec(), PdfString::text("Ada ☃"))).unwrap();
     redraw_field(&mut doc, "name").unwrap();
     let mut undrawn = undrawn_fields(&doc);
     undrawn.sort();
-    assert_eq!(undrawn, [(go, '提'), ("name".to_string(), '张')]);
+    assert_eq!(undrawn, [(go, '提'), ("name".to_string(), '☃')]);
     set_value(&mut doc, "notes", &FieldValue::Text("Unrelated".into())).unwrap();
     // Drawable again: the mark goes.
     doc.update_dict(name.obj, |d| d.set(b"V".to_vec(), PdfString::text("Ada"))).unwrap();
@@ -9084,7 +9350,11 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     let mut cache = FieldAppearanceCache::default();
     for round in 0..2 {
         let copy = with_field_appearances_cached(&doc, &mut cache).expect("a field to draw");
-        assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+        if pdfcraft_fonts::document_cjk_font().is_some() {
+            assert!(undrawn_fields(&copy).is_empty(), "round {round}");
+        } else {
+            assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+        }
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }

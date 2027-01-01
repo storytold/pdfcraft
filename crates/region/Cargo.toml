@@ -19,4 +19,5 @@ pdfcraft-redact = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+pdfcraft-fonts = { workspace = true }
 pdfcraft-testkit = { workspace = true }

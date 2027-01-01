@@ -89,7 +89,15 @@ impl PdfCraftApp {
     /// Runs the root window's close path and, on Windows, hides the visible window before eframe
     /// tears down the GPU surface (#11065).
     fn run_close_path_for(&mut self, ctx: &egui::Context, windows: bool) {
-        if pdfcraft_engine::guard(|| craft::ui::shell::embed::logic(ctx, || self.close_requested(ctx))).is_err() {
+        self.run_close_path_with(ctx, windows, |app, ctx| {
+            craft::ui::shell::embed::logic(ctx, || app.close_requested(ctx));
+        });
+    }
+
+    /// Runs `embed_logic` under the panic guard (cancelling the close on panic) and then hides the
+    /// root window on Windows when the close was not cancelled (#11065).
+    fn run_close_path_with(&mut self, ctx: &egui::Context, windows: bool, embed_logic: impl FnOnce(&mut Self, &egui::Context)) {
+        if pdfcraft_engine::guard(|| embed_logic(self, ctx)).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         hide_before_close(ctx, windows);
@@ -307,6 +315,11 @@ mod tests {
 
     #[test]
     fn windows_hides_a_visible_window_on_an_uncancelled_close() {
+        assert!(should_hide_before_close(true, true, false, false));
+        assert!(!should_hide_before_close(false, true, false, false));
+        assert!(!should_hide_before_close(true, true, true, false));
+        assert!(!should_hide_before_close(true, true, false, true));
+
         let close_input = |minimized: Option<bool>| {
             let mut input = egui::RawInput::default();
             let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -326,6 +339,20 @@ mod tests {
             let canceled = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::CancelClose));
             (hides, canceled)
         };
+        let run_close_with = |app: &mut PdfCraftApp, ctx: &egui::Context, input: egui::RawInput, windows: bool, panic_in_embed: bool| {
+            let output = ctx.run_logic(&input, |ctx| {
+                app.run_close_path_with(ctx, windows, |app, ctx| {
+                    assert!(!panic_in_embed, "injected close-path panic");
+                    if ctx.input(|i| i.viewport().close_requested()) && app.close_requested(ctx) == craft::ui::shell::embed::CloseDecision::Hold {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    }
+                });
+            });
+            let cmds = output.viewport_commands.get(&egui::ViewportId::ROOT);
+            let hides = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::Visible(false)));
+            let canceled = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::CancelClose));
+            (hides, canceled)
+        };
 
         let ctx = egui::Context::default();
         crate::PdfCraftApp::install_runtime(&ctx);
@@ -334,21 +361,37 @@ mod tests {
         // A normal frame without a close request leaves the window visible.
         assert_eq!(run_close(&mut app, &ctx, egui::RawInput::default(), true, false), (false, false));
 
-        // Direct uncancelled close (X button / Alt+F4 / Quit) on Windows hides the visible window before teardown.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+        // #11065: run_close_path_for delegates to run_close_path_with, which wires hide_before_close
+        // after embed logic: on an uncancelled close, Windows hides the visible window and does not cancel.
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
 
-        // A minimized window is already off-screen and does not send a redundant hide command.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        // Production `embed::logic` through `run_close_path_for`: hide only when the close survives embed.
+        #[cfg(windows)]
+        {
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        }
+        // macOS `embed::logic` calls `quit()` and is not exercised here.
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+            assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+        }
 
-        // Non-Windows platforms do not send the extra hide command.
-        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+        // A panic inside embed logic cancels the close so hide_before_close leaves the window visible.
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
 
-        // A close already cancelled (e.g. by a modal or panic guard) leaves the window visible.
+        // Full close path: a close already cancelled leaves the window visible (hide_before_close checks CancelClose).
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
 
         // Unsaved changes hold the close via CancelClose and keep the window visible.
         app.open_bytes(&ctx, "dirty.pdf", None, pdf("Unsaved")).unwrap();
         assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
         assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (false, true));
+        assert_eq!(run_close_with(&mut app, &ctx, close_input(Some(false)), true, false), (false, true));
     }
 }

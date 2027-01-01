@@ -529,7 +529,7 @@ impl Texts {
         } else {
             i18n::fmt(
                 tl!(
-                    "{chars} can't be written into the PDF yet: Fill & Sign text is Western European only. Pick a numeric format such as dd.mm.yyyy."
+                    "{chars} can't be written into the PDF yet: Fill & Sign can't draw these characters (WinAnsi unless craft-fonts covers the script). Pick a numeric format such as dd.mm.yyyy."
                 ),
                 &[("chars", &bad)],
             )

@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
 use std::sync::{Arc, Mutex};
 
-use craft::host::{Host, Picked, ScriptedFiles, Wake};
+use craft::host::{Host, InlineJobs, Picked, ScriptedFiles, Wake};
 use craft::platform::clipboard::{Clipboard, EventClipboard};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
@@ -80,8 +80,21 @@ fn app_on(files: Arc<ScriptedFiles>, written: &Written) -> PdfCraftApp {
     app_with_intake(files, written).0
 }
 
+/// Like [`app_on`], with inline jobs so Edit-mode OCR does not race background threads in UI tests.
+fn app_on_inline(files: Arc<ScriptedFiles>, written: &Written) -> PdfCraftApp {
+    app_with_intake_jobs(files, written, Some(Arc::new(InlineJobs))).0
+}
+
 /// [`app_on`], and the sender the file intake's opens arrive through.
 fn app_with_intake(files: Arc<ScriptedFiles>, written: &Written) -> (PdfCraftApp, craft::platform::open::IntakeSender) {
+    app_with_intake_jobs(files, written, None)
+}
+
+fn app_with_intake_jobs(
+    files: Arc<ScriptedFiles>,
+    written: &Written,
+    jobs: Option<Arc<dyn craft::host::Jobs>>,
+) -> (PdfCraftApp, craft::platform::open::IntakeSender) {
     let sink = written.0.clone();
     let clipboard = Clipboard::new(EventClipboard::new(
         || 0,
@@ -92,7 +105,11 @@ fn app_with_intake(files: Arc<ScriptedFiles>, written: &Written) -> (PdfCraftApp
     ));
     let (intake, sender) = FileIntake::new(Wake::none());
     let services = AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
-    (PdfCraftApp::with_host(Arc::new(Host::builder(crate::control::info()).files(files).build()), services), sender)
+    let mut host = Host::builder(crate::control::info()).files(files);
+    if let Some(jobs) = jobs {
+        host = host.jobs(jobs);
+    }
+    (PdfCraftApp::with_host(Arc::new(host.build()), services), sender)
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
@@ -2858,7 +2875,7 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            let mut app = app_on_inline(Arc::new(ScriptedFiles::new()), &Written::default());
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "pic.pdf", None, pdf.to_vec()).unwrap();
             app
@@ -3104,13 +3121,40 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
     assert!(link.rect[2] > link.rect[0] && link.rect[3] > link.rect[1], "over the picture: {:?}", link.rect);
 
     let (_, mut h) = picture_menu();
+    let doc_id = h.state().active_ids().unwrap().1;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut stable_steps = 0u8;
+    let mut last_generation = h.state().session.get(doc_id).unwrap().edit_generation();
+    loop {
+        h.run_steps(1);
+        assert!(h.state().ocr_run.is_none(), "auto-OCR must finish before Recognize Text is clicked");
+        let generation = h.state().session.get(doc_id).unwrap().edit_generation();
+        if generation == last_generation {
+            stable_steps += 1;
+            if stable_steps >= 2 {
+                break;
+            }
+        } else {
+            stable_steps = 0;
+            last_generation = generation;
+        }
+        assert!(std::time::Instant::now() < deadline, "Edit-mode auto-OCR did not settle before clicking Recognize Text");
+    }
+    let generation_at_click = h.state().session.get(doc_id).unwrap().edit_generation();
     h.get_by_label("Recognize Text…").click();
-    h.run_steps(3);
-    let dialogs = h.state().dialogs.open_dialogs();
-    assert_eq!(dialogs.len(), 1);
-    assert!(dialogs[0].id == dialog_id("ocr.recognize"), "the host holds the Recognize Text dialog");
-    let d = &h.state().ocr_draft;
-    assert_eq!((format!("{:?}", d.pages), d.from, d.to), ("Range".to_string(), 1, 1));
+    let recognize_id = dialog_id("ocr.recognize");
+    while std::time::Instant::now() < deadline {
+        h.run_steps(1);
+        assert!(h.state().ocr_run.is_none(), "the menu must open the dialog, not start OCR inline");
+        let open = h.state().dialogs.open_dialogs();
+        if open.len() == 1 && open[0].id == recognize_id {
+            let draft = h.state().ocr_draft.clone();
+            assert_eq!((format!("{:?}", draft.pages), draft.from, draft.to), ("Range".to_string(), 1, 1));
+            assert_eq!(h.state().session.get(doc_id).unwrap().edit_generation(), generation_at_click);
+            return;
+        }
+    }
+    panic!("Recognize Text from the picture menu did not open ocr.recognize");
 }
 
 /// The menu is longer than the picture is tall, so most items lie outside it: the pointer moving

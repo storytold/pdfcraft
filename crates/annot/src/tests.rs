@@ -3236,21 +3236,24 @@ fn drawings_resize_by_scaling_their_strokes() {
 #[test]
 fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     let mut doc = fixture();
+    let cjk = pdfcraft_fonts::document_cjk_font().is_some();
     let mark = |doc: &Document, i: usize| pdfcraft_fonts::undrawn_mark(&list(doc, 0)[i]);
+    let (boxed_text, typed_text, undrawn) =
+        if cjk { ("☺☺ Ada".to_string(), "☺😀".to_string(), '☺') } else { ("签名 Ada".into(), "张三".into(), '签') };
     let mut boxed = new(0, Shape::TextBox { rect: [100.0, 600.0, 300.0, 650.0], font_size: 12.0 });
-    boxed.contents = "签名 Ada".into();
+    boxed.contents = boxed_text.clone();
     let t = add_annotation(&mut doc, &boxed, &meta("t")).unwrap();
-    assert_eq!(text(&list(&doc, 0)[t], b"Contents"), "签名 Ada");
+    assert_eq!(text(&list(&doc, 0)[t], b"Contents"), boxed_text);
     assert!(ap_content(&doc, &list(&doc, 0)[t]).contains("(?? Ada)"), "{}", ap_content(&doc, &list(&doc, 0)[t]));
-    assert_eq!(mark(&doc, t), Some('签'));
+    assert_eq!(mark(&doc, t), Some(undrawn));
     let typed = Shape::Typewriter { rect: [100.0, 700.0, 200.0, 716.0], font_size: 11.0 };
     let f = add_annotation(
         &mut doc,
-        &NewAnnotation { page: 0, style: Style::default_for(&typed), shape: typed, contents: "张三".into(), author: "Ada".into() },
+        &NewAnnotation { page: 0, style: Style::default_for(&typed), shape: typed, contents: typed_text.clone(), author: "Ada".into() },
         &meta("x"),
     )
     .unwrap();
-    assert_eq!(mark(&doc, f), Some('张'));
+    assert_eq!(mark(&doc, f), Some(if cjk { undrawn } else { '张' }));
     let stamp =
         Shape::Stamp { rect: [100.0, 100.0, 260.0, 142.0], stamp: StampKind::DynApproved, by: Some("By 张三 at 2:14 pm, Oct 02, 2026".into()) };
     let s = add_annotation(
@@ -3262,18 +3265,21 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     assert_eq!(mark(&doc, s), Some('张'));
     // Our own `?` appearance is redrawn on a restyle; Western European text clears the mark.
     set_style(&mut doc, 0, t, StyleChange::new(Some([1.0, 0.0, 0.0]), None, None, None), &meta("")).unwrap();
-    assert_eq!(mark(&doc, t), Some('签'));
+    assert_eq!(mark(&doc, t), Some(undrawn));
     set_contents(&mut doc, 0, t, "Zürich —\nGenève", &meta("")).unwrap();
     assert_eq!(mark(&doc, t), None);
-    set_contents(&mut doc, 0, t, "签名", &meta("")).unwrap();
-    assert_eq!((text(&list(&doc, 0)[t], b"Contents").as_str(), mark(&doc, t)), ("签名", Some('签')));
-    // A text box another program drew (with a font that has 欢): a restyle keeps that appearance.
+    let back = if cjk { "☺☺" } else { "签名" };
+    set_contents(&mut doc, 0, t, back, &meta("")).unwrap();
+    assert_eq!((text(&list(&doc, 0)[t], b"Contents").as_str(), mark(&doc, t)), (back, Some(undrawn)));
+    // A text box another program drew (with a font that has the character): a restyle keeps that appearance.
+    let foreign_text = if cjk { "☺!" } else { "欢迎" };
+    let foreign_char = if cjk { ('☺', "263A") } else { ('欢', "6B22") };
     let mut foreign = Dict::new();
     foreign.set(b"Type".to_vec(), Object::name("Annot"));
     foreign.set(b"Subtype".to_vec(), Object::name("FreeText"));
     foreign.set(b"Rect".to_vec(), Object::Array([100.0, 400.0, 300.0, 430.0].iter().map(|v| Object::Real(*v)).collect()));
     foreign.set(b"DA".to_vec(), PdfString::literal(b"0 g /Helv 12 Tf".to_vec()));
-    foreign.set(b"Contents".to_vec(), PdfString::text("欢迎"));
+    foreign.set(b"Contents".to_vec(), PdfString::text(foreign_text));
     let mut drawn = Dict::new();
     drawn.set(b"Type".to_vec(), Object::name("XObject"));
     drawn.set(b"Subtype".to_vec(), Object::name("Form"));
@@ -3290,14 +3296,17 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     let k = list(&doc, 0).len() - 1;
     let before = list(&doc, 0)[k].clone();
     let err = set_style(&mut doc, 0, k, StyleChange::new(Some([1.0, 0.0, 0.0]), Some(0.4), Some(6.0), None), &meta("")).unwrap_err();
-    assert!(matches!(&err, AnnotError::Undrawable(m) if m.contains("can't redraw") && m.contains("\"欢\" (U+6B22)")), "{err:?}");
+    assert!(
+        matches!(&err, AnnotError::Undrawable(m) if m.contains("can't redraw") && m.contains(&format!("\"{}\" (U+{})", foreign_char.0.escape_debug(), foreign_char.1))),
+        "{err:?}"
+    );
     assert_eq!(list(&doc, 0)[k], before, "a refused restyle keeps the colour, opacity, width and appearance");
     let err = set_rect(&mut doc, 0, k, [40.0, 40.0, 180.0, 90.0], &meta("")).unwrap_err();
     assert!(matches!(&err, AnnotError::Undrawable(_)), "{err:?}");
     assert_eq!(list(&doc, 0)[k], before, "a refused resize keeps the rectangle");
     // New text from the user is taken (and marked), as for any comment.
     set_contents(&mut doc, 0, k, "欢迎光临", &meta("")).unwrap();
-    assert_eq!(mark(&doc, k), Some('欢'));
+    assert_eq!(mark(&doc, k), if cjk { None } else { Some('欢') });
     // One without an appearance is shown in the display copy only; drawing it marks it.
     let mut bare = Dict::new();
     bare.set(b"Type".to_vec(), Object::name("Annot"));
@@ -3313,10 +3322,42 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
     assert!(shown.get(b).as_dict().unwrap().contains(b"AP"), "displayed anyway");
     assert!(!doc.get(b).as_dict().unwrap().contains(b"AP"), "the document itself is unchanged");
     set_appearance(&mut doc, b).unwrap();
-    assert_eq!(doc.get(b).as_dict().and_then(pdfcraft_fonts::undrawn_mark), Some('欢'));
+    assert_eq!(doc.get(b).as_dict().and_then(pdfcraft_fonts::undrawn_mark), if cjk { None } else { Some('欢') });
     // Kept through a save.
     let doc = reopen(&doc);
-    assert_eq!(text(&list(&doc, 0)[t], b"Contents"), "签名");
+    assert_eq!(text(&list(&doc, 0)[t], b"Contents"), back);
+}
+
+/// Han in a text box is drawn from the document CJK face when craft-fonts is built in.
+#[test]
+fn a_text_box_draws_han_from_the_document_cjk_face() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let mut doc = fixture();
+    let mut boxed = new(0, Shape::TextBox { rect: [100.0, 600.0, 320.0, 660.0], font_size: 12.0 });
+    boxed.contents = "中文测试".into();
+    let i = add_annotation(&mut doc, &boxed, &meta("cjk")).unwrap();
+    let ap = ap_content(&doc, &list(&doc, 0)[i]);
+    assert!(!ap.contains('?'), "{ap}");
+    assert!(ap.contains("/PCCj"), "{ap}");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[i]), None);
+}
+
+/// Fill & Sign typewriter text uses the same FreeText appearance path as a comment text box.
+#[test]
+fn fill_sign_typewriter_draws_han_from_the_document_cjk_face() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let mut doc = fixture();
+    let mut tw = new(0, Shape::Typewriter { rect: [100.0, 600.0, 220.0, 640.0], font_size: 12.0 });
+    tw.contents = "签名".into();
+    let i = add_annotation(&mut doc, &tw, &meta("fillsign")).unwrap();
+    let ap = ap_content(&doc, &list(&doc, 0)[i]);
+    assert!(!ap.contains('?'), "{ap}");
+    assert!(ap.contains("/PCCj"), "{ap}");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[i]), None);
 }
 
 /// Content edits rebuild the display copy on every commit but leave annotations alone: the

@@ -205,7 +205,12 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
     });
     h.run_steps(3);
     preferences_page(&mut h, "Fill & Sign");
-    h.get_by_label_contains("can't be written into the PDF yet");
+    let cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    if cjk {
+        assert!(h.query_by_label_contains("can't be written into the PDF yet").is_none());
+    } else {
+        h.get_by_label_contains("can't be written into the PDF yet");
+    }
 
     h.set_option("dialog", "none").unwrap();
     h.run_steps(2);
@@ -222,10 +227,17 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
     h.run_steps(4);
     {
         let s = h.state();
-        assert!(s.session.get(s.views[0].id).unwrap().info.annotations.is_empty(), "nothing placed");
+        let n = s.session.get(s.views[0].id).unwrap().info.annotations.len();
+        if cjk {
+            assert_eq!(n, 1, "Japanese weekday date is drawable with craft-fonts");
+        } else {
+            assert_eq!(n, 0, "nothing placed");
+        }
     }
-    let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("can't be written into the PDF yet"), "{notice}");
+    if !cjk {
+        let notice = crate::support::shown_notice(&h).unwrap_or_default();
+        assert!(notice.contains("can't be written into the PDF yet"), "{notice}");
+    }
 }
 
 /// A date language picked in the window shows its own date and its own warning before OK, from the draft: the session keeps
@@ -263,7 +275,11 @@ fn a_picked_date_language_shows_its_date_and_warning_before_ok() {
 
     let today = h.state().session.today_text(Some("dddd"), Some("ja")).unwrap();
     h.get_by_label(&format!("Today: {today}"));
-    h.get_by_label_contains("can't be written into the PDF yet");
+    if pdfcraft_fonts::document_cjk_font().is_some() {
+        assert!(h.query_by_label_contains("can't be written into the PDF yet").is_none());
+    } else {
+        h.get_by_label_contains("can't be written into the PDF yet");
+    }
     assert_eq!(h.state().session.date_language(), None, "the pick waits for OK");
     h.key_press(Key::Escape);
     h.run_steps(3);

@@ -1,7 +1,4 @@
-use super::{
-    Dict, Object, PartOpacity, PdfString, Rgb, Stream, color, ext_gstate, form, literal, n, nums, rg, rg_stroke, show_stamp_line, text_width,
-    win_ansi,
-};
+use super::{Dict, Object, PartOpacity, PdfString, Rgb, Stream, color, ext_gstate, form, literal, n, nums, rg, rg_stroke, show_stamp_line, win_ansi};
 
 /// The label and colour of a standard rubber stamp name (ISO 32000-2 Table 184), for a stamp
 /// another program wrote without an appearance. Names are matched byte for byte, as PDF names
@@ -239,7 +236,7 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
     let mut gap = None;
     if let Some(text) = line_caption(d) {
         let size = CAPTION_SIZE;
-        let width = text_width(&text, size);
+        let width = pdfcraft_fonts::helvetica_width(&text, size);
         // Reading direction, and "up" across it.
         let (tx, ty) = if ux < 0.0 || (ux == 0.0 && uy < 0.0) { (-ux, -uy) } else { (ux, uy) };
         let (vx, vy) = (-ty, tx);
@@ -367,11 +364,11 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     let place = by_line_place(rect, sign_here);
     let ([left, right], _) = place;
     let mut size = title_h;
-    let tw = text_width(label, size) * 1.12;
+    let tw = pdfcraft_fonts::helvetica_width(label, size) * 1.12;
     if tw > right - left - 4.0 {
         size *= (right - left - 4.0) / tw;
     }
-    let tw = text_width(label, size) * 1.12;
+    let tw = pdfcraft_fonts::helvetica_width(label, size) * 1.12;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();
