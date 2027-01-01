@@ -664,7 +664,7 @@ fn ipv4(s: &[char], i: usize) -> Option<usize> {
             j += 1;
         }
     }
-    if digit(s.get(j)) || token(s.get(j)) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) {
+    if digit(s.get(j)) || token(s.get(j)) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) || ipv6_dotted_tail(s, i, j) {
         return None;
     }
     Some(j - i)
@@ -692,7 +692,8 @@ fn hex_tail(s: &[char], j: usize) -> bool {
 
 /// Whether the single `:` at `colon` ends a label ("IPv6:", "Address:"): the token before it is
 /// not made of hex digits alone, so what follows the colon is a fresh address and not the
-/// continuation of one.
+/// continuation of one. A token that itself follows a colon ("12g4" in "2001:db8:12g4:5678::9") is
+/// a malformed group inside a colon-separated run, not a label.
 fn label_colon(s: &[char], colon: usize) -> bool {
     let mut k = colon;
     let mut non_hex = false;
@@ -700,7 +701,23 @@ fn label_colon(s: &[char], colon: usize) -> bool {
         k -= 1;
         non_hex |= !s[k].is_ascii_hexdigit();
     }
-    k < colon && non_hex
+    k < colon && non_hex && (k == 0 || s[k - 1] != ':')
+}
+
+/// The longest text of an IPv6 address, in characters.
+const IPV6_MAX_LEN: usize = 45;
+
+/// Whether the IPv4 address at `i..end` is the dotted tail of an IPv6 address ("2001:db8::1:192.0.2.1"),
+/// which the IPv6 scanner reads as one address with it.
+fn ipv6_dotted_tail(s: &[char], i: usize, end: usize) -> bool {
+    if i == 0 || s[i - 1] != ':' {
+        return false;
+    }
+    let mut k = i;
+    while k > 0 && i - k < IPV6_MAX_LEN && (s[k - 1].is_ascii_hexdigit() || s[k - 1] == ':') {
+        k -= 1;
+    }
+    (k..i).any(|c| ipv6(s, c).is_some_and(|n| c + n >= end))
 }
 
 /// The dotted IPv4 tail starting at `start`, whose first octet is the hex group just read:
@@ -1447,6 +1464,32 @@ mod tests {
         assert_eq!(found(Pattern::Ipv6, "Address:fe80::1"), ["fe80::1"]);
         assert_eq!(found(Pattern::Ipv6, "1:2:3:4:5:6:7:8::"), Vec::<String>::new());
         assert_eq!(found(Pattern::Ipv6, "std::vector"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ipv6_malformed_middle_group_does_not_leave_a_suffix_match() {
+        // "12g4" is a malformed group inside the run, not a label, so "5678::9" is no address.
+        for s in ["2001:db8:12g4:5678::9", "Host 2001:db8:12g4:5678::9 today", "2001:db8:xyz:5678::9"] {
+            assert_eq!(found(Pattern::Ipv6, s), Vec::<String>::new(), "{s}");
+        }
+        // A label at the start of a token still ends in a fresh address.
+        assert_eq!(found(Pattern::Ipv6, "addr IPv6:2001:db8::1"), ["2001:db8::1"]);
+        assert_eq!(found(Pattern::Ipv6, "IPv6:2001:db8::1"), ["2001:db8::1"]);
+    }
+
+    #[test]
+    fn ipv4_is_not_the_dotted_tail_of_an_ipv6_address() {
+        for s in ["2001:db8:1:2:3:4:192.0.2.1", "Host ::ffff:192.0.2.1 today", "64:ff9b::192.0.2.1"] {
+            assert_eq!(found(Pattern::Ipv4, s), Vec::<String>::new(), "{s}");
+            assert_eq!(found(Pattern::Ipv6, s).len(), 1, "{s}");
+        }
+        assert_eq!(found(Pattern::Ipv6, "2001:db8:1:2:3:4:192.0.2.1"), ["2001:db8:1:2:3:4:192.0.2.1"]);
+        // A standalone address after a label or before a port stays.
+        assert_eq!(found(Pattern::Ipv4, "IPv4:192.0.2.1"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "host:192.0.2.1:8080"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "Bad:192.0.2.1"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "192.0.2.1:8080"), ["192.0.2.1"]);
+        assert_eq!(found(Pattern::Ipv4, "1:2:3:192.0.2.1"), ["192.0.2.1"]);
     }
 
     #[test]
