@@ -144,7 +144,7 @@ impl Automation {
                         }
                         found.into_iter().map(|h| (None, h)).collect()
                     }
-                    (None, Some(pat)) => text.find_with(|chars| find_pattern(pat, chars)).into_iter().map(|h| (None, h)).collect(),
+                    (None, Some(pat)) => text.find_with_breaks(|chars| find_pattern(pat, chars)).into_iter().map(|h| (None, h)).collect(),
                     (None, None) => needles
                         .iter()
                         .enumerate()

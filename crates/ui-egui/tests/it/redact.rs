@@ -758,6 +758,29 @@ fn redacting_an_imported_word_list() {
     assert_eq!(h.state().redact_search.words, "Ada\nprivate\nabsent", "an oversized list changes nothing");
 }
 
+/// A list of phone numbers, one a line, is marked number by number from Find text and redact.
+#[test]
+fn redaction_search_finds_every_number_of_a_list() {
+    let memo =
+        pdfcraft_engine::Session::new().create_from_text("memo", "02 99 12 34 56\n02 99 12 34 57\n02 99 12 34 58\n35000 Rennes").unwrap().to_vec();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "memo.pdf", None, memo.clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    h.execute("redact.search");
+    h.state_mut().redact_search.mode = pdfcraft_ui_egui::RedactSearchMode::Patterns;
+    h.run_steps(2);
+    h.get_by_label("Mark all").click();
+    h.run_steps(3);
+    assert_eq!((marks(&h), h.state().redact_search.found), (3, Some(3)));
+}
+
 #[test]
 fn redaction_search_can_match_case_and_whole_words() {
     let memo = pdfcraft_engine::Session::new().create_from_text("memo", "Ada ada Adaline\nAda beta betamax").unwrap().to_vec();

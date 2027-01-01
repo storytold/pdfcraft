@@ -7481,6 +7481,40 @@ fn redact_pattern_finds_numbers_typeset_with_dashes() {
     assert!(text.contains("Ref one") && text.contains("Ref two") && text.contains("Ref three"), "{text}");
 }
 
+/// Phone numbers in the rows of a table, next to a postcode and with one under the table, are each
+/// marked, and the postcodes stay.
+#[test]
+fn redact_pattern_reads_a_table_cell_by_cell() {
+    let dir = workdir("redact-table");
+    let row = |y: u32, cells: [&str; 3]| {
+        cells.iter().zip([40, 140, 260]).map(|(cell, x)| format!("BT /F1 12 Tf {x} {y} Td ({cell}) Tj ET ")).collect::<String>()
+    };
+    let content = [
+        row(250, ["Jean", "35000", "02 99 12 34 56"]),
+        row(234, ["Anne", "35200", "+33 2 99 12 34 57"]),
+        "BT /F1 12 Tf 40 180 Td (02 99 12 34 58) Tj 0 -16 Td (35400 Saint-Malo) Tj ET".into(),
+    ]
+    .concat();
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream("", content)
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    std::fs::write(dir.join("table.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "table.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "phone" }));
+    assert_eq!(r["marked"].as_u64(), Some(3), "{r}");
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(!text.contains("99"), "{text}");
+    for kept in ["Jean", "Anne", "35000", "35200", "35400 Saint-Malo"] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+}
+
 #[test]
 fn redact_apply_refuses_unreadable_annotations_then_recovers_through_tools() {
     for inline in [false, true] {

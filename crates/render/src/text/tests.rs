@@ -1392,6 +1392,45 @@ fn lines_words_and_search() {
     assert_eq!(t.nearest(52.0, 14.0), Some(5));
 }
 
+/// [`PageText::find_with_breaks`] tells a line end and a gap as wide as a column's from a word space,
+/// whether the separator is reconstructed or a space glyph; [`PageText::find_with`] doesn't.
+#[test]
+fn line_ends_and_column_gaps_can_be_told_from_word_spaces() {
+    let seen = |t: &PageText, breaks: bool| {
+        let read = std::cell::RefCell::new(String::new());
+        let note = |chars: &[char]| {
+            read.replace(chars.iter().collect());
+            Vec::new()
+        };
+        if breaks {
+            t.find_with_breaks(note)
+        } else {
+            t.find_with(note)
+        };
+        read.into_inner()
+    };
+    // "ab cd" with a word space, "ef" a column further on, "gh" after a space glyph on the next line.
+    let glyphs = vec![
+        g("a", 0.0, 0.0, 6.0),
+        g("b", 6.0, 0.0, 12.0),
+        g("c", 15.0, 0.0, 21.0),
+        g("d", 21.0, 0.0, 27.0),
+        g("e", 60.0, 0.0, 66.0),
+        g("f", 66.0, 0.0, 72.0),
+        g(" ", 72.0, 0.0, 75.0),
+        g("g", 0.0, 14.0, 6.0),
+        g("h", 6.0, 14.0, 12.0),
+    ];
+    let line_of = vec![0, 0, 0, 0, 0, 0, 0, 1, 1];
+    let space_before = vec![false, false, true, false, true, false, false, false, false];
+    let page = PageText { glyphs, line_of, space_before, truncated: false };
+    assert_eq!(seen(&page, false), "ab cd ef gh");
+    assert_eq!(seen(&page, true), "ab cd\nef\ngh");
+    // The ranges still name the same glyphs.
+    let span = 6..11;
+    assert_eq!(page.find_with_breaks(|_| Vec::from([span.clone()])), vec![4..9]);
+}
+
 /// #1315: a custom match that ends on a reconstructed word or line separator does not take
 /// the following glyph.
 #[test]
