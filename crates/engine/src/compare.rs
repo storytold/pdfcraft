@@ -144,7 +144,11 @@ impl crate::Document {
             let res = r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
             if let Some(t) = res.text {
                 let words = crate::js::words_ending(&t, |x, y| info.view_to_user(x, y), pdfcraft_compare::ends_word);
-                out.extend(words.into_iter().map(|(text, rect)| pdfcraft_compare::Word { text, page, rect: rect.map(f64::from) }));
+                for (text, rect) in words {
+                    // A glyph can hold several characters (an /ActualText), which then share its box.
+                    let parts = pdfcraft_compare::split_words(&text);
+                    out.extend(parts.into_iter().map(|t| pdfcraft_compare::Word { text: t.to_string(), page, rect: rect.map(f64::from) }));
+                }
             }
         }
         out
@@ -668,13 +672,16 @@ mod tests {
         assert!((0..2).all(|i| doc.comment_props(0, i).is_none()));
     }
     /// A Chinese paragraph is compared by character: one added near its start is the only change,
-    /// though it moves the line breaks after it.
+    /// though it moves the line breaks after it, and though one of the files holds each line's text
+    /// in one piece.
     #[test]
     fn a_character_added_to_a_chinese_paragraph_is_the_only_change() {
-        let pdf = |text: &str| {
+        let pdf = |text: &str, pieces: bool| {
             let chars: Vec<char> = text.chars().collect();
             let hex = |line: &[char]| line.iter().map(|c| format!("{:04X}", u32::from(*c))).collect::<String>();
-            let lines: Vec<String> = chars.chunks(8).map(|line| format!("<{}> Tj T*", hex(line))).collect();
+            let lines: Vec<String> = chars.chunks(8).map(hex).collect();
+            let whole = |line: &String| format!("/Span << /ActualText <FEFF{line}> >> BDC <{line}> Tj EMC T*");
+            let lines: Vec<String> = lines.iter().map(|line| if pieces { whole(line) } else { format!("<{line}> Tj T*") }).collect();
             pdfcraft_testkit::Pdf::new()
                 .obj("<< /Type /Catalog /Pages 2 0 R >>")
                 .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
@@ -684,14 +691,16 @@ mod tests {
                 .obj("<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >>")
                 .build()
         };
-        let mut session = Session::new();
-        let old = session.open("old.pdf", None, Arc::new(pdf("我们明天去北京看朋友然后坐火车回家")), None).unwrap();
-        let new = session.open("new.pdf", None, Arc::new(pdf("我们都明天去北京看朋友然后坐火车回家")), None).unwrap();
-        let changes = session.compare(old, new).unwrap().changes;
-        let found: Vec<_> = changes.iter().map(|c| (c.kind, c.old.text.as_str(), c.new.text.as_str())).collect();
-        assert_eq!(found, [(Kind::Inserted, "", "都")]);
-        let rect = changes[0].new.rects[0];
-        assert!(rect[2] - rect[0] < 40.0, "one character, not its line: {rect:?}");
-        assert_eq!(session.mark_differences(old, new).unwrap(), 1);
+        for pieces in [false, true] {
+            let mut session = Session::new();
+            let old = session.open("old.pdf", None, Arc::new(pdf("我们明天去北京看朋友然后坐火车回家", pieces)), None).unwrap();
+            let new = session.open("new.pdf", None, Arc::new(pdf("我们都明天去北京看朋友然后坐火车回家", false)), None).unwrap();
+            let changes = session.compare(old, new).unwrap().changes;
+            let found: Vec<_> = changes.iter().map(|c| (c.kind, c.old.text.as_str(), c.new.text.as_str())).collect();
+            assert_eq!(found, [(Kind::Inserted, "", "都")], "in pieces: {pieces}");
+            let rect = changes[0].new.rects[0];
+            assert!(rect[2] - rect[0] < 40.0, "one character, not its line: {rect:?}");
+            assert_eq!(session.mark_differences(old, new).unwrap(), 1);
+        }
     }
 }
