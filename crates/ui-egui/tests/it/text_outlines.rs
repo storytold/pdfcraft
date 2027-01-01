@@ -52,10 +52,13 @@ fn editing(outlines: TextOutlines) -> (H, [Rect; 2]) {
 
 /// Whether a frame is drawn around the paragraph at `b`: a shape as wide as it that stays close to it.
 fn framed(h: &H, b: Rect) -> bool {
-    h.output().shapes.iter().any(|s| {
-        let drawn = s.shape.visual_bounding_rect();
-        !matches!(s.shape, egui::Shape::Text(_)) && drawn.width() >= b.width() && b.expand(10.0).contains_rect(drawn)
-    })
+    visible_shapes(h).any(|drawn| drawn.width() >= b.width() && b.expand(10.0).contains_rect(drawn))
+}
+
+/// The bounds of every shape but text, cut to the part its clip lets show.
+fn visible_shapes(h: &H) -> impl Iterator<Item = Rect> {
+    let shapes = h.output().shapes.iter().filter(|s| !matches!(s.shape, egui::Shape::Text(_)));
+    shapes.map(|s| s.shape.visual_bounding_rect().intersect(s.clip_rect)).filter(|drawn| drawn.is_positive())
 }
 
 fn hover(h: &mut H, at: Pos2) {
@@ -98,6 +101,36 @@ fn the_outlines_preference_picks_the_framed_paragraphs_and_leaves_all_editable()
         assert_eq!(framed(&h, top), outlines != TextOutlines::Selected, "{outlines:?}: the pointer on the top paragraph");
         click(&mut h, top.center());
         assert_eq!(open_text(&h).as_deref(), Some("Top"), "{outlines:?}: a click opens the other paragraph");
+    }
+}
+
+#[test]
+fn selected_paragraphs_keep_a_frame_when_the_others_have_none() {
+    for outlines in [TextOutlines::Hover, TextOutlines::Selected] {
+        let (mut h, [top, bottom]) = editing(outlines);
+        let round_both = |h: &H| {
+            let both = top.union(bottom);
+            visible_shapes(h).any(|drawn| drawn.contains_rect(both.shrink(5.0)) && both.expand(10.0).contains_rect(drawn))
+        };
+        click(&mut h, bottom.center());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(open_text(&h), None, "{outlines:?}: Escape closes the paragraph and selects it");
+        hover(&mut h, egui::pos2(top.right() + 100.0, (top.bottom() + bottom.top()) / 2.0));
+        assert_eq!([framed(&h, top), framed(&h, bottom)], [false, true], "{outlines:?}: the pointer on no paragraph");
+        hover(&mut h, bottom.center());
+        assert!(framed(&h, bottom), "{outlines:?}: the pointer on the selected paragraph");
+        assert!(!round_both(&h), "{outlines:?}: one paragraph has no frame for several");
+
+        // Shift and a click add the other one.
+        hover(&mut h, top.center());
+        for pressed in [true, false] {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::SHIFT);
+            h.event(egui::Event::PointerButton { pos: top.center(), button, pressed, modifiers });
+            h.run_steps(2);
+        }
+        assert_eq!([framed(&h, top), framed(&h, bottom)], [true, true], "{outlines:?}: both selected");
+        assert!(round_both(&h), "{outlines:?}: a frame round both");
     }
 }
 
