@@ -470,3 +470,17 @@ fn the_work_limit_is_the_same_on_any_number_of_cores() {
         assert!(!draws(workers, short), "{workers} workers are refused what one is");
     }
 }
+
+#[test]
+fn a_pixel_with_no_usable_depth_is_the_same_on_any_number_of_cores() {
+    // The red triangle's view depth overflows, so along one line its depth key is NaN. The first
+    // triangle has no area and draws nothing; it only puts the red one in the second run.
+    let (a, b, c) = ([-1.6e308, 0.0, -1.2e308], [-1.2e308, 0.0, -1.6e308], [-1.4e308, -2e307, -1.4e308]);
+    let one_of = |corners| WorldMesh::new(mesh(corners, vec![[0, 1, 2]]));
+    let meshes = [one_of(vec![a; 3]), painted(one_of(vec![a, b, c]), Some([200, 0, 0, 255]))];
+    let camera = Camera { eye: [0.0; 3], target: [1.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height: 1e308 } };
+    let options = RenderOptions { width: 64, height: 63, lighting: Lighting::Unlit, ..RenderOptions::default() };
+    let one = render_in(&meshes, &camera, &options, Some(1), MAX_RENDER_WORK).unwrap();
+    assert!(one.rgba.chunks(4).any(|px| px == [200, 0, 0, 255]), "some of it shows");
+    assert_eq!(render_in(&meshes, &camera, &options, Some(2), MAX_RENDER_WORK).unwrap(), one);
+}

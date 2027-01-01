@@ -136,6 +136,9 @@ pub(crate) struct Target<'b> {
     pub(crate) work: Work<'b>,
     /// The image rows this target holds and draws; `rgba` and `depth` start at the first.
     pub(crate) rows: Range<u32>,
+    /// Whether an opaque pixel was drawn whose depth key is NaN. It compares with no other, so
+    /// what ends up there depends on the whole drawing order, which merged layers don't keep.
+    pub(crate) unordered: bool,
 }
 
 /// The pixel centres one image's fills have tested, and the most they may.
@@ -213,10 +216,12 @@ impl Target<'_> {
         // Each corner's key, and its shade weighted for interpolation, once per triangle.
         let keys = corners.map(|c| at(c.at, 2));
         let shade_terms = corners.map(|c| [0, 1, 2].map(|j| if self.perspective { at(c.shade, j) * at(c.at, 2) } else { at(c.shade, j) }));
+        // Farther corners leave the ends of a row's span too rough: then every pixel is tested.
+        let close = corners.iter().all(|c| at(c.at, 0).abs() <= SPAN_REACH && at(c.at, 1).abs() <= SPAN_REACH);
         for y in y0..=y1 {
             let py = f64::from(y) + 0.5;
             let rows = lines.map(|l| l.row(py));
-            let Some((xa, xb)) = row_span(&rows, x0, x1) else {
+            let Some((xa, xb)) = (if close { row_span(&rows, x0, x1) } else { Some((x0, x1)) }) else {
                 continue;
             };
             for x in xa..=xb {
@@ -274,6 +279,7 @@ impl Target<'_> {
         let opaque = rgba[3] == 255;
         if opaque && let Some(d) = self.depth.get_mut(i) {
             *d = key;
+            self.unordered |= key.is_nan();
         }
         let Some(px) = i.checked_mul(4).and_then(|s| self.rgba.get_mut(s..s.checked_add(4)?)) else {
             return;
@@ -385,8 +391,13 @@ impl RowLine {
     }
 }
 
+/// How far from the image's corner, in pixels, a triangle's corners may lie for [`row_span`]: its
+/// rounding is a few parts in 2^53 of that, far below the two pixels it allows.
+const SPAN_REACH: f64 = 4_294_967_296.0;
+
 /// The pixels `x0..=x1` of a row that may lie inside all three edges, or `None` when none can.
-/// Each end is widened by two pixels against rounding; the exact per-pixel test decides.
+/// Each end is widened by two pixels against rounding, which is enough for corners within
+/// [`SPAN_REACH`]; the exact per-pixel test decides.
 fn row_span(rows: &[RowLine; 3], x0: u32, x1: u32) -> Option<(u32, u32)> {
     let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
     for r in rows {
@@ -468,7 +479,16 @@ mod tests {
     fn a_pixel_on_an_edge_two_triangles_share_is_blended_once() {
         let (mut rgba, mut depth) = (vec![0; 64], vec![f64::NEG_INFINITY; 16]);
         let limit = WorkLimit::new(u64::MAX);
-        let mut t = Target { perspective: false, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: Work::new(&limit), rows: 0..4 };
+        let mut t = Target {
+            perspective: false,
+            width: 4,
+            height: 4,
+            rgba: &mut rgba,
+            depth: &mut depth,
+            work: Work::new(&limit),
+            rows: 0..4,
+            unordered: false,
+        };
         let [a, b, c, d] = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)].map(|(x, y)| corner(x, y, 1.0, 1.0));
         t.fill([a, b, c], [255, 0, 0, 128]).unwrap();
         t.fill([a, c, d], [255, 0, 0, 128]).unwrap();
@@ -482,7 +502,16 @@ mod tests {
     fn a_perspective_shade_is_interpolated_on_the_surface_not_the_screen() {
         let (mut rgba, mut depth) = (vec![0; 64], vec![f64::NEG_INFINITY; 16]);
         let limit = WorkLimit::new(u64::MAX);
-        let mut t = Target { perspective: true, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: Work::new(&limit), rows: 0..4 };
+        let mut t = Target {
+            perspective: true,
+            width: 4,
+            height: 4,
+            rgba: &mut rgba,
+            depth: &mut depth,
+            work: Work::new(&limit),
+            rows: 0..4,
+            unordered: false,
+        };
         // The x = 4 corner is three times as far away as the others, and the only lit one.
         t.fill([corner(0.0, 0.0, 1.0, 0.0), corner(4.0, 0.0, 1.0 / 3.0, 1.0), corner(0.0, 4.0, 1.0, 0.0)], [240, 240, 240, 255]).unwrap();
         // At screen (1.5, 0.5) the weights are 0.5, 0.375, 0.125: on the surface the far corner
@@ -495,12 +524,70 @@ mod tests {
         let (mut rgba, mut depth) = (vec![0; 64], vec![f64::NEG_INFINITY; 16]);
         let limit = WorkLimit::new(40);
         // Each fill's box is the whole 4x4 image: 16 pixel centres.
-        let mut t = Target { perspective: false, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: Work::new(&limit), rows: 0..4 };
+        let mut t = Target {
+            perspective: false,
+            width: 4,
+            height: 4,
+            rgba: &mut rgba,
+            depth: &mut depth,
+            work: Work::new(&limit),
+            rows: 0..4,
+            unordered: false,
+        };
         let tri = [corner(0.0, 0.0, 1.0, 1.0), corner(4.0, 0.0, 1.0, 1.0), corner(0.0, 4.0, 1.0, 1.0)];
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Ok(()));
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Ok(()));
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Err(RenderError::TooMuchWork));
         // Refused, it is still counted: the image stays refused, whichever target finishes last.
         assert_eq!(t.work.finish(), Err(RenderError::TooMuchWork));
+    }
+
+    #[test]
+    fn a_fill_draws_every_pixel_its_edges_take_in_however_far_its_corners_lie() {
+        const SIZE: u32 = 24;
+        // A small repeatable generator: each corner up to 10^e pixels off, e from 1 to 18.
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 40) as f64 / f64::from(1 << 24)
+        };
+        let near_pixel = |v: f64| (v * f64::from(SIZE) * 2.0).round() / 2.0;
+        let mut checked = 0;
+        for round in 0..6000 {
+            let corners = [0, 1, 2].map(|k| {
+                // At least one corner near the image, so most triangles reach it.
+                let far = if k == round % 3 { 0.0 } else { 10f64.powf(next() * 18.0) };
+                let (x, y) = (near_pixel(next()) + (next() - 0.5) * far, near_pixel(next()) + (next() - 0.5) * far);
+                corner(x, y, 1.0, 1.0)
+            });
+            let (mut rgba, mut depth) = (vec![0; (SIZE * SIZE * 4) as usize], vec![f64::NEG_INFINITY; (SIZE * SIZE) as usize]);
+            let limit = WorkLimit::new(u64::MAX);
+            let mut t = Target {
+                perspective: false,
+                width: SIZE,
+                height: SIZE,
+                rgba: &mut rgba,
+                depth: &mut depth,
+                work: Work::new(&limit),
+                rows: 0..SIZE,
+                unordered: false,
+            };
+            let boxed = t.bounds(&corners);
+            t.fill(corners, [255, 0, 0, 255]).unwrap();
+            let [a, b, c] = corners.map(|c| c.at);
+            let area = edge(a, b, c);
+            let Some((x0, x1, y0, y1)) = boxed.filter(|_| area.abs() >= 1e-12) else { continue };
+            for (x, y) in (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))) {
+                let p = [f64::from(x) + 0.5, f64::from(y) + 0.5, 0.0];
+                let inside = [(b, c), (c, a), (a, b)].into_iter().all(|(from, to)| {
+                    let w = edge(from, to, p) / area;
+                    w > 0.0 || (w == 0.0 && owns(from, to, area))
+                });
+                let drawn = rgba.get(pixel_index(SIZE, x, y).unwrap() * 4) == Some(&255);
+                assert_eq!(drawn, inside, "pixel {x}, {y} of {corners:?}");
+                checked += usize::from(inside);
+            }
+        }
+        assert!(checked > 10_000, "only {checked} pixels drawn");
     }
 }

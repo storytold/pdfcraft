@@ -8,6 +8,7 @@ use crate::raster::{Target, View, ViewCorner, Work, WorkLimit, at};
 use crate::vec3::{cross, dot, length, normalize, scale, span, sub, unit_cross};
 use craft_prc::TriangleMesh;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, PoisonError};
 
@@ -407,18 +408,27 @@ fn render_in(
     // their own layer; the layers are then merged in the same order.
     let total: usize = meshes.iter().map(|m| m.mesh.triangles.len()).sum();
     let runs = split(total, workers(total, pixels));
-    let draw_run = |run: Range<usize>, (rgba, depth): &mut (Vec<u8>, Vec<f64>)| -> Result<(), RenderError> {
-        let mut target = Target { perspective, width, height, rgba, depth, work: Work::new(&limit), rows: 0..height };
+    let unordered = AtomicBool::new(false);
+    let draw_run = |run: Range<usize>, (rgba, depth): &mut (Vec<u8>, Vec<f64>), limit: &WorkLimit| -> Result<(), RenderError> {
+        let mut target = Target { perspective, width, height, rgba, depth, work: Work::new(limit), rows: 0..height, unordered: false };
         for (m, t) in triangles(meshes, run) {
             let colour = colour_of(m, t);
             if colour[3] == 255 {
                 scene.draw(&mut target, &m.mesh, t, colour)?;
             }
         }
+        unordered.fetch_or(target.unordered, Ordering::Relaxed);
         target.work.finish()
     };
     let mut layers: Vec<(Vec<u8>, Vec<f64>)> = runs.iter().map(|_| layer()).collect();
-    in_parallel(&runs, &mut layers, &draw_run)?;
+    in_parallel(&runs, &mut layers, &|run, layer: &mut _| draw_run(run, layer, &limit))?;
+    // A depth key that compares with no other (coordinates past f64's range make one) leaves layers
+    // that can't be merged: all of it is drawn again as one run. It was charged, and allowed, above.
+    if layers.len() > 1 && unordered.load(Ordering::Relaxed) {
+        let mut whole = layer();
+        draw_run(0..total, &mut whole, &WorkLimit::new(most_work))?;
+        layers = vec![whole];
+    }
     let mut layers = layers.into_iter();
     let (mut rgba, mut depth) = layers.next().unwrap_or_else(layer);
     for (more_rgba, more_depth) in layers {
@@ -447,7 +457,7 @@ fn render_in(
         }
         let draw_band = |(rows, rgba, depth): &mut (Range<usize>, &mut [u8], &mut [f64])| -> Result<(), RenderError> {
             let rows = u32::try_from(rows.start).unwrap_or(0)..u32::try_from(rows.end).unwrap_or(0);
-            let mut target = Target { perspective, width, height, rgba, depth, work: Work::new(&limit), rows };
+            let mut target = Target { perspective, width, height, rgba, depth, work: Work::new(&limit), rows, unordered: false };
             for m in meshes {
                 for t in (0..m.mesh.triangles.len()).filter(|&t| translucent(m, t)) {
                     scene.draw(&mut target, &m.mesh, t, colour_of(m, t))?;
