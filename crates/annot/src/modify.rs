@@ -1260,7 +1260,12 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
             // The end is on the box, so only the arrow point and the knee need room around them.
             let pad = border_width_of(&d) / 2.0 + appearance::arrow_size(border_width_of(&d)) + 1.0;
             let lead_box = grow(bounds(lead.iter().copied()).unwrap_or_default(), pad);
-            ([rect[0].min(lead_box[0]), rect[1].min(lead_box[1]), rect[2].max(lead_box[2]), rect[3].max(lead_box[3])], Some(line.concat()))
+            let outer = [rect[0].min(lead_box[0]), rect[1].min(lead_box[1]), rect[2].max(lead_box[2]), rect[3].max(lead_box[3])];
+            let rd = [rect[0] - outer[0], rect[1] - outer[1], outer[2] - rect[2], outer[3] - rect[3]];
+            if pdfcraft_geom::inset_box(outer, rd).is_none() {
+                return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
+            }
+            (outer, Some((line.concat(), rd)))
         }
         _ => (rect, None),
     };
@@ -1270,9 +1275,9 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
     doc.update_dict(r, |d| {
         d.set(b"Rect".to_vec(), num_array(&outer));
         match &cl {
-            Some(l) => {
+            Some((l, rd)) => {
                 d.set(b"CL".to_vec(), num_array(l));
-                d.set(b"RD".to_vec(), num_array(&[rect[0] - outer[0], rect[1] - outer[1], outer[2] - rect[2], outer[3] - rect[3]]));
+                d.set(b"RD".to_vec(), num_array(rd));
             }
             // An oval or a circle goes around the text box again.
             None if free_text => shape_text_box(d, rect, shape, width, style),

@@ -147,3 +147,15 @@ fn a_custom_stamp_keeps_any_positive_size_when_resized() {
     let (_, back) = save_and_reopen(&doc, ALL_SAVES[0]);
     assert_eq!(nums(&back, &first(&back), b"Rect").expect("a /Rect"), thin);
 }
+
+#[test]
+fn a_callout_resized_below_what_a_reader_keeps_is_refused_and_left_as_it_was() {
+    let mut doc = blank(1);
+    let shape = Shape::Callout { rect: square(40.0), knee: [90.0, 90.0], point: [80.0, 80.0], font_size: 12.0, ending: LineEnding::OpenArrow };
+    add_annotation(&mut doc, &new(shape, 1.0), &meta()).expect("adds");
+    let before = first(&doc);
+    // As `f32`, `/Rect` inset by `/RD` is less than a thousandth of a point wide.
+    assert!(set_rect(&mut doc, 0, 0, square(0.001001), &meta()).is_err(), "a box a reader loses is refused");
+    assert_eq!(first(&doc), before, "the refused resize changed nothing");
+    set_rect(&mut doc, 0, 0, square(0.00101), &meta()).expect("a box a reader keeps is accepted");
+}
