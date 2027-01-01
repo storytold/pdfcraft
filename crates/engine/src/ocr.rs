@@ -742,13 +742,16 @@ fn editable_word(w: &PlacedWord, info: &PageInfo) -> PlacedWord {
 }
 
 /// Whether `images` cover enough of the page's `crop` box to be a scan of it: a quarter, so that one
-/// with wide margins, or cut into strips, counts as well.
+/// with wide margins, or cut into strips, counts as well. Measured at points spread over the page, so
+/// pictures on top of each other count once.
 fn are_a_scan(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
-    let crop = crop.map(f64::from);
-    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
-    let shown = |r: [f64; 4]| [r[0].max(crop[0]), r[1].max(crop[1]), r[2].min(crop[2]), r[3].min(crop[3])];
-    let covered: f64 = images.iter().map(|i| area(shown(i.visible_rect.unwrap_or(i.rect)))).sum();
-    covered >= area(crop) / 4.0
+    const SIDE: u32 = 32;
+    let [left, bottom, right, top] = crop.map(f64::from);
+    let along = |from: f64, to: f64, step: u32| from + (to - from) * (f64::from(step) + 0.5) / f64::from(SIDE);
+    let covered = |x: f64, y: f64| images.iter().filter_map(|i| i.visible_rect).any(|r| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3]);
+    let points = (0..SIDE).flat_map(|row| (0..SIDE).map(move |column| (column, row)));
+    let hit = points.filter(|&(column, row)| covered(along(left, right, column), along(bottom, top, row))).count();
+    hit.saturating_mul(4) >= (SIDE * SIDE) as usize
 }
 
 impl OcrJob {
@@ -1061,7 +1064,7 @@ impl Session {
                     return None;
                 }
                 let mut images = doc.page_images(p);
-                images.retain(|i| i.width > 1 && i.height > 1);
+                images.retain(|i| i.width > 1 && i.height > 1 && i.visible_rect.is_some());
                 // A page with only a logo or a small photo is no scan: its text has no resolution.
                 if !are_a_scan(&images, doc.info.pages.get(p)?.crop) {
                     return None;
@@ -2468,20 +2471,36 @@ mod tests {
         );
     }
 
-    /// A small picture on a page doesn't make it a scan: the page is read at the chosen dpi, as it
-    /// is without the picture. One that fills the page does.
+    /// A picture that covers little of a page, or none that shows, doesn't make it a scan: the page
+    /// is read at the chosen dpi, as it is without the picture. One that fills the page does.
     #[test]
     fn a_small_picture_does_not_lower_the_resolution_of_its_page() {
-        let mut s = Session::new();
-        let text = s.create_from_text("t", "Outlined lettering").unwrap();
-        let id = s.open("flyer.pdf", None, text, None).unwrap();
-        let logo = std::sync::Arc::new(export::encode_png(40, 20, &[255; 40 * 20 * 4]).unwrap());
-        let job = |s: &Session| s.ocr_job(id, &[0], OcrSettings { dpi: 300.0, ..Default::default() }).unwrap().render_scale(0);
-        let alone = job(&s);
-        s.apply(id, Edit::AddImage { page: 0, rect: Some([72.0, 700.0, 112.0, 720.0]), name: "logo.png".into(), bytes: logo.clone() }).unwrap();
-        assert_eq!(job(&s), alone);
-        s.apply(id, Edit::AddImage { page: 0, rect: Some([0.0, 0.0, 600.0, 700.0]), name: "scan.png".into(), bytes: logo }).unwrap();
-        assert!(job(&s) < alone, "a picture that fills the page is its scan");
+        let scale = |content: &str| {
+            let pdf = pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>")
+                .stream("", content)
+                .stream("/Type /XObject /Subtype /Image /Width 40 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8", [255; 800]);
+            let mut s = Session::new();
+            let id = s.open("flyer.pdf", None, Arc::new(pdf.build()), None).unwrap();
+            s.ocr_job(id, &[0], OcrSettings { dpi: 300.0, ..Default::default() }).unwrap().render_scale(0)
+        };
+        let alone = scale("");
+        let fifth = "q 240 0 0 400 0 0 cm /Im Do Q ";
+        for (what, content) in [
+            ("a logo", "q 40 0 0 20 72 700 cm /Im Do Q".to_string()),
+            ("two pictures in one place", fifth.repeat(2)),
+            ("a hidden picture", "q 2000 2000 5 5 re W n 600 0 0 800 0 0 cm /Im Do Q".to_string()),
+        ] {
+            assert_eq!(scale(&content), alone, "{what}");
+        }
+        for (what, content) in [
+            ("a full page", "q 600 0 0 800 0 0 cm /Im Do Q".to_string()),
+            ("two parts of a page", format!("{fifth}q 240 0 0 400 300 400 cm /Im Do Q")),
+        ] {
+            assert!(scale(&content) < alone, "{what}");
+        }
     }
 
     /// Scans whose page box is their pixel size (one point per pixel, #1848) are read with
