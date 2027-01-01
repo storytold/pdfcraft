@@ -931,6 +931,25 @@ impl Document {
         pdfcraft_organize::boxes_outside_media(&editor.cos, pages).map_err(|e| e.to_string())
     }
 
+    /// What a redaction mark over the whole of each page of `pages` (0-based) covers, in user space:
+    /// the page as shown, then the parts of its media box that the crop box hides. What lies there
+    /// is in the file too, and shows again once the crop is removed.
+    pub fn whole_page_quads(&self, pages: &[usize]) -> Vec<(usize, Vec<[f64; 8]>)> {
+        let media: Vec<[f64; 4]> =
+            self.editor.as_ref().map(|e| pdfcraft_model::pages(&e.cos).iter().map(|p| p.media(&e.cos)).collect()).unwrap_or_default();
+        pages
+            .iter()
+            .filter_map(|&page| {
+                let c = self.info.pages.get(page)?.crop.map(f64::from);
+                let m = media.get(page).copied().unwrap_or(c);
+                let hidden = [[m[0], m[1], c[0], m[3]], [c[2], m[1], m[2], m[3]], [c[0], m[1], c[2], c[1]], [c[0], c[3], c[2], m[3]]];
+                // The crop box is read in single precision: a sliver that thin is rounding.
+                let hidden = hidden.into_iter().filter(|r| r[2] - r[0] > 0.01 && r[3] - r[1] > 0.01);
+                Some((page, std::iter::once(c).chain(hidden).map(pdfcraft_annot::rect_quad).collect()))
+            })
+            .collect()
+    }
+
     /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
     pub fn defined_page_boxes(&self) -> Vec<[Option<[f64; 4]>; 3]> {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::defined_page_boxes(&e.cos).ok()).unwrap_or_default()

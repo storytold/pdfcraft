@@ -7496,6 +7496,46 @@ fn redacting_through_tools() {
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// #12058: a whole-page mark also covers what the page's crop box hides, which stayed in the file.
+#[test]
+fn redacting_whole_pages_removes_what_the_crop_box_hides() {
+    let dir = workdir("redact-cropped");
+    let content = "BT /F1 12 Tf 1 0 0 1 80 80 Tm (SHOWN) Tj 1 0 0 1 2 120 Tm (LEFT) Tj 1 0 0 1 240 120 Tm (RIGHT) Tj \
+                   1 0 0 1 80 20 Tm (BELOW) Tj 1 0 0 1 80 270 Tm (ABOVE) Tj ET";
+    let mut a = auto(&dir);
+    for rotate in [0, 90] {
+        let page = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /CropBox [50 50 200 200] /Rotate {rotate} \
+             /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+        );
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &page,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            &format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        ]);
+        let (from, to) = (format!("cropped-{rotate}.pdf"), format!("redacted-{rotate}.pdf"));
+        std::fs::write(dir.join(&from), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": from }))["doc"].as_u64().unwrap();
+        let marked = ok(&mut a, "redact_mark", json!({ "doc": doc, "whole_pages": true }));
+        assert_eq!(marked["marked"], 1, "one mark for the page");
+        ok(&mut a, "redact_apply", json!({ "doc": doc }));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": to }));
+        let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(&to)).unwrap())).unwrap();
+        let mut streams = Vec::new();
+        for num in saved.object_numbers() {
+            if let pdfcraft_cos::Object::Stream(s) = &*saved.get(pdfcraft_cos::ObjRef { num, generation: saved.generation(num) }) {
+                streams.extend(s.decoded().unwrap_or_default());
+            }
+        }
+        let streams = String::from_utf8_lossy(&streams);
+        for word in ["SHOWN", "LEFT", "RIGHT", "BELOW", "ABOVE"] {
+            assert!(!streams.contains(word), "{word} is left on a page turned by {rotate}: {streams}");
+        }
+    }
+}
+
 /// #7893: an SSN typeset with en or em dashes is marked and removed like one with hyphens.
 #[test]
 fn redact_pattern_finds_numbers_typeset_with_dashes() {

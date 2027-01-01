@@ -3,7 +3,7 @@
 //! mark every match, set the default box colour and overlay text, and apply all marks (with a
 //! confirmation, as Acrobat asks) or clear them.
 
-use pdfcraft_engine::{Edit, NewAnnotation, REDACTION_CODE_SETS, RedactPattern, RedactionCodeSet, Rgb, Shape, Style, rect_quad};
+use pdfcraft_engine::{Edit, NewAnnotation, REDACTION_CODE_SETS, RedactPattern, RedactionCodeSet, Rgb, Shape, Style};
 
 use crate::PdfCraftApp;
 
@@ -249,13 +249,7 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
         let author = self.comment_prefs.author.clone();
-        let edits: Vec<Edit> = pages
-            .iter()
-            .filter_map(|&p| {
-                let c = doc.info.pages.get(p)?.crop;
-                Some(self.redact_prefs.mark(p, vec![rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64])], &author))
-            })
-            .collect();
+        let edits: Vec<Edit> = doc.whole_page_quads(pages).into_iter().map(|(p, quads)| self.redact_prefs.mark(p, quads, &author)).collect();
         match <[Edit; 1]>::try_from(edits) {
             Ok([one]) => {
                 self.apply_edit(ctx, one);

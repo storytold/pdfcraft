@@ -3,7 +3,7 @@
 
 use pdfcraft_engine::{
     Edit, HIDDEN, Hidden, NewAnnotation, REDACT_MAX_WORDS, REDACT_VALIDATORS, REDACTION_CODE_SETS, RedactPattern, RedactRegex, RedactValidator,
-    RedactionCodeSet, Shape, Style, find_pattern, rect_quad, redact_word_list, redacted_file_name,
+    RedactionCodeSet, Shape, Style, find_pattern, redact_word_list, redacted_file_name,
 };
 use serde_json::{Value, json};
 
@@ -83,11 +83,7 @@ impl Automation {
             let q = info.view_rect_to_quad([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
             marks.push((page, vec![q]));
         } else if a.opt_bool("whole_pages")?.unwrap_or(false) {
-            let info = &self.doc(a)?.info;
-            for &p in &pages {
-                let c = info.pages[p].crop;
-                marks.push((p, vec![rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64])]));
-            }
+            marks = self.doc(a)?.whole_page_quads(&pages);
         } else {
             let pattern = match a.opt_str("pattern")? {
                 Some(p) => Some(RedactPattern::from_id(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown pattern {p:?}")))?),
