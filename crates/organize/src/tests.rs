@@ -5710,6 +5710,43 @@ fn a_form_action_brings_no_field_from_a_page_left_behind() {
     assert!(holds_value(&full_roundtrip(&extract_pages(&src, &[0, 1]).unwrap()), "90000"));
 }
 
+/// A button can jump to a page from any of its events, or after another action, and a page can when
+/// it opens. Copied without that page, the jump goes and brings nothing of the page along; copied
+/// with it, the jump leads to the copy.
+#[test]
+fn a_jump_in_an_event_brings_no_page_left_behind() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R 8 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [7 0 R] /AA << /O << /S /GoTo /D [4 0 R /Fit] >> >> >>".into(), // 3
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [8 0 R] >>".into(),         // 4
+        raw("0 0 m"),                                                                     // 5
+        raw("0 0 m"),                                                                     // 6
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /P 3 0 R /Rect [0 0 50 20] \
+         /A << /S /URI /URI (https://example.invalid/) /Next << /S /GoTo /D [4 0 R /Fit] >> >> \
+         /AA << /D << /S /GoTo /D [4 0 R /XYZ 0 100 0] >> >> >>"
+            .into(), // 7
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (salary) /V (90000) /P 4 0 R /Rect [0 0 50 20] >>".into(), // 8
+    ];
+    let src = open(build(&b, "/Root 1 0 R"));
+    // The pages the jumps lead to: the page's own, the one after the link and the button's.
+    let targets = |doc: &Document| {
+        let inner = |d: &Dict, path: &[&[u8]]| {
+            path.iter().try_fold(Object::Dict(d.clone()), |o, k| o.as_dict().and_then(|d| d.get(k)).map(|v| (*doc.resolve(v)).clone()))
+        };
+        let (page, button) = (page_dict(doc, 0), annots(doc, 0).remove(0));
+        [inner(&page, &[b"AA", b"O", b"D"]), inner(&button, &[b"A", b"Next", b"D"]), inner(&button, &[b"AA", b"D", b"D"])]
+            .map(|d| d.and_then(|d| d.as_array().and_then(|a| a.first().and_then(Object::as_ref))))
+    };
+    let part = full_roundtrip(&extract_pages(&src, &[0]).unwrap());
+    assert!(!holds_value(&part, "90000"), "the page left behind came along with its fields");
+    let page_objects = part.scan_objects().filter(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page"))).count();
+    assert_eq!(page_objects, 1, "the page left behind came along");
+    assert_eq!(targets(&part), [None; 3]);
+    let both = full_roundtrip(&extract_pages(&src, &[0, 1]).unwrap());
+    assert_eq!(targets(&both), [Some(pages(&both).unwrap()[1].obj); 3], "the jumps lead to the copied page");
+}
+
 /// The titles of a bookmark's children, each with its own children's titles.
 fn bookmark_titles(doc: &Document, first: Option<pdfcraft_cos::ObjRef>) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();

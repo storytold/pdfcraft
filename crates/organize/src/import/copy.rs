@@ -110,8 +110,12 @@ impl<'a> Copier<'a> {
         }
         self.descend()?;
         let copied = match o {
-            Object::Ref(r) => self.copy_ref(dst, *r).map(Object::Ref),
+            Object::Ref(r) => match self.page_ref(*r) {
+                Some(page) => Ok(page),
+                None => self.copy_ref(dst, *r).map(Object::Ref),
+            },
             Object::Array(a) => a.iter().map(|x| self.copy_value(dst, x, None)).collect::<Result<Vec<_>, _>>().map(Object::Array),
+            Object::Dict(d) if d.name(b"S") == Some(b"GoTo") => self.copy_jump(dst, d),
             Object::Dict(d) => self.copy_dict(dst, d, this).map(Object::Dict),
             // Opened without the password its embedded files need, the source holds their data
             // encrypted: copied into another document, it would read as the file.
@@ -127,6 +131,33 @@ impl<'a> Copier<'a> {
         };
         self.depth = self.depth.saturating_sub(1);
         copied
+    }
+
+    /// What a reference to a source page (or a node of the page tree) becomes: its copy, or null
+    /// when it was not copied. Followed, it would bring that page along, and through its `/Parent`
+    /// every other one, with their fields and values. `None` for a reference to anything else.
+    fn page_ref(&self, r: ObjRef) -> Option<Object> {
+        if self.map.contains_key(&r) {
+            return None;
+        }
+        if let Some(page) = self.pages.get(&r).or_else(|| self.staying.get(&r)) {
+            return Some(Object::Ref(*page));
+        }
+        let obj = self.src.get(r);
+        matches!(obj.as_dict()?.name(b"Type"), Some(b"Page" | b"Pages")).then_some(Object::Null)
+    }
+
+    /// A jump to a page, wherever it is (a widget's or a page's `/AA`, a `/Next`), leads to the copy
+    /// of that page. Null when the page was left behind, as with a link to it.
+    fn copy_jump(&mut self, dst: &mut Document, action: &Dict) -> Result<Object, OrganizeError> {
+        let Some(dest) = action.get(b"D").and_then(|d| self.map_dest(d)) else { return Ok(Object::Null) };
+        let mut rest = action.clone();
+        rest.remove(b"D");
+        // The same place as a structure element, which would bring the structure tree along.
+        rest.remove(b"SD");
+        let mut jump = self.copy_dict(dst, &rest, None)?;
+        jump.set(b"D".to_vec(), dest);
+        Ok(Object::Dict(jump))
     }
 
     fn copy_dict(&mut self, dst: &mut Document, d: &Dict, this: Option<ObjRef>) -> Result<Dict, OrganizeError> {
@@ -277,12 +308,17 @@ impl<'a> Copier<'a> {
                     } else if self.acts_on_none(&action) {
                         d.remove(b"A");
                     } else {
-                        // Other actions (URI, Launch, JavaScript…) carry no page references. The
-                        // copier lends its map out and takes it back with the new copies in it,
-                        // so actions sharing an object share its one copy.
-                        let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), HashMap::new()) };
+                        // Other actions (URI, Launch, JavaScript…) lead to a page only through a
+                        // jump in their `/Next`. The copier lends its maps out and takes them back
+                        // with the new copies in them, so actions sharing an object share its one
+                        // copy.
+                        let mut c = Copier {
+                            kept: self.kept.clone(),
+                            staying: std::mem::take(&mut self.staying),
+                            ..Copier::new(self.src, std::mem::take(&mut self.map), std::mem::take(&mut self.pages))
+                        };
                         let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
-                        self.map = c.map;
+                        (self.map, self.pages, self.staying) = (c.map, c.pages, c.staying);
                         d.set(b"A".to_vec(), copied?);
                     }
                 }
