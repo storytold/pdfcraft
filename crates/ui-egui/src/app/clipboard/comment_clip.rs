@@ -127,18 +127,28 @@ fn readable(view: &DocView, doc: &pdfcraft_engine::Document, keys: &[(usize, usi
     Readable { text: blocks.join("\n\n"), withheld, left_out: words.left_out }
 }
 
+/// The readable text of a comment copy, and whether page words are left out of it, to tell once the copy has been
+/// written.
+#[derive(Default)]
+pub(super) struct ReadableCopy {
+    pub text: Option<String>,
+    pub left_out: bool,
+}
+
 impl PdfCraftApp {
-    /// The readable text for copying comments `keys` of tab `i`; says so when page words are left out.
-    pub(super) fn comments_readable(&mut self, i: usize, keys: &[(usize, usize)]) -> Option<String> {
-        let view = self.views.get(i)?;
-        let doc = self.session.get(view.id)?;
+    /// The readable text for copying comments `keys` of tab `i`; says so when the document forbids copying its words.
+    pub(super) fn comments_readable(&mut self, i: usize, keys: &[(usize, usize)]) -> ReadableCopy {
+        let Some((view, doc)) = self.views.get(i).and_then(|view| Some((view, self.session.get(view.id)?))) else { return ReadableCopy::default() };
         let Readable { text, withheld, left_out } = readable(view, doc, keys);
         if withheld {
             self.notify(copy_refused().to_string());
-        } else if left_out {
-            self.notify(tl!("The marked words of some comments were left out; those comments were copied with their note or type only").to_string());
         }
-        Some(text).filter(|t| !t.is_empty())
+        ReadableCopy { text: Some(text).filter(|t| !t.is_empty()), left_out: left_out && !withheld }
+    }
+
+    /// Says that page words were left out of a copy that reached the clipboard.
+    pub(super) fn notify_words_left_out(&mut self) {
+        self.notify(tl!("The marked words of some comments were left out; those comments were copied with their note or type only").to_string());
     }
 
     /// Puts copied comments on the system clipboard in one write: `readable` as text, and `xfdf` in PdfCraft's format.
@@ -152,8 +162,8 @@ impl PdfCraftApp {
     }
 
     /// The copied comments `text` (what Paste delivered, if any) stands for: the XFDF flavour of the system clipboard
-    /// when it is readable now, holds one and `text` is its text or absent; else the app's own copy when `text` is the
-    /// readable text written with it and nothing has been copied since.
+    /// when it is readable now, holds one and `text` is its text or absent; else the XFDF of the last copy that reached
+    /// the clipboard when `text` is the readable text written with it and nothing has been copied since.
     pub(super) fn own_comments(&mut self, text: Option<&str>) -> Option<String> {
         let text = text.map(normal);
         if self.clipboard.readable_any_time()
@@ -161,18 +171,24 @@ impl PdfCraftApp {
         {
             return Some(xfdf);
         }
-        let (clip, written) = (self.comment_clipboard.as_ref()?, self.comment_clip_text.as_deref()?);
-        if text.as_deref() != Some(written) {
+        let written = self.comment_clip_written.as_ref()?;
+        if text.as_deref() != Some(written.text.as_str()) {
             return None;
         }
-        // Identical text is not proof of ownership. Use the backend's owner or numbered-write
-        // signal when it has one; a window-only or web clipboard may know nothing beyond the text.
-        if self.clipboard.backend_mut().owns() == Some(false)
-            || (self.clipboard.backend_mut().process_wide().is_some() && !self.clipboard.holds_ours())
-        {
-            return None;
+        let xfdf = written.xfdf.clone();
+        self.holds_own_write().then_some(xfdf)
+    }
+
+    /// Identical text is not proof of ownership, so this asks the backend's owner signal when it has one; a window-only
+    /// or web clipboard can tell nothing beyond the text, and then the text decides. One check only, as each may read
+    /// the clipboard on the UI thread: `holds_ours` on a process-wide backend (it asks that same signal for this write),
+    /// else `owns`.
+    fn holds_own_write(&mut self) -> bool {
+        if self.clipboard.backend_mut().process_wide().is_some() {
+            self.clipboard.holds_ours()
+        } else {
+            self.clipboard.backend_mut().owns() != Some(false)
         }
-        Some(clip.xfdf.clone())
     }
 
     fn system_comments(&mut self, text: Option<&str>) -> Option<String> {

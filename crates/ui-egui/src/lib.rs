@@ -743,9 +743,9 @@ pub struct PdfCraftApp {
     pub page_clipboard: Option<PageClip>,
     /// Copied comments (XFDF), to paste into this or another document (M14).
     pub comment_clipboard: Option<CommentClip>,
-    /// The readable text Copy comments last wrote beside the XFDF, while nothing has been copied since: a Paste that
-    /// delivers that text takes these comments when the clipboard's own flavour cannot be read.
-    pub(crate) comment_clip_text: Option<String>,
+    /// The last Copy comments that reached the system clipboard, while nothing has been copied since: a Paste that
+    /// delivers its text takes its XFDF when the clipboard's own flavour cannot be read. A copy that failed leaves it.
+    pub(crate) comment_clip_written: Option<state::WrittenComments>,
     /// Writes this app made to the system clipboard since the last frame's end, to tell them from a text field's copy.
     pub(crate) own_clip_writes: usize,
     /// Objects copied together in Edit a PDF, to paste into this or another document (#5989).

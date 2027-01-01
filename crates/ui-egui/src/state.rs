@@ -127,6 +127,13 @@ pub struct CommentClip {
     pub count: usize,
 }
 
+/// What the last Copy comments put on the system clipboard: its readable text (as pasting compares it) and its XFDF.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WrittenComments {
+    pub text: String,
+    pub xfdf: String,
+}
+
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
 #[derive(Clone)]
 pub struct PageClip {

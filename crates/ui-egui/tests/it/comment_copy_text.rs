@@ -576,7 +576,7 @@ fn an_external_identical_text_copy_loses_our_x11_content_fingerprint() {
 }
 
 #[test]
-fn a_rejected_copy_keeps_the_new_comments_for_the_app_and_the_old_text_is_not_theirs() {
+fn a_rejected_copy_keeps_the_new_comments_for_the_app_and_the_system_clipboard_its_old_ones() {
     let clipboard = RecordingClipboard::default();
     let mut h = harness(page(&[BOX.to_owned(), "/Subtype /Square /Rect [20 20 60 60]".to_owned()]), &clipboard);
     copy_comment(&mut h, 170.0, 115.0);
@@ -589,6 +589,84 @@ fn a_rejected_copy_keeps_the_new_comments_for_the_app_and_the_old_text_is_not_th
     assert_eq!(clipboard.flavor(COMMENTS_MIME).as_deref(), Some(previous.as_slice()), "the system clipboard kept the first copy");
     let held = h.state().comment_clipboard.as_ref().map(|c| c.xfdf.clone());
     assert_ne!(held.as_deref().map(str::as_bytes), Some(previous.as_slice()), "the app holds the new one");
+}
+
+/// The XFDF of the bundle a paste hung on the pointer in tab 0.
+fn bundle(h: &Harness<'static, PdfCraftApp>) -> String {
+    h.state().views[0].session.comments.paste.as_ref().map(|p| p.xfdf.to_lowercase()).unwrap_or_default()
+}
+
+/// The clipboard still holds the first copy's text and XFDF after a second copy failed: a paste of that text is the
+/// first comments, never the second ones, while Paste comments brings the second.
+#[test]
+fn a_failed_copy_leaves_the_last_copy_that_reached_the_clipboard_to_a_text_only_paste() {
+    let clipboard = RecordingClipboard::text_only();
+    let mut h = harness(page(&[BOX.to_owned(), "/Subtype /Circle /Rect [20 20 60 60]".to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    clipboard.refuse_writes_of(COMMENTS_MIME);
+    copy_comment(&mut h, 40.0, 40.0);
+    assert_eq!(clipboard.copied().as_deref(), Some("Rectangle"), "the clipboard kept the first copy");
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), Some(1), "the text on the clipboard is still the first comments'");
+    assert!(bundle(&h).contains("<square") && !bundle(&h).contains("<circle"), "the first comments, not the second: {}", bundle(&h));
+    h.state_mut().views[0].session.comments.paste = None;
+    assert!(h.execute("comment.paste"));
+    h.run_steps(3);
+    assert!(bundle(&h).contains("<circle") && !bundle(&h).contains("<square"), "Paste comments brings the second: {}", bundle(&h));
+}
+
+/// A copy that fails says why and does not say its words were copied.
+#[test]
+fn a_failed_copy_does_not_claim_that_left_out_words_were_copied() {
+    let clipboard = RecordingClipboard::refusing(COMMENTS_MIME);
+    let mut h = harness(many_pages(40), &clipboard);
+    let keys: Vec<(usize, usize)> = (0..40).map(|k| (k, 0)).collect();
+    h.state_mut().views[0].session.comments.select_keys(&keys);
+    assert!(h.execute("comment.copy"));
+    h.run_steps(2);
+    let notices = support::shown_notices(&h);
+    assert!(notices.iter().any(|n| n.contains("none of the formats")), "the failure is said: {notices:?}");
+    assert!(!notices.iter().any(|n| n.contains("left out") || n.contains("were copied")), "no copy is claimed: {notices:?}");
+    assert!(h.state().comment_clipboard.is_some(), "the app still holds the copy");
+}
+
+/// An error the system words itself (the library has no text for it) still gets a notice.
+#[test]
+fn a_copy_the_system_fails_in_its_own_words_says_so_and_still_pastes_inside_the_app() {
+    let clipboard = RecordingClipboard::failing_with("the clipboard owner went away");
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    let notices = support::shown_notices(&h);
+    assert!(notices.iter().any(|n| n.contains("the clipboard owner went away") && n.contains("clipboard")), "{notices:?}");
+    assert!(h.execute("comment.paste"));
+    h.run_steps(3);
+    assert_eq!(pasting(&h), Some(1), "Paste comments brings the copy");
+}
+
+/// The process-wide (OS) clipboard numbers its writes: the app's own copy pastes from its text until another copy
+/// replaces it, even identical text.
+#[test]
+fn on_a_process_wide_clipboard_the_apps_own_copy_pastes_until_another_copy_replaces_it() {
+    let clipboard = RecordingClipboard::process_wide().read_only_by_paste();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), Some(1), "the copy pastes from its text");
+    h.state_mut().views[0].session.comments.paste = None;
+    clipboard.copy_elsewhere("Rectangle");
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), None, "the same words copied elsewhere are not the comments");
+}
+
+/// Each owner check can read the clipboard (two X11 reads): a process-wide clipboard is asked by `holds_ours` alone.
+#[test]
+fn a_process_wide_clipboard_is_not_asked_who_owns_it_as_well() {
+    let clipboard = RecordingClipboard::process_wide().read_only_by_paste();
+    let mut h = harness(page(&[BOX.to_owned()]), &clipboard);
+    copy_comment(&mut h, 170.0, 115.0);
+    paste_text(&mut h, "Rectangle");
+    assert_eq!(pasting(&h), Some(1));
+    assert_eq!(clipboard.owner_queries(), 0, "one check, not two");
 }
 
 /// An empty paste event delivers no text: the comments on the clipboard still paste, in a process that copied none.

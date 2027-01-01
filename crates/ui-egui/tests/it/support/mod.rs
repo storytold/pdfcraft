@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use craft::host::target::ShellInfo;
 use craft::host::{AppInfo, Files, Host, InlineJobs, Jobs, ManualJobs, ScriptedFiles, Wake};
 use craft::keymap::CommandRef;
-use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, RGBA8, TEXT};
+use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, ProcessWide, RGBA8, TEXT};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
 use craft::ui::InstallSpec;
@@ -198,6 +198,12 @@ struct Recorded {
     owns: Option<bool>,
     fingerprinting: bool,
     fingerprint: Option<(String, Vec<u8>, Option<String>)>,
+    /// Like the OS clipboard, the writes are numbered and the process's last one is the only one held.
+    process_wide: bool,
+    serial: u64,
+    /// A write fails with this text, as the system's own message.
+    failing: Option<&'static str>,
+    owner_queries: usize,
 }
 
 impl Recorded {
@@ -237,6 +243,31 @@ impl RecordingClipboard {
         clipboard
     }
 
+    /// A clipboard whose writes are numbered for the whole process, like the OS clipboard.
+    pub fn process_wide() -> Self {
+        let clipboard = Self::default();
+        clipboard.lock().process_wide = true;
+        clipboard
+    }
+
+    /// This clipboard, readable only when Paste delivers it (as the web's), so pastes take the app's own copy by text.
+    pub fn read_only_by_paste(self) -> Self {
+        self.lock().text_only = true;
+        self
+    }
+
+    /// A clipboard whose writes fail with the system's own `message`.
+    pub fn failing_with(message: &'static str) -> Self {
+        let clipboard = Self::default();
+        clipboard.lock().failing = Some(message);
+        clipboard
+    }
+
+    /// How often the app asked `owns` (the owner check that can read the clipboard).
+    pub fn owner_queries(&self) -> usize {
+        self.lock().owner_queries
+    }
+
     /// A clipboard that, like the web's, can be read only when Paste delivers it.
     pub fn text_only() -> Self {
         let clipboard = Self::default();
@@ -264,6 +295,7 @@ impl RecordingClipboard {
         state.held = Some(text.to_owned());
         state.flavors = vec![Flavor::text(text)];
         state.offered = None;
+        state.serial += 1;
         if state.owns.is_some() {
             state.owns = Some(false);
         }
@@ -293,6 +325,9 @@ impl ClipboardBackend for RecordingClipboard {
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
         let mut state = self.lock();
         state.writes.push(flavors.to_vec());
+        if let Some(message) = state.failing {
+            return Err(ClipboardError::Other(message.to_owned()));
+        }
         if let Some(mime) = state.refused
             && flavors.iter().any(|f| f.mime == mime)
         {
@@ -307,6 +342,7 @@ impl ClipboardBackend for RecordingClipboard {
         let written = flavors.iter().position(|f| f.mime == TEXT).unwrap_or(0);
         state.held = flavors.get(written).filter(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
         state.flavors = flavors.to_vec();
+        state.serial += 1;
         if state.fingerprinting {
             state.fingerprint = state.fingerprint();
         }
@@ -345,11 +381,27 @@ impl ClipboardBackend for RecordingClipboard {
     }
 
     fn owns(&mut self) -> Option<bool> {
-        let state = self.lock();
+        let mut state = self.lock();
+        state.owner_queries += 1;
         if state.fingerprinting {
             return Some(state.fingerprint.is_some() && state.fingerprint == state.fingerprint());
         }
         state.owns
+    }
+
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        let wide = self.lock().process_wide;
+        wide.then_some(self as &mut dyn ProcessWide)
+    }
+}
+
+impl ProcessWide for RecordingClipboard {
+    fn written_serial(&mut self) -> u64 {
+        self.lock().serial
+    }
+
+    fn holds_write(&mut self, serial: u64) -> Option<bool> {
+        Some(self.lock().serial == serial)
     }
 }
 

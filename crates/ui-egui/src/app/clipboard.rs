@@ -1,6 +1,6 @@
 use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
-use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
+use craft::platform::clipboard::{CLIPBOARD_FAILED, ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -111,22 +111,22 @@ impl PdfCraftApp {
         self.put_flavors(&[Flavor::text(text)])
     }
 
-    /// Every write to the system clipboard passes through here: a written copy replaces whatever Copy comment left, so
-    /// the remembered comment text is dropped.
+    /// Every write to the system clipboard passes through here: a written copy replaces whatever Copy comments left,
+    /// so the remembered comment copy is dropped.
     pub(crate) fn wrote_to_clipboard<T, E>(&mut self, written: Result<T, E>) -> Result<T, E> {
         if written.is_ok() {
-            self.comment_clip_text = None;
+            self.comment_clip_written = None;
             self.own_clip_writes += 1;
         }
         written
     }
 
-    /// Drops the remembered comment text when a text field copied through egui's own output this frame.
+    /// Drops the remembered comment copy when a text field copied through egui's own output this frame.
     fn forget_comments_after_field_copy(&mut self, ctx: &egui::Context) {
         let copies =
             ctx.output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))).count());
         if copies > self.own_clip_writes {
-            self.comment_clip_text = None;
+            self.comment_clip_written = None;
         }
         self.own_clip_writes = 0;
     }
@@ -137,9 +137,12 @@ impl PdfCraftApp {
         match self.wrote_to_clipboard(written) {
             Ok(_) => true,
             Err(e) => {
-                if let Some(t) = e.text() {
-                    self.notify(crate::i18n::platform_text(t));
-                }
+                let why = match e.text() {
+                    Some(text) => crate::i18n::platform_text(text),
+                    // The system's own words, in its language, inside the library's localized sentence.
+                    None => crate::i18n::fmt(&crate::i18n::platform_text(CLIPBOARD_FAILED), &[("error", &e.to_string())]),
+                };
+                self.notify(why);
                 false
             }
         }
@@ -452,8 +455,8 @@ impl PdfCraftApp {
 
     /// Copy the selected comments of tab `i` as XFDF, each with its replies: into the app's
     /// clipboard (for Paste in any tab or window) and onto the system clipboard as readable text
-    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected. A fenced or failed system write
-    /// (which says why, unless fenced) still keeps the copy for the app's own Paste.
+    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected. A failed system write says why
+    /// and still keeps the copy for the app's own Paste comments.
     pub fn copy_selected_comments(&mut self, i: usize) -> bool {
         let Some(view) = self.views.get(i) else { return false };
         let keys = view.session.comments.selection();
@@ -464,12 +467,22 @@ impl PdfCraftApp {
         match self.session.export_comments(id, &keys) {
             Ok(xfdf) => {
                 self.cancel_text_copies();
-                // A fenced or failed write leaves the system clipboard as it was, so the new comments are kept for
-                // the app's own Paste but never tied to the text that is still there.
+                // A failed write leaves the system clipboard as it was, so the new comments are kept for the app's own
+                // Paste comments, and what the clipboard still holds stays the last copy that reached it. A fenced
+                // clipboard reports its dropped write as done, so it is not written to.
                 let fenced = self.clipboard.is_synthetic();
-                let readable = if fenced { None } else { self.comments_readable(i, &keys) };
-                let wrote = !fenced && self.put_comments(&xfdf, readable.as_deref());
-                self.comment_clip_text = readable.as_deref().map(comment_clip::normal).filter(|text| wrote && !text.is_empty());
+                let readable = if fenced { comment_clip::ReadableCopy::default() } else { self.comments_readable(i, &keys) };
+                if !fenced && self.put_comments(&xfdf, readable.text.as_deref()) {
+                    if readable.left_out {
+                        self.notify_words_left_out();
+                    }
+                    self.comment_clip_written = readable
+                        .text
+                        .as_deref()
+                        .map(comment_clip::normal)
+                        .filter(|text| !text.is_empty())
+                        .map(|text| crate::state::WrittenComments { text, xfdf: xfdf.clone() });
+                }
                 self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
                 true
             }
@@ -637,19 +650,23 @@ mod review_tests {
         app.session.get(app.views[0].id).unwrap().page_images(0).len()
     }
 
-    #[test]
-    fn a_write_to_the_clipboard_drops_the_remembered_comment_text_and_a_failed_one_keeps_it() {
-        let (mut app, _) = app_with_clipboard();
-        app.comment_clip_text = Some("Rectangle".into());
-        let failed: Result<(), ()> = Err(());
-        assert!(app.wrote_to_clipboard(failed).is_err());
-        assert_eq!(app.comment_clip_text.as_deref(), Some("Rectangle"));
-        assert!(app.put_text("Rectangle"));
-        assert_eq!(app.comment_clip_text, None);
+    fn written(text: &str) -> Option<crate::state::WrittenComments> {
+        Some(crate::state::WrittenComments { text: text.into(), xfdf: format!("xfdf of {text}") })
     }
 
     #[test]
-    fn a_fenced_comment_copy_keeps_the_apps_paste_but_leaves_the_system_clipboard_and_its_text_alone() {
+    fn a_write_to_the_clipboard_drops_the_remembered_comment_copy_and_a_failed_one_keeps_it() {
+        let (mut app, _) = app_with_clipboard();
+        app.comment_clip_written = written("Rectangle");
+        let failed: Result<(), ()> = Err(());
+        assert!(app.wrote_to_clipboard(failed).is_err());
+        assert_eq!(app.comment_clip_written, written("Rectangle"));
+        assert!(app.put_text("Rectangle"));
+        assert_eq!(app.comment_clip_written, None);
+    }
+
+    #[test]
+    fn a_fenced_comment_copy_keeps_the_apps_paste_but_leaves_the_system_clipboard_and_its_last_copy_alone() {
         let ctx = &egui::Context::default();
         let (mut app, writes) = app_with_clipboard();
         let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
@@ -658,11 +675,11 @@ mod review_tests {
         assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
         app.views[0].session.comments.select_only((0, 0));
         app.comment_clipboard = None;
-        app.comment_clip_text = Some("older text".into());
+        app.comment_clip_written = written("older text");
         app.clipboard.set_synthetic(true);
         assert!(app.copy_selected_comments(0));
         assert!(app.comment_clipboard.is_some(), "Paste comments still has the copy");
-        assert_eq!(app.comment_clip_text, None, "the unchanged clipboard's text is not the new comments'");
+        assert_eq!(app.comment_clip_written, written("older text"), "the unchanged clipboard still holds the older copy");
         assert!(writes.lock().unwrap().is_empty(), "a fenced copy writes nothing");
     }
 
@@ -671,16 +688,16 @@ mod review_tests {
         let (mut app, _) = app_with_clipboard();
         let ctx = egui::Context::default();
         ctx.run_ui(Default::default(), |ui| {
-            app.comment_clip_text = Some("Rectangle".into());
+            app.comment_clip_written = written("Rectangle");
             ui.ctx().copy_text("Rectangle".into());
             app.forget_comments_after_field_copy(ui.ctx());
-            assert_eq!(app.comment_clip_text, None, "a copy the app did not write");
+            assert_eq!(app.comment_clip_written, None, "a copy the app did not write");
             // The same pass holds that copy and the app's own write.
             ui.ctx().copy_text("Rectangle".into());
             app.own_clip_writes = 2;
-            app.comment_clip_text = Some("Rectangle".into());
+            app.comment_clip_written = written("Rectangle");
             app.forget_comments_after_field_copy(ui.ctx());
-            assert_eq!(app.comment_clip_text.as_deref(), Some("Rectangle"), "the app's own write");
+            assert_eq!(app.comment_clip_written, written("Rectangle"), "the app's own write");
         })
         .textures_delta
         .clear();
