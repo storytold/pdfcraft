@@ -164,16 +164,22 @@ fn convert_writes_no_pdfa_claim_while_fonts_are_not_embedded() {
 }
 
 /// Issue #6845: when problems remain, the catalog keeps the metadata it had (here without a
-/// claim), and a second conversion doesn't leave one either.
+/// claim), and a second conversion doesn't leave one either. The blank title of the document
+/// information, in the way of the packet's title only in a file that converts, stays too.
 #[test]
 fn convert_keeps_the_earlier_metadata_when_problems_remain() {
-    let packet = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>";
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Report</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#;
     let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
     let mut fonts = UNEMBEDDED_TIMES.to_vec();
     fonts.push(&metadata_obj);
     let mut doc = times_page(&fonts, "/Metadata 8 0 R");
+    let mut blank = Dict::new();
+    blank.set(b"Title".to_vec(), PdfString::text(" "));
+    doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(blank));
     for _ in 0..2 {
-        convert(&mut doc, Level::A2b).unwrap();
+        let r = convert(&mut doc, Level::A2b).unwrap();
+        assert_eq!(info(&doc, "Title").as_deref(), Some(" "));
+        assert!(!r.fixed.iter().any(|f| f.contains("blank title")), "{:?}", r.fixed);
         let root = doc.root().unwrap();
         assert_eq!(doc.get(root).as_dict().and_then(|c| c.get(b"Metadata")).cloned(), Some(Object::Ref(ObjRef::new(8, 0))));
         assert_eq!(declared(&doc).pdfa, None);
