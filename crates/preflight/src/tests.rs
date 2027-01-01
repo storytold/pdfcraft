@@ -2655,9 +2655,12 @@ fn convert_keeps_what_only_the_earlier_packet_states() {
                 "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
                 "<< /Type /Page /Parent 2 0 R >>",
                 metadata_obj.as_str(),
+                "6 0 R",
+                "<< /Creator (Editor) /Title ( ) /Keywords ( ) >>",
             ],
-            // An empty title says nothing, so it neither hides the packet's nor counts as differing.
-            "/Info << /Creator (Editor) /Title () >>",
+            // Blank entries say nothing, so they neither hide the packet's values nor count as
+            // differing. The information may also be reached through more than one reference.
+            "/Info 5 0 R",
         )
     };
     // What isn't a date would end the file's conformance, so it isn't carried over.

@@ -243,9 +243,14 @@ pub fn iso_date(pdf: &str) -> Option<String> {
     Some(format!("{y}-{mo}-{da}T{h}:{mi}:{s}{tz}"))
 }
 
+/// Whether a document information entry says nothing, as Document Properties has it.
+pub(crate) fn blank(value: &str) -> bool {
+    value.chars().all(|c| c == '\0' || c.is_whitespace())
+}
+
 fn info(doc: &Document, key: &str) -> Option<String> {
     let i = doc.trailer().get(b"Info").map(|i| doc.resolve(i))?;
-    i.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).filter(|s| !s.is_empty())
+    i.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).filter(|s| !blank(s))
 }
 
 /// Namespace URIs of RDF and of the schemas that mirror the document information.
