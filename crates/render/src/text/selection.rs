@@ -284,7 +284,7 @@ impl SelectionLayout {
         let grid = self.grid_at(glyph)?;
         let right = grid.cells.partition_point(|cell| cell.end <= glyph);
         let col = right % grid.lanes.len();
-        if col == 0 || glyph >= grid.cells.get(right)?.start {
+        if col == 0 || glyph >= grid.cells.get(right)?.start || grid.cells[right].is_empty() || grid.cells[right - 1].is_empty() {
             return None;
         }
         let within = |[lo, hi]: [f32; 2]| (lo..=hi).contains(&at[0]);
@@ -401,7 +401,7 @@ impl SelectionLayout {
         if first % grid.lanes.len() != last % grid.lanes.len() {
             return Some(Selected::Rows(range.collect()));
         }
-        let column = grid.cells[first..=last].iter().step_by(grid.lanes.len());
+        let column = grid.cells[first..=last].iter().step_by(grid.lanes.len()).filter(|cell| !cell.is_empty());
         Some(Selected::Flow(column.map(|cell| cell.start.max(range.start)..cell.end.min(range.end)).collect()))
     }
 

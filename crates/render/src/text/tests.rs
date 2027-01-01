@@ -5183,14 +5183,19 @@ fn a_table_beside_running_text_does_not_take_its_lines() {
     for (r, line) in lines.iter().enumerate() {
         set(&mut v, line, 40.0, 100.0 + r as f32 * 12.0, 10.0);
     }
-    for k in 0..3u8 {
-        let base = 100.0 + f32::from(3 + k) * 12.0;
-        set(&mut v, &format!("k{k}"), 300.0, base, 10.0);
-        set(&mut v, &format!("{k}0"), 340.0, base, 10.0);
-    }
-    let got = text_lines(&layout(v));
-    for line in &lines {
-        assert!(got.contains(line), "{line:?} reads whole: {got:?}");
+    for (count, blank) in [(3u8, None), (4, Some(2))] {
+        let mut page = v.clone();
+        for k in 0..count {
+            let base = 100.0 + f32::from(3 + k) * 12.0;
+            if Some(k) != blank {
+                set(&mut page, &format!("k{k}"), 300.0, base, 10.0);
+            }
+            set(&mut page, &format!("{k}0"), 340.0, base, 10.0);
+        }
+        let got = text_lines(&layout(page));
+        for line in &lines {
+            assert!(got.contains(line), "{line:?} reads whole: {got:?}");
+        }
     }
 }
 
@@ -5953,6 +5958,110 @@ fn a_table_row_with_two_cells_in_one_run_keeps_its_column() {
                     let anchor = index.press(&text, from, f32::INFINITY).unwrap();
                     let (_, selected) = index.drag(&text, anchor, to, None).unwrap();
                     assert_eq!(selected.text(&text), expected, "fixed={fixed}, turn={turn}, column {col}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_first_field_does_not_pull_in_the_price_of_a_partial_row() {
+    // The address and name already share one segment. Extending the grid
+    // through it would add the price to a drag into the next address.
+    let mut glyphs = Vec::new();
+    for (r, address) in ["First", "Hill", "West", "Broadview", "Canal"].into_iter().enumerate() {
+        let y = 100. + 14. * r as f32;
+        set(&mut glyphs, address, 60., y, 10.);
+        set(&mut glyphs, "Smith", 120., y, 10.);
+        set(&mut glyphs, "29.50", 204., y, 10.);
+    }
+    set(&mut glyphs, "extra", 276., 156., 10.);
+    let text = layout(glyphs);
+    let index = selection::SelectionLayout::new(&text);
+    let anchor = index.press(&text, [62., 139.], f32::INFINITY).unwrap();
+    let (_, selected) = index.drag(&text, anchor, [62., 153.], None).unwrap();
+    let copy = selected.text(&text);
+    assert!(copy.starts_with("Broadview") && copy.ends_with('C') && !copy.contains("29.50"), "{copy}");
+}
+
+#[test]
+fn consecutive_short_rows_stay_together_on_their_grid() {
+    let mut glyphs = Vec::new();
+    for (r, label) in ["Alpha", "Beta", "Delta", "Pear", "Plum"].into_iter().enumerate() {
+        let y = 100. + 14. * r as f32;
+        set(&mut glyphs, label, 60., y, 10.);
+        if r < 3 {
+            set(&mut glyphs, "City", 156., y, 10.);
+        }
+        set(&mut glyphs, "Price", 252., y, 10.);
+    }
+    let text = layout(glyphs);
+    let index = selection::SelectionLayout::new(&text);
+    for (y, expected) in [(139., "Pear\nPlu"), (97., "Alpha\nBeta\nDelta\nPear\nPlu")] {
+        let anchor = index.press(&text, [62., y], f32::INFINITY).unwrap();
+        let (_, selected) = index.drag(&text, anchor, [72., 153.], None).unwrap();
+        assert_eq!(selected.text(&text), expected);
+    }
+}
+
+#[test]
+fn a_blank_table_cell_has_no_ink_and_does_not_claim_its_padding() {
+    let mut text = spaced_grid(4, false);
+    for i in text.glyphs_in([45., 24., 60., 34.]) {
+        text.glyphs[i].text = " ".into();
+    }
+    let index = selection::SelectionLayout::new(&text);
+    let blank = [47.5, 29.];
+    let hit = index.inside(&text, blank, f32::INFINITY).unwrap();
+    assert_eq!(text.glyphs[hit].text, " ");
+    assert_eq!(index.press(&text, blank, f32::INFINITY), Some(hit));
+    let anchor = index.press(&text, [47.5, 15.], f32::INFINITY).unwrap();
+    let (_, selected) = index.drag(&text, anchor, [57.5, 57.], None).unwrap();
+    assert_eq!(selected.text(&text), "K 1\nK 3\nK 4");
+    assert_eq!(selected.quads(&text), [10., 38., 52.].map(|y| em_box("", 45., y, 60., y + 10.).quad));
+}
+
+#[test]
+fn an_empty_or_tightly_set_middle_cell_keeps_the_table_in_rows_and_the_drag_in_its_column() {
+    // Synthetic Courier grid. Either no city or just one blank before the price.
+    // The writer may draw each row in turn or finish one column before the next.
+    for city in ["", "Amsterdam"] {
+        for by_column in [false, true] {
+            let rows = [
+                ["Alpha", "Paris", "28.50"],
+                ["Beta", "Rome", "99.00"],
+                ["Delta", "Oslo", "11.00"],
+                ["Pear", city, "15.60"],
+                ["Plum", "Madrid", "17.25"],
+            ];
+            let mut glyphs = Vec::new();
+            for i in 0..15 {
+                let (r, c) = if by_column { (i % 5, i / 5) } else { (i / 3, i % 3) };
+                let y = 92. + 14. * r as f32;
+                for (j, ch) in rows[r][c].chars().enumerate() {
+                    let x = [60., 126., 186.][c] + j as f32 * 6.;
+                    glyphs.push(em_box(&ch.to_string(), x, y, x + 6., y + 10.));
+                }
+            }
+            set(&mut glyphs, "Following paragraph", 60., 184., 10.);
+            let text = layout(glyphs);
+            let index = selection::SelectionLayout::new(&text);
+            let table = rows.map(|row| row.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")).join("\n");
+            assert_eq!(text.plain_text(), format!("{table}\nFollowing paragraph"));
+            let pear = if city.is_empty() { "Pear\t15.60" } else { "Pear\tAmsterdam 15.60" };
+            let across = format!("Alpha\tParis\t28.50\nBeta\tRome\t99.00\nDelta\tOslo\t11.00\n{pear}\nPlum\tMadrid 17.25");
+            let cities = if city.is_empty() { "Paris\nRome\nOslo\nMa" } else { "Paris\nRome\nOslo\nAmsterdam\nMa" };
+            for (a, b, expected) in [
+                ([63., 97.], [75., 153.], "Alpha\nBeta\nDelta\nPear\nPlu"),
+                ([129., 97.], [135., 153.], cities),
+                ([189., 97.], [195., 153.], "28.50\n99.00\n11.00\n15.60\n17"),
+                ([63., 97.], [213., 153.], across.as_str()),
+                ([63., 97.], [72., 181.], &format!("{table}\nFol")),
+            ] {
+                for (from, to) in [(a, b), (b, a)] {
+                    let anchor = index.press(&text, from, f32::INFINITY).unwrap();
+                    let (_, selected) = index.drag(&text, anchor, to, None).unwrap();
+                    assert_eq!(selected.text(&text), expected, "{city:?}, by_column={by_column}, {from:?} to {to:?}");
                 }
             }
         }

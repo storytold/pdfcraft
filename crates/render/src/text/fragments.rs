@@ -195,16 +195,42 @@ fn join_padded_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], us
         };
         if pitch > 0. && glyphs[start..end].iter().all(aligned) { start..end } else { 0..0 }
     });
-    join_aligned_lines(glyphs, rows, lines, |row| row.len() == 1, used, joined);
+    join_aligned_lines(glyphs, rows, lines, |run, _, _| run.iter().any(|row| row.len() == 1), used, joined);
 }
 
-/// A long value can share a run with the next cell, leaving its row short of a segment.
-/// Join that row if, parted at its gutters, it lines up with rows already read as a grid.
+/// A long or absent value can leave a row short of a segment. Inspect the runs in
+/// baseline order even if the writer finished each column before starting the next.
+/// Only references are reordered here. The original segments still own the glyphs.
 fn continue_grids(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], used: &[bool], joined: &mut Vec<Vec<usize>>) {
     let in_grid = |row: &[usize]| row.iter().all(|&i| used[i]);
-    if rows.iter().any(|row| in_grid(row)) && rows.iter().any(|row| row.len() > 1 && !in_grid(row)) {
-        join_aligned_lines(glyphs, rows, rows.iter().map(|row| drawn_in_order(segs, row)), in_grid, used, joined);
+    if !rows.iter().any(|row| row.len() >= GRID_COLUMNS) || !rows.iter().any(|row| row.len() > 1 && !in_grid(row)) {
+        return;
     }
+    let mut ordered = Vec::new();
+    let lines: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let start = ordered.len();
+            for run in row.iter().flat_map(|&i| segs[i].runs()) {
+                ordered.extend_from_slice(&glyphs[run.start..run.end]);
+            }
+            start..ordered.len()
+        })
+        .collect();
+    // A word gap inside a wide field can line up across rows. The template
+    // needs an independent segment for each column, and the first column
+    // must stay separate even on rows with a missing or long middle value.
+    let confirmed = |run: &[Vec<usize>], columns, recovered: &[bool]| {
+        let interrupted = recovered.contains(&true);
+        let template = run
+            .iter()
+            .zip(recovered)
+            .find_map(|(row, &repaired)| (!repaired && row.len() == columns && (interrupted || in_grid(row))).then_some(row));
+        let Some(row) = template else { return false };
+        let second = segs[row[1]].bbox[0];
+        run.iter().all(|row| segs[row[0]].ink <= second) && run.iter().any(|row| row.len() + 1 == columns && !in_grid(row))
+    };
+    join_aligned_lines(&ordered, rows, lines.into_iter(), confirmed, used, joined);
 }
 
 /// The glyphs of a row whose segments were drawn one after the other, or an empty range.
@@ -222,20 +248,24 @@ fn drawn_in_order(segs: &[Seg], row: &[usize]) -> std::ops::Range<usize> {
 }
 
 /// Part each of `lines`, one per row, into cells and join the rows that line up as a grid,
-/// if `evidence` holds for one of them.
+/// if the original segments confirm the inferred columns.
 fn join_aligned_lines(
     glyphs: &[&TextGlyph],
     rows: &[Vec<usize>],
     lines: impl Iterator<Item = std::ops::Range<usize>>,
-    evidence: impl Fn(&[usize]) -> bool,
+    evidence: impl Fn(&[Vec<usize>], usize, &[bool]) -> bool,
     used: &[bool],
     joined: &mut Vec<Vec<usize>>,
 ) {
-    let (cells, split) = grid_cells(glyphs, lines, None);
+    let GridCells { cells, rows: split, recovered } = grid_cells(glyphs, lines, None);
     let mut k = 0;
     while k < split.len() {
         let (end, _) = aligned_rows(&cells, &split, k);
-        if end - k >= GRID_ROWS && rows[k..end].iter().any(|row| evidence(row)) && !running_text(glyphs, &cells, &split, k..end) {
+        if split[k].len() >= GRID_COLUMNS
+            && end - k >= GRID_ROWS
+            && evidence(&rows[k..end], split[k].len(), &recovered[k..end])
+            && !running_text(glyphs, &cells, &split, k..end)
+        {
             joined.extend(rows[k..end].iter().filter(|row| row.len() > 1 && !row.iter().any(|&i| used[i])).cloned());
             k = end;
         } else {
@@ -316,9 +346,16 @@ pub(super) fn spaced_words(glyphs: &[&TextGlyph]) -> bool {
     repeated && (letters || glyphs.last().is_some_and(|g| g.text.chars().any(char::is_alphabetic)))
 }
 
+#[derive(Default)]
+struct GridCells {
+    cells: Vec<Seg>,
+    rows: Vec<Vec<usize>>,
+    recovered: Vec<bool>,
+}
+
 /// Before layout, position alone separates adjacent ink. After layout,
 /// respect the word boundaries inferred when placing the glyphs.
-fn grid_cells(glyphs: &[&TextGlyph], lines: impl Iterator<Item = std::ops::Range<usize>>, spaces: Option<&[bool]>) -> (Vec<Seg>, Vec<Vec<usize>>) {
+fn grid_cells(glyphs: &[&TextGlyph], lines: impl Iterator<Item = std::ops::Range<usize>>, spaces: Option<&[bool]>) -> GridCells {
     let mut cells = Vec::new();
     let mut rows = Vec::new();
     for line in lines {
@@ -348,7 +385,10 @@ fn grid_cells(glyphs: &[&TextGlyph], lines: impl Iterator<Item = std::ops::Range
                 }
                 end = i + 1;
             }
-            if row.len() + 1 >= GRID_COLUMNS && !spaced_words(run) {
+            // Even a single line can show that a neighbouring column is
+            // running text. Only complete rows can form a grid below.
+            let keep = if row.is_empty() { spaces.is_none() } else { !spaced_words(run) };
+            if keep {
                 row.push(cells.len());
                 cells.push(Seg::new(Run { start, end }, bounds, bounds[3] - bounds[1], bounds[2]));
             } else {
@@ -357,18 +397,122 @@ fn grid_cells(glyphs: &[&TextGlyph], lines: impl Iterator<Item = std::ops::Range
             }
         }
         if cells.len() > GRID_SEGMENTS {
-            return (Vec::new(), Vec::new());
+            return GridCells::default();
         }
         rows.push(row);
     }
-    (cells, rows)
+    // Three intact rows establish the columns. Check consecutive short rows
+    // together, so a neighbouring section cannot lose just its first line.
+    let mut recovered = vec![false; rows.len()];
+    let mut end = 0;
+    while end < rows.len() {
+        let start = end;
+        let columns = rows[start].len() + 1;
+        end += 1;
+        if columns < GRID_COLUMNS {
+            continue;
+        }
+        while end < rows.len() && rows[end].len() + 1 == columns {
+            let prev = &cells[rows[end - 1][0]];
+            if baseline(&cells[rows[end][0]]) - baseline(prev) > GRID_PITCH * prev.h {
+                break;
+            }
+            end += 1;
+        }
+        // The intact rows may precede, follow or straddle the short ones.
+        // Never use a repaired row as the template for another repair.
+        for first in start.saturating_sub(GRID_ROWS)..=start {
+            let last = end + GRID_ROWS - (start - first);
+            if last > rows.len()
+                || recovered[first..start].contains(&true)
+                || !rows[first..start].iter().chain(&rows[end..last]).all(|r| r.len() == columns)
+            {
+                continue;
+            }
+            let reference = &rows[if first == start { end } else { start - 1 }];
+            let saved = cells.len();
+            let mut trial = rows[first..last].to_vec();
+            for row in &mut trial[start - first..end - first] {
+                let Some((col, left, cell)) = recover_cell(glyphs, spaces, &cells, row, reference) else { break };
+                if let Some(left) = left {
+                    row[col - 1] = cells.len();
+                    cells.push(left);
+                }
+                row.insert(col, cells.len());
+                cells.push(cell);
+                if cells.len() > GRID_SEGMENTS {
+                    return GridCells::default();
+                }
+            }
+            if aligned_rows(&cells, &trial, 0).0 == trial.len() {
+                rows[first..last].swap_with_slice(&mut trial);
+                recovered[start..end].fill(true);
+                break;
+            }
+            cells.truncate(saved);
+        }
+    }
+    // Single lines and pairs are only context while deciding what to join.
+    // On the finished page keep the original three-column selection rule.
+    if spaces.is_some() {
+        for row in &mut rows {
+            if row.len() < GRID_COLUMNS {
+                row.clear();
+            }
+        }
+    }
+    GridCells { cells, rows, recovered }
+}
+
+/// Locate the one missing start in an otherwise left-aligned row. An empty
+/// interior slot has no glyphs. A value reaching into the next column can
+/// only be split at a word boundary at that column's established start.
+fn recover_cell(
+    glyphs: &[&TextGlyph],
+    spaces: Option<&[bool]>,
+    cells: &[Seg],
+    row: &[usize],
+    reference: &[usize],
+) -> Option<(usize, Option<Seg>, Seg)> {
+    let h = cells[row[0]].h;
+    let at = |i: usize, col: usize| (cells[i].bbox[0] - cells[reference[col]].bbox[0]).abs() <= WORD_GAP * h;
+    let col = row.iter().enumerate().take_while(|&(c, &i)| at(i, c)).count();
+    if col == 0 || !row.iter().enumerate().skip(col).all(|(c, &i)| at(i, c + 1)) {
+        return None;
+    }
+    let x = cells[reference[col]].bbox[0];
+    let left = &cells[row[col - 1]];
+    if left.bbox[2] < x {
+        let start = cells[*row.get(col)?].first.start;
+        let empty = Seg::new(Run { start, end: start }, [x, left.bbox[1], x, left.bbox[3]], h, f32::NEG_INFINITY);
+        return Some((col, None, empty));
+    }
+    // Keep an ambiguous first field intact. A close pair needs a separate
+    // leading cell to establish the column the drag can stay in.
+    if col == 1 {
+        return None;
+    }
+    let Run { start, end } = left.first;
+    let right = (start + 1..end).find(|&i| !glyphs[i].text.trim().is_empty() && (glyphs[i].rect[0] - x).abs() <= WORD_GAP * h)?;
+    let last = (start..right).rev().find(|&i| !glyphs[i].text.trim().is_empty())?;
+    if glyphs[right].rect[0] - glyphs[last].rect[2] <= WORD_GAP * h || (last + 1 == right && spaces.is_some_and(|s| s.get(right) != Some(&true))) {
+        return None;
+    }
+    let part = |start: usize, end: usize| {
+        let mut bounds = glyphs[start].rect;
+        for g in &glyphs[start + 1..end] {
+            union(&mut bounds, &g.rect);
+        }
+        Seg::new(Run { start, end }, bounds, bounds[3] - bounds[1], bounds[2])
+    };
+    Some((col, Some(part(start, last + 1)), part(right, end)))
 }
 
 /// The text layer has already joined table rows for reading. Recover their
 /// cells once for hit testing, using the same alignment and pitch as layout.
 pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<Grid> {
     let glyphs: Vec<_> = text.glyphs.iter().collect();
-    let (cells, rows) = grid_cells(&glyphs, lines, Some(&text.space_before));
+    let GridCells { cells, rows, .. } = grid_cells(&glyphs, lines, Some(&text.space_before));
     let mut grids = Vec::new();
     if cells.is_empty() {
         return grids;
@@ -380,18 +524,26 @@ pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops
         // on their left. A column drag would discard the rest of each line.
         let continuation = |&i: &usize| {
             let run = cells[i].first;
+            if run.start == run.end {
+                return true;
+            }
             let mut ink = (run.start..run.end).skip_while(|&j| text.glyphs[j].text.chars().all(|c| c.is_ascii_punctuation()));
             ink.next().is_some_and(|j| j > run.start && (text.glyphs[j].text.trim().is_empty() || text.space_before.get(j) == Some(&true)))
         };
-        if end - k >= GRID_ROWS && !rows[k..end].iter().all(|row| row[1..].iter().all(continuation)) && !running_text(&glyphs, &cells, &rows, k..end)
+        if rows[k].len() >= GRID_COLUMNS
+            && end - k >= GRID_ROWS
+            && !rows[k..end].iter().all(|row| row[1..].iter().all(continuation))
+            && !running_text(&glyphs, &cells, &rows, k..end)
         {
             let mut lanes = vec![[f32::INFINITY, f32::NEG_INFINITY]; rows[k].len()];
             let mut ranges = Vec::new();
             for row in &rows[k..end] {
                 for (lane, &i) in lanes.iter_mut().zip(row) {
                     let cell = &cells[i];
-                    lane[0] = lane[0].min(cell.bbox[0]);
-                    lane[1] = lane[1].max(cell.bbox[2]);
+                    if cell.first.start != cell.first.end {
+                        lane[0] = lane[0].min(cell.bbox[0]);
+                        lane[1] = lane[1].max(cell.bbox[2]);
+                    }
                     ranges.push(cell.first.start..cell.first.end);
                 }
             }
