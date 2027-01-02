@@ -286,6 +286,29 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         })?;
         Ok(JsValue::undefined())
     }
+    fn signature_get_seed_value(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        let field = read(c, name)?;
+        if field.kind != FieldType::Signature {
+            return Err(error("signatureGetSeedValue requires a signature field"));
+        }
+        let seed = field.signature_seed.map_err(error)?.unwrap_or_default();
+        // Scripts may edit the returned object and its arrays. Return a fresh copy each time.
+        let lists: Vec<_> = seed.lists.iter().map(|(key, items)| (*key, JsArray::from_iter(items.iter().map(|v| s(v)), c))).collect();
+        let mut result = ObjectInitializer::new(c);
+        result.property(js_string!("flags"), seed.flags, Attribute::all());
+        result.property(js_string!("shouldAddRevInfo"), seed.should_add_rev_info, Attribute::all());
+        if let Some(version) = seed.version {
+            result.property(js_string!("version"), version, Attribute::all());
+        }
+        if let Some(filter) = &seed.filter {
+            result.property(js_string!("filter"), s(filter), Attribute::all());
+        }
+        for (key, array) in lists {
+            result.property(JsString::from(key), array, Attribute::all());
+        }
+        Ok(result.build().into())
+    }
+
     fn set_focus(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let field = read(c, name)?;
         let request = match field.object_id {
@@ -365,6 +388,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let is_box_checked = NativeFunction::from_copy_closure_with_captures(is_box_checked, n.clone());
     let check_this_box = NativeFunction::from_copy_closure_with_captures(check_this_box, n.clone());
     let set_focus = NativeFunction::from_copy_closure_with_captures(set_focus, n.clone());
+    let signature_get_seed_value = NativeFunction::from_copy_closure_with_captures(signature_get_seed_value, n.clone());
     let button_get_caption = NativeFunction::from_copy_closure_with_captures(button_get_caption, n.clone());
     let button_set_caption = NativeFunction::from_copy_closure_with_captures(button_set_caption, n.clone());
     let button_get_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::get, n.clone());
@@ -400,6 +424,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .function(is_box_checked, js_string!("isBoxChecked"), 1)
         .function(check_this_box, js_string!("checkThisBox"), 2)
         .function(set_focus, js_string!("setFocus"), 0)
+        .function(signature_get_seed_value, js_string!("signatureGetSeedValue"), 0)
         .function(set_action, js_string!("setAction"), 2)
         .function(set_items, js_string!("setItems"), 1)
         .function(button_get_icon, js_string!("buttonGetIcon"), 1)

@@ -33,6 +33,17 @@ pub const DISPLAY_NO_PRINT: i32 = 2;
 
 pub const DISPLAY_NO_VIEW: i32 = 3;
 
+/// Scalar and list constraints available to signatureGetSeedValue. A missing list
+/// differs from a present but empty list, particularly for reasons.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignatureSeed {
+    pub flags: u32,
+    pub version: Option<f64>,
+    pub filter: Option<String>,
+    pub should_add_rev_info: bool,
+    pub lists: Vec<(&'static str, Vec<String>)>,
+}
+
 /// A field as scripts see it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldState {
@@ -48,6 +59,8 @@ pub struct FieldState {
     pub default: Vec<String>,
     /// False when a PDF default stream was not decoded; reset must preserve the live value.
     pub default_known: bool,
+    /// Absent for fields without seed values. A failed read must not look unconstrained.
+    pub signature_seed: Result<Option<std::sync::Arc<SignatureSeed>>, &'static str>,
     pub readonly: bool,
     pub required: bool,
     pub display: i32,
@@ -92,6 +105,7 @@ impl FieldState {
             value,
             default: Vec::new(),
             default_known: true,
+            signature_seed: Ok(None),
             readonly: false,
             required: false,
             display: DISPLAY_VISIBLE,

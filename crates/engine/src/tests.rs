@@ -13011,6 +13011,77 @@ fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_
     }
 }
 
+// Original unsigned form with indirect seed data, an unconstrained signature and a text field.
+fn form_with_seed(entries: &str) -> Vec<u8> {
+    pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R 5 0 R 6 0 R] >>".into(),
+        "<< /Subtype /Widget /FT /Sig /T (approval) /Rect [20 20 180 60] /SV 7 0 R >>".into(),
+        "<< /Subtype /Widget /FT /Sig /T (other) /Rect [20 70 180 110] >>".into(),
+        "<< /Subtype /Widget /FT /Tx /T (note) /Rect [20 130 180 150] >>".into(),
+        format!("<< /Type /SV {entries} >>"),
+        "[(Review) 9 0 R]".into(),
+        "<FEFF004F004B>".into(),
+    ])
+}
+
+#[test]
+fn script_signature_seed_reads_indirect_values_without_editing_the_field() {
+    let bytes = form_with_seed(
+        "/Ff 11 /Filter /Example /V 2.0 /Reasons 8 0 R /SubFilter [/one /two] /DigestMethod [/SHA256] /LegalAttestation [(Seen)] /AddRevInfo true",
+    );
+    let mut s = Session::new();
+    let id = s.open("approval.pdf", None, Arc::new(bytes), None).unwrap();
+    let generation = s.get(id).unwrap().generation;
+    let out = s
+        .run_javascript(
+            id,
+            r"
+        var f = getField('approval'), seed = f.signatureGetSeedValue();
+        console.println([seed.flags + 1, seed.version + 1, seed.filter, seed.shouldAddRevInfo === true].join('|'));
+        console.println(seed.subFilter.concat(seed.digestMethod,seed.legalAttestations).join('|'));
+        seed.reasons.pop();
+        console.println(f.signatureGetSeedValue().reasons.join('|'));
+        console.println(typeof getField('other').signatureGetSeedValue().reasons);
+    ",
+            None,
+        )
+        .unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.console, ["12|3|Example|true", "one|two|SHA256|Seen", "Review|OK", "undefined"]);
+    assert_eq!(s.get(id).unwrap().generation, generation);
+    assert!(s.run_javascript(id, "getField('note').signatureGetSeedValue();", None).unwrap().error.is_some());
+}
+
+#[test]
+fn script_signature_seed_ignores_null_entries() {
+    let bytes = form_with_seed("/Filter null /Cert 99 0 R /Reasons [(Review)]");
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |d| d.set(b"SV", pdfcraft_cos::Object::Null)).unwrap();
+    let mut s = Session::new();
+    let id = s.open("null.pdf", None, Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()), None).unwrap();
+    let out = s
+        .run_javascript(
+            id,
+            "getField('approval').signatureGetSeedValue().reasons[0] + '|' + typeof getField('other').signatureGetSeedValue().reasons",
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Review|undefined"));
+}
+
+#[test]
+fn script_signature_seed_refuses_incomplete_or_oversized_constraints() {
+    let mut s = Session::new();
+    for entries in ["/Reasons [(first) /wrong]".to_string(), "/Cert << /Ff 1 >>".into(), format!("/Reasons [{}]", "(reason) ".repeat(1000))] {
+        let id = s.open("approval.pdf", None, Arc::new(form_with_seed(&entries)), None).unwrap();
+        let out = s.run_javascript(id, "getField('approval').signatureGetSeedValue();", None).unwrap();
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("seed value")), "{out:?}");
+    }
+}
+
 /// A one-page document whose only signature field is signed and named with `len` bytes. The
 /// signature field walk reads names of up to 4096 bytes and passes longer ones over.
 fn signed_field_named(len: usize) -> Vec<u8> {
