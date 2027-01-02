@@ -408,7 +408,7 @@ fn shading(s: &CompareState, old: bool) -> Vec<(usize, [f32; 4], Color32)> {
     let mut text = Vec::new();
     for ch in s.result.changes.iter().filter(|ch| !(old && ch.kind == Kind::Inserted)) {
         let side = if old { &ch.old } else { &ch.new };
-        text.extend(side.rects.iter().map(|r| (side.page, r.map(|v| v as f32), colour(ch.kind))));
+        text.extend(side.rects.iter().zip(&side.rect_pages).map(|(r, page)| (*page, r.map(|v| v as f32), colour(ch.kind))));
     }
     let mut visual = Vec::new();
     for (p, r) in &s.visual {

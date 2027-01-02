@@ -411,3 +411,29 @@ fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
     let c = app.compare.as_ref().unwrap();
     assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
 }
+
+/// Words changed across a page break are one change: each file shades its part on every page the
+/// change is on. An insertion has no part in the older file.
+#[test]
+fn a_change_across_a_page_break_is_shaded_on_each_of_its_pages() {
+    let s = Session::new();
+    let visual = egui::Color32::from_rgb(0xF0, 0x8C, 0x1A);
+    let cases: [(&str, &str, &[usize], &[usize]); 3] = [
+        ("alpha beta\u{c}gamma delta", "alpha one\u{c}two delta", &[0, 1], &[0, 1]),
+        // Words added at the bottom of a page and at the top of the next one.
+        ("alpha\u{c}delta", "alpha end\u{c}start delta", &[], &[0, 1]),
+        // A note added on a page that a whole new page follows.
+        ("alpha\u{c}delta", "alpha note\u{c}inserted sheet\u{c}delta", &[], &[0, 1]),
+    ];
+    for (old, new, old_pages, new_pages) in cases {
+        let pdf = |text: &str| s.create_from_text("t", text).unwrap().to_vec();
+        let h = compared(pdf(old), pdf(new));
+        let c = h.state().compare.as_ref().unwrap();
+        assert_eq!(c.result.changes.len(), 1, "{new:?}");
+        for (id, expected) in [(c.old, old_pages), (c.new, new_pages)] {
+            let view = h.state().views.iter().find(|v| v.id == id).unwrap();
+            let pages: Vec<usize> = view.session.compare_marks.iter().filter(|m| m.2 != visual).map(|m| m.0).collect();
+            assert_eq!(pages, expected, "{new:?}");
+        }
+    }
+}
