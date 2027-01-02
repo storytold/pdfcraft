@@ -123,9 +123,13 @@ impl PdfCraftApp {
     pub fn set_reading_colors(&mut self, colors: pdfcraft_render::ReadingColors) {
         self.reading_colors = colors;
         for i in 0..self.views.len() {
-            // Idempotent per document: the engine says whether anything changed.
-            if self.session.set_reading_colors(self.views[i].id, colors) {
-                self.views[i].invalidate_content();
+            // Idempotent per document: the engine says whether anything changed, the first time only,
+            // so every tab of the document (split view) draws again then.
+            let id = self.views[i].id;
+            if self.session.set_reading_colors(id, colors) {
+                for view in self.views.iter_mut().filter(|v| v.id == id) {
+                    view.invalidate_content();
+                }
             }
         }
     }

@@ -132,6 +132,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     result
 }
 
+/// Draws document `id` again in every tab that shows it, after its layers changed.
+pub(crate) fn redraw(app: &mut PdfCraftApp, id: pdfcraft_engine::DocId) {
+    let layers: Vec<(usize, bool)> = app.session.get(id).map(|d| d.info.layers.iter().map(|l| l.visible).enumerate().collect()).unwrap_or_default();
+    app.redraw_for_layers(id, &layers);
+}
+
 /// The rows of the Layers panel's menu: Reset to Initial Visibility while the document has layers.
 pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
     let has_layers = app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|d| !d.info.layers.is_empty());

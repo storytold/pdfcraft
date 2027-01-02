@@ -352,3 +352,17 @@ fn reading_colours_seed_on_open() {
         assert_eq!(h.state().session.reading_colors(view.id), Some(ReadingColors::default()));
     }
 }
+
+/// The colours are set on the document through its first tab, and the tab in use must follow as well.
+#[test]
+fn reading_colours_are_redrawn_in_both_panes() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf()).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    crate::support::redrawn_in_both_panes(&mut h, |h| h.state_mut().set_reading_colors(ReadingColors::WHITE_ON_BLACK));
+}

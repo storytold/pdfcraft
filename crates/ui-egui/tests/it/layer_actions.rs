@@ -166,3 +166,51 @@ fn the_layers_panel_shows_the_order_tree() {
     assert!(h.query_by_label("Red").is_none() && h.query_by_label("Green").is_none(), "no /Order: none presented");
     h.get_by_label("This document lists no layers to show.");
 }
+
+#[test]
+fn a_layer_hidden_in_the_panel_is_redrawn_in_both_panes() {
+    let mut h = harness_with(fixture_with("/Order [5 0 R 6 0 R]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
+    crate::support::redrawn_in_both_panes(&mut h, |h| {
+        h.get_by_role_and_label(Role::TreeItem, "Red").click();
+        h.run_steps(3);
+        assert_eq!(shown(h), layers(false, false));
+    });
+}
+
+#[test]
+fn layers_reset_to_initial_visibility_are_redrawn_in_both_panes() {
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "layer", "Red=off").unwrap());
+    crate::support::redrawn_in_both_panes(&mut h, |h| {
+        crate::support::fire_menu(h, "layers.reset_visibility");
+        h.run_steps(2);
+        assert_eq!(shown(h), layers(true, false));
+    });
+}
+
+#[test]
+fn a_layer_a_link_shows_is_redrawn_in_both_panes() {
+    // Small enough for the link to be in view in half the window.
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "zoom", "100").unwrap());
+    crate::support::redrawn_in_both_panes(&mut h, |h| {
+        let link = at(h, 230.0, 35.0);
+        click(h, link);
+        assert_eq!(shown(h), layers(false, true));
+    });
+}
+
+/// A duplicated tab is off screen while the other one is used: it must not come back with the old picture.
+#[test]
+fn a_layer_hidden_in_a_duplicated_tab_is_redrawn_in_the_other_tab() {
+    use crate::support::{picture_revision, wait_until};
+    let mut h = harness(|_| {});
+    wait_until(&mut h, "the page", |app| picture_revision(app, 0).is_some());
+    let before = picture_revision(h.state(), 0);
+    h.state_mut().duplicate_tab(0);
+    h.run_steps(2);
+    assert_eq!(h.state().active, Some(1), "the new tab is in use");
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "layer", "Red=off").unwrap();
+    assert_eq!(shown(&h), layers(false, false));
+    h.state_mut().active = Some(0);
+    wait_until(&mut h, "a new picture in the first tab", |app| picture_revision(app, 0).is_some_and(|r| Some(r) != before));
+}

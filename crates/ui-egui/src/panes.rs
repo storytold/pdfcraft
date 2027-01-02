@@ -184,6 +184,17 @@ impl PdfCraftApp {
         }
     }
 
+    /// `layers` of document `id` were turned on or off, which is no edit of it: every tab of the document draws its
+    /// pages again. Text being typed there stays.
+    pub(crate) fn redraw_for_layers(&mut self, id: DocId, layers: &[(usize, bool)]) {
+        if layers.is_empty() {
+            return;
+        }
+        for view in self.views.iter_mut().filter(|v| v.id == id) {
+            view.invalidate_content();
+        }
+    }
+
     /// A document changed through one of its views (an edit, Undo, a reload): its other view
     /// starts afresh at the same place, as after a reload.
     fn sync_views(&mut self, ctx: &egui::Context) {
