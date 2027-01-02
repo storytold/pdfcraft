@@ -235,8 +235,13 @@ fn rides(c: char) -> bool {
 /// Whether a word ends between `before` and `after` though no space does: each Chinese or Japanese
 /// character is a word of its own, so a changed one does not take its whole line along.
 pub fn ends_word(before: &str, after: &str) -> bool {
-    let last = before.chars().rev().find(|c| !rides(*c));
-    after.chars().next().is_some_and(|next| !rides(next) && (spaceless(next) || last.is_some_and(spaceless)))
+    let Some(next) = after.chars().next() else {
+        return false;
+    };
+    if rides(next) {
+        return false;
+    }
+    spaceless(next) || before.chars().rev().find(|c| !rides(*c)).is_some_and(spaceless)
 }
 
 /// The words of `text`: what [`Side::text`] joined, taken apart again.
