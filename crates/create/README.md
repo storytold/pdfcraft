@@ -59,6 +59,10 @@ second line of defence rather than a measured fix.
 offer, so detection and pickers agree.
 
 Image export and Save Image As apply each lossless image's Decode pair before converting its color components.
+CMYK images and palettes that are decoded are converted to sRGB by the renderer's DeviceCMYK profile, so a DeviceCMYK one has the
+page's colours. A `/DefaultCMYK` in the page's resources and an ICC profile of four components are not read: both convert as
+DeviceCMYK. A CMYK JPEG that its Decode inverts, as image files store them, is still written unchanged; `image_file_as_drawn`
+converts it too, for Copy Image.
 JBIG2 images and masks are decoded through `pdfcraft_cos::ImageBudget` (`pdfcraft_filters::decode_jbig2_within`), behind
 other filters too, with the `/JBIG2Globals` of their own `/DecodeParms` entry, as `JBIG2Decode` gives them: black as 0. An image
 whose JBIG2 page isn't its size (PdfCraft's renderer draws the whole page into the image; the page is refused before it is decoded),
@@ -71,7 +75,7 @@ Indexed Decode values select palette entries after rounding and clipping. Color-
 Missing, null or malformed Decode arrays keep the default mapping.
 Soft-mask Decode intervals map samples to opacity before the mask is resized, including reversed ranges and indirect entries.
 The existing 16-bit path still uses each sample's high byte.
-JPEG image Decode handling remains limited.
+Decode handling of grey and RGB JPEG images remains limited.
 ICC transforms and calibrated color conversion remain outside this export path.
 CCITT fax images (Group 3 and 4) are decoded for export through `pdfcraft_cos::Document::decoded_image` with their
 `/DecodeParms` (`/Columns` has to be the image's width; up to `/Height` rows, whatever `/Rows` says), behind other filters such as
