@@ -1,5 +1,5 @@
 use super::globals::{event_object, install};
-use super::host::{Host, Shared, host, text};
+use super::host::{Host, Shared, host, s, text};
 use super::model::{DocInfo, Event, FieldState, Limits, Outcome};
 use super::{
     Arc, BTreeSet, Context, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell, Source, js_string,
@@ -307,14 +307,22 @@ pub(crate) fn run_in_context(
         }
         // Fresh runs (including the English-date retry) evaluate the document scripts
         // and the requested action here. The initialisers must not borrow its target.
-        if !setup.doc_scripts.is_empty() {
-            bind_event(ctx, &Event::doc("Open"))?;
+        // A named initializer has its own event. A retained reference to an earlier event
+        // must continue to name the earlier script, and refused sources keep their indices.
+        for &(i, d) in setup.doc_scripts {
+            let (initializer, _) = bind_event(ctx, &Event::doc("Open"))?;
+            if let Some(name) = doc.document_script_names.get(i) {
+                match name {
+                    Some(name) => {
+                        initializer.set(js_string!("targetName"), s(name), true, ctx)?;
+                    }
+                    None => doc_errors.push((i, doc_error(i, &"document script name exceeded its byte budget"))),
+                }
+            }
             // An initializer that throws or reaches a VM limit must not block later scripts.
             // Definitions it made before the error stay available to field scripts (#3940).
-            for &(i, d) in setup.doc_scripts {
-                if let Err(e) = ctx.eval(Source::from_bytes(d)) {
-                    doc_errors.push((i, doc_error(i, &e)));
-                }
+            if let Err(e) = ctx.eval(Source::from_bytes(d)) {
+                doc_errors.push((i, doc_error(i, &e)));
             }
         }
         let (ev, value_store) = bind_event(ctx, event)?;
