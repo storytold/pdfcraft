@@ -151,6 +151,7 @@ impl Layouter<'_> {
                         &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
                     )),
                     Ui::ChoiceList => Value::Text(labels(&v)),
+                    Ui::NumericEdit => Value::Text(crate::data::NumericBind::of(f).and_then(|b| b.read(&v)).unwrap_or(v)),
                     _ => Value::Text(v.to_string()),
                 });
             // A list's default is a saved value, shown by its label. A time default is
@@ -208,7 +209,11 @@ impl Layouter<'_> {
             self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
-        let plain_value = data_value.clone().or_else(|| template_default.clone());
+        let plain_value = data_value
+            .as_deref()
+            .and_then(|v| crate::data::NumericBind::of(f)?.read(v))
+            .or_else(|| data_value.clone())
+            .or_else(|| template_default.clone());
         let (kind, rect, border, value, tooltip) = match f.ui {
             Ui::CheckButton => {
                 let s = f.check_size.unwrap_or(10.0).min(ui.w.max(1.0)).min(ui.h.max(1.0));

@@ -346,9 +346,11 @@ impl<'a> Walker<'a> {
 
     /// A value the data holds as scripts read it: a date the field's data picture writes in
     /// another form (`20261018`) is the ISO date (`2026-10-18`) another viewer gives scripts as
-    /// `rawValue`. Other values, and dates that don't match the picture, are as they are.
+    /// `rawValue`. Numeric bind pictures likewise yield canonical decimal text.
     fn as_scripts_read(f: &Field, v: &str) -> String {
-        crate::data::data_to_iso(v, crate::data::data_date_letters(f).as_deref())
+        crate::data::NumericBind::of(f)
+            .and_then(|b| b.read(v))
+            .unwrap_or_else(|| crate::data::data_to_iso(v, crate::data::data_date_letters(f).as_deref()))
     }
 
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
