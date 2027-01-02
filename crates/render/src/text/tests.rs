@@ -278,6 +278,17 @@ fn redraw_dedupe_work_is_bounded_on_hostile_pages() {
 }
 
 #[test]
+fn find_joins_a_line_end_hyphen_before_a_zero_width_actual_text() {
+    // A producer can put the line-break opportunity in a separate /ActualText span.
+    let pdf = marked_pages(&["BT /F1 14 Tf 25 180 Td (inter-) Tj /Span <</ActualText <FEFF200B>>> BDC ( ) Tj EMC 0 -18 Td (national) Tj ET"]);
+    let text = marked_text(&pdf, 0);
+    assert_eq!(text.plain_text(), "inter-\u{200B}\nnational");
+    let hits = text.find_opts("international", false, true);
+    assert_eq!(hits, vec![0..text.glyphs.len()]);
+    assert_eq!(text.line_rects(hits[0].clone()).len(), 2);
+}
+
+#[test]
 fn actual_text_follows_the_pdf_rules_for_marked_content() {
     let pdf = marked_pages(&[
         // Named in the resources' /Properties.
