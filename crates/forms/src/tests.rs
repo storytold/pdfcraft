@@ -3599,6 +3599,44 @@ fn a_button_added_to_a_radio_group_of_one_joins_the_first() {
     assert!(!field(&all, &group).widget_on(0) && field(&all, &group).widget_on(1), "only one is on");
 }
 
+/// A tagged radio that is field and widget in one dictionary keeps its tag when it is split in two:
+/// the structure tree's object reference names the widget, which is the annotation, not the field.
+#[test]
+fn splitting_a_tagged_radio_moves_its_object_reference_to_the_widget() {
+    for (k, tag) in [("<< /Type /OBJR /Obj 4 0 R /Pg 3 0 R >>", 6), ("[9 0 R]", 9), ("9 0 R", 9)] {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /StructTreeRoot 5 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /StructParents 0 >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 49152 /T (ship) /V /Off /AS /Off /Rect [10 10 25 25] /P 3 0 R /StructParent 0 /AP << /N << /A 8 0 R /Off 8 0 R >> >> >>".into(),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>".into(),
+            format!("<< /Type /StructElem /S /Form /P 5 0 R /Pg 3 0 R /K {k} >>"),
+            "<< /Nums [0 6 0 R] >>".into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /Type /OBJR /Obj 4 0 R /Pg 3 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+        ];
+        let start = document(&objs);
+        let second = NewField::Radio { group: Some("ship".into()), export: "B".into() };
+        let mut added = start.clone();
+        add_field(&mut added, 0, [80.0, 10.0, 94.0, 24.0], &second, None).unwrap();
+        let mut duplicated = start;
+        duplicate_field(&mut duplicated, "ship", &[1]).unwrap();
+        for (doc, what) in [(added, "added"), (duplicated, "duplicated")] {
+            let doc = reopen(&doc);
+            let all = fields(&doc);
+            let f = field(&all, "ship");
+            let widget = f.widgets[0].obj;
+            assert_ne!(widget, f.obj, "{k} {what}: split in two");
+            let at = ObjRef::new(tag, 0);
+            let object = doc.get(at);
+            let holder = object.as_dict().unwrap();
+            let obj = if tag == 6 { holder.get(b"K").and_then(|k| k.as_dict()).and_then(|o| o.get(b"Obj")) } else { holder.get(b"Obj") };
+            assert_eq!(obj.and_then(Object::as_ref), Some(widget), "{k} {what}: the tag names the widget");
+        }
+    }
+}
+
 /// Fields with the same fully qualified name are one field (§12.7.3.1): a parent whose widgets are
 /// its kids, as Duplicate Across Pages writes it, and separate field dictionaries that repeat the
 /// same `/T`, as other writers do. Filling the name fills every one of them.

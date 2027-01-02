@@ -652,5 +652,93 @@ pub(super) fn split_merged(doc: &mut Document, f: &Field, model: &Widget) -> Res
             _ => {}
         }
     }
+    retarget_tag(doc, f.obj, kr)?;
     Ok(kr)
+}
+
+/// The most structure-tree objects [`retarget_tag`] reads.
+const MAX_TAG_OBJECTS: usize = 1_000_000;
+
+/// `o` with every object reference (`/Type /OBJR`) to `from` that is written in place in it, or in
+/// the `/K` of an element written in place, made one to `to`. `None` when it has none.
+fn retarget_direct(o: &Object, from: ObjRef, to: ObjRef) -> Option<Object> {
+    match o {
+        Object::Array(a) => {
+            let new: Vec<Option<Object>> = a.iter().map(|x| retarget_direct(x, from, to)).collect();
+            new.iter().any(Option::is_some).then(|| Object::Array(a.iter().zip(new).map(|(x, n)| n.unwrap_or_else(|| x.clone())).collect()))
+        }
+        Object::Dict(d) if d.name(b"Type") == Some(b"OBJR") => (d.get(b"Obj").and_then(Object::as_ref) == Some(from)).then(|| {
+            let mut n = d.clone();
+            n.set(b"Obj".to_vec(), Object::Ref(to));
+            Object::Dict(n)
+        }),
+        Object::Dict(d) => {
+            let k = retarget_direct(d.get(b"K")?, from, to)?;
+            let mut n = d.clone();
+            n.set(b"K".to_vec(), k);
+            Some(Object::Dict(n))
+        }
+        _ => None,
+    }
+}
+
+/// The references in `o` and in the `/K` of the elements written in place in it.
+fn refs_within(o: &Object, out: &mut Vec<ObjRef>) {
+    match o {
+        Object::Ref(r) => out.push(*r),
+        Object::Array(a) => a.iter().for_each(|x| refs_within(x, out)),
+        Object::Dict(d) => d.get(b"K").into_iter().for_each(|k| refs_within(k, out)),
+        _ => {}
+    }
+}
+
+/// A widget that was split off its field (`from`) is what the structure tree tags: its object
+/// reference (`/OBJR /Obj`) names `from`, which is no annotation any more (no `/Subtype`, no
+/// `/Rect`), so it is made to name the widget `to`. The tree is read from its root's `/K`; a tree
+/// of more than [`MAX_TAG_OBJECTS`] objects is read as far as that.
+fn retarget_tag(doc: &mut Document, from: ObjRef, to: ObjRef) -> Result<(), FormError> {
+    let Some(root) = doc
+        .root()
+        .and_then(|r| doc.get(r).as_dict().cloned())
+        .and_then(|c| c.get(b"StructTreeRoot").map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()))
+    else {
+        return Ok(());
+    };
+    let mut todo = Vec::new();
+    if let Some(k) = root.get(b"K") {
+        refs_within(k, &mut todo);
+    }
+    let mut seen = std::collections::HashSet::new();
+    while let Some(r) = todo.pop() {
+        if seen.len() >= MAX_TAG_OBJECTS {
+            break;
+        }
+        if !seen.insert(r) {
+            continue;
+        }
+        let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+        if d.name(b"Type") == Some(b"OBJR") {
+            if d.get(b"Obj").and_then(Object::as_ref) == Some(from) {
+                doc.update_dict(r, |o| o.set(b"Obj".to_vec(), Object::Ref(to)))?;
+            }
+            continue;
+        }
+        let Some(k) = d.get(b"K") else { continue };
+        // The kids are an array of their own, or the one kid.
+        let held = k.as_ref();
+        let value: Object = (*doc.resolve(k)).clone();
+        if held.is_some() && !matches!(value, Object::Array(_)) {
+            // The one kid is an object of its own: read it in turn.
+            todo.extend(held);
+            continue;
+        }
+        refs_within(&value, &mut todo);
+        if let Some(new) = retarget_direct(&value, from, to) {
+            match held {
+                Some(ar) => doc.set(ar, new),
+                None => doc.update_dict(r, |o| o.set(b"K".to_vec(), new))?,
+            }
+        }
+    }
+    Ok(())
 }
