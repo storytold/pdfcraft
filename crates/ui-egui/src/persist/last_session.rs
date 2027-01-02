@@ -116,7 +116,10 @@ impl PdfCraftApp {
             let mut groups = std::collections::HashMap::new();
             for document in last.to_reopen(&recovered, is_open) {
                 let group = document.view.get("group").and_then(|v| serde_json::from_value::<SavedGroup>(v.clone()).ok()).map(|saved| {
-                    let shared = groups.entry(saved.id).or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
+                    // A detached window allocates its group IDs independently of the main window.
+                    let shared = groups
+                        .entry((document.window.as_deref(), saved.id))
+                        .or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
                     OpenGroup::Restored(std::sync::Arc::clone(shared))
                 });
                 if skip.contains(&session::absolute(&document.path)) {
