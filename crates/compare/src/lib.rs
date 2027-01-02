@@ -439,14 +439,41 @@ pub fn visual_regions(a: (&[u8], u32, u32), b: (&[u8], u32, u32), tolerance: u8)
     const CELL: u32 = 8;
     let (gw, gh) = (wa.div_ceil(CELL), ha.div_ceil(CELL));
     let mut grid = vec![false; (gw * gh) as usize];
+    let differs = |x: u32, y: u32, xb: u32, yb: u32| {
+        let (ia, ib) = (rgba_index(x, y, wa), rgba_index(xb, yb, wb));
+        let (Some(ca), Some(cb)) = (pa.get(ia..ia.saturating_add(3)), pb.get(ib..ib.saturating_add(3))) else { return false };
+        ca.iter().zip(cb).any(|(p, q)| p.abs_diff(*q) > tolerance)
+    };
+    let mut mark = |x: u32, y: u32| grid[((y / CELL) * gw + x / CELL) as usize] = true;
     for y in 0..ha {
         let yb = (y as u64 * hb as u64 / ha as u64) as u32;
         for x in 0..wa {
             let xb = (x as u64 * wb as u64 / wa as u64) as u32;
-            let (ia, ib) = (rgba_index(x, y, wa), rgba_index(xb, yb, wb));
-            let (Some(ca), Some(cb)) = (pa.get(ia..ia.saturating_add(3)), pb.get(ib..ib.saturating_add(3))) else { continue };
-            if ca.iter().zip(cb).any(|(p, q)| p.abs_diff(*q) > tolerance) {
-                grid[((y / CELL) * gw + x / CELL) as usize] = true;
+            if differs(x, y, xb, yb) {
+                mark(x, y);
+            }
+        }
+    }
+    // A larger rendering of b can have pixels between all those sampled above: a thin
+    // removed line, for example. Only visit the skipped pixels. Rechecking sampled pairs
+    // with an inverse floor mapping would shift unchanged artwork at non-integer sizes.
+    // Two passes avoid a combined max-width × max-height buffer when the aspect ratios differ.
+    if wb > wa || hb > ha {
+        let inverse = |p: u32, a: u32, b: u32| {
+            let first = (u64::from(p) * u64::from(a)).div_ceil(u64::from(b));
+            if first < u64::from(a) && first * u64::from(b) / u64::from(a) == u64::from(p) {
+                (first as u32, true)
+            } else {
+                ((u64::from(p) * u64::from(a) / u64::from(b)) as u32, false)
+            }
+        };
+        for yb in 0..hb {
+            let (y, sampled_y) = inverse(yb, ha, hb);
+            for xb in 0..wb {
+                let (x, sampled_x) = inverse(xb, wa, wb);
+                if (!sampled_x || !sampled_y) && differs(x, y, xb, yb) {
+                    mark(x, y);
+                }
             }
         }
     }
@@ -500,6 +527,54 @@ mod visual_tests {
             }
         }
         px
+    }
+
+    /// Generated RGBA fixtures: a one-pixel-wide line in an older, higher-resolution
+    /// rendering sits between the pixels sampled at the new page's resolution.
+    #[test]
+    fn visual_comparison_keeps_narrow_changes_between_sampled_pixels() {
+        let small = image(16, 16, &[]);
+        let large = image(32, 32, &[[21, 20, 22, 28]]);
+        let unchanged = image(32, 32, &[]);
+        let unchanged_regions = visual_regions((&small, 16, 16), (&unchanged, 32, 32), 16);
+        assert!(unchanged_regions.is_empty(), "different sizes alone are not a visual mark");
+        let regions = visual_regions((&small, 16, 16), (&large, 32, 32), 16);
+        assert!(
+            regions.iter().any(|r| r[0] <= 10 && r[2] > 10 && r[1] <= 10 && r[3] > 10),
+            "the old image's removed line must be marked at the corresponding new-image position: {regions:?}"
+        );
+        let reversed = visual_regions((&large, 32, 32), (&small, 16, 16), 16);
+        assert!(reversed.iter().any(|r| r[0] <= 21 && r[2] > 21 && r[1] <= 20 && r[3] > 20));
+    }
+
+    /// Rechecking pixels already sampled by the forward pass with a different inverse mapping
+    /// must not flag unchanged artwork after non-integer changes in render size.
+    #[test]
+    fn visual_comparison_does_not_recheck_sampled_pixels() {
+        let a = image(16, 16, &[[2, 2, 6, 6]]);
+        for (w, h) in [(17, 17), (17, 16), (16, 17)] {
+            let b = image(w, h, &[[2, 2, 6, 6]]);
+            let regions = visual_regions((&a, 16, 16), (&b, w, h), 24);
+            assert!(regions.is_empty(), "unchanged artwork at {w}×{h}: {regions:?}");
+        }
+    }
+
+    /// Check all possible one-pixel additions and removals in small unequal renderings,
+    /// including the unsampled row/column for non-integer and mixed aspect resizes.
+    #[test]
+    fn visual_comparison_preserves_isolated_pixels_in_unequal_renderings() {
+        let small = image(16, 16, &[]);
+        for (w, h) in [(17, 17), (17, 16), (16, 17), (32, 16), (15, 17)] {
+            for y in 0..h {
+                for x in 0..w {
+                    let b = image(w, h, &[[x, y, x + 1, y + 1]]);
+                    let forward = visual_regions((&small, 16, 16), (&b, w, h), 24);
+                    assert!(!forward.is_empty(), "missed removed pixel ({x},{y}) in {w}×{h}");
+                    let reversed = visual_regions((&b, w, h), (&small, 16, 16), 24);
+                    assert!(reversed.iter().any(|r| r[0] <= x && r[2] > x && r[1] <= y && r[3] > y));
+                }
+            }
+        }
     }
 
     #[test]
