@@ -523,6 +523,18 @@ fn a_measurement_inside_the_annotation_list_is_listed_and_refused_by_name() {
 }
 
 #[test]
+fn a_measurement_inside_the_annotation_list_counts_as_kept_in_the_default_group() {
+    let mut d = doc("", &[]);
+    let indirect = d.add(Object::Dict(line_dimension(Some([0.0, 0.0, 50.0, 0.0]))));
+    set_annots(&mut d, vec![Object::Ref(indirect)]);
+    let alone = groups(&d).groups.into_iter().find(|g| g.id == DEFAULT_GROUP).unwrap().kept;
+    set_annots(&mut d, vec![Object::Dict(line_dimension(Some([0.0, 10.0, 50.0, 10.0]))), Object::Ref(indirect)]);
+    let listing = groups(&d).groups.into_iter().find(|g| g.id == DEFAULT_GROUP).unwrap();
+    assert_eq!(listing.members.len(), 2);
+    assert_eq!(listing.kept, alone + 1, "a scale change can't redraw a measurement with no reference of its own");
+}
+
+#[test]
 fn the_id_of_the_highest_deleted_group_is_not_given_again() {
     let mut d = doc("", &[]);
     let plan = add_group(&mut d, "Plan");
