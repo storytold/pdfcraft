@@ -1662,6 +1662,36 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     assert_eq!(measurements[0].reading.unit, "mm");
 }
 
+/// A side of A0 (2383.94 pt) rounds down as `f32`. The whole-page scale stopped at the rounded size, so the page's top
+/// corner, where the panel reads the page's scale, was outside it: back on the page, the panel showed true size.
+#[test]
+fn the_scale_of_a_whole_a0_sheet_is_still_shown_after_another_page() {
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    let sheets = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 3370.39 2383.94] >>")
+        .objs(["<< /Type /Page /Parent 2 0 R >>"; 2])
+        .build();
+    h.state_mut().open_bytes(&ctx, "sheets.pdf", None, sheets).unwrap();
+    h.run_steps(4);
+    let (at, _) = h.state().active_ids().unwrap();
+    h.set_option("zoom", "100").unwrap();
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let m = &mut h.state_mut().views[at].session.measure;
+    (m.drawing_points, m.real_distance, m.unit) = (1.0, 50.0, "mm".into());
+    h.get_by_label("Apply scale").click_accesskit();
+    h.run_steps(3);
+    for (page, scaled) in [(1, false), (0, true)] {
+        h.state_mut().views[at].go_to_page(page);
+        h.run_steps(4);
+        assert_eq!(h.state().views[at].current(), page);
+        let shown = &h.state().views[at].session.measure.ratio_text;
+        assert_eq!(shown == "1:50", scaled, "page {}: {shown:?}", page + 1);
+    }
+}
+
 #[test]
 fn a_plan_scale_picked_or_typed_applies_at_once() {
     use pdfcraft_engine::measure::{self, Kind};

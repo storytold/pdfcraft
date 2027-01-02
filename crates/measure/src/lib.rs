@@ -904,6 +904,15 @@ pub fn csv(measurements: &[Measurement]) -> String {
 #[cfg(test)]
 mod tests;
 
+/// How far past the page a whole-page viewport reaches, in display points.
+const PAGE_EDGE: f64 = 0.01;
+
+/// The corners `[x0, y0, x1, y1]`, in display points, of a viewport holding a whole page of this displayed size.
+/// It reaches a little past the page: the size and snapped points are rounded to `f32`, and a viewport that
+/// stopped at the rounded size could leave out the page's own edges (2383.94 pt, a side of A0, rounds down).
+pub fn whole_page(width: f32, height: f32) -> [f64; 4] {
+    [-PAGE_EDGE, -PAGE_EDGE, f64::from(width) + PAGE_EDGE, f64::from(height) + PAGE_EDGE]
+}
 /// Display points (top-left, y down, after Rotate/UserUnit) to PDF user space.
 pub fn view_to_user(doc: &Document, page_index: usize, at: Point) -> Result<Point> {
     check_points(&[at])?;

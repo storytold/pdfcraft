@@ -166,12 +166,17 @@ impl Automation {
             let [x, y] = self.doc(a)?.measurement_to_user(page, at).map_err(failed)?;
             return Ok(json!({"scale":self.doc(a)?.measurement_scale(page,[x,y]).map_err(failed)?}));
         };
-        let rect = a.nums::<4>("rect")?.unwrap_or([0.0, 0.0, f64::from(info.width), f64::from(info.height)]);
+        let given = a.nums::<4>("rect")?;
+        let rect = given.unwrap_or([0.0, 0.0, f64::from(info.width), f64::from(info.height)]);
         if rect.iter().any(|v| v.abs() > 1e9) {
             return Err(failed("viewport coordinates must be within 1e9 points"));
         }
-        let from = self.doc(a)?.measurement_to_user(page, [rect[0], rect[1]]).map_err(failed)?;
-        let to = self.doc(a)?.measurement_to_user(page, [rect[2], rect[3]]).map_err(failed)?;
+        // A whole page takes a margin, but not at a corner where the margin would pass the limit of 1e9 units.
+        let wide = given.unwrap_or_else(|| measure::whole_page(info.width, info.height));
+        let doc = self.doc(a)?;
+        let corner = |at, exact| doc.measurement_to_user(page, at).or_else(|_| doc.measurement_to_user(page, exact)).map_err(failed);
+        let from = corner([wide[0], wide[1]], [rect[0], rect[1]])?;
+        let to = corner([wide[2], wide[3]], [rect[2], rect[3]])?;
         let bbox = [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])];
         let mut out = self
             .apply(a, Edit::SetMeasurementScale { page, bbox, name: a.opt_str("name")?.unwrap_or("Drawing scale").into(), scale: scale.clone() })?;
