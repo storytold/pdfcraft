@@ -494,6 +494,8 @@ impl Automation {
         out["pages"] = json!(plan.pages.iter().map(|p| p + 1).collect::<Vec<_>>());
         out["skipped"] = json!(plan.skipped_total());
         out["skipped_by"] = Value::Object(skipped);
+        out["skipped_pages"] = json!(plan.skipped_pages.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>());
+        out["skipped_pages_truncated"] = json!(plan.skipped_pages_truncated);
         if !plan.refusals.is_empty() {
             out["refusals"] = json!(plan.refusals);
         }
