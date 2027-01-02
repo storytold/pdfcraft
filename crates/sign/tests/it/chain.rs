@@ -33,6 +33,8 @@ fn basic_constraints(ca: bool, path_len: Option<u64>) -> Vec<u8> {
 
 const DIGITAL_SIGNATURE: u8 = 0x80;
 const KEY_CERT_SIGN: u8 = 0x04;
+/// cRLSign (RFC 5280 §4.2.1.3, bit 7 of the keyUsage octet).
+const CRL_SIGN: u8 = 0x02;
 
 fn key_usage(bits: u8) -> Vec<u8> {
     ext("2.5.29.15", &der::tlv(tag::BIT_STRING, &[1, bits]))
@@ -79,7 +81,9 @@ fn issue(cn: &str, issuer: Option<&Party>, valid: (u32, u32), extensions: &[Vec<
 const FOREVER: (u32, u32) = (2020, 2040);
 
 fn root() -> Party {
-    issue("Test Root", None, FOREVER, &[basic_constraints(true, None), key_usage(KEY_CERT_SIGN)])
+    // A root that signs CRLs carries cRLSign (issue #11413): keyCertSign alone may issue but not
+    // sign lists, so such a CRL is inert evidence and must not be trusted.
+    issue("Test Root", None, FOREVER, &[basic_constraints(true, None), key_usage(KEY_CERT_SIGN | CRL_SIGN)])
 }
 
 fn ca(cn: &str, under: &Party, path_len: Option<u64>) -> Party {
