@@ -107,16 +107,23 @@ const LONGEST_MONTH: usize = 9;
 
 /// Parse `text` as a date by `picture` (`YYYY-MM-DD`, `MM/DD/YYYY`, `MMM D, YYYY`, …).
 pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
-    parse_picture(text, picture, false)
+    parse_picture(text, picture, false, false)
 }
 
 /// As [`parse_date`], but a year that ends the picture takes every digit there, so the years
 /// past 9999 that `Num2Date` writes are not cut to four digits.
 pub(super) fn parse_date_to_last_digit(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
-    parse_picture(text, picture, true)
+    parse_picture(text, picture, true, false)
 }
 
-fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i64, u32, u32)> {
+/// As [`parse_date`] (or [`parse_date_to_last_digit`] when `whole_final_year`), but the picture
+/// must use the whole text: nothing may follow the last token. A month or day may still have
+/// one or two digits where the picture has one.
+pub(super) fn parse_whole_date(text: &str, picture: &str, whole_final_year: bool) -> Option<(i64, u32, u32)> {
+    parse_picture(text, picture, whole_final_year, true)
+}
+
+fn parse_picture(text: &str, picture: &str, whole_final_year: bool, whole_text: bool) -> Option<(i64, u32, u32)> {
     let pic: Vec<char> = picture.chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
     let (mut y, mut m, mut d) = (None, None, None);
@@ -171,6 +178,9 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
             i += 1;
             j += 1;
         }
+    }
+    if whole_text && j != txt.len() {
+        return None;
     }
     let (y, m, d) = (y?, m.unwrap_or(1), d.unwrap_or(1));
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
