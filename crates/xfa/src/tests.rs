@@ -2279,6 +2279,80 @@ fn node_at<'a>(live: &'a crate::script::FormNode, som: &str) -> Option<&'a crate
     live.children.iter().find_map(|c| node_at(c, som))
 }
 
+#[test]
+fn a_cleared_check_box_stays_clear_in_widgets_scripts_and_embedded_text() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="agree" id="answer" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+ <draw w="3in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>Answer <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#answer"/></p>
+ </body></exData></value></draw>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>DATA</form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let (printed, _) = parse(&xml.replace("id=\"answer\"", "id=\"answer\" access=\"nonInteractive\"")).unwrap();
+    let mut live = form_tree(&tpl, None, &Overrides::default());
+    let som = "form[0].agree[0]";
+    for (element, expected) in [("<agree/>", ""), ("", "Yes"), ("<agree>No</agree>", "No"), ("<agree>Yes</agree>", "Yes")] {
+        let data = parse_datasets(&xml.replace("DATA", element)).unwrap();
+        let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+        let page = &form.pages[0];
+        assert_eq!(widgets(page)[0].value.is_some(), expected == "Yes", "{element}");
+        if expected.is_empty() {
+            let drawn = crate::layout::layout(&printed, Some(&data)).unwrap();
+            assert_eq!(texts(&drawn.pages[0]).join("").trim(), "Answer");
+        }
+        assert_eq!(texts(page).join("").trim(), format!("Answer {expected}").trim());
+        let opened = form_tree(&tpl, Some(&data), &Overrides::default());
+        assert_eq!(node_at(&opened.root, som).unwrap().value, expected);
+        refresh_value(&mut live, &tpl, Some(&data), som).unwrap();
+        assert_eq!(node_at(&live.root, som).unwrap().value, expected);
+    }
+}
+
+#[test]
+fn a_bound_non_interactive_check_box_registers_its_data_for_redraw() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="agree" access="nonInteractive" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+ <field name="free" access="nonInteractive" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value><bind match="none"/></field>
+ <field name="open" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><agree>Yes</agree></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let path = |name: &str| vec![("form".to_string(), 0), (name.to_string(), 0)];
+    assert!(crate::path_is_drawn(&tpl, &path("agree")));
+    assert!(!crate::path_is_drawn(&tpl, &path("free")));
+    assert!(!crate::path_is_drawn(&tpl, &path("open")));
+    let data = parse_datasets(&xml.replace("<agree>Yes</agree>", "<agree/>")).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    // Only the unbound field still draws its default.
+    assert_eq!(texts(&form.pages[0]).join("").trim(), "Yes");
+}
+
+#[test]
+fn a_non_interactive_check_box_draws_what_its_data_says_not_its_default() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="agree" access="nonInteractive" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>DEFAULT</text></value></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>DATA</form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    for (element, expected) in [("", "DEFAULT"), ("<agree/>", ""), ("<agree>No</agree>", ""), ("<agree>Yes</agree>", "Yes")] {
+        let data = parse_datasets(&xml.replace("DATA", element)).unwrap();
+        let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+        assert_eq!(texts(&form.pages[0]).join("").trim(), expected, "{element}");
+    }
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]

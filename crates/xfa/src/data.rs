@@ -117,11 +117,29 @@ impl DataNode {
     /// The value at `path`: its text, or, for a container whose children are all `value`
     /// elements (one way a multi-select list's picks are stored), those on separate lines.
     pub fn value_at(&self, path: &[(String, usize)]) -> Option<String> {
-        let n = self.get(path)?;
-        if !n.holds_picks() {
-            return Some(n.text.clone());
+        self.get(path).map(Self::value)
+    }
+
+    fn value(&self) -> String {
+        if !self.holds_picks() {
+            return self.text.clone();
         }
-        Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
+        picks_of(self.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n")
+    }
+
+    /// An empty scalar clears a bound check button (XFA 3.3 pp. 138–140).
+    /// A data group without children is not a cleared value.
+    pub(crate) fn clears_check(&self, field: &Field) -> bool {
+        field.ui == Ui::CheckButton && field.binds_data() && !self.group && self.children.is_empty() && self.text.is_empty()
+    }
+
+    /// The trimmed value for widgets, scripts and embedded text. Only a missing
+    /// value lets the template default take over for a bound check button.
+    pub(crate) fn field_value_at(&self, path: &DataPath, field: &Field) -> Option<String> {
+        let node = self.get(path)?;
+        let value = node.value();
+        let trimmed = value.trim();
+        (!trimmed.is_empty() || node.clears_check(field)).then(|| trimmed.to_string())
     }
 
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.

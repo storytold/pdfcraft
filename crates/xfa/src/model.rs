@@ -720,6 +720,14 @@ impl Field {
             && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
     }
 
+    /// Whether new data at this field's path changes what the page draws, so the form is laid
+    /// out again: the field's data is drawn as text, or it is a bound non-interactive check
+    /// button, which the page draws from its data (nothing for an off or cleared value, the
+    /// data's text for an on one) and from its template default only without data.
+    pub(crate) fn redraws_on_data(&self) -> bool {
+        self.draws_data_as_text() || (self.access == Access::NonInteractive && self.binds_data() && self.ui == Ui::CheckButton)
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
@@ -936,7 +944,9 @@ pub struct Template {
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
     /// The data paths of fields whose data the page draws as text, not in a widget
-    /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
+    /// ([`Field::draws_data_as_text`]), and of bound non-interactive check buttons, whose
+    /// default is left out once cleared ([`Field::redraws_on_data`]), by name alone: a write
+    /// there changes what the page draws.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,

@@ -19375,3 +19375,56 @@ fn planning_unembed_fonts_on_a_signed_document_is_refused() {
     assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
     assert!(!s.get(id).expect("open").dirty);
 }
+
+/// A script that makes a checked box non-interactive, and a later one that clears it, leave
+/// the page without the box's default text: the second write lays the form out again, though
+/// the template had the box open. A reset puts the default back, and the page shows it again.
+#[test]
+fn xfa_clearing_a_check_box_a_script_made_non_interactive_redraws_the_page() {
+    let tpl = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="agree" w="1in" h="0.3in"><ui><checkButton/></ui><items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+ <field name="step" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="act" w="1in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">if (step.rawValue == "lock") { agree.access = "nonInteractive"; } else if (step.rawValue == "clear") { agree.rawValue = ""; } else if (step.rawValue == "reset") { xfa.host.resetData("form.agree"); }</script></calculate></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><agree>Yes</agree></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("agree.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(tpl)), None).expect("opens");
+    for step in ["lock", "clear", "reset"] {
+        s.apply(id, Edit::SetFieldValue { name: "step".into(), value: FieldValue::Text(step.into()) }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{step}: {:?}", out.errors);
+        let shown = page_texts(&s, id).join(" ");
+        assert_eq!(shown.contains("Yes"), step != "clear", "{step}: {shown:?}");
+    }
+}
+
+/// A field a script made non-interactive draws its data as text, so a write through another field
+/// bound to the same data node (an area between them leaves their data path the same) lays the
+/// page out again too.
+#[test]
+fn xfa_clearing_data_shared_with_a_script_locked_check_box_redraws_the_page() {
+    let tpl = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="agree" w="1in" h="0.3in"><ui><checkButton/></ui><items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field>
+ <area name="box" x="3in" y="0in"><field name="agree" w="1in" h="0.3in"><ui><checkButton/></ui><items><text>Yes</text><text>No</text></items><value><text>Yes</text></value></field></area>
+ <field name="step" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="act" w="1in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">if (step.rawValue == "lock") { xfa.resolveNode("form.agree").access = "nonInteractive"; } else if (step.rawValue == "clear") { xfa.resolveNode("form.box.agree").rawValue = ""; }</script></calculate></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><agree>Yes</agree></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("shared.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(tpl)), None).expect("opens");
+    for step in ["lock", "idle", "clear"] {
+        s.apply(id, Edit::SetFieldValue { name: "step".into(), value: FieldValue::Text(step.into()) }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{step}: {:?}", out.errors);
+        let shown = page_texts(&s, id).join(" ");
+        assert_eq!(shown.contains("Yes"), step != "clear", "{step}: {shown:?}");
+    }
+}

@@ -124,6 +124,20 @@ impl Layouter<'_> {
             _ => {}
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
+            // A bound check box shows what its data says, as its widget would: nothing for an
+            // off or cleared value (not the template's default), the data's text for an on one.
+            // Without data it keeps the template's default.
+            let check_value = if radio.is_none() && f.ui == Ui::CheckButton && f.binds_data() {
+                self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som_path()), f))
+            } else {
+                None
+            };
+            if let Some(v) = &check_value {
+                let on = f.items.first().cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "1".into());
+                if !is_on(v, &on) {
+                    return Ok(());
+                }
+            }
             // Shown as text, not as a field, but still bound to the data: the data's value wins
             // over the template's default, and a date or time shows in the field's pattern as its
             // widget would show it, and a list shows the label of the item its saved value names.
@@ -142,6 +156,7 @@ impl Layouter<'_> {
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
+                .or(check_value)
                 .map(|v| match f.ui {
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
@@ -204,8 +219,7 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value: Option<String> = self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som), f));
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());

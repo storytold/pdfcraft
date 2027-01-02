@@ -1490,14 +1490,14 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        if !embedded && !f.draws_data_as_text() {
+        if !embedded && !f.redraws_on_data() {
             continue;
         }
         let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
         if embedded {
             paths.insert(path.clone());
         }
-        if f.draws_data_as_text() {
+        if f.redraws_on_data() {
             drawn.insert(path);
         }
     }
