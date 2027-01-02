@@ -333,6 +333,16 @@ impl Automation {
                     o.insert("format".into(), format_json(&f.actions.format));
                     o.insert("display".into(), json!(f.value.first().map(|v| pdfcraft_engine::form_scripts::format_value(&f.actions.format, v))));
                 }
+                // A native Keystroke mask is also listed under format. Keep it
+                // alongside a custom Format action without evaluating the script.
+                if let Some(script) = &f.actions.scripts.format
+                    && let Value::Object(format) = o.entry("format").or_insert_with(|| json!({}))
+                {
+                    format.insert("script".into(), json!(script));
+                }
+                if let Some(script) = &f.actions.scripts.keystroke {
+                    o.insert("keystroke".into(), json!({ "script": script }));
+                }
                 if let Validate::Range { min, max } = &f.actions.validate {
                     o.insert("validate".into(), json!({ "min": min, "max": max }));
                 }

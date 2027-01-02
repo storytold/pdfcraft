@@ -846,7 +846,11 @@ pub fn set_document_script(doc: &mut Document, name: &str, js: Option<&str>) -> 
 /// (its widgets' `/A`). Calculated fields join the calculation order (`/CO`).
 pub fn set_field_script(doc: &mut Document, name: &str, event: &str, js: Option<&str>) -> Result<(), FormError> {
     let all = fields(doc);
-    let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    let mut matching = all.iter().filter(|f| f.name == name);
+    let f = matching.next().ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    if matching.next().is_some() {
+        return Err(FormError::Invalid(format!("More than one field is named {name:?}. The script was not changed.")));
+    }
     set_script_of(doc, f, event, js)
 }
 
@@ -877,7 +881,11 @@ fn set_script_of(doc: &mut Document, f: &Field, event: &str, js: Option<&str>) -
         "calculate" => b"C",
         other => return Err(FormError::Invalid(format!("unknown field event {other:?} (keystroke, format, validate, calculate, mouse_up)"))),
     };
-    let mut aa = doc.get(f.obj).as_dict().and_then(|d| d.get(b"AA").map(|a| doc.resolve(a))).and_then(|a| a.as_dict().cloned()).unwrap_or_default();
+    let widget = match f.widgets.as_slice() {
+        [one] => Some(one.obj),
+        _ => None,
+    };
+    let (owner, mut aa) = crate::read::script_actions(doc, f.obj, widget).unwrap_or_else(|| (f.obj, pdfcraft_cos::Dict::new()));
     match js {
         Some(j) => {
             let a = action(doc, j);
@@ -887,7 +895,7 @@ fn set_script_of(doc: &mut Document, f: &Field, event: &str, js: Option<&str>) -
             aa.remove(key);
         }
     }
-    doc.update_dict(f.obj, |d| {
+    doc.update_dict(owner, |d| {
         if aa.is_empty() {
             d.remove(b"AA");
         } else {

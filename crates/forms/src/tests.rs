@@ -2777,6 +2777,32 @@ fn a_dotted_rename_moves_the_field_and_its_calculations_follow() {
     assert_eq!(field(&fields(&doc), "sum").value, ["12"]);
 }
 
+#[test]
+fn named_script_edits_reject_ambiguous_names_and_follow_the_only_widget() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 8 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Subtype /Widget /FT /Tx /T (dup) /Rect [20 20 80 40] >>".into(),
+        "<< /Subtype /Widget /FT /Tx /T (dup) /Rect [20 60 80 80] >>".into(),
+        "<< /FT /Tx /T (code) /Kids [8 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 7 0 R /Rect [20 100 80 120] /AA << /F << /S /JavaScript /JS (event.value = 1;) >> /K << /S /JavaScript /JS (event.rc = true;) >> >> >>".into(),
+    ]);
+    assert!(matches!(set_field_script(&mut doc, "dup", "format", Some("event.value = 2;")), Err(FormError::Invalid(_))));
+    assert!(fields(&doc).iter().filter(|f| f.name == "dup").all(|f| f.actions.scripts.format.is_none()));
+    let scripts = |doc: &Document| field(&fields(doc), "code").actions.scripts.clone();
+    assert_eq!(scripts(&doc).format.as_deref(), Some("event.value = 1;"));
+    set_field_script(&mut doc, "code", "format", Some("event.value = 3;")).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(scripts(&doc).format.as_deref(), Some("event.value = 3;"));
+    assert_eq!(scripts(&doc).keystroke.as_deref(), Some("event.rc = true;"));
+    set_field_script(&mut doc, "code", "format", None).unwrap();
+    let remaining = scripts(&reopen(&doc));
+    assert!(remaining.format.is_none());
+    assert_eq!(remaining.keystroke.as_deref(), Some("event.rc = true;"));
+}
+
 /// The rename reaches a script stored as a stream, an indirect action and the only widget's
 /// actions; it leaves a script that isn't UTF-8 as it is, and a name another field still has.
 #[test]

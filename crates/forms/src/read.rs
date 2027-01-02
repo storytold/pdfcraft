@@ -165,21 +165,28 @@ pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget)
     }
 }
 
-/// A field's format/keystroke, validate and calculate scripts (field dictionary, or its only
-/// widget's when the field has none).
-fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> af::Actions {
-    let aa = d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).or_else(|| {
-        (widgets.len() == 1)
-            .then(|| doc.get(widgets[0]))
-            .and_then(|w| w.as_dict().and_then(|wd| wd.get(b"AA").map(|a| doc.resolve(a))))
-            .and_then(|a| a.as_dict().cloned())
-    });
+/// The field's additional actions, or its only widget's if the field has none.
+/// Keep the owner so an edit reaches the same dictionary as the reader.
+pub(super) fn script_actions(doc: &Document, field: ObjRef, widget: Option<ObjRef>) -> Option<(ObjRef, Dict)> {
+    let actions = |owner| {
+        let obj = doc.get(owner);
+        let aa = doc.resolve(obj.as_dict()?.get(b"AA")?);
+        Some((owner, aa.as_dict()?.clone()))
+    };
+    actions(field).or_else(|| actions(widget.filter(|w| *w != field)?))
+}
+
+fn actions_of(doc: &Document, field: ObjRef, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> af::Actions {
+    let widget = match widgets {
+        [one] => Some(*one),
+        _ => None,
+    };
     let mut out = af::Actions {
         // A date field the XFA layout generated: what its format doesn't read is kept as typed.
         xfa_date: matches!(d.get(b"PCXfaDate").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
         ..af::Actions::default()
     };
-    let Some(aa) = aa else { return out };
+    let Some((_, aa)) = script_actions(doc, field, widget) else { return out };
     let mut js = |k: &[u8]| aa.get(k).and_then(|a| script(doc, a, scripts));
     if let Some(f) = js(b"F") {
         match af::parse_format(&f) {
@@ -748,7 +755,7 @@ fn walk(
         kids.into_iter().chain(seen.by_parent.get(&r).into_iter().flatten().copied()).collect()
     };
     let widget_refs: Vec<ObjRef> = widget_refs.into_iter().filter(|w| seen.widgets.insert(*w)).collect();
-    let actions = actions_of(doc, d, &widget_refs, &mut seen.scripts);
+    let actions = actions_of(doc, r, d, &widget_refs, &mut seen.scripts);
     let button = (inh.ft.as_deref() == Some(b"Btn") && inh.ff.unwrap_or(0) & flags::PUSH_BUTTON != 0)
         .then(|| button_action(doc, d, &widget_refs, &mut seen.scripts))
         .flatten();
