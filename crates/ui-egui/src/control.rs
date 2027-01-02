@@ -40,6 +40,7 @@
 //!   `form-reminder=on|off` persists ordinary form reminders. `ui.state.show_form_field_reminder` reports the setting.
 //!   `show_page_edge_shadows=true|false` controls page decoration app-wide.
 //!   `rulers=on|off` shows or hides horizontal and vertical canvas rulers; `ui.state.rulers` reports it.
+//!   `copy-marked-text=true|false` copies selected words into new markup comments when copying is allowed.
 //!   `comment-tool-pinned=true|false` remembers the annotation quick bar's pin across restarts.
 //!   `folder-collapsed=<folder>=on|off` folds a pinned folder on Home down to its heading or
 //!   opens it again; `ui.state.pinned_folders` lists each pinned folder and whether it is.
