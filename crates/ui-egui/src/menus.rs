@@ -118,6 +118,7 @@ const FILE: &[&str] = &[
     "file.word_count",
     SEP,
     "print.dialog",
+    "print.batch",
     QUIT,
 ];
 /// File ▸ Create in Acrobat's groups: PDFs from a source, PDFs from several files, a blank page.
@@ -712,7 +713,7 @@ mod tests {
                 vec![">Protect"],
                 vec!["file.revert", "file.close", "file.close_all"],
                 vec!["file.properties", "file.word_count"],
-                vec!["print.dialog", QUIT],
+                vec!["print.dialog", "print.batch", QUIT],
             ]
         );
         assert_eq!(

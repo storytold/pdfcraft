@@ -568,6 +568,7 @@ impl PdfCraftApp {
             redact_search_open: false,
             hidden_draft: None,
             print_draft: PrintDraft::default(),
+            batch_print: dialogs::batch_print::BatchPrintDraft::default(),
             print_preview_pictures: Vec::new(),
             text_style: content_ui::default_style(),
             text_font_page: None,
@@ -716,6 +717,7 @@ impl PdfCraftApp {
             || self.js_dialog.is_some()
             || self.comment_props.is_some()
             || self.stamp_dialog.is_some()
+            || self.batch_print.open
     }
 
     /// Show `msg` as a notice.
