@@ -138,6 +138,7 @@ impl PdfCraftApp {
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
+                self.drop_pending_destinations_in(id);
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
@@ -180,7 +181,12 @@ mod tests {
 
     /// An `n`-page PDF with a proper xref table.
     fn fixture(n: usize) -> Vec<u8> {
-        let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
+        fixture_with(n, "")
+    }
+
+    /// [`fixture`] with `catalog` in its catalog.
+    fn fixture_with(n: usize, catalog: &str) -> Vec<u8> {
+        let mut objs: Vec<String> = vec![format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>")];
         let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
         objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 300] >>", kids.join(" ")));
         for _ in 0..n {
@@ -293,6 +299,68 @@ mod tests {
         app.views[1].redactions_applied = 1;
         app.reload_view(&ctx, 0, Arc::new(fixture(2)));
         assert_eq!(app.views[1].redactions_applied, 0);
+    }
+
+    /// A named destination a script asked for in the old version doesn't move the new one (#8697).
+    #[test]
+    fn a_reload_drops_a_named_destination_still_being_looked_up() {
+        let (_dir, path) = TempDir::new("named-reload", &named_fixture());
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        ask_for_named_page(&mut r);
+        r.app().reload_view(&ctx, 0, Arc::new(fixture(3)));
+        r.steps(4);
+        assert_eq!(r.app().views[0].current(), 0, "the old version's answer is not shown");
+    }
+
+    /// Nor does one asked for in the edited version move the one Revert brings back (#8697).
+    #[test]
+    fn a_revert_drops_a_named_destination_still_being_looked_up() {
+        let (_dir, path) = TempDir::new("named-revert", &named_fixture());
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        assert!(r.app().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        ask_for_named_page(&mut r);
+        r.app().revert_active(&ctx);
+        assert!(!r.doc().dirty, "reverted");
+        r.steps(4);
+        assert_eq!(r.app().views[0].current(), 0, "the edited version's answer is not shown");
+    }
+
+    /// A page turned in full screen after a script asked for a named destination stays (#8697).
+    #[test]
+    fn a_full_screen_turn_wins_over_a_named_destination_being_looked_up() {
+        // The page view turns for the arrow itself, and the presenter for Space.
+        for key in [egui::Key::ArrowRight, egui::Key::Space] {
+            let (_dir, path) = TempDir::new("named-full-screen", &named_fixture());
+            let mut r = Rig::new(&path);
+            r.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+            r.steps(6);
+            assert!(r.app().full_screen());
+            ask_for_named_page(&mut r);
+            // Frames without the jobs between them: the name is not found yet.
+            r.h.key_press(key);
+            r.h.run_steps(3);
+            assert_eq!(r.app().views[0].current(), 1, "{key:?} turns the page");
+            r.steps(4);
+            assert!(!r.app().named_destination_pending());
+            assert_eq!(r.app().views[0].current(), 1, "{key:?}: the page the reader turned to, not the named one");
+        }
+    }
+
+    /// Three pages, the last one named `here`.
+    fn named_fixture() -> Vec<u8> {
+        fixture_with(3, "/Dests << /here [5 0 R /Fit] >>")
+    }
+
+    /// A script's `gotoNamedDest` for [`named_fixture`]'s name, whose lookup waits for the next [`Rig::steps`].
+    fn ask_for_named_page(r: &mut Rig) {
+        use pdfcraft_engine::js::{JsOutput, Request};
+        let ctx = r.h.ctx.clone();
+        let app = r.app();
+        let id = app.views[0].id;
+        app.handle_js(&ctx, id, JsOutput { requests: vec![Request::GoToNamedDest("here".into())], ..Default::default() });
+        assert!(app.named_destination_pending(), "the name is being looked up");
     }
 
     /// In split view the new version shows in both panes, the one in use (the second) too, and

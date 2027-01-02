@@ -221,9 +221,16 @@ struct PendingOpen {
 /// A named destination being looked up in a document.
 #[cfg(not(target_arch = "wasm32"))]
 struct PendingDestination {
-    doc: DocId,
+    /// The view to move ([`DocView::view_key`]): in split view, the pane the request came from.
+    view: u64,
+    /// This request's lookup, so an earlier one for the same view can't answer it.
+    lookup: u64,
     name: String,
-    /// A launch with a zoom asked for it: the place is shown at the view's zoom, not the destination's own.
+    /// A script asked for it (`this.gotoNamedDest`): a name not found is said on the console.
+    script: bool,
+    /// The view's `moves` when it was asked: a script's request gives way to a later move.
+    moves: u64,
+    /// A launch with a zoom asked for it, or a script set the zoom after it: the place is shown at the view's zoom, not the destination's own.
     keep_zoom: bool,
 }
 
@@ -548,10 +555,14 @@ pub struct PdfCraftApp {
     /// Named destinations being looked up off the UI thread: reading a large document's name tree
     /// takes a noticeable moment.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) named_destinations: Queue<DocId, Option<(usize, pdfcraft_render::DestView)>>,
-    /// The documents a lookup in `named_destinations` is for, and the name asked.
+    /// Keyed by view and lookup (`PendingDestination`).
+    pub(crate) named_destinations: Queue<(u64, u64), Option<(usize, pdfcraft_render::DestView)>>,
+    /// The views a lookup in `named_destinations` is for, and the name asked.
     #[cfg(not(target_arch = "wasm32"))]
     pending_destinations: Vec<PendingDestination>,
+    /// The last lookup number given to a `PendingDestination`.
+    #[cfg(not(target_arch = "wasm32"))]
+    destination_lookups: u64,
     #[cfg(not(target_arch = "wasm32"))]
     opening_notice: Option<OpeningNotice>,
     #[cfg(not(target_arch = "wasm32"))]

@@ -417,13 +417,29 @@ fn a_local_gotor_link_opens_in_a_tab_and_applies_its_destination() {
 
 /// Three 300×400 pages whose catalog /Dests names `there` (page 3) and `here` (page 2).
 fn named_pages() -> Vec<u8> {
-    let objs = [
+    pdf_of(&[
         "<< /Type /Catalog /Pages 2 0 R /Dests << /there [5 0 R /Fit] /here [4 0 R /Fit] >> >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>",
         "<< /Type /Page /Parent 2 0 R >>",
         "<< /Type /Page /Parent 2 0 R >>",
         "<< /Type /Page /Parent 2 0 R >>",
-    ];
+    ])
+}
+
+/// [`named_pages`] with a text field `name` on its first page.
+fn named_pages_with_field() -> Vec<u8> {
+    pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /there [5 0 R /Fit] /here [4 0 R /Fit] >> /AcroForm << /Fields [6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 20 120 40] /P 3 0 R >>",
+    ])
+}
+
+/// A PDF of `objs`, numbered from 1, the first the catalog.
+fn pdf_of(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -437,6 +453,141 @@ fn named_pages() -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// Runs `script` in the active document and carries out what it asked for, without a frame.
+fn run_script(h: &mut Harness<'static, PdfCraftApp>, script: &str) {
+    let id = h.state().active_ids().unwrap().1;
+    let out = h.state_mut().session.run_javascript(id, script, None).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().handle_js(&ctx, id, pdfcraft_engine::js::JsOutput { requests: out.requests, ..Default::default() });
+}
+
+/// A script navigates as a manual's buttons do (#8697): `gotoNamedDest` shows the named page as a
+/// link to it does, `app.goBack` and `app.goForward` step through the views, a name the
+/// document doesn't define is said on the JavaScript console and leaves the page as it was, and a
+/// later move in the same run isn't undone when the name's lookup finishes.
+#[test]
+fn a_script_goes_to_a_named_destination_and_back() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    run_script(&mut h, "this.gotoNamedDest('there');");
+    support::wait_until(&mut h, "the named page", |app| app.views[0].current() == 2);
+    run_script(&mut h, "app.goBack();");
+    support::wait_until(&mut h, "the previous view", |app| app.views[0].current() == 0);
+    run_script(&mut h, "app.goForward();");
+    support::wait_until(&mut h, "the next view", |app| app.views[0].current() == 2);
+    run_script(&mut h, "this.gotoNamedDest('elsewhere');");
+    support::wait_until(&mut h, "the console note", |app| app.js_console.log.iter().any(|l| l.contains("elsewhere")));
+    assert_eq!(h.state().views[0].current(), 2, "an unknown name leaves the page");
+    // A later move in the same run wins over the name still being looked up.
+    run_script(&mut h, "this.gotoNamedDest('here'); this.pageNum = 0;");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    assert_eq!(h.state().views[0].current(), 0, "the later page, not the named one");
+    // An earlier name's answer, already in but not yet shown (no frame has run), doesn't stand in
+    // for a later name's.
+    run_script(&mut h, "this.gotoNamedDest('there');");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    run_script(&mut h, "this.gotoNamedDest('here');");
+    support::wait_until(&mut h, "the lookups to finish", |app| !app.named_destination_pending());
+    assert_eq!(h.state().views[0].current(), 1, "the later name's page, not the earlier one's");
+}
+
+/// A script's `setFocus` that moves the view to its field wins over a named destination the same
+/// run is still looking up (#8697).
+#[test]
+fn a_script_focusing_a_field_wins_over_a_named_destination_being_looked_up() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages_with_field());
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "layout", "single").unwrap();
+    run_script(&mut h, "this.pageNum = 2;");
+    support::wait_until(&mut h, "the field's page off screen", |app| app.views[0].current() == 2 && app.views[0].page_screen_rect(0).is_none());
+    run_script(&mut h, "this.gotoNamedDest('here'); this.getField('name').setFocus();");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    assert_eq!(h.state().views[0].current(), 0, "the focused field's page, not the named one");
+    // The field's page still on screen from the last frame doesn't count when the same run has
+    // already moved away from it.
+    support::wait_until(&mut h, "the field's page on screen", |app| app.views[0].page_screen_rect(0).is_some());
+    run_script(&mut h, "this.pageNum = 2; this.gotoNamedDest('here'); this.getField('name').setFocus();");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 0, "the focused field's page, not the earlier move's or the named one");
+}
+
+/// What comes after a script's `gotoNamedDest` stays when the name's lookup finishes: the reader's
+/// own page command, and a zoom the script set (#8697).
+#[test]
+fn a_page_command_or_zoom_after_a_named_destination_stays() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    run_script(&mut h, "this.pageNum = 2;");
+    support::wait_until(&mut h, "the last page", |app| app.views[0].current() == 2);
+    run_script(&mut h, "this.gotoNamedDest('here');");
+    let ctx = h.ctx.clone();
+    h.state_mut().execute(&ctx, "view.first_page");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 0, "the page the reader asked for, not the named one");
+
+    run_script(&mut h, "this.gotoNamedDest('there'); this.zoom = 200;");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    h.run_steps(3);
+    let view = &h.state().views[0];
+    assert_eq!((view.current(), view.zoom()), (2, 2.0), "the named page at the script's zoom, not the destination's");
+}
+
+/// In split view a script moves the pane it ran from, not the document's first one (#8697).
+#[test]
+fn a_script_navigates_the_pane_it_ran_from() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    let ctx = h.ctx.clone();
+    h.state_mut().toggle_split(&ctx);
+    h.run_steps(4);
+    assert_eq!(h.state().active, Some(1), "the second pane is in use");
+    let pages = |h: &Harness<'static, PdfCraftApp>| h.state().views.iter().map(|v| v.current()).collect::<Vec<_>>();
+    run_script(&mut h, "this.gotoNamedDest('there');");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    h.run_steps(3);
+    assert_eq!(pages(&h), [0, 2], "only the second pane moves to the named page");
+    run_script(&mut h, "app.goBack();");
+    h.run_steps(3);
+    assert_eq!(pages(&h), [0, 0], "and goes back in its own history");
+}
+
+/// A script run in the console starts from the page the reader is on: `this.scroll` stays there (#8697).
+#[test]
+fn a_console_script_scrolls_the_page_on_screen() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    let ctx = h.ctx.clone();
+    h.state_mut().execute(&ctx, "view.last_page");
+    support::wait_until(&mut h, "the last page", |app| app.views[0].current() == 2);
+    h.state_mut().js_console.input = "this.scroll(10, 20);".into();
+    h.state_mut().run_console(&ctx);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 2, "the page on screen, not the first one");
+}
+
+/// `this.scroll` with a point too large for the view's numbers goes to the page's edge, as a
+/// merely large one does, instead of being ignored (#8697).
+#[test]
+fn a_script_scrolling_past_the_page_goes_to_its_edge() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    let run = |h: &mut Harness<'static, PdfCraftApp>, script: &str| {
+        run_script(h, script);
+        h.run_steps(3);
+    };
+    run(&mut h, "this.zoom = 400;");
+    let top = h.state().views[0].view.offset;
+    run(&mut h, "this.scroll(1e30, 0);");
+    let edge = h.state().views[0].view.offset;
+    assert_ne!(edge, top, "a large point moves the view to the page's bottom right");
+    run(&mut h, "this.pageNum = 1; this.pageNum = 0;");
+    run(&mut h, "this.scroll(1e100, 0);");
+    assert_eq!(h.state().views[0].view.offset, edge, "a point past f32 lands where the large one did");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -460,6 +611,28 @@ fn a_gotor_link_to_a_named_destination_opens_at_its_page() {
     assert_eq!(h.state().views[1].current(), 0);
     let notice = support::shown_notice(&h);
     assert!(notice.as_deref().is_some_and(|text| text.contains("named destination was not applied")), "{notice:?}");
+}
+
+/// A link's named destination wins over the one the target's own open script asks for (#8697).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_links_named_destination_wins_over_the_targets_open_script() {
+    let _gpu = gpu();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-gotor-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /there [5 0 R /Fit] /here [4 0 R /Fit] >> /OpenAction << /S /JavaScript /JS (this.gotoNamedDest('here');) >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ]);
+    std::fs::write(dir.join("target.pdf"), target).unwrap();
+    let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "/there");
+    click_and_allow_remote_link(&mut h);
+    support::wait_until(&mut h, "the target and its lookups", |app| app.views.len() == 2 && !app.named_destination_pending());
+    h.run_steps(3);
+    assert_eq!(h.state().views[1].current(), 2, "the link's place, not the open script's");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

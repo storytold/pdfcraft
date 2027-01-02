@@ -125,18 +125,36 @@ impl PdfCraftApp {
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
     pub fn handle_js(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
-        self.handle_js_as(ctx, id, out, true);
+        let view = self.script_view(id);
+        self.handle_js_as(ctx, id, view, out, true);
     }
 
     /// [`Self::handle_js`], for output the user did not just cause: an interval timer's frame or a page's open
     /// action runs on its own, so a failure there stays a console line instead of a notice every period.
     fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
-        self.handle_js_as(ctx, id, out, false);
+        let view = self.script_view(id);
+        self.handle_js_as(ctx, id, view, out, false);
     }
 
-    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
-    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
-        let view = self.views.iter().position(|v| v.id == id);
+    /// The tab a script of document `id` runs from: in split view the active pane when it shows
+    /// the document, else the first tab that does.
+    pub(crate) fn script_view(&self, id: DocId) -> Option<usize> {
+        let shows = |v: &crate::DocView| v.id == id;
+        self.active.filter(|&i| self.views.get(i).is_some_and(shows)).or_else(|| self.views.iter().position(shows))
+    }
+
+    /// Gives the scripts of document `id` the zoom, page and field highlight of the tab they run
+    /// from ([`Self::script_view`]), which it returns. Called before a script the reader starts.
+    pub(crate) fn sync_script_view(&mut self, id: DocId) -> Option<usize> {
+        let index = self.script_view(id)?;
+        let view = &self.views[index];
+        self.session.set_javascript_view(id, view.zoom() * 100.0, view.session.highlight_fields, view.current());
+        Some(index)
+    }
+
+    /// `handle_js` for a script that ran from tab `view`, saying that it failed only when
+    /// `by_user`: the output is from what the user did.
+    pub(crate) fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, view: Option<usize>, out: JsOutput, by_user: bool) {
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
@@ -181,9 +199,33 @@ impl PdfCraftApp {
                         self.open_print();
                     }
                 }
+                // A later move wins over a named destination this run is still looking up.
                 Request::GoToPage(p) => {
                     if let Some(i) = view {
+                        self.drop_pending_destination(self.views[i].view_key());
                         self.views[i].go_to_page(p);
+                    }
+                }
+                Request::GoToNamedDest(name) => {
+                    if let Some(i) = view {
+                        self.script_named_destination(i, name);
+                    }
+                }
+                Request::Scroll { page, x, y } => {
+                    if let Some(i) = view {
+                        self.drop_pending_destination(self.views[i].view_key());
+                        if let Some(doc) = self.session.get(id) {
+                            // A finite point too large for `f32` stays finite, so the page edge clamps it.
+                            let narrow = |v: f64| v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+                            let (x, y) = (narrow(x), narrow(y));
+                            self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
+                        }
+                    }
+                }
+                Request::ViewHistory { forward } => {
+                    if let Some(i) = view {
+                        self.drop_pending_destination(self.views[i].view_key());
+                        self.views[i].view_history(forward);
                     }
                 }
                 Request::OpenDoc(path) => self.request_script_document(id, &path),
@@ -213,6 +255,11 @@ impl PdfCraftApp {
                     if let Some(i) = view {
                         self.views[i].view.zoom = z / 100.0;
                         self.views[i].view.fit = craft::pages::Fit::None;
+                        // A named destination still being looked up then shows its place at this zoom.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        for pending in self.pending_destinations.iter_mut().filter(|p| p.view == self.views[i].view_key()) {
+                            pending.keep_zoom = true;
+                        }
                     }
                 }
                 Request::Highlight(on) => self.script_highlight(id, on),
@@ -264,10 +311,15 @@ impl PdfCraftApp {
             && let Some((wi, widget)) = f.widgets.iter().enumerate().find(|(_, w)| !w.hidden && w.page.is_some())
         {
             let page = widget.page.unwrap_or(0);
-            if self.views[i].page_screen_rect(page).is_none() {
+            let focus = crate::forms_ui::open_focus(f, wi);
+            // A move this run asked for shows another page on the next pass, whatever the last one drew.
+            let moving_away = self.views[i].view.go_to.is_some_and(|to| to.page() != page);
+            if moving_away || self.views[i].page_screen_rect(page).is_none() {
+                // Like the moves above, this wins over a named destination still being looked up.
+                self.drop_pending_destination(self.views[i].view_key());
                 self.views[i].go_to_page(page);
             }
-            self.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(f, wi));
+            self.views[i].session.forms.focus = Some(focus);
         }
     }
 
@@ -512,6 +564,8 @@ impl PdfCraftApp {
         self.start_ui_script(id, script, Some(field), identity);
         // The web build has no worker: the script runs here, and nobody can be asked.
         #[cfg(target_arch = "wasm32")]
+        self.sync_script_view(id);
+        #[cfg(target_arch = "wasm32")]
         match self.session.run_javascript_target(id, script, Some(field), identity) {
             Ok(o) => {
                 if let Some(i) = self.views.iter().position(|v| v.id == id)
@@ -569,10 +623,7 @@ impl PdfCraftApp {
         // Script getters read the clicked view's zoom, page and field highlight, as on the
         // desktop, where starting the script sets them.
         #[cfg(target_arch = "wasm32")]
-        if let Some(view) = self.views.iter().find(|v| v.id == id) {
-            let (zoom, current, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
-            self.session.set_javascript_view(id, zoom * 100.0, highlight, current);
-        }
+        self.sync_script_view(id);
         #[cfg(target_arch = "wasm32")]
         match self.session.run_link_javascript(id, page, index, &[]) {
             Ok(o) => {
@@ -621,6 +672,7 @@ impl PdfCraftApp {
             return;
         }
         self.js_console.log.push(format!("> {}", script.trim()));
+        self.sync_script_view(id);
         match self.session.run_javascript(id, &script, None) {
             Ok(o) => {
                 if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {

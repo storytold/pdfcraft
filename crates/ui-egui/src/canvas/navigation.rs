@@ -148,6 +148,7 @@ impl DocView {
 
     pub fn go_to_page(&mut self, page: usize) {
         let page = page.min(self.page_count.saturating_sub(1));
+        self.moves = self.moves.wrapping_add(1);
         self.end_find_following();
         if page != self.view.current {
             self.remember_place(self.view.current);
@@ -275,6 +276,7 @@ impl DocView {
         if !can_turn {
             return;
         }
+        self.moves = self.moves.wrapping_add(1);
         self.end_find_following();
         self.remember_place(before);
         self.view.step(forward);
@@ -379,6 +381,7 @@ impl DocView {
         if !has_target {
             return false;
         }
+        self.moves = self.moves.wrapping_add(1);
         self.end_find_following();
         let leave = self.current_history_place(self.view.current);
         let (from, to, from_places, to_places) = if forward {

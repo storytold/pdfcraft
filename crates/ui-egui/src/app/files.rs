@@ -1126,7 +1126,7 @@ impl PdfCraftApp {
         let Some(view) = self.views.iter_mut().find(|view| view.id == id) else { return };
         view.apply_launch_view(launch.display, launch.zoom);
         if launch.zoom.is_some()
-            && let Some(pending) = self.pending_destinations.iter_mut().find(|pending| pending.doc == id)
+            && let Some(pending) = self.pending_destinations.iter_mut().find(|pending| pending.view == view.view_key())
         {
             pending.keep_zoom = true;
         }
