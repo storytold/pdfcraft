@@ -402,6 +402,21 @@ fn only_grew_compares_huge_arrays_without_quadratic_work() {
     assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
+/// Streams that fail to decode within the evidence cap spend the byte allowance too, so listing
+/// many of them stops the read and says the evidence was cut.
+#[test]
+fn dss_evidence_that_fails_to_decode_spends_the_allowance() {
+    let mut doc = fixture(&[]);
+    let too_big = Stream::flate(Dict::new(), &vec![0; crate::revocation::MAX_EVIDENCE + 1]);
+    let items: Vec<Object> =
+        (0..MAX_DSS_BYTES / crate::revocation::MAX_EVIDENCE + 8).map(|_| Object::Ref(doc.add(Object::Stream(too_big.clone())))).collect();
+    let mut dss = Dict::new();
+    dss.set(b"CRLs".to_vec(), Object::Array(items));
+    let mut crls = DssEvidence::new(&doc, &dss, b"CRLs");
+    assert_eq!(crls.by_ref().count(), 0);
+    assert!(crls.cut && crls.skipped);
+}
+
 /// A reference to a generation the object doesn't have reads as null: it is no repeat of the valid
 /// reference to the same object number that follows it.
 #[test]

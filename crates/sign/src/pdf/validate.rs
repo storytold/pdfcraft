@@ -2,9 +2,8 @@ use super::changes::classify_changes;
 use super::listing::{DigestCache, Field, list, nums, sig_fields, text};
 use super::locks::{Locked, locked_fields};
 use super::types::{Detail, Fill, Modification, Status, TrustSource, TrustStore, kind};
-use super::{
-    Certificate, Dict, DigestAlg, Document, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time, build_chain, build_chain_noted,
-};
+use super::{Certificate, Dict, DigestAlg, Document, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time};
+use crate::x509::build_chain_with_anchors;
 
 /// Inputs and output target for validating one signature or document timestamp.
 pub(super) struct SignatureValidation<'a> {
@@ -265,9 +264,10 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
                     let mut pool = crate::timestamp::token_certs(raw);
                     pool.extend(trust.certs.iter().cloned());
                     let tsa = t.signer_certificate();
-                    let trusted_tsa = tsa
-                        .as_ref()
-                        .is_some_and(|c| c.valid_at(t.gen_time) && build_chain(c, &pool, Some(t.gen_time)).iter().any(|x| trust.trusts(x)));
+                    let trusted_tsa = tsa.as_ref().is_some_and(|c| {
+                        c.valid_at(t.gen_time)
+                            && build_chain_with_anchors(c, &pool, Some(t.gen_time), |x| trust.trusts(x)).0.iter().any(|x| trust.trusts(x))
+                    });
                     if !trusted_tsa {
                         unverified_time = Some(t.gen_time);
                     } else if tsa.as_ref().is_some_and(Certificate::may_timestamp) {
@@ -335,6 +335,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         None => format!("{} with {}", cert.public_key.describe(), signed_with.name()),
     });
     info.signer = Some(cert.display_name());
+    // The signature names the certificate it was made for; a substitute with the same name and
+    // key is not it, whatever it verifies.
+    if !sd.names_certificate(&cert) {
+        info.certificate = Some(cert);
+        return invalid(info, Detail::plain("The signer's certificate is not the certificate the signature names."));
+    }
     let mut notes = Vec::new();
     match sd.verify_signature_noting(&cert, &content_digest, &mut notes) {
         // A note is a whole sentence the reader words for itself, like a quirk.
@@ -386,7 +392,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
-    let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
+    let (chain, refused) = build_chain_with_anchors(&cert, embedded.iter().chain(trust.anchors()), at, |c| trust.source_of(c).is_some());
     let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
     // The first trusted certificate going up the chain, and what makes it trusted.
     let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
@@ -575,8 +581,9 @@ pub(crate) struct DssEvidence<'a> {
     left: usize,
     /// A cap stopped the array being read in full.
     pub(crate) cut: bool,
-    /// A stream was passed over because it could not be decoded within the evidence size cap.
-    /// Not a cap on the array, so it leaves `cut` alone, but the evidence is not all read.
+    /// A stream was passed over because it could not be decoded within the evidence size cap, so
+    /// the evidence is not all read. The decode it cost spends the byte allowance like a stream
+    /// that was read, so enough of them leave nothing for the next one, and that one sets `cut`.
     pub(crate) skipped: bool,
 }
 
@@ -621,7 +628,9 @@ impl Iterator for DssEvidence<'_> {
             if let Some(r) = item.as_ref() {
                 self.seen.insert(r.num);
             }
-            if self.taken >= MAX_DSS_ENTRIES {
+            // A distinct stream past the entry cap, or arriving once the byte allowance is spent,
+            // is the cut: an allowance that ran out on the last stream cut nothing.
+            if self.taken >= MAX_DSS_ENTRIES || self.left == 0 {
                 self.cut = true;
                 return None;
             }
@@ -629,6 +638,9 @@ impl Iterator for DssEvidence<'_> {
             // A stream past the evidence cap would not parse as evidence either.
             let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else {
                 self.skipped = true;
+                // A stream that fails still cost a decode up to the evidence cap, so it spends
+                // that much of the byte allowance: many such streams cannot be decoded for free.
+                self.left = self.left.saturating_sub(crate::revocation::MAX_EVIDENCE);
                 continue;
             };
             let Some(left) = self.left.checked_sub(bytes.len()) else {
@@ -829,7 +841,9 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         // nothing either (its detail is already recorded above): never upgrade that to Valid.
         // Nor does one whose certificate is not issued for time stamping.
         let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
-        let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
+        let trusted_tsa = token
+            .signer_certificate()
+            .is_some_and(|c| build_chain_with_anchors(&c, &pool, Some(token.gen_time), |x| trust.trusts(x)).0.iter().any(|x| trust.trusts(x)));
         if trusted_tsa && may_stamp {
             info.status = Status::Valid;
             info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));

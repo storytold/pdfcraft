@@ -175,6 +175,29 @@ const EKU_TIME_STAMPING: &str = "1.3.6.1.5.5.7.3.8";
 const DOCUMENT_SIGNING_EKUS: [&str; 6] =
     ["2.5.29.37.0", "1.3.6.1.5.5.7.3.4", "1.3.6.1.5.5.7.3.3", "1.3.6.1.5.5.7.3.36", "1.2.840.113583.1.1.5", "1.3.6.1.4.1.311.10.3.12"];
 
+impl Certificate {
+    /// Whether this CA certificate's extended key usage, when it has one, leaves room for what
+    /// `leaf` is used for: it names anyExtendedKeyUsage, or a purpose `leaf` names too, or, when
+    /// `leaf` names none or names anyExtendedKeyUsage, a purpose that allows signing documents
+    /// (or time-stamping, for a `leaf` that may stamp time). A CA with no such extension limits
+    /// nothing. (A trust anchor's own limits are the trust store's business.)
+    fn purposes_cover(&self, leaf: &Certificate) -> bool {
+        let Some(own) = &self.extended_key_usage else { return true };
+        if own.iter().any(|o| o == "2.5.29.37.0") {
+            return true;
+        }
+        match &leaf.extended_key_usage {
+            Some(used) if !used.iter().any(|o| o == "2.5.29.37.0") => {
+                // Looked up in a set: both lists come from the file, and a list search for each
+                // entry made this quadratic in their length.
+                let used: std::collections::HashSet<&str> = used.iter().map(String::as_str).collect();
+                own.iter().any(|o| used.contains(o.as_str()))
+            }
+            _ => own.iter().any(|o| DOCUMENT_SIGNING_EKUS.contains(&o.as_str()) || (o == EKU_TIME_STAMPING && leaf.may_timestamp())),
+        }
+    }
+}
+
 /// The certificate extensions `Certificate::parse` reads, gathered tolerantly: an
 /// extension that does not parse leaves its field at the default instead of failing the
 /// certificate (real-world issuers use encodings with edge cases, e.g. a single-URI CRL
@@ -597,6 +620,17 @@ pub fn build_chain_noted<'a>(
     pool: impl IntoIterator<Item = &'a Certificate> + Clone,
     at: Option<Time>,
 ) -> (Vec<&'a Certificate>, Option<Detail>) {
+    build_chain_with_anchors(leaf, pool, at, |_| false)
+}
+
+/// As build_chain_noted, with the caller's explicit trust anchors identified
+/// independently of whether their issuer and subject are identical.
+pub(crate) fn build_chain_with_anchors<'a>(
+    leaf: &'a Certificate,
+    pool: impl IntoIterator<Item = &'a Certificate> + Clone,
+    at: Option<Time>,
+    is_anchor: impl Fn(&Certificate) -> bool,
+) -> (Vec<&'a Certificate>, Option<Detail>) {
     let mut chain = vec![leaf];
     let mut refused = None;
     while chain.len() < 10 {
@@ -623,6 +657,8 @@ pub fn build_chain_noted<'a>(
                 Some("The certificate of {} has critical extensions PdfCraft does not recognize, so it is not used to vouch for {}.")
             } else if c.path_len.is_some_and(|n| below > n as usize) {
                 Some("The certificate of {} does not allow this many CA certificates below it (path length), so it is not used to vouch for {}.")
+            } else if !c.is_self_signed() && !c.purposes_cover(leaf) && !is_anchor(c) {
+                Some("The certificate of {} is limited to purposes the signer's certificate does not use, so it is not used to vouch for {}.")
             } else if at.is_some_and(|t| !c.valid_at(t)) {
                 Some("The certificate of {} was not valid at the time of signing, so it is not used to vouch for {}.")
             } else {

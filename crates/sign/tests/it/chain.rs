@@ -579,3 +579,16 @@ fn a_list_vouches_for_a_signer_whose_file_carries_only_its_leaf_and_never_for_a_
     let s = check(&TrustStore { certs: vec![tsa.cert.clone()], lists: vec![list] });
     assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(stamped_at)), "{:?}", s.details);
 }
+
+#[test]
+fn any_purpose_leaf_still_requires_a_signing_issuer_unless_explicitly_anchored() {
+    let r = root();
+    for (purpose, status) in [("1.3.6.1.5.5.7.3.36", Status::Valid), (SERVER_AUTH, Status::Unknown)] {
+        let issuer = issue("Issuer", Some(&r), FOREVER, &[basic_constraints(true, None), key_usage(KEY_CERT_SIGN), extended_key_usage(&[purpose])]);
+        let signer = || signer_with("Leaf", &issuer, &[key_usage(DIGITAL_SIGNATURE), extended_key_usage(&["2.5.29.37.0"])]);
+        let (actual, details) = verdict(signer(), vec![issuer.cert.clone()], &r.cert);
+        assert_eq!(actual, status, "{details:?}");
+        let (actual, details) = verdict(signer(), vec![], &issuer.cert);
+        assert_eq!(actual, Status::Valid, "{details:?}");
+    }
+}

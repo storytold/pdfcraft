@@ -75,7 +75,7 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     let page_tree_unbounded = page_tree.is_none();
     let (page_nodes, kids_arrays) = page_tree.unwrap_or_default();
     // What each signed page draws from, by the role it held when signed (#1787).
-    let signed_resources = signed_page_resources(&old, &signed_page_refs);
+    let (signed_resources, resources_complete) = signed_page_resources(&old, &signed_page_refs);
     let old_info = old.trailer().get(b"Info").and_then(Object::as_ref).map(|r| r.num);
     // The signed catalog's /AcroForm, when it is an object of its own.
     let old_form = old.root().and_then(|c| old.get(c).as_dict().and_then(|c| c.get(b"AcroForm").and_then(Object::as_ref))).map(|r| r.num);
@@ -110,9 +110,8 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // it and draw another object than the one compared below, so the page could show new content
     // while every comparison here finds the signed object untouched. No writer has a reason to
     // add such an entry after signing: it is never a permitted change.
-    // Looked up in a set: a list search for each entry made this quadratic in their number.
-    let signed_oddities: HashSet<&(u64, u32)> = old.xref_oddities().iter().collect();
-    for (_, num) in doc.xref_oddities().iter().filter(|o| !signed_oddities.contains(o)) {
+    let signed_oddities: HashSet<_> = old.xref_oddities().iter().copied().collect();
+    for (_, num) in doc.xref_oddities().iter().filter(|o| !signed_oddities.contains(*o)) {
         let what = if old_content.contains(num) || signed_pages.contains(num) { kind::PAGE_CONTENT } else { kind::OTHER };
         if !disallowed.contains(&what) {
             disallowed.push(what);
@@ -124,6 +123,8 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     if doc.root() != old.root() {
         disallowed.push(kind::STRUCTURE);
     }
+    // The signed form fields are judged against only when the resource walk was cut short.
+    let field_nodes = if resources_complete { HashSet::new() } else { signed_field_nodes(&old, &placed_annots) };
     let classifier = ChangedObjectClassifier {
         doc,
         old: &old,
@@ -138,6 +139,8 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
         placed_annots: &placed_annots,
         annot_budget: &annot_budget,
         signed_resources: &signed_resources,
+        resources_complete,
+        field_nodes: &field_nodes,
         old_info,
         dss: &dss,
     };
@@ -306,6 +309,12 @@ struct ChangedObjectClassifier<'a> {
     placed_annots: &'a HashSet<u32>,
     annot_budget: &'a Cell<usize>,
     signed_resources: &'a HashMap<u32, bool>,
+    /// `false` when the walk of what the signed pages draw from was cut short, so a changed object
+    /// that is not named as another signed role cannot be shown not to be one of those resources.
+    resources_complete: bool,
+    /// The signed form fields: the annotations the signed pages listed and each one's `/Parent`s.
+    /// Empty when `resources_complete`, as nothing is judged against it then.
+    field_nodes: &'a HashSet<u32>,
     old_info: Option<u32>,
     old_form: Option<u32>,
     dss: &'a HashSet<u32>,
@@ -401,6 +410,11 @@ impl ChangedObjectClassifier<'_> {
         } else if previous.is_some() && Some(r.num) == self.old_info {
             // Only the signed revision's own /Info dictionary is a metadata change.
             Some(kind::METADATA)
+        } else if before.is_some() && !self.resources_complete && !self.field_nodes.contains(&r.num) && !self.dss.contains(&r.num) {
+            // Not a signed role, and the signed pages' resources were not all found: this may be
+            // one of them (a stream or an array when signed, as resources mostly are), and its
+            // own keys (written later) would otherwise decide what it is.
+            Some(kind::PAGE_CONTENT)
         } else {
             Some(change_kind(self.doc, self.old, dict, previous))
         }
@@ -893,11 +907,17 @@ fn is_signature_dict(d: &Dict) -> bool {
 /// everything reached from a container's entries (fonts and their files, XObjects and their own
 /// resources, graphics states and soft masks, colour spaces, patterns, shadings, optional-content
 /// properties), where any change changes what the page shows. Resources are the page's own or
-/// inherited. Bounded by depth and by the number of objects visited; past the bound the rest is
-/// judged as before.
-fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> HashMap<u32, bool> {
+/// inherited. Bounded by depth and by the number of objects visited; the flag says whether the
+/// walk ran to the end, and when it did not, a changed object of no other signed role is judged
+/// as page content (see [`ChangedObjectClassifier::dictionary_change`]).
+fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> (HashMap<u32, bool>, bool) {
+    signed_page_resources_within(old, pages, 50_000)
+}
+
+/// [`signed_page_resources`] with `max_visited` as its bound. The flag is `false` when a bound
+/// cut the walk short: the roles are then not all known.
+fn signed_page_resources_within(old: &Document, pages: &[ObjRef], max_visited: usize) -> (HashMap<u32, bool>, bool) {
     const CATEGORIES: [&[u8]; 7] = [b"Font", b"XObject", b"ExtGState", b"ColorSpace", b"Pattern", b"Shading", b"Properties"];
-    const MAX_VISITED: usize = 50_000;
     const MAX_DEPTH: u8 = 32;
     const MAX_INHERITANCE: usize = 64;
 
@@ -905,8 +925,9 @@ fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> HashMap<u32, bool>
     /// container one reached by another path, under any generation alias). A signed page or the
     /// catalog reached this way (a `/P` or `/Parent` back-reference) keeps the role of its own:
     /// the walk stops there.
-    fn reach(old: &Document, o: &Object, depth: u8, stop: &HashSet<u32>, roles: &mut HashMap<u32, bool>) {
-        if roles.len() >= MAX_VISITED || depth > MAX_DEPTH {
+    fn reach(old: &Document, o: &Object, depth: u8, stop: &HashSet<u32>, roles: &mut HashMap<u32, bool>, cx: &mut Cut) {
+        if roles.len() >= cx.max_visited || depth > MAX_DEPTH {
+            cx.cut = true;
             return;
         }
         let resolved;
@@ -921,11 +942,17 @@ fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> HashMap<u32, bool>
             other => other,
         };
         match o {
-            Object::Dict(d) => d.iter().for_each(|(_, v)| reach(old, v, depth + 1, stop, roles)),
-            Object::Stream(s) => s.dict.iter().for_each(|(_, v)| reach(old, v, depth + 1, stop, roles)),
-            Object::Array(a) => a.iter().for_each(|v| reach(old, v, depth + 1, stop, roles)),
+            Object::Dict(d) => d.iter().for_each(|(_, v)| reach(old, v, depth + 1, stop, roles, cx)),
+            Object::Stream(s) => s.dict.iter().for_each(|(_, v)| reach(old, v, depth + 1, stop, roles, cx)),
+            Object::Array(a) => a.iter().for_each(|v| reach(old, v, depth + 1, stop, roles, cx)),
             _ => {}
         }
+    }
+
+    /// Whether the walk gave up anywhere, and where it gives up.
+    struct Cut {
+        max_visited: usize,
+        cut: bool,
     }
 
     /// A page's `/Resources`, its own or the nearest ancestor's.
@@ -944,6 +971,7 @@ fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> HashMap<u32, bool>
     }
 
     let mut roles = HashMap::new();
+    let mut cx = Cut { max_visited, cut: false };
     let mut stop: HashSet<u32> = pages.iter().map(|r| r.num).collect();
     stop.extend(old.root().map(|r| r.num));
     for page in pages {
@@ -963,11 +991,11 @@ fn signed_page_resources(old: &Document, pages: &[ObjRef]) -> HashMap<u32, bool>
             let Some(v) = d.get(category) else { continue };
             let category = container(v, &mut roles);
             if let Some(entries) = category.as_dict() {
-                entries.iter().for_each(|(_, entry)| reach(old, entry, 0, &stop, &mut roles));
+                entries.iter().for_each(|(_, entry)| reach(old, entry, 0, &stop, &mut roles, &mut cx));
             }
         }
     }
-    roles
+    (roles, !cx.cut)
 }
 
 /// Whether the catalog `d` keeps every developer extension the signed catalog `b` declared, each
@@ -1038,6 +1066,77 @@ fn lost_entries(doc: &Document, old: &Document, was: Option<&Object>, now: Optio
     refs(old, was).iter().filter(|r| live(old, r)).any(|r| !now.contains(&r.num))
 }
 
+/// The signed form fields, including invisible widgets listed only in the signed AcroForm.
+fn signed_field_nodes(old: &Document, placed_annots: &HashSet<u32>) -> HashSet<u32> {
+    let mut field_nodes: HashSet<u32> = placed_annots.clone();
+    for r in placed_annots.iter().take(MAX_ANNOT_ENTRIES) {
+        let mut at = *r;
+        for _ in 0..64 {
+            let Some(parent) = old.try_get(at).ok().and_then(|o| o.as_dict().and_then(|d| d.get(b"Parent").and_then(Object::as_ref))) else { break };
+            if !field_nodes.insert(parent.num) {
+                break;
+            }
+            at = parent.num;
+        }
+    }
+    // Bound each /Kids expansion by the remaining entry budget, including
+    // repeated and invalid references. Only the signed revision assigns roles.
+    let mut left = MAX_ANNOT_ENTRIES;
+    let mut pending = Vec::new();
+    let mut seen = HashSet::new();
+    let mut enqueue = |list: &Object, pending: &mut Vec<ObjRef>| {
+        if left == 0 {
+            return;
+        }
+        let held = list.as_ref().map(|_| old.resolve(list));
+        let Some(items) = held.as_deref().unwrap_or(list).as_array() else { return };
+        let count = items.len().min(left);
+        left -= count;
+        pending.extend(items.iter().take(count).filter_map(Object::as_ref));
+    };
+    if let Some(form) = acroform(old)
+        && let Some(fields) = form.get(b"Fields")
+    {
+        enqueue(fields, &mut pending);
+    }
+    while let Some(r) = pending.pop() {
+        if !seen.insert(r) {
+            continue;
+        }
+        let obj = old.get(r);
+        let Some(d) = obj.as_dict() else { continue };
+        if d.contains(b"FT") || d.contains(b"T") || d.name(b"Subtype") == Some(b"Widget") {
+            field_nodes.insert(r.num);
+        }
+        if let Some(kids) = d.get(b"Kids") {
+            enqueue(kids, &mut pending);
+        }
+    }
+    field_nodes
+}
+
+/// Whether the widget `widget`, as the signed revision `old` had it, showed a signature that was
+/// already made: a widget whose field type is `/Sig` and whose `/V` is a dictionary, either of them
+/// on the widget or inherited from the fields above it (a signature field with a separate kid
+/// widget keeps both on the parent).
+fn held_signature(old: &Document, widget: &Dict) -> bool {
+    if widget.name(b"Subtype") != Some(b"Widget") {
+        return false;
+    }
+    let (mut field_type, mut value) = (widget.name(b"FT").map(<[u8]>::to_vec), widget.get(b"V").cloned());
+    let mut up = widget.reference(b"Parent");
+    let mut seen = HashSet::new();
+    while field_type.is_none() || value.is_none() {
+        let Some(parent) = up.filter(|p| seen.insert(*p) && seen.len() <= 64) else { break };
+        let node = old.get(parent);
+        let Some(node) = node.as_dict() else { break };
+        field_type = field_type.or_else(|| node.name(b"FT").map(<[u8]>::to_vec));
+        value = value.or_else(|| node.get(b"V").cloned());
+        up = node.reference(b"Parent");
+    }
+    field_type.as_deref() == Some(b"Sig") && value.is_some_and(|v| old.resolve(&v).as_dict().is_some())
+}
+
 fn change_kind(doc: &Document, old: &Document, d: &Dict, before: Option<&Dict>) -> &'static str {
     let ty = d.name(b"Type");
     // A later revision cannot make an existing object a signature by relabelling it: a signature
@@ -1046,10 +1145,7 @@ fn change_kind(doc: &Document, old: &Document, d: &Dict, before: Option<&Dict>) 
     // A signature widget that already held a signature is what the signature shows: moving it or
     // swapping its appearance can hide the signed page under it. Judged by the signed revision,
     // so relabelling the widget now does not change that.
-    if before.is_some_and(|b| {
-        b.name(b"Subtype") == Some(b"Widget") && b.name(b"FT") == Some(b"Sig") && b.get(b"V").is_some_and(|v| old.resolve(v).as_dict().is_some())
-    }) && !before.is_some_and(|b| same_entries(d, b, &[]))
-    {
+    if before.is_some_and(|b| held_signature(old, b)) && !before.is_some_and(|b| same_entries(d, b, &[])) {
         return kind::PAGE_CONTENT;
     }
     // A signed form field or widget keeps that role: its value, appearance or signature may
@@ -1142,6 +1238,8 @@ mod tests {
             placed_annots: &none,
             annot_budget: &budget,
             signed_resources: &resources,
+            resources_complete: true,
+            field_nodes: &none,
             old_info: None,
             old_form: None,
             dss: &none,
@@ -1177,6 +1275,91 @@ mod tests {
         p.set(b"Resources".to_vec(), Object::Dict(r));
         p.set(b"Annots".to_vec(), Object::Array(annots));
         p
+    }
+
+    /// A kid widget of a signed field, whose `/FT` and `/V` the parent holds, is a signature widget
+    /// like one that holds them itself; a widget of an unsigned field is not.
+    #[test]
+    fn a_kid_widget_of_a_signed_field_holds_the_signature() {
+        let mut doc = Document::new_empty();
+        let mut signature = Dict::new();
+        signature.set(b"Type".to_vec(), Object::name("Sig"));
+        let signature = doc.add(Object::Dict(signature));
+        let field = |doc: &mut Document, value: Option<ObjRef>| {
+            let mut f = Dict::new();
+            f.set(b"FT".to_vec(), Object::name("Sig"));
+            if let Some(v) = value {
+                f.set(b"V".to_vec(), Object::Ref(v));
+            }
+            doc.add(Object::Dict(f))
+        };
+        let (signed, unsigned) = (field(&mut doc, Some(signature)), field(&mut doc, None));
+        let kid = |parent: ObjRef| {
+            let mut w = Dict::new();
+            w.set(b"Subtype".to_vec(), Object::name("Widget"));
+            w.set(b"Parent".to_vec(), Object::Ref(parent));
+            w
+        };
+        assert!(held_signature(&doc, &kid(signed)));
+        assert!(!held_signature(&doc, &kid(unsigned)));
+    }
+
+    /// The walk of what a signed page draws from says when a bound cut it short.
+    #[test]
+    fn the_resource_walk_reports_when_it_was_cut_short() {
+        let mut doc = Document::new_empty();
+        let fonts: Vec<(Vec<u8>, Object)> = (0..4)
+            .map(|i| {
+                let mut f = Dict::new();
+                f.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+                (format!("F{i}").into_bytes(), Object::Ref(doc.add(Object::Dict(f))))
+            })
+            .collect();
+        let mut font_dict = Dict::new();
+        fonts.into_iter().for_each(|(k, v)| font_dict.set(k, v));
+        let mut resources = Dict::new();
+        resources.set(b"Font".to_vec(), Object::Dict(font_dict));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Resources".to_vec(), Object::Dict(resources));
+        let page = doc.add(Object::Dict(page));
+        let (roles, complete) = signed_page_resources_within(&doc, &[page], 50_000);
+        assert!(complete && roles.len() == 4, "{roles:?}");
+        let (roles, complete) = signed_page_resources_within(&doc, &[page], 2);
+        assert!(!complete && roles.len() < 4);
+    }
+
+    /// Past the resource-walk bound, an object that was no dictionary when signed (a form
+    /// XObject, an array) and is one now is page content too: its new keys do not make it a field.
+    #[test]
+    fn a_rewritten_non_dictionary_is_page_content_when_the_resource_walk_was_cut() {
+        let doc = Document::new_empty();
+        let (none, budget, resources) = (HashSet::new(), Cell::new(MAX_ANNOT_ENTRIES), HashMap::new());
+        let mut field = Dict::new();
+        field.set(b"FT".to_vec(), Object::name("Tx"));
+        let was = Object::Array(vec![]);
+        for (complete, expected) in [(false, kind::PAGE_CONTENT), (true, kind::FORM_FILL)] {
+            let classifier = ChangedObjectClassifier {
+                doc: &doc,
+                old: &doc,
+                old_content: &none,
+                old_metadata: None,
+                old_xfa_data: &none,
+                signed_pages: &none,
+                signed_annots: &none,
+                page_nodes: &none,
+                kids_arrays: &none,
+                placed_annots: &none,
+                annot_budget: &budget,
+                signed_resources: &resources,
+                resources_complete: complete,
+                field_nodes: &none,
+                old_info: None,
+                old_form: None,
+                dss: &none,
+            };
+            assert_eq!(classifier.dictionary_change(ObjRef::new(7, 0), &field, Some(&was)), Some(expected), "complete: {complete}");
+        }
     }
 
     #[test]
@@ -1271,6 +1454,21 @@ mod tests {
         let mut after = before.clone();
         after.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(792), Object::Int(612)]));
         assert_eq!(page_change_kind(&doc, &doc, &after, Some(&before)), Some(kind::PAGE_CONTENT));
+    }
+
+    #[test]
+    fn signed_fields_include_invisible_widgets_and_stop_at_cycles() {
+        let bytes = pdf(
+            &[
+                "<< /Type /Catalog /AcroForm << /Fields [2 0 R] >> >>",
+                "<< /FT /Sig /T (Signature) /Kids 4 0 R >>",
+                "<< /Subtype /Widget /Parent 2 0 R >>",
+                "[3 0 R 2 0 R]",
+            ],
+            "",
+        );
+        let old = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(signed_field_nodes(&old, &HashSet::new()), HashSet::from([2, 3]));
     }
 
     /// A PDF of `objs` (numbered from 1) whose trailer also holds `trailer_extra`.
