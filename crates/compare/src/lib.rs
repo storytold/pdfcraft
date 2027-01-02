@@ -223,8 +223,19 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
 }
 
 /// A character of Chinese or Japanese, which are written without spaces between words.
+/// Fullwidth digits and Latin letters stay grouped into space-separated words.
 fn spaceless(c: char) -> bool {
-    matches!(u32::from(c), 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF9F | 0x20000..=0x3FFFF)
+    matches!(
+        u32::from(c),
+        0x2E80..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF01..=0xFF0F
+            | 0xFF1A..=0xFF20
+            | 0xFF3B..=0xFF40
+            | 0xFF5B..=0xFF9F
+            | 0x20000..=0x3FFFF
+    )
 }
 
 /// A mark that belongs to the character before it: a variation selector or a kana voicing mark.
@@ -401,6 +412,32 @@ mod tests {
         let words: Vec<Word> = split.iter().map(|t| Word { text: (*t).into(), page: 0, rect: [0.0; 4] }).collect();
         let joined = compare(&[], &words).changes[0].new.text.clone();
         assert_eq!(split_words(&joined), split, "{joined}");
+    }
+
+    #[test]
+    fn fullwidth_latin_and_digits_stay_word_grouped() {
+        let to_words =
+            |text: &str| -> Vec<Word> { split_words(text).into_iter().map(|t| Word { text: t.into(), page: 0, rect: [0.0; 4] }).collect() };
+
+        assert_eq!(split_words("ＣＡＮ ＮＯＴ"), ["ＣＡＮ", "ＮＯＴ"]);
+        assert_eq!(split_words("ＣＡＮＮＯＴ"), ["ＣＡＮＮＯＴ"]);
+        let c = compare(&to_words("ＣＡＮ ＮＯＴ"), &to_words("ＣＡＮＮＯＴ"));
+        assert!(!c.identical());
+        assert_eq!(c.changes.len(), 1);
+        assert_eq!(c.changes[0].kind, Kind::Replaced);
+        assert_eq!(c.changes[0].old.text, "ＣＡＮ ＮＯＴ");
+        assert_eq!(c.changes[0].new.text, "ＣＡＮＮＯＴ");
+
+        assert_eq!(split_words("ｈｅｌｌｏ ｗｏｒｌｄ"), ["ｈｅｌｌｏ", "ｗｏｒｌｄ"]);
+        let greeting = to_words("ｈｅｌｌｏ ｗｏｒｌｄ");
+        let refs: Vec<&Word> = greeting.iter().collect();
+        assert_eq!(join(&refs), "ｈｅｌｌｏ ｗｏｒｌｄ");
+
+        assert_eq!(split_words("２０２６"), ["２０２６"]);
+        assert_eq!(split_words("ＡＺａｚ０９"), ["ＡＺａｚ０９"]);
+        assert_eq!(split_words("ｶﾀｶﾅ"), ["ｶ", "ﾀ", "ｶ", "ﾅ"]);
+        assert_eq!(split_words("（テスト）"), ["（", "テ", "ス", "ト", "）"]);
+        assert_eq!(split_words("Ａ：［｛０｝］"), ["Ａ", "：", "［", "｛", "０", "｝", "］"]);
     }
 
     #[test]
