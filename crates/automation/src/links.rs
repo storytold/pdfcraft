@@ -2,7 +2,8 @@
 //! all links. Rectangles are points from the top-left of the displayed page.
 
 use pdfcraft_engine::{
-    Edit, LinkAction, LinkHighlight, LinkStyle, LinkZoom, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
+    Edit, LinkAction, LinkHighlight, LinkStyle, LinkZoom, NamedPageAction, read_remote_document, remote_document_path_is_absolute,
+    resolve_remote_document_path,
 };
 use pdfcraft_render::{AttachmentSource, DestView, LinkTarget, RemoteDestination};
 use serde_json::{Value, json};
@@ -45,10 +46,17 @@ impl Automation {
         Ok(Some([u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64]))
     }
 
-    /// The action `url`, `to_page` and `zoom` ask for, if any. `current` is the link's action now
+    /// The action `menu`, `url`, `to_page` and `zoom` ask for, if any. `current` is the link's action now
     /// (link_edit): a new page keeps the link's zoom, and a zoom alone keeps its page.
     fn link_action(&self, a: &Args, current: Option<&LinkAction>) -> Result<Option<LinkAction>> {
         let zoom = link_zoom(a)?;
+        if let Some(menu) = a.opt_str("menu")? {
+            if a.opt_str("url")?.is_some() || a.opt_int("to_page")?.is_some() || zoom.is_some() {
+                return Err(bad("menu cannot be combined with url, to_page or zoom"));
+            }
+            let turn = NamedPageAction::from_name(menu.as_bytes()).ok_or_else(|| bad("menu must be NextPage, PrevPage, FirstPage or LastPage"))?;
+            return Ok(Some(LinkAction::Named(turn)));
+        }
         let (current_page, current_zoom) = match current {
             Some(LinkAction::Page { page, zoom }) => (Some(*page), Some(*zoom)),
             _ => (None, None),
@@ -149,6 +157,7 @@ impl Automation {
                             v["resolved_url"] = json!(opened);
                         }
                     }
+                    (LinkAction::Named(turn), _) => v["menu"] = json!(turn.name()),
                     (action, Some((page, view))) => {
                         v["to_page"] = json!(page + 1);
                         if let Some(d) = doc.info.pages.get(page).and_then(|p| crate::destination(view, p)) {
@@ -157,7 +166,7 @@ impl Automation {
                         match action {
                             LinkAction::Page { zoom, .. } => v["zoom"] = zoom_value(*zoom),
                             LinkAction::Other(_) => v["named"] = json!(true),
-                            LinkAction::Uri(_) => {}
+                            LinkAction::Uri(_) | LinkAction::Named(_) => {}
                         }
                     }
                     (LinkAction::Page { page, zoom }, None) => {
@@ -305,7 +314,7 @@ impl Automation {
     pub(crate) fn link_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let rect = self.view_rect(a, page)?.ok_or_else(|| bad("link_add needs rect"))?;
-        let action = self.link_action(a, None)?.ok_or_else(|| bad("pass url or to_page"))?;
+        let action = self.link_action(a, None)?.ok_or_else(|| bad("pass url, to_page or menu"))?;
         let style = self.link_style(a, LinkStyle::default())?;
         self.apply(a, Edit::AddLink { page, rect, action, style })
     }
