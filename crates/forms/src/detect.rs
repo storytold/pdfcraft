@@ -7,6 +7,7 @@
 
 use pdfcraft_content::{Matrix, Pieces};
 use pdfcraft_cos::{DecodeBudget, Document, Object};
+use unicode_normalization::char::is_combining_mark;
 
 pub mod raster;
 
@@ -333,10 +334,19 @@ fn mid(r: [f64; 4]) -> f64 {
     (r[1] + r[3]) / 2.0
 }
 
-/// A label's words made into a field name: letters, digits and spaces, no trailing colon.
+/// A label's words made into a field name: letters with their combining marks, digits and spaces,
+/// no trailing colon. A mark that isn't alphabetic (the virama of "हस्ताक्षर", a Thai tone mark, the
+/// accent of a decomposed "é") would otherwise break its word in two. Variation selectors, the
+/// enclosing keycap mark, and stray marks or joiners without a leading letter or digit (what is
+/// left of an emoji sequence) are dropped.
 fn clean(label: &str) -> String {
-    let s: String = label.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '/' { c } else { ' ' }).collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Some marks are alphabetic too (the Thai vowel U+0E31).
+    let visible = |c: char| c.is_alphanumeric() && !is_combining_mark(c) || matches!(c, '-' | '/');
+    let combining_mark = |c: char| is_combining_mark(c) && c != '\u{20E3}';
+    let kept = |c: char| visible(c) || combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}');
+    let s: String =
+        label.chars().filter(|c| !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')).map(|c| if kept(c) { c } else { ' ' }).collect();
+    let s = s.split_whitespace().map(|word| word.trim_start_matches(|c| !visible(c))).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     s.chars().take(40).collect::<String>().trim().to_string()
 }
 

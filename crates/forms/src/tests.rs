@@ -5043,6 +5043,34 @@ fn document_scripts_read_each_name_tree_node_once() {
     assert_eq!(document_scripts_named(&doc), [("init".to_string(), "var ready = true;".to_string())]);
 }
 
+/// A sign inside a word that isn't a letter itself (a virama, a tone mark, a decomposed accent)
+/// doesn't break the word in the field's name. Such signs alone are no name.
+#[test]
+fn detected_names_keep_the_marks_inside_words() {
+    use crate::detect::*;
+    let shapes = Shapes { boxes: vec![[160.0, 400.0, 300.0, 415.0]], rules: Vec::new() };
+    let named = |label: &str| -> Vec<String> {
+        let words = [
+            Word { text: format!("{label}:"), rect: [100.0, 402.0, 150.0, 412.0] },
+            Word { text: "Above".into(), rect: [160.0, 418.0, 200.0, 428.0] },
+        ];
+        detect(&words, &shapes, &[], &[]).into_iter().map(|c| c.name).collect()
+    };
+    let labels = ["हस्ताक्षर", "दर्\u{200D}या", "ที่อยู่", "ชื่อ-นามสกุล", "เลขที่บ้าน ๑/๒", "می\u{200C}خواهم", "Pre\u{301}nom"];
+    for label in labels {
+        assert_eq!(named(label), [label]);
+    }
+    assert_eq!(named("\u{1F469}\u{200D}\u{1F4BB}"), ["Above"], "an emoji leaves its joiner");
+    assert_eq!(named("\u{301}"), ["Above"]);
+    assert_eq!(named("\u{E31}"), ["Above"], "a mark that is alphabetic");
+    assert_eq!(named("☎\u{FE0F}Phone"), ["Phone"], "variation selector after a stripped symbol");
+    assert_eq!(named("1\u{FE0F}\u{20E3} Name"), ["1 Name"], "keycap emoji marks are separators");
+    assert_eq!(named("1\u{E0100} Name"), ["1 Name"], "supplemental variation selector is dropped");
+    assert_eq!(named("葛\u{E0100}城"), ["葛城"], "ideographic variation selector inside a word does not split it");
+    assert_eq!(named("★\u{301}Phone"), ["Phone"], "stray combining mark after a stripped symbol");
+    assert_eq!(named("\u{1F469}\u{200D}Phone"), ["Phone"], "stray joiner after a stripped emoji");
+}
+
 #[test]
 fn detection_names_check_boxes_from_the_nearer_neighbouring_label() {
     use crate::detect::*;
