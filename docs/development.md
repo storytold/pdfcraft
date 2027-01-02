@@ -203,6 +203,31 @@ of each step in the report. Leave out personal documents, file paths and downloa
 The presence of the attribute alone does not establish why macOS showed the warning.
 If you are unsure about a document’s origin, leave it closed.
 
+### A downloaded PDF set to always open with PdfCraft
+
+One cause is known (#6062). macOS refuses to open a PDF from Finder when all of these hold:
+
+- the PDF has a quarantine attribute, as a browser or mail download does;
+- the PDF has its own **Always Open With** choice (the `com.apple.LaunchServices.OpenWith`
+  attribute) that names PdfCraft, without the mark macOS adds when it records that choice
+  itself;
+- another app, such as Preview, opens PDFs in general.
+
+macOS then shows “Apple could not verify … is free of malware” and offers **Move to Trash**
+and **Done**. The warning does not necessarily mean the PDF is damaged: in the cases
+observed, its bytes did not change, and PdfCraft never receives it. Choose **Done**. The
+same happens with other apps that are not Apple's, so it is not a PdfCraft setting.
+
+To open such a PDF by double-click, make PdfCraft the app that opens every PDF: select a PDF
+in Finder, choose **File → Get Info**, pick PdfCraft under **Open with** and press
+**Change All…**. The PDF then opens, with or without its own choice. **File → Open** inside
+PdfCraft does not go through Finder, so it is expected to be unaffected.
+
+Observed on macOS 27.3 with PdfCraft 0.23.2, with the attributes written from Terminal.
+Which mark Finder's own **Always Open With** leaves on the file was not checked, nor was
+**File → Open** with a PDF that meets all three conditions, and earlier macOS versions are
+reported to differ (#3371).
+
 ## Renderer fallback
 
 PdfCraft draws with wgpu, and starts again with eframe's own OpenGL renderer (glow) when wgpu fails
