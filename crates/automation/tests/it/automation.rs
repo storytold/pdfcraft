@@ -18934,3 +18934,35 @@ fn extract_delete_requires_a_destination_and_preserves_its_output() {
         assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
 }
+
+#[test]
+fn signature_lock_distinguishes_an_absent_rule_from_an_unreadable_one() {
+    // Original form built here with direct and indirect lock dictionaries.
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 10 0 R 11 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /FT /Sig /T (approval) /Lock 8 0 R >>",
+        "<< /FT /Sig /T (receipt) >>",
+        "<< /FT /Sig /T (final) /Lock << /Action /All >> >>",
+        "<< /FT /Sig /T (broken) /Lock << /Action /Include /Fields [(approval) 1] >> >>",
+        "<< /Action /Exclude /Fields [9 0 R (final) (final)] >>",
+        "(receipt)",
+        "<< /FT /Sig /T (explicit) /Lock null >>",
+        "<< /FT /Sig /T (indirect) /Lock 12 0 R >>",
+        "null",
+    ]);
+    let dir = workdir("signature-field-lock");
+    std::fs::write(dir.join("locks.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "locks.pdf" }))["doc"].clone();
+    let args = |field: &str| json!({ "doc": doc, "field": field });
+    let approval = ok(&mut a, "form_signature_lock", args("approval"));
+    assert_eq!(approval["action"], "exclude");
+    assert_eq!(approval["fields"], json!(["final", "receipt"]));
+    for field in ["receipt", "explicit", "indirect"] {
+        assert_eq!(ok(&mut a, "form_signature_lock", args(field))["action"], "none");
+    }
+    assert_eq!(ok(&mut a, "form_signature_lock", args("final"))["action"], "all");
+    assert!(a.call("form_signature_lock", &args("broken")).is_err());
+}

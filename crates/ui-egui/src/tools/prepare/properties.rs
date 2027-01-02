@@ -171,6 +171,9 @@ pub(super) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, shared: Shared<'_>) ->
         FieldTab::Actions => actions_tab(ui, d),
         FieldTab::Options => options_tab(ui, d),
     });
+    if d.tab == FieldTab::General && d.kind == FormFieldKind::Signature {
+        signature_lock(ui, d.signature_lock.as_deref());
+    }
     // Comb holds whichever tab set it.
     d.settle_comb();
 
@@ -178,6 +181,37 @@ pub(super) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, shared: Shared<'_>) ->
         Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
     }
     !waiting
+}
+
+fn signature_lock(ui: &mut egui::Ui, lock: Option<&pdfcraft_engine::sign::pdf::SignatureLock>) {
+    use pdfcraft_engine::sign::pdf::SignatureLock;
+    Text::new(tl!("Configured field lock")).show(ui);
+    let Some(lock) = lock else {
+        Text::new(tl!("Cannot read the signature field lock.")).show(ui);
+        return;
+    };
+    let (summary, names): (_, &[String]) = match lock {
+        SignatureLock::Unspecified => (tl!("No field lock is configured."), &[]),
+        SignatureLock::All => (tl!("Lock all fields when signed."), &[]),
+        SignatureLock::Include(names) if names.is_empty() => (tl!("Lock no fields when signed."), &[]),
+        SignatureLock::Exclude(names) if names.is_empty() => (tl!("Lock all fields when signed."), &[]),
+        SignatureLock::Include(names) => (tl!("Lock only the listed fields when signed."), names),
+        SignatureLock::Exclude(names) => (tl!("Lock all fields except the listed fields when signed."), names),
+    };
+    Text::new(summary).show(ui);
+    if !names.is_empty() {
+        Text::new(tl!("Each name also covers its child fields.")).show(ui);
+        let rows: Vec<usize> = (0..names.len()).collect();
+        let source = keyed(&rows, |row: &usize| *row);
+        List::<usize>::new(tl!("Fields in the lock rule")).select(SelectMode::None).sizing(Sizing::Content).natural_height(true).show_items(
+            ui,
+            &source,
+            &mut |row, _| {
+                let name = names.get(*row).cloned().unwrap_or_default();
+                ListRow::new(name.clone()).tooltip(name)
+            },
+        );
+    }
 }
 
 fn general_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {

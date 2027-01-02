@@ -877,6 +877,20 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_annot::props(&e.cos, page, index))
     }
 
+    /// The current form's lock setting, independent of the validity of any signature.
+    pub fn signature_lock(&self, name: &str) -> Result<pdfcraft_sign::pdf::SignatureLock, &'static str> {
+        let mut fields = self.form.iter().filter(|f| f.name == name);
+        let field = fields.next().ok_or("No field has that name.")?;
+        if fields.next().is_some() {
+            return Err("Several fields have that name.");
+        }
+        if field.kind != FormFieldKind::Signature {
+            return Err("Choose a signature field.");
+        }
+        let editor = self.editor.as_ref().ok_or("The form is unavailable.")?;
+        pdfcraft_sign::pdf::signature_lock(&editor.cos, field.obj)
+    }
+
     /// A form field's Appearance-tab look (borders, colours, font).
     pub fn field_look(&self, name: &str) -> Option<pdfcraft_forms::Look> {
         let e = self.editor.as_ref()?;

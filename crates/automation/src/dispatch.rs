@@ -766,6 +766,7 @@ impl Automation {
                 out
             }
             "form_fields" => self.form_fields(&a)?,
+            "form_signature_lock" => self.form_signature_lock(&a)?,
             "form_fill" => self.form_fill(&a)?,
             "form_focus" => self.form_focus(&a)?,
             "form_set_image" => self.form_set_image(&a)?,
