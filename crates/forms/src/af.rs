@@ -422,6 +422,8 @@ mod pm_marker_tests {
             assert_eq!(format_value(&f, typed), shown, "{typed}");
         }
         assert_eq!(parse_date("2026 05 Sep. 5:30", "yyyy dd mmm HH:MM").map(|d| d.hh), Some(5), "a dot after \"Sep\" is no PM marker");
+        let attached = parse_date("5:30 a.m.May 8 2026", "h:MM tt mmm d yyyy").map(|d| (d.hh, d.m, d.d));
+        assert_eq!(attached, Some((5, 5, 8)), "a month right after the marker");
     }
 
     /// Hungarian writes Friday "P": the marker is not that day, and that day is not the marker.

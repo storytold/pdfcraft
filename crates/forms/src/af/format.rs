@@ -392,7 +392,10 @@ fn undotted_marker(text: &str) -> Cow<'_, str> {
         let (before, after) = (&text[..i], &text[i + 1..]);
         let Some(rest) = after.strip_prefix('.').and_then(|r| r.trim_start().strip_prefix(['m', 'M'])) else { continue };
         if before.trim_end().ends_with(|c: char| c.is_ascii_digit()) && !rest.starts_with(char::is_alphabetic) {
-            return Cow::Owned(format!("{before}{letter}m{}", rest.strip_prefix('.').unwrap_or(rest)));
+            let rest = rest.strip_prefix('.').unwrap_or(rest);
+            // The dot also set the marker apart from a word right after it ("5:30 a.m.May 8").
+            let space = if rest.starts_with(char::is_alphabetic) { " " } else { "" };
+            return Cow::Owned(format!("{before}{letter}m{space}{rest}"));
         }
     }
     Cow::Borrowed(text)
