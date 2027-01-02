@@ -1946,8 +1946,10 @@ fn bold_numbers_at_body_size_are_no_headings() {
     let scope = export(&[("2.1", 72.0), ("Scope", 95.0)], 10.0);
     assert!(heading(&scope).is_some_and(|h| h.contains("2.1") && h.contains("Scope")), "{scope}");
     // Set a tab away from its title, the number is a paragraph of its own (#12050).
-    let tabbed = export(&[("2.1.2", 72.0), ("History", 121.0)], 10.0);
-    assert!(heading(&tabbed).is_some_and(|h| h.contains("2.1.2")), "{tabbed}");
+    for number in ["2.1.2", "२.१"] {
+        let tabbed = export(&[(number, 72.0), ("History", 121.0)], 10.0);
+        assert!(heading(&tabbed).is_some_and(|h| h.contains(number)), "{tabbed}");
+    }
     let in_pieces = export(&[("2", 72.0), (".1", 92.0), ("Scope", 141.0)], 10.0);
     assert!(heading(&in_pieces).is_some_and(|h| h.contains(".1")), "{in_pieces}");
     let large = export_sized(&[("12", 72.0, 10.0), ("34", 121.0, 14.0)]);

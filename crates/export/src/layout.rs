@@ -296,7 +296,7 @@ fn numbers_a_heading(paragraphs: &[Vec<Run>], i: usize, body: f64) -> bool {
     let (Some(from), Some(to)) = (number.first().map(|r| r.block), number.last().map(|r| r.block)) else { return false };
     let text: String = number.iter().map(|r| r.text.as_str()).collect();
     let text = text.trim().trim_end_matches(['.', ')']);
-    if !text.split('.').all(|part| (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())) {
+    if !text.split('.').all(|part| (1..=2).contains(&part.chars().count()) && part.chars().all(char::is_numeric)) {
         return false;
     }
     let ([_, y0, _, y1], x1) = (from.rect, to.rect[2]);
