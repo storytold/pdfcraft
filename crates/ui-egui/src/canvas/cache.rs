@@ -71,11 +71,20 @@ impl DocView {
             || self.session.placed.iter().any(|p| matches!(p.picture, TextureState::Loading { .. } | TextureState::Missing))
     }
 
-    /// Re-render every page and text layer (the document's appearance changed, e.g. a layer
-    /// was toggled). Out-of-date pictures stay on screen until their replacements arrive, so the
+    /// Re-render every page and text layer (the document's content changed, e.g. by undo or a
+    /// signature). Out-of-date pictures stay on screen until their replacements arrive, so the
     /// view never flashes blank.
     pub fn invalidate_content(&mut self) {
-        // Undo, redo and other document-wide changes: a released drawing's preview would be a ghost.
+        // Undo, redo and other document-wide changes: a finished measurement's drawing would be a ghost.
+        self.session.measure.settling.clear();
+        self.invalidate_display();
+    }
+
+    /// Re-render every page and text layer because only how the document is shown changed (a layer or
+    /// the comments' visibility, the reading colours, signature captions), not what it holds. As
+    /// `invalidate_content`, but a finished measurement stays drawn until a picture that has it arrives.
+    pub fn invalidate_display(&mut self) {
+        // A released drawing's preview would be a ghost.
         self.session.comments.settling.clear();
         self.revisions.bump_all();
         self.session.forms.unbaked.clear();
