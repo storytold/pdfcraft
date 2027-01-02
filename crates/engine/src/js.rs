@@ -2431,6 +2431,7 @@ mod widget_budget_review_tests {
             obj: widget.obj,
             kind: FieldKind::Text,
             value: vec![],
+            value_unread: false,
             default: vec![],
             flags: 0,
             max_len: None,
