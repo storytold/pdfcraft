@@ -17,6 +17,17 @@ fn effect(ctx: &mut Context, e: XfaEffect) -> JsResult<()> {
     Ok(())
 }
 
+fn data_objects(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let items = {
+        let host = host(ctx)?.borrow();
+        if host.doc.data_objects_refused {
+            return Err(crate::error("the document's embedded-file metadata exceeds the script limit"));
+        }
+        host.doc.data_objects.clone()
+    };
+    crate::data_objects::list(&items, ctx)
+}
+
 /// `event.target.exportDataObject(…)`: the document asks to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
@@ -208,7 +219,7 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
-/// `numPages` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
+/// `numPages`, `dataObjects` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
 /// with `_name` for each repeatable one's instance manager.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
@@ -266,7 +277,9 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // document's `numPages` reads the count `xfa.layout.pageCount()` gives, through the same
     // function.
     let page_count = function(ctx, NativeFunction::from_fn_ptr(layout_page_count));
+    let attachments = function(ctx, NativeFunction::from_fn_ptr(data_objects));
     let acrobat_doc = ObjectInitializer::new(ctx)
+        .accessor(js_string!("dataObjects"), Some(attachments), None, rw)
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
         .build();

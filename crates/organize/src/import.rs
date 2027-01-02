@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::{INHERITABLE, OrganizeError, pages_root, rebuild, walk};
 
@@ -536,25 +536,58 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
 
 /// All (key, value) pairs of a name tree, in order, each node read once.
 pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, out: &mut Vec<(Vec<u8>, Object)>) {
+    let _ = visit_name_tree_entries(src, node, depth, seen, &mut None, &mut |key, value| {
+        out.push((key.bytes.clone(), value.clone()));
+        Some(())
+    });
+}
+
+/// The same bounded-depth walk, reading entries in place. The visitor returns `None` to stop.
+pub(crate) fn visit_name_tree_entries(
+    src: &Document,
+    node: &Object,
+    depth: u8,
+    seen: &mut HashSet<ObjRef>,
+    remaining: &mut Option<usize>,
+    visit: &mut impl FnMut(&PdfString, &Object) -> Option<()>,
+) -> Option<()> {
+    // Charge every child slot, including repeated references. Ordinary callers
+    // skip deep branches, but a bounded snapshot must never return a partial list.
+    if let Some(left) = remaining {
+        *left = left.checked_sub(1)?;
+        if depth > 32 {
+            return None;
+        }
+    }
     if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
-        return;
+        return Some(());
     }
     #[cfg(test)]
     crate::work(1);
     let node = src.resolve(node);
-    let Some(d) = node.as_dict() else { return };
-    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n)).and_then(|n| n.as_array().cloned()) {
+    let Some(d) = node.as_dict() else { return Some(()) };
+    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n))
+        && let Some(names) = names.as_array()
+    {
+        if let Some(left) = remaining {
+            *left = left.checked_sub(names.len().div_ceil(2))?;
+        }
         for pair in names.chunks(2) {
             if let [k, v] = pair
                 && let Some(k) = src.resolve(k).as_string()
             {
-                out.push((k.bytes.clone(), v.clone()));
+                visit(k, v)?;
             }
         }
     }
-    for k in d.get(b"Kids").map(|k| src.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default() {
-        name_tree_entries(src, &k, depth + 1, seen, out);
+    if let Some(kids) = d.get(b"Kids").map(|k| src.resolve(k))
+        && let Some(kids) = kids.as_array()
+    {
+        for kid in kids {
+            visit_name_tree_entries(src, kid, depth + 1, seen, remaining, visit)?;
+        }
     }
+    Some(())
 }
 
 /// Register copied optional content groups in the destination's `/OCProperties`, keeping each

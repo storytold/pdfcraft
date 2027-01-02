@@ -481,6 +481,42 @@ pub struct JsRunner {
     last_snapshot: Option<std::sync::Arc<Vec<pdfcraft_js::FieldState>>>,
 }
 
+/// The shared PDF time reader validates the calendar but is permissive about
+/// missing digits and offsets. Keep an invalid metadata date unknown.
+pub(crate) fn attachment_date(value: Option<String>) -> Option<i64> {
+    let value = value?;
+    let digits = value.strip_prefix("D:").unwrap_or(&value);
+    let (fields, zone) = digits.split_at_checked(14).unwrap_or((digits, ""));
+    if !matches!(fields.len(), 4 | 6 | 8 | 10 | 12 | 14) || !fields.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if !matches!(zone, "" | "Z") {
+        let zone = zone.strip_suffix('\'').unwrap_or(zone);
+        let [b'+' | b'-', h1, h2, b'\'', b'0'..=b'5', b'0'..=b'9'] = zone.as_bytes() else { return None };
+        if !matches!((*h1, *h2), (b'0'..=b'1', b'0'..=b'9') | (b'2', b'0'..=b'3')) {
+            return None;
+        }
+    }
+    pdfcraft_sign::der::time_from_pdf(&value).map(|date| date.unix())
+}
+
+/// Document and XFA scripts see the same bounded, read-only snapshot.
+pub(crate) fn data_objects(cos: &pdfcraft_cos::Document) -> Option<std::sync::Arc<[pdfcraft_js::DataObjectInfo]>> {
+    let items = pdfcraft_organize::attachment_metadata(cos)?
+        .into_iter()
+        .map(|data| pdfcraft_js::DataObjectInfo {
+            name: data.name,
+            path: data.path,
+            description: data.description,
+            mime_type: data.mime_type,
+            size: data.size,
+            creation_date: attachment_date(data.creation_date),
+            mod_date: attachment_date(data.mod_date),
+        })
+        .collect();
+    Some(items)
+}
+
 impl JsRunner {
     pub(crate) fn invalidate_field_snapshots(&mut self) {
         self.snapshot_fields.clear();
@@ -574,11 +610,16 @@ impl JsRunner {
         let pages = pdfcraft_model::pages(cos);
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
+        let data_objects = data_objects(cos);
+        let data_objects_refused = data_objects.is_none();
+        let data_objects = data_objects.unwrap_or_default();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
+            data_objects,
+            data_objects_refused,
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
             xfa,

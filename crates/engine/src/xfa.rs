@@ -681,11 +681,18 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
         self.session.get_or_insert_with(|| {
+            let data_objects = crate::js::data_objects(self.doc);
+            let doc_info = XfaDoc {
+                page_count: self.run.page_count,
+                highlight: self.run.highlight,
+                data_objects_refused: data_objects.is_none(),
+                data_objects: data_objects.unwrap_or_default(),
+                ..Default::default()
+            };
             let session = XfaSession::new(doc_info).with_time_scale(scale);
             #[cfg(not(target_arch = "wasm32"))]
             let session = match prompts {
