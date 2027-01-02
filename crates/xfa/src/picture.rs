@@ -5,6 +5,17 @@ use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
 use crate::layout::date_pattern;
 use crate::model::{Template, Ui};
 
+/// Numeric French styles from XFA 3.3 pp. 1155–1156, 1158. Expand only a whole,
+/// explicitly localized clause. Other date and time styles need names or a zone.
+pub(crate) fn expand_predefined(clause: &str) -> &str {
+    match clause.trim() {
+        "date.short(fr_FR){}" => "date(fr_FR){DD/MM/YY}",
+        "time.short(fr_FR){}" => "time(fr_FR){HH:MM}",
+        "time.medium(fr_FR){}" | "time.default(fr_FR){}" => "time(fr_FR){HH:MM:SS}",
+        _ => clause,
+    }
+}
+
 /// The alternatives of a picture clause: its parts between `|`s that aren't inside braces or
 /// quotes.
 pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
@@ -58,7 +69,7 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
 /// locale, `date(en_US){…}`), or a bare pattern, which a date field reads as a date. A clause of
 /// another category (`text{…}`, `num{…}`, `time{…}`) is not, whatever its letters.
 fn is_date_clause(clause: &str) -> bool {
-    let clause = clause.trim();
+    let clause = expand_predefined(clause).trim();
     // date_letters reads only the first braced pattern. A compound picture must
     // neither accept a partial input nor become the destination of a rewrite.
     let Some((head, body)) = clause.split_once('{') else { return true };
@@ -96,6 +107,40 @@ mod tests {
              </subform></template></xdp:xdp>"
         );
         crate::parse(&xml).expect("valid template").0
+    }
+
+    #[test]
+    fn french_short_dates_work_on_both_sides_of_an_edit_alternative() {
+        let tpl = tpl_with_pictures(&[("day", "date.short(fr_FR){}|date{YYYYMMDD}"), ("other", "date{YYYY-MM-DD}|date.short(fr_FR){}")]);
+        assert_eq!(typed_date(&tpl, "form[0].day[0]", "20240703").as_deref(), Some("03/07/24"));
+        assert_eq!(typed_date(&tpl, "form[0].other[0]", "03/07/24").as_deref(), Some("2024-07-03"));
+        assert_eq!(typed_date(&tpl, "form[0].day[0]", "19010703"), None, "a two-digit year would change the century");
+    }
+
+    #[test]
+    fn french_numeric_styles_show_the_first_alternative_in_fields_and_scripts() {
+        let date = "date.short(fr_FR){}|date{YYYYMMDD}";
+        let short = "time.short(fr_FR){}|time{HHMM}";
+        let tpl = tpl_with_pictures(&[("day", date), ("clock", short)]);
+        let form = crate::layout(&tpl, None).unwrap();
+        let patterns: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                crate::layout::Item::Widget(w) => Some(&w.kind),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(patterns.as_slice(), [crate::layout::WidgetKind::Date(d), crate::layout::WidgetKind::Time(t)] if d == "dd/mm/yy" && t == "HH:MM")
+        );
+        assert_eq!(crate::formatted_value(date, "2024-07-03").as_deref(), Some("03/07/24"));
+        assert_eq!(crate::formatted_value(short, "170352").as_deref(), Some("17:03"));
+        for picture in ["time.medium(fr_FR){}", "time.default(fr_FR){}"] {
+            assert_eq!(crate::formatted_value(picture, "170352").as_deref(), Some("17:03:52"));
+        }
+        assert_eq!(crate::formatted_value("time.long(fr_FR){}", "170352"), None);
+        assert_eq!(crate::formatted_value("time.short(fr_FR){} date{YYYY}", "170352"), None);
     }
 
     #[test]
