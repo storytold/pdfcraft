@@ -339,6 +339,11 @@ pub enum Request {
     /// `this.resetForm([names])` (empty: every field).
     Reset(Vec<String>),
     Print,
+    /// The inclusive zero-based page range supplied to `Doc.print`. Still requires confirmation.
+    PrintPages {
+        first: usize,
+        last: usize,
+    },
     /// `this.pageNum = n` (0-based).
     GoToPage(usize),
     LaunchUrl(String),

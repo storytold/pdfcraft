@@ -8248,6 +8248,18 @@ fn form_calculations_cannot_print_but_buttons_and_console_can() {
 }
 
 #[test]
+fn automatic_field_print_ranges_still_require_a_button() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("this.print({nStart:0});".into()) }).unwrap();
+    s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.requests.is_empty());
+    assert!(out.console.iter().any(|line| line.contains("Print") && line.contains("ignored")));
+}
+
+#[test]
 fn edit_history_does_not_replay_field_script_side_effects() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

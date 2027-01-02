@@ -56,6 +56,10 @@ impl PdfCraftApp {
 
     /// Open the Print dialog, preselecting the default printer and reading papers in the background.
     pub fn open_print(&mut self) {
+        self.open_print_range(None);
+    }
+
+    pub(crate) fn open_print_range(&mut self, range: Option<(usize, usize)>) {
         let Some((i, id)) = self.active_ids() else { return };
         #[cfg(not(target_arch = "wasm32"))]
         let (printers, listening) = if self.printer_source.is_some() {
@@ -148,7 +152,20 @@ impl PdfCraftApp {
         let looking = still_looking(&self.print_draft, state.discovering());
         state.settings = settings_of(&self.print_draft, looking);
 
-        let Some((sizes, _)) = self.page_geometry(id) else { return };
+        let Some((sizes, labels)) = self.page_geometry(id) else { return };
+        if let Some((first, last)) = range {
+            let text = pdfcraft_engine::js::print_range(first, last);
+            // Even "(2)" or "(1)-(3)" can itself be a page label. In that case select
+            // the actual pages directly so a label cannot redirect the request.
+            let pages = print::select_pages(sizes.len(), Some(&text), &labels, print::Subset::All, false);
+            if pages.is_ok_and(|pages| pages.into_iter().eq(first..=last)) {
+                self.print_draft.which = Which::Range;
+                self.print_draft.range = text;
+            } else {
+                self.print_draft.which = Which::Selected;
+                self.print_draft.selected = (first..=last).take(sizes.len()).collect();
+            }
+        }
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);

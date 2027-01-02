@@ -7,6 +7,7 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
     match r {
         R::Reset(n) => json!({ "reset": n }),
         R::Print => json!({ "print": true }),
+        R::PrintPages { first, last } => json!({ "print": true, "pages": pdfcraft_engine::js::print_range(*first, *last) }),
         R::GoToPage(p) => json!({ "page": p + 1 }),
         R::LaunchUrl(u) => json!({ "url": u }),
         R::Submit(u) => json!({ "submit": u }),

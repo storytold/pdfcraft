@@ -298,9 +298,21 @@ pub enum LayerOp {
 /// Recognise the common one-line button scripts.
 pub fn button_script(js: &str) -> ButtonAction {
     let t = js.trim();
-    // Print takes an options object whose contents don't change what PdfCraft does.
-    if t.starts_with("this.print(") || t.starts_with("print(") || t.contains(";this.print(") || t.contains("; this.print(") {
+    // Only a plain dialog request is a named action. Preserve page expressions
+    // and the rest of a button script for the JavaScript host.
+    let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+    if matches!(compact.trim_end_matches(';'), "this.print()" | "print()" | "this.print({bUI:true})" | "print({bUI:true})") {
         return ButtonAction::Named("Print".into());
+    }
+    // The following native recognizers search anywhere in the script. A
+    // second action must not swallow a print call and its page expressions.
+    if t.contains("print")
+        && calc::js_tokens(t).0.windows(2).any(|pair| {
+            let (range, kind) = &pair[0];
+            *kind == calc::Js::Ident && &t[range.clone()] == "print" && pair[1].1 == calc::Js::Punct('(')
+        })
+    {
+        return ButtonAction::Script(t.to_string());
     }
     if let Some(args) = call(t, "this.resetForm").or_else(|| call(t, "resetForm")) {
         let fields = match args.first() {
@@ -316,7 +328,6 @@ pub fn button_script(js: &str) -> ButtonAction {
     if let Some(u) = call(t, "app.launchURL").and_then(|args| args.first().and_then(Arg::string)) {
         return ButtonAction::Uri(u);
     }
-    let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.trim_end_matches(';') == "event.target.buttonImportIcon()" {
         return ButtonAction::ImportIcon;
     }
@@ -331,6 +342,14 @@ pub fn button_script(js: &str) -> ButtonAction {
 #[cfg(test)]
 mod button_tests {
     use super::*;
+
+    #[test]
+    fn print_and_other_actions_run_together() {
+        for script in ["this.print({nStart:1}); app.alert('Done');", "this.resetForm(); print /* current page */ (this.pageNum);"] {
+            assert_eq!(button_script(script), ButtonAction::Script(script.into()));
+        }
+        assert_eq!(button_script("app.alert('print()');"), ButtonAction::Alert("print()".into()));
+    }
 
     #[test]
     fn common_button_scripts_are_recognised() {
