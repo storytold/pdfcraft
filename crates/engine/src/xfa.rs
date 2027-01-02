@@ -1435,7 +1435,9 @@ pub(crate) fn relayout_changed_text(
 /// no copy of every field's value.
 fn value_unchanged(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, v: Option<&pdfcraft_cos::Object>) -> bool {
     use pdfcraft_cos::Object as O;
-    let text = f.kind == pdfcraft_forms::FieldKind::Text;
+    use pdfcraft_forms::FieldKind as K;
+    let text = f.kind == K::Text;
+    let button = matches!(f.kind, K::CheckBox | K::Radio);
     let first = f.value.first().map_or("", String::as_str);
     // The value is the one string `is` accepts.
     let one = |is: &dyn Fn(&str) -> bool| if text { is(first) } else { matches!(f.value.as_slice(), [old] if is(old)) };
@@ -1470,7 +1472,7 @@ fn value_unchanged(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, v: O
             }
             if text { none } else { old.next().is_none() }
         }
-        Some(O::Name(n)) if n.as_slice() == b"Off" => none,
+        Some(O::Name(n)) if button && n.as_slice() == b"Off" => none,
         Some(O::Name(n)) => {
             let n = String::from_utf8_lossy(n);
             one(&|old| old == n)
@@ -2123,6 +2125,11 @@ mod tests {
         assert!(!same(&mut doc, K::Combo, &["Two"], Some(s("Three"))));
         assert!(!same(&mut doc, K::Combo, &[], Some(s("Two"))));
         assert!(!same(&mut doc, K::Combo, &["Two"], None));
+        // A name is a value of theirs too, Off included.
+        for kind in [K::Text, K::Combo] {
+            assert!(same(&mut doc, kind, &["Off"], Some(O::name("Off"))));
+            assert!(!same(&mut doc, kind, &[], Some(O::name("Off"))));
+        }
         // List box: every pick, in order, by count; non-strings in the array are skipped.
         let picks = |v: &[&str]| O::Array(v.iter().map(|t| s(t)).collect());
         assert!(same(&mut doc, K::List, &["a", "b"], Some(picks(&["a", "b"]))));
