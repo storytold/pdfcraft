@@ -115,6 +115,17 @@ pub enum Edit {
         path: Vec<usize>,
         title: String,
     },
+    /// Change the stated properties of layers (optional content groups), named by object number
+    /// and generation as the inspection lists them: name, default state, lock, print and export.
+    SetLayerProperties {
+        layers: Vec<(u32, u16)>,
+        edit: pdfcraft_layers::LayerEdit,
+    },
+    /// Add an empty layer with these properties (`edit.name` is unused).
+    AddLayer {
+        name: String,
+        edit: pdfcraft_layers::LayerEdit,
+    },
     /// Delete a bookmark and the bookmarks under it.
     DeleteBookmark {
         path: Vec<usize>,

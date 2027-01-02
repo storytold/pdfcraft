@@ -38,6 +38,8 @@ pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("bookmark.collapse_all", "Collapse all bookmarks", "chevrons-up"),
     ("bookmark.expand_level", "Expand top-level bookmarks", "chevron_down"),
     ("layers.reset_visibility", "Reset to Initial Visibility", "layers"),
+    ("layers.properties", "Layer Properties…", "layers"),
+    ("layers.new", "New Layer…", "layers"),
     (PANEL, "Side panel", "panel-right"),
     (DOCUMENT, "Switch to document", "file"),
     ("tool.group", "Tool group", "wrench"),

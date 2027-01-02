@@ -1,0 +1,249 @@
+//! Editing values that may be direct or indirect. [`Slot`] edits either in place and writes an
+//! indirect one back only when it changed, unless another owner shares it ([`Shared`]).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+use crate::LayerError;
+
+/// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
+const MAX_REF_HOPS: usize = 32;
+
+/// The object an entry's value lives in, following a chain of references to the last one.
+/// `None` for a dangling reference or a chain that does not end.
+pub(crate) fn chase(doc: &Document, head: ObjRef) -> Option<(ObjRef, Arc<Object>)> {
+    let mut at = head;
+    let mut object = doc.get(at);
+    for _ in 0..MAX_REF_HOPS {
+        match &*object {
+            Object::Ref(next) => {
+                at = *next;
+                object = doc.get(at);
+            }
+            Object::Null => return None,
+            _ => return Some((at, object)),
+        }
+    }
+    None
+}
+
+/// The objects that hold the values of more than one of the entries describing a configuration
+/// (`/OCGs`, `/Order`, `/ON`, `/OFF`, `/Locked`, `/AS` and the usage applications in it), so a
+/// change to one of them must not show through the others. Everything is shared in
+/// [`Self::everything`].
+pub(crate) struct Shared {
+    all: bool,
+    objects: HashSet<ObjRef>,
+}
+
+impl Shared {
+    pub(crate) fn nothing() -> Self {
+        Self { all: false, objects: HashSet::new() }
+    }
+
+    /// Nothing is written in place: for dictionaries that describe one layer, where an object
+    /// that looks private may be another layer's too.
+    pub(crate) fn everything() -> Self {
+        Self { all: true, objects: HashSet::new() }
+    }
+
+    /// The objects named more than once by `ocp` (the catalog's `/OCProperties`), its default
+    /// configuration `/D` and its alternate configurations in `/Configs`, the configurations
+    /// themselves included. When `/Order` is too large or too deep to read whole, or the
+    /// entries to read run past one budget for all the configurations, everything counts as
+    /// shared.
+    pub(crate) fn of(doc: &Document, ocp: &Dict) -> Self {
+        let mut seen = HashSet::new();
+        let mut shared = HashSet::new();
+        let mut note = |entry: Option<&Object>| {
+            if let Some(Object::Ref(head)) = entry
+                && let Some((at, _)) = chase(doc, *head)
+                && !seen.insert(at)
+            {
+                shared.insert(at);
+            }
+        };
+        let mut whole = true;
+        let mut budget = MAX_ORDER_ENTRIES;
+        note(ocp.get(b"OCGs"));
+        note(ocp.get(b"D"));
+        if let Some(config) = ocp.get(b"D").map(|d| doc.resolve(d))
+            && let Some(config) = config.as_dict()
+        {
+            whole &= note_config(doc, config, &mut note, &mut budget);
+        }
+        // The alternate configurations name lists the default one may name too.
+        let alternates = ocp.get(b"Configs").map(|c| doc.resolve(c));
+        let alternates = alternates.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
+        whole &= alternates.len() <= MAX_CONFIGS;
+        for alternate in alternates.iter().take(MAX_CONFIGS) {
+            note(Some(alternate));
+            if let Some(alternate) = doc.resolve(alternate).as_dict() {
+                whole &= note_config(doc, alternate, &mut note, &mut budget);
+            }
+        }
+        Self { all: !whole, objects: shared }
+    }
+
+    fn holds(&self, object: ObjRef) -> bool {
+        self.all || self.objects.contains(&object)
+    }
+}
+
+/// Notes the objects one configuration's entries, the arrays nested in its `/Order`, its radio
+/// button groups and its usage applications' groups and categories name, spending `budget` on the
+/// entries it reads. Whether all of it was read.
+fn note_config(doc: &Document, config: &Dict, note: &mut impl FnMut(Option<&Object>), budget: &mut usize) -> bool {
+    for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS", b"RBGroups"] {
+        note(config.get(key));
+    }
+    // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
+    let (nested, whole) = order_arrays(doc, config.get(b"Order"), budget);
+    for nested in nested {
+        note(Some(&nested));
+    }
+    for key in [&b"RBGroups"[..], b"AS"] {
+        let entries = config.get(key).map(|a| doc.resolve(a));
+        for entry in entries.as_deref().and_then(Object::as_array).into_iter().flatten() {
+            let Some(rest) = budget.checked_sub(1) else { return false };
+            *budget = rest;
+            note(Some(entry));
+            if key == b"AS"
+                && let Some(application) = doc.resolve(entry).as_dict()
+            {
+                note(application.get(b"OCGs"));
+                note(application.get(b"Category"));
+            }
+        }
+    }
+    whole
+}
+
+/// Most entries read from `/Order`, and how deep its arrays nest.
+const MAX_ORDER_ENTRIES: usize = 65_536;
+const MAX_ORDER_DEPTH: usize = 32;
+/// Most alternate configurations looked at.
+const MAX_CONFIGS: usize = 1024;
+
+/// The references to arrays that `order` (the `/Order` entry) holds at any depth of nesting, and
+/// whether all of `/Order` was read (not stopped by the entry or depth limit).
+fn order_arrays(doc: &Document, order: Option<&Object>, budget: &mut usize) -> (Vec<Object>, bool) {
+    let mut whole = true;
+    let mut found = Vec::new();
+    let mut pending: Vec<(Arc<Object>, usize)> = order.map(|o| (doc.resolve(o), 0)).into_iter().collect();
+    while let Some((array, depth)) = pending.pop() {
+        for item in array.as_array().into_iter().flatten() {
+            let Some(rest) = budget.checked_sub(1) else { return (found, false) };
+            *budget = rest;
+            let inner = doc.resolve(item);
+            if inner.as_array().is_none() {
+                continue;
+            }
+            if matches!(item, Object::Ref(_)) {
+                found.push(item.clone());
+            }
+            if depth < MAX_ORDER_DEPTH {
+                pending.push((inner, depth + 1));
+            } else {
+                whole = false;
+            }
+        }
+    }
+    (found, whole)
+}
+
+/// Where an indirect entry's value lives: `head` is the reference the entry holds, `at` the
+/// object at the end of its chain, `before` what that object held.
+struct Target {
+    head: ObjRef,
+    at: ObjRef,
+    before: Arc<Object>,
+    shared: bool,
+}
+
+impl Target {
+    /// Whether `value` goes into the parent directly instead of into the object: it is not the
+    /// kind of thing the object holds (the object is left alone), or the object is shared and
+    /// the value differs from it.
+    fn detaches(&self, value: &Object) -> bool {
+        std::mem::discriminant(&*self.before) != std::mem::discriminant(value) || (self.shared && *self.before != *value)
+    }
+}
+
+/// A value taken out of a dictionary entry for editing.
+pub(crate) struct Slot {
+    target: Option<Target>,
+    pub(crate) value: Object,
+}
+
+impl Slot {
+    /// A dangling reference counts as absent, so the edit puts a direct value in its place.
+    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Self {
+        match entry {
+            Some(Object::Ref(head)) => match chase(doc, *head) {
+                Some((at, before)) => {
+                    let target = Target { head: *head, at, shared: shared.holds(at), before: before.clone() };
+                    Self { value: Object::clone(&before), target: Some(target) }
+                }
+                None => Self { target: None, value: Object::Null },
+            },
+            Some(o) => Self { target: None, value: o.clone() },
+            None => Self { target: None, value: Object::Null },
+        }
+    }
+
+    /// The value as a dictionary to edit; anything else is replaced by an empty one.
+    pub(crate) fn into_dict(self) -> DictSlot {
+        let dict = match self.value {
+            Object::Dict(d) => d,
+            _ => Dict::new(),
+        };
+        DictSlot { target: self.target, dict }
+    }
+
+    /// What the parent entry should hold afterwards: the reference it held (its object written
+    /// back if the value changed), or the edited direct value.
+    pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
+        let Some(target) = self.target else { return Ok(self.value) };
+        if target.detaches(&self.value) {
+            return Ok(self.value);
+        }
+        if *target.before != self.value {
+            doc.set_existing(target.at, self.value).map_err(|e| LayerError::Damaged(e.to_string()))?;
+        }
+        Ok(Object::Ref(target.head))
+    }
+
+    /// Whether the entry is a reference to an object of the kind it holds.
+    pub(crate) fn is_indirect(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| !t.detaches(&self.value))
+    }
+}
+
+/// A [`Slot`] known to hold a dictionary.
+pub(crate) struct DictSlot {
+    target: Option<Target>,
+    pub(crate) dict: Dict,
+}
+
+impl DictSlot {
+    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Self {
+        Slot::open(doc, entry, shared).into_dict()
+    }
+
+    pub(crate) fn indirect(doc: &Document, r: ObjRef) -> Self {
+        Slot::open(doc, Some(&Object::Ref(r)), &Shared::nothing()).into_dict()
+    }
+
+    pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
+        Slot { target: self.target, value: Object::Dict(self.dict) }.close(doc)
+    }
+
+    /// Whether this is a dictionary that ends up direct and empty, which its parent can drop.
+    pub(crate) fn empty_direct(&self) -> bool {
+        let value = Object::Dict(self.dict.clone());
+        self.dict.is_empty() && self.target.as_ref().is_none_or(|t| t.detaches(&value))
+    }
+}
