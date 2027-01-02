@@ -284,13 +284,16 @@ impl Scale {
         }
         let areas = format(b"A")?;
         let (area_unit, area_factor) = first(&areas)?;
-        // A decimal mark other than the point is kept with the formats, so readings and angles show it.
-        let plain = [&xs, &distances, &areas]
-            .into_iter()
-            .chain(ys.as_ref())
-            .all(|a| number_format::plain_precision(a).is_some() && a.iter().all(|f| f.decimal == "."));
+        // One editable precision can stand for the arrays only if all their precisions agree.
+        // Preserve different precisions and non-point decimal marks with the original formats.
+        let distance_precision = number_format::plain_precision(&distances);
+        let plain = distance_precision.is_some()
+            && [&xs, &distances, &areas]
+                .into_iter()
+                .chain(ys.as_ref())
+                .all(|a| number_format::plain_precision(a) == distance_precision && a.iter().all(|f| f.decimal == "."));
         // The decimals a distance shows: of its only unit, or of its last one when compound.
-        let precision = number_format::plain_precision(&distances)
+        let precision = distance_precision
             .or_else(|| {
                 distances
                     .last()

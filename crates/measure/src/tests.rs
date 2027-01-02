@@ -698,6 +698,39 @@ fn compound_and_fractional_scales_read_label_and_carry_into_new_measurements() {
     assert_eq!(Scale::read(&d, &Object::Dict(Scale::new(2.0, "m", 3).unwrap().dictionary().unwrap())).unwrap().formats, None);
 }
 
+/// A generated viewport whose area precision differs from its distance precision must not
+/// be collapsed to one editable precision. Also keep ordinary equal-precision scales editable.
+#[test]
+fn a_single_unit_scale_keeps_independent_area_precision_when_measuring_and_saving() {
+    for (area_format, expected, keep_formats) in
+        [("/D 10", "7.7 sq m", true), ("/D 1000", "7.703 sq m", true), ("/F /R", "8 sq m", true), ("/D 100", "7.70 sq m", false)]
+    {
+        let measure = format!(
+            "<< /Type /Measure /Subtype /RL /X [<< /U (m) /C 1 /D 100 >>] /D [<< /U (m) /C 1 /D 100 >>] /A [<< /U (sq m) /C 1 {area_format} >>] >>"
+        );
+        let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
+        let mut d = fixture("", &viewport, &[]);
+        let scale = scale_at(&d, 0, [10.0, 10.0]).unwrap();
+        let points = vec![[10.0, 10.0], [13.17, 10.0], [13.17, 12.43], [10.0, 12.43]];
+        let area = reading(Kind::Area, &points, &scale).unwrap();
+        close(area.value, 7.7031);
+        assert_eq!(area.label, expected, "area {area_format}");
+        assert_eq!(scale.formats.is_some(), keep_formats, "area {area_format}");
+        assert_eq!(reading(Kind::Distance, &points[..2], &scale).unwrap().label, "3.17 m");
+        let mut m = new(Kind::Area, points);
+        m.scale = scale;
+        add(&mut d, &m, &Meta { date: None, id: "area-plan".into() }).unwrap();
+        let (_, dict) = annot(&d, 0, 0).unwrap();
+        assert_eq!(text(&d, &dict, b"Contents"), expected);
+        let reopened = Document::open(Arc::new(write_full(&d, &SaveOptions::default()).unwrap())).unwrap();
+        let listing = list(&reopened);
+        assert!(listing.unsupported.is_empty(), "{:?}", listing.unsupported);
+        let [item] = &listing.measurements[..] else { panic!("{listing:?}") };
+        assert_eq!(item.reading.label, expected);
+        assert_eq!(item.scale.formats.is_some(), keep_formats);
+    }
+}
+
 /// A compound Y in units of its own (metres and centimetres against feet and inches) is written
 /// back as read, with its CYX, so a viewer showing y coordinates reads the same units.
 #[test]
