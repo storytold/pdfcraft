@@ -1,4 +1,7 @@
-use pdfcraft_render::{PageText, TextGlyph, text::fold_case};
+use pdfcraft_render::{
+    PageText, TextGlyph,
+    text::{find_in_text, fold_case},
+};
 use std::ops::Range;
 
 fn page(parts: &[&str]) -> PageText {
@@ -228,6 +231,28 @@ fn a_ligature_matches_its_letters() {
     assert_eq!(text.find("o\u{FB03}ce"), vec![0..4, 5..10], "a ligature in the query reads as its letters too");
     assert_eq!(text.find("fi"), vec![1..2, 7..8], "a match inside a ligature takes its glyph");
     assert!(text.find("o\u{FB13}").is_empty(), "no other compatibility folding");
+}
+
+/// Word processors write U+2019 where a keyboard types an apostrophe, and curl quotation marks.
+#[test]
+fn straight_and_curly_quotes_match_each_other() {
+    let curly = page(&["l", "\u{2019}", "e", "a", "u", " ", "\u{201C}", "N", "o", "r", "d", "\u{201D}"]);
+    let straight = page(&["l", "'", "e", "a", "u", " ", "\"", "N", "o", "r", "d", "\""]);
+    for text in [&curly, &straight] {
+        for query in ["l'eau", "l\u{2019}eau", "L\u{2018}EAU"] {
+            assert_eq!(text.find(query), vec![0..5], "{query:?}");
+        }
+        assert_eq!(text.find_opts("l'eau", true, true), vec![0..5], "case-sensitive and whole words too");
+        assert_eq!(text.find_opts("eau", false, true), vec![2..5], "the apostrophe still bounds a whole word");
+        assert_eq!(text.find("\"nord\""), vec![6..12]);
+        assert_eq!(text.find("\u{201C}Nord\u{201D}"), vec![6..12]);
+        assert!(text.find("'nord'").is_empty(), "a single quote is not a double one");
+    }
+    assert!(page(&["\u{AB}", "N", "\u{BB}"]).find("\"N\"").is_empty(), "guillemets stay their own characters");
+    // Find and replace matches a paragraph's text by the same rule, and gives its bytes.
+    let paragraph = "de l\u{2019}eau";
+    let hits = find_in_text(paragraph, "l'eau", false, false, usize::MAX);
+    assert_eq!(hits.into_iter().map(|r| &paragraph[r]).collect::<Vec<_>>(), ["l\u{2019}eau"]);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! `text_find` on a ligature glyph named in the encoding and on a word divided by a hyphen at a
-//! line end.
+//! line end, and `redact_mark` on a name written with either apostrophe.
 
 use std::path::PathBuf;
 
@@ -27,7 +27,11 @@ fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
 /// One page: `of<fi>ce` in a Helvetica whose code 128 is named `/fi`, and `exam-` at the end of
 /// one line with `ple` starting the next.
 fn find_pdf() -> Vec<u8> {
-    let body = "BT /F2 14 Tf 90 700 Td (of\\200ce) Tj ET\nBT /F1 14 Tf 90 650 Td (exam-) Tj 0 -16 Td (ple) Tj ET\n";
+    page_pdf("BT /F2 14 Tf 90 700 Td (of\\200ce) Tj ET\nBT /F1 14 Tf 90 650 Td (exam-) Tj 0 -16 Td (ple) Tj ET\n")
+}
+
+/// One page drawing `body`, with `/F1` a WinAnsi Helvetica and `/F2` the same with `/fi` at 128.
+fn page_pdf(body: &str) -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
@@ -80,5 +84,24 @@ fn text_find_matches_ligatures_and_words_divided_at_a_line_end() {
         assert_eq!(find(&mut a, q)["count"], 1, "{q}");
     }
     assert_eq!(find(&mut a, "examples")["count"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name typed with the keyboard's apostrophe is marked wherever the page has it, also where a
+/// word processor wrote U+2019 (WinAnsi 0x92): a mark missed there would leave the name readable
+/// in a document that had some of its marks applied.
+#[test]
+fn a_name_is_redacted_with_either_apostrophe() {
+    let dir = tmp("apostrophe");
+    let body = "BT /F1 14 Tf 90 700 Td (Paid to d\\222Artagnan) Tj 0 -40 Td (Signed by d'Artagnan) Tj ET\n";
+    std::fs::write(dir.join("name.pdf"), page_pdf(body)).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "name.pdf" }))["doc"].as_u64().unwrap();
+    let marks = ok(&mut a, "redact_mark", json!({ "doc": doc, "words": ["d'Artagnan"] }));
+    assert_eq!(marks["marked"], 2, "{marks}");
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = ok(&mut a, "text_extract", json!({ "doc": doc }))["pages"][0]["text"].as_str().unwrap().to_owned();
+    assert!(!text.contains("Artagnan"), "{text}");
+    assert!(text.contains("Paid to") && text.contains("Signed by"), "the rest stays: {text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
