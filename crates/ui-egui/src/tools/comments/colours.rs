@@ -16,9 +16,6 @@ use super::{Rgb, SWATCHES};
 /// How many custom colours the "Recent colours" row keeps.
 const RECENT_CUSTOM: usize = 5;
 
-/// How far apart two colours' components may be and still count as the same colour.
-const SAME_WITHIN: f64 = 0.02;
-
 /// The named swatches in the palette's own types, named in the current language.
 pub(crate) fn swatches() -> Vec<(Label, Srgba)> {
     SWATCHES.iter().map(|(name, c)| (Label::from(tl!(name).to_string()), to_srgba(*c))).collect()
@@ -35,9 +32,10 @@ pub(crate) fn to_rgb(c: Srgba) -> Rgb {
     [c.r, c.g, c.b].map(|v| f64::from(v.clamp(0.0, 1.0)))
 }
 
-/// Whether two colours are the same one, give or take the rounding a picker adds.
+/// Use the picker's channel precision for swatches, recent colours and applied fills.
 pub(crate) fn same_colour(a: &Rgb, b: &Rgb) -> bool {
-    a.iter().zip(b).all(|(x, y)| (x - y).abs() < SAME_WITHIN)
+    let channels = |rgb: Rgb| rgb.map(|v| (v * 255.0).round() as u8);
+    channels(*a) == channels(*b)
 }
 
 /// Custom colours picked with "Other colour…" this session, newest first. A handle: clones share the
