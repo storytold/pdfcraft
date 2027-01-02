@@ -811,8 +811,7 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
 
 /// The PPD language codes (`*cupsLanguages`, the `ll` of `*ll.Translation`) to try for a UI
 /// language code, most specific first: `pt-br` → `pt_BR`, `pt`; `zh-hans` → `zh_CN`, `zh`.
-// Read only by the CUPS path; the tests exercise it everywhere.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 fn ppd_languages(lang: &str) -> Vec<String> {
     let lang = lang.to_ascii_lowercase();
     let mut parts = lang.split(['-', '_']).filter(|p| !p.is_empty());
@@ -830,8 +829,9 @@ fn ppd_languages(lang: &str) -> Vec<String> {
 
 /// Return the `MainKeyword [OptionKeyword/Label]` head before a PPD line's `: value`
 /// delimiter. Strips a trailing `: "..."` quoted value first so colons inside either the
-/// label or the quoted value do not split the line early, then falls back to the last `:`.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+/// label or the quoted value do not split the line early, then falls back to the first `:`
+/// so unclosed multi-line or unquoted values containing colons do not bleed into the label.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 fn strip_ppd_value(rest: &str) -> Option<&str> {
     let trimmed = rest.trim_end();
     if let Some(before_close) = trimmed.strip_suffix('"')
@@ -840,13 +840,13 @@ fn strip_ppd_value(rest: &str) -> Option<&str> {
     {
         return Some(head);
     }
-    trimmed.rsplit_once(':').map(|(head, _)| head)
+    trimmed.split_once(':').map(|(head, _)| head)
 }
 
 /// Record an `*OpenGroup:` line's default label → keyword mapping so `localize` can match an
 /// option's group label back to its PPD keyword. Plain `*OpenGroup: General` (without `/Label`)
 /// uses the keyword itself as its label, matching `craft_print::parse_ppd`.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 fn record_open_group(groups: &mut std::collections::HashMap<String, String>, rest: &[u8], ppd_is_utf8: bool) {
     let rest = rest.strip_suffix(b"\r").unwrap_or(rest);
     let mut insert = |decoded: &str| {
@@ -869,7 +869,7 @@ fn record_open_group(groups: &mut std::collections::HashMap<String, String>, res
 
 /// Parse a UTF-8 localization line (`*ll.Translation Key/Label: ""` or
 /// `*ll.MainKeyword Choice/Label: ""`) into `(main, key, label)`.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 fn parse_localization_line<'a>(line: &'a [u8], prefix: &str) -> Option<(&'a str, &'a str, &'a str)> {
     let text = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
     let rest = text.strip_prefix(prefix)?;
@@ -887,8 +887,7 @@ fn parse_localization_line<'a>(line: &'a [u8], prefix: &str) -> Option<(&'a str,
 /// (`*ll.Translation Key/Label: ""` for options and groups, `*ll.Key choice/Label: ""` for
 /// choices). Each localization line is read as UTF-8 on its own: drivers write them so in files
 /// whose other text is Latin-1. Names with no translation, or an empty one, stay as they are.
-// Read only by the CUPS path; the tests exercise it everywhere.
-#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
     use std::collections::HashMap;
     let Some(code) = ppd_languages(lang).into_iter().find(|code| {
@@ -921,9 +920,7 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
         if let Some(label) = names.get(&o.key) {
             o.label.clone_from(label);
         }
-        if !o.group.is_empty()
-            && let Some(label) = names.get(groups.get(&o.group).unwrap_or(&o.group))
-        {
+        if let Some(label) = groups.get(&o.group).and_then(|key| names.get(key)) {
             o.group.clone_from(label);
         }
         for (choice, label) in o.choices.iter_mut() {
