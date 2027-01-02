@@ -47,7 +47,7 @@ pub(crate) struct Type2 {
 
 impl Space {
     /// How many numbers set a colour in this space.
-    fn components(&self) -> usize {
+    pub(crate) fn components(&self) -> usize {
         match self {
             Space::Gray => 1,
             Space::Rgb | Space::Lab { .. } => 3,

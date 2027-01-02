@@ -5,7 +5,7 @@
 
 use kurbo::{BezPath, Point, Shape};
 use pdfcraft_content::{Matrix, Op, Pieces, parse, serialize_ops};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object};
 use std::sync::Arc;
 
 use crate::EditError;
@@ -939,8 +939,81 @@ fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]).then_some(r)
 }
 
+/// A stencil inherits the nonstroking fill through q/Q and Form calls.
+#[derive(Clone, Default)]
+struct StencilFill {
+    palette: Option<Arc<crate::colour::Space>>,
+    rgb: [f64; 3],
+    tint: bool,
+}
+
+impl StencilFill {
+    // Keep the converter's Indexed lookup, but take only the addressable bytes.
+    // The general space reader can decode an entire table without the export budget.
+    fn indexed(doc: &Document, items: &[Object], work: &mut ImageBudget) -> Option<crate::colour::Space> {
+        let [_, base, high, lookup] = items else { return None };
+        let base_ref = base.as_ref().map(|_| doc.resolve(base));
+        let base = base_ref.as_deref().unwrap_or(base);
+        if !matches!(base.as_name()?, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"G" | b"RGB" | b"CMYK") {
+            return None;
+        }
+        let base = crate::colour::space_of(doc, base, &Dict::new(), 0);
+        let hival = usize::from(u8::try_from(high.as_int()?).ok()?);
+        let n = (hival + 1) * base.components();
+        let table_ref = lookup.as_ref().map(|_| doc.resolve(lookup));
+        let table = match table_ref.as_deref().unwrap_or(lookup) {
+            Object::String(s) if work.pay_pixels(n as u64) => s.bytes.get(..n)?.to_vec(),
+            Object::Stream(s) => work.decode_filters(doc, s, 1024).ok()?,
+            _ => return None,
+        };
+        Some(crate::colour::Space::Indexed { base: Box::new(base), hival, table })
+    }
+
+    fn apply(&mut self, doc: &Document, spaces: Option<&Dict>, op: &Op, work: &mut ImageBudget) {
+        match op.op.as_slice() {
+            b"cs" => {
+                *self = Self::default();
+                let Some(space) = op.last_name().and_then(|name| spaces?.get(name)) else { return };
+                // Inspect just the family. A lookup table or an ICC profile can be large.
+                let held = space.as_ref().map(|_| doc.resolve(space));
+                let Some(items) = held.as_deref().unwrap_or(space).as_array() else { return };
+                match items.first().and_then(Object::as_name) {
+                    Some(b"Indexed" | b"I") => {
+                        if let Some(space) = Self::indexed(doc, items, work) {
+                            self.rgb = crate::colour::rgb(&space, &[0.0]);
+                            self.palette = Some(Arc::new(space));
+                        }
+                    }
+                    Some(b"Separation" | b"DeviceN") => self.tint = true,
+                    _ => {}
+                }
+            }
+            b"sc" | b"scn" if op.last_name().is_some() => self.rgb = [0.0; 3], // Pattern
+            b"sc" | b"scn" if self.tint => {
+                // Approximate spot inks by the strongest tint, as in colour::rgb.
+                // Zero means no ink, the opposite of DeviceGray.
+                let ink = op.operands.iter().filter_map(Object::as_f64).fold(0.0, f64::max);
+                self.rgb = [1.0 - ink.clamp(0.0, 1.0); 3];
+            }
+            b"g" | b"rg" | b"k" | b"sc" | b"scn" => {
+                if matches!(op.op.as_slice(), b"sc" | b"scn")
+                    && let Some(space) = &self.palette
+                {
+                    self.rgb = crate::colour::rgb(space, &[op.num(0).unwrap_or(0.0)]);
+                    return;
+                }
+                self.palette = None;
+                self.tint = false;
+                self.rgb = crate::text::fill_color(std::slice::from_ref(op));
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Placement {
+    fill: StencilFill,
     matrix: Matrix,
     clip: [f64; 4],
     clips: Vec<ClipPath>,
@@ -956,10 +1029,25 @@ struct ImageState {
     app_crop: bool,
 }
 
+enum ImageStateError {
+    Coordinates,
+    Limit,
+}
+
+impl From<ImageStateError> for EditError {
+    fn from(error: ImageStateError) -> Self {
+        let message = match error {
+            ImageStateError::Coordinates => "the image path contains invalid coordinates",
+            ImageStateError::Limit => "the image clip or graphics state exceeds its complexity budget",
+        };
+        Self::Invalid(message.into())
+    }
+}
+
 impl ImageState {
     fn new(matrix: Matrix, clip: [f64; 4], clips: Vec<ClipPath>) -> Self {
         Self {
-            placement: Placement { matrix, clip, clips },
+            placement: Placement { matrix, clip, clips, fill: StencilFill::default() },
             stack: Vec::new(),
             path: BezPath::new(),
             subpath_start: None,
@@ -986,14 +1074,24 @@ impl ImageState {
         if x.is_finite() && y.is_finite() { Some(Point::new(x, y)) } else { None }
     }
 
-    fn apply(&mut self, op: &Op) -> Result<(), EditError> {
+    fn apply(&mut self, op: &Op, export: bool) -> Result<(), ImageStateError> {
         if matches!(op.op.as_slice(), b"cm" | b"m" | b"l" | b"c" | b"v" | b"y" | b"re")
             && op.operands.iter().any(|v| v.as_f64().is_some_and(|v| !v.is_finite() || v.abs() > 1e12))
         {
-            return Err(EditError::Invalid("the image path contains invalid coordinates".into()));
+            return Err(ImageStateError::Coordinates);
         }
-        if self.path.elements().len() > 16384 || self.stack.len() > 4096 || self.placement.clips.len() > 256 {
-            return Err(EditError::Invalid("the image clip or graphics state exceeds its complexity budget".into()));
+        if self.stack.len() > 4096 || self.placement.clips.len() > 256 {
+            return Err(ImageStateError::Limit);
+        }
+        if self.path.elements().len() > 16_384 {
+            // Export only needs the path for clipping. Keep the oversized prefix as a
+            // marker and stop adding segments until the painting operator clears it.
+            if !export || self.pending_clip.is_some() || matches!(op.op.as_slice(), b"W" | b"W*") {
+                return Err(ImageStateError::Limit);
+            }
+            if matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re") {
+                return Ok(());
+            }
         }
         match op.op.as_slice() {
             b"q" => self.stack.push(self.placement.clone()),
@@ -1104,7 +1202,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
     let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let pieces = joined(&content_streams(doc, &p.dict)?);
     for (i, op) in pieces.parse().ops.iter().enumerate() {
-        state.apply(op)?;
+        state.apply(op, false)?;
         let ctm = state.placement.matrix;
         if op.is("Do") {
             let Some(name) = op.name(0) else { continue };
@@ -1185,10 +1283,38 @@ fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
 /// XObjects (Export to Word, HTML and RTF). Read-only: indexes into this list are not
 /// [`page_images`] indexes, so they can't be passed to [`change_image`].
 pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    let mut out = Vec::new();
+    if visit_reading_images(doc, page, false, &mut ImageBudget::with_work(0), |image, _, _| out.push(image))? {
+        return Err(too_many_images());
+    }
+    Ok(out)
+}
+
+/// Borrow inline samples only for the duration of their placement, including in repeated Forms.
+pub struct InlinePicture<'a> {
+    pub dict: &'a Dict,
+    pub data: &'a [u8],
+    pub resources: &'a Dict,
+    pub fill: [f64; 3],
+}
+
+/// Visit pictures in painting order. Include inline images only for export, never in editable indexes.
+/// Returns true at the placement limit or when a clip or graphics state limit may omit a picture in Office export.
+/// Already visited pictures remain usable.
+pub fn visit_reading_images(
+    doc: &Document,
+    page: usize,
+    inline: bool,
+    work: &mut ImageBudget,
+    mut visit: impl FnMut(PageImage, Option<InlinePicture<'_>>, &mut ImageBudget),
+) -> Result<bool, EditError> {
     /// The CTM and `q` stack carry from one page stream to the next (§7.8.2); a form starts
     /// its own.
     /// The forms being read (cycle guard) and how many were entered (the page's budget).
-    struct Forms {
+    struct Forms<'a> {
+        work: &'a mut ImageBudget,
+        inline: bool,
+        count: usize,
         path: Vec<ObjRef>,
         budget: crate::text::FormBudget,
     }
@@ -1198,15 +1324,27 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         resources: &Dict,
         st: &mut ImageState,
         page_do: &dyn Fn(usize, &Op) -> (usize, usize),
-        forms: &mut Forms,
-        out: &mut Vec<PageImage>,
-    ) -> Result<(), EditError> {
+        forms: &mut Forms<'_>,
+        visit: &mut dyn FnMut(PageImage, Option<InlinePicture<'_>>, &mut ImageBudget),
+    ) -> Result<bool, EditError> {
         let mut held = None;
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
+        let mut colors = None;
+        let spaces = if forms.inline { crate::text::resource_dict(doc, resources, b"ColorSpace", &mut colors) } else { None };
         for (i, op) in ops.iter().enumerate() {
-            st.apply(op)?;
+            match st.apply(op, forms.inline) {
+                Err(ImageStateError::Limit) if forms.inline => {
+                    // Include this operator. A Do may call a Form with pictures, so count it
+                    // conservatively. Otherwise the caller can resume in its own graphics state.
+                    return Ok(ops.iter().skip(i).any(|op| op.is("Do") || op.inline.is_some()));
+                }
+                result => result?,
+            }
+            if forms.inline {
+                st.placement.fill.apply(doc, spaces, op, forms.work);
+            }
             let ctm = st.placement.matrix;
-            if op.is("Do") {
+            let (name, object, width, height, inline) = if op.is("Do") {
                 let Some(name) = op.name(0) else { continue };
                 let drawn = xo.and_then(|xo| xo.get(name));
                 if let Some(form) = crate::text::form_call(doc, resources, name, ctm, &forms.path, &mut forms.budget) {
@@ -1222,6 +1360,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
+                    inner.placement.fill = st.placement.fill.clone();
                     if let Some([x0, y0, x1, y1]) = bbox {
                         // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
                         // Keep every ancestor clip too: the next nested Form inherits this exact shape.
@@ -1239,7 +1378,9 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                         inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
                     }
                     let drawn_by = page_do(i, op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
+                    if walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, visit)? {
+                        return Ok(true);
+                    }
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -1251,38 +1392,50 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
-                if out.len() >= MAX_PAGE_IMAGES {
-                    return Err(too_many_images());
-                }
-                let (stream, op) = page_do(i, op);
-                out.push(PageImage {
+                (name, Some(r), pixels(doc, &s.dict, b"Width"), pixels(doc, &s.dict, b"Height"), None)
+            } else if forms.inline
+                && let Some((dict, data)) = &op.inline
+            {
+                let side = |key: &[u8], short: &[u8]| pixels(doc, dict, if dict.get(key).is_some() { key } else { short });
+                let inline = InlinePicture { dict, data, resources, fill: st.placement.fill.rgb };
+                (b"".as_slice(), None, side(b"Width", b"W"), side(b"Height", b"H"), Some(inline))
+            } else {
+                continue;
+            };
+            if forms.count >= MAX_PAGE_IMAGES {
+                return Ok(true);
+            }
+            forms.count += 1;
+            let (stream, op) = page_do(i, op);
+            visit(
+                PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
                     clip_rect: Some(st.placement.clip),
                     matrix: ctm.0,
                     name: String::from_utf8_lossy(name).into_owned(),
-                    object: Some(r),
+                    object,
                     is_form: false,
-                    width: pixels(doc, &s.dict, b"Width"),
-                    height: pixels(doc, &s.dict, b"Height"),
+                    width,
+                    height,
                     stream,
                     op,
                     draw_matrix: ctm.0,
                     clips: st.placement.clips.clone(),
-                });
-            }
+                },
+                inline,
+                forms.work,
+            );
         }
-        Ok(())
+        Ok(false)
     }
     let p = page_of(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-    let mut out = Vec::new();
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
-    let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
-    Ok(out)
+    let mut forms = Forms { work, inline, count: 0, path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
+    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut visit)
 }
 
 /// The four stacking order arrangements.
@@ -2189,7 +2342,7 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
         if i >= max_scan {
             break;
         }
-        state.apply(op)?;
+        state.apply(op, false)?;
         tracker.step(op, &ext_gstates, doc, state.placement.matrix)?;
         drawing_tracker.step(op)?;
         if op.is("gs")

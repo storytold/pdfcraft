@@ -92,7 +92,7 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
                 out.skipped.push((p, r, "more images than one export can hold".into()));
                 continue;
             }
-            match image(doc, &s, budget, &mut masks) {
+            match image(doc, &s, budget, &mut masks, None) {
                 Ok((extension, data)) => {
                     held = held.saturating_add(data.len());
                     out.images.push(ExtractedImage { page: p, object: r, width: w as u32, height: h as u32, extension, data });
@@ -102,6 +102,110 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
         }
     }
     out
+}
+
+/// A placement in a content stream has no object number. Distinguish a limit
+/// from unreadable data just as the Office exporter does for image XObjects.
+#[derive(Debug)]
+pub enum InlineError {
+    Limit,
+    Unreadable,
+}
+
+/// Encode a parsed BI operator without adding any objects to the PDF.
+/// The existing sample decoder understands abbreviated filters and device spaces.
+pub fn inline_image_file(
+    doc: &Document,
+    resources: &Dict,
+    params: &Dict,
+    data: &[u8],
+    fill: [f64; 3],
+    budget: &mut ImageBudget,
+) -> Result<(&'static str, Vec<u8>), InlineError> {
+    use InlineError::{Limit, Unreadable};
+
+    if params.get(b"Filter").or_else(|| params.get(b"F")).and_then(Object::as_array).is_some_and(|a| a.len() > pdfcraft_filters::MAX_CHAIN) {
+        return Err(Limit);
+    }
+    let mut dict = Dict::new();
+    let mut cs = None;
+    for (short, key) in [
+        ("W", "Width"),
+        ("H", "Height"),
+        ("BPC", "BitsPerComponent"),
+        ("CS", "ColorSpace"),
+        ("F", "Filter"),
+        ("DP", "DecodeParms"),
+        ("D", "Decode"),
+        ("IM", "ImageMask"),
+    ] {
+        let long = params.get(key.as_bytes());
+        let abbr = params.get(short.as_bytes());
+        if let (Some(a), Some(b)) = (long, abbr)
+            && a != b
+        {
+            return Err(Unreadable);
+        }
+        if key == "ColorSpace" {
+            cs = long.or(abbr);
+        } else if let Some(value) = long.or(abbr) {
+            dict.set(key.as_bytes().to_vec(), value.clone());
+        }
+    }
+    let width = dict.int(b"Width").filter(|n| *n > 0).ok_or(Unreadable)?;
+    let height = dict.int(b"Height").filter(|n| *n > 0).ok_or(Unreadable)?;
+    let (w, h) = size(width, height).ok_or(Limit)?;
+    // At most four unpacked channels, including a stencil's alpha. Bound
+    // both the input copy and the working samples before allocating either.
+    const MAX_INLINE_BYTES: usize = 64 << 20;
+    let pixels = w.checked_mul(h).ok_or(Limit)?;
+    if pixels > MAX_INLINE_BYTES / 4 || data.len() > MAX_INLINE_BYTES || !budget.spend(data.len() as u64) {
+        return Err(Limit);
+    }
+    // Keep the resource and its palette out of the temporary stream dictionary:
+    // normalizing filters can copy that dictionary again.
+    let mut held = None;
+    if let Some(name) = cs.and_then(Object::as_name)
+        && !matches!(name, b"DeviceGray" | b"G" | b"DeviceRGB" | b"RGB" | b"DeviceCMYK" | b"CMYK")
+    {
+        let spaces = borrowed(doc, resources.get(b"ColorSpace").ok_or(Unreadable)?, &mut held);
+        cs = Some(spaces.as_dict().and_then(|d| d.get(name)).ok_or(Unreadable)?);
+    }
+    let stencil = matches!(dict.get(b"ImageMask"), Some(Object::Bool(true)));
+    let s = Stream::from_raw(dict, data.to_vec());
+    let refused = budget.refused();
+    let result = if stencil {
+        let color = if fill.iter().all(|v| v.is_finite()) { fill } else { [0.0; 3] };
+        inline_stencil(doc, &s, budget, w, h, color)
+    } else {
+        image(doc, &s, budget, &mut Masks::default(), cs)
+    };
+    result.map_err(|_| if budget.refused() > refused { Limit } else { Unreadable })
+}
+
+/// A stencil paints its zero bits in the current fill colour. The other
+/// samples stay transparent, even over another picture.
+fn inline_stencil(
+    doc: &Document,
+    s: &Stream,
+    budget: &mut ImageBudget,
+    w: usize,
+    h: usize,
+    fill: [f64; 3],
+) -> Result<(&'static str, Vec<u8>), String> {
+    let ink = match s.dict.get(b"Decode").and_then(Object::as_array).map(Vec::as_slice) {
+        None => 0,
+        Some([a, b]) if a.as_f64() == Some(0.0) && b.as_f64() == Some(1.0) => 0,
+        Some([a, b]) if a.as_f64() == Some(1.0) && b.as_f64() == Some(0.0) => 1,
+        _ => return Err("invalid stencil Decode array".into()),
+    };
+    let bytes = decoded(doc, s, &filters(doc, s)?, budget)?;
+    let mut alpha = unpack(&bytes, w, h, 1, 1).ok_or("missing inline stencil samples")?;
+    for a in &mut alpha {
+        *a = if *a == ink { 255 } else { 0 };
+    }
+    let rgb = fill.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).repeat(alpha.len());
+    png(w as u32, h as u32, &rgb, Some(&alpha)).map(|bytes| ("png", bytes))
 }
 
 /// One image XObject as a file: JPEG as is, else PNG ("Save image as").
@@ -118,7 +222,7 @@ pub fn image_file_within(doc: &Document, image: ObjRef, budget: &mut ImageBudget
 /// same document.
 pub fn image_file_reusing(doc: &Document, image: ObjRef, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
     match &*doc.get(image) {
-        Object::Stream(s) if dict_name(doc, &s.dict, b"Subtype").as_deref() == Some(b"Image") => self::image(doc, s, budget, masks),
+        Object::Stream(s) if dict_name(doc, &s.dict, b"Subtype").as_deref() == Some(b"Image") => self::image(doc, s, budget, masks, None),
         _ => Err("not an image".into()),
     }
 }
@@ -209,7 +313,13 @@ fn decoded(doc: &Document, s: &Stream, f: &[Vec<u8>], budget: &mut ImageBudget) 
 /// The file for one image: its JPEG data as is, or a PNG. An image with transparency (a soft
 /// mask, a stencil `/Mask` or a colour-key `/Mask`) is always a PNG with that transparency as
 /// alpha, JPEG images included, so cut-out images keep their transparent background.
-fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
+fn image(
+    doc: &Document,
+    s: &Stream,
+    budget: &mut ImageBudget,
+    masks: &mut Masks,
+    inline_cs: Option<&Object>,
+) -> Result<(&'static str, Vec<u8>), String> {
     let direct = sized(doc, s);
     let s: &Stream = &direct;
     let f = filters(doc, s)?;
@@ -263,7 +373,8 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
     // In a PDF a CMYK JPEG's samples are ink amounts unless /Decode inverts them, while image
     // viewers read a CMYK JPEG file as inverted (Adobe's convention): as is, it would show as
     // a negative. The space is read once: an indexed one's lookup table is paid for each time.
-    let read = (jpeg && !inverted).then(|| space(doc, s.dict.get(b"ColorSpace"), budget));
+    let cs = inline_cs.or_else(|| s.dict.get(b"ColorSpace"));
+    let read = (jpeg && !inverted).then(|| space(doc, cs, budget, inline_cs.is_some()));
     let as_is_negative = matches!(read, Some(Ok(Space::Cmyk)));
     if jpeg && alpha.is_none() && key.is_none() && !as_is_negative {
         return as_is();
@@ -271,7 +382,7 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
     let mut space = match read {
         _ if mask => Space::Gray,
         Some(read) => read?,
-        None => space(doc, s.dict.get(b"ColorSpace"), budget)?,
+        None => space(doc, cs, budget, inline_cs.is_some())?,
     };
     let (samples, bpc) = if jpeg {
         if !budget.pay_jpeg((w as u64).saturating_mul(h as u64).saturating_mul(space.components() as u64), &jpeg_data) {
@@ -595,14 +706,20 @@ impl Space {
 /// A lookup table holds at most 256 entries of 4 bytes; decoding stops well past that.
 const MAX_LOOKUP: usize = 64 << 10;
 
+/// Direct objects can contain large tables. Resolve only references, whose data is shared.
+fn borrowed<'a>(doc: &Document, value: &'a Object, held: &'a mut Option<std::sync::Arc<Object>>) -> &'a Object {
+    if matches!(value, Object::Ref(_)) { held.insert(doc.resolve(value)) } else { value }
+}
+
 /// The colour space `cs` names; an indexed one's lookup table is read within `budget`, as the
 /// image's samples are, since each image reads it again and its filters can do work that makes
 /// nothing.
-fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Result<Space, String> {
+fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget, inline: bool) -> Result<Space, String> {
     let Some(cs) = cs else { return Err("the image has no colour space".into()) };
-    let cs = doc.resolve(cs);
+    let mut held = None;
+    let cs = borrowed(doc, cs, &mut held);
     let unsupported = |n: &[u8]| Err(format!("{} images can't be exported yet", String::from_utf8_lossy(n)));
-    match &*cs {
+    match cs {
         Object::Name(n) => match n.as_slice() {
             b"DeviceGray" | b"G" | b"CalGray" => Ok(Space::Gray),
             b"DeviceRGB" | b"RGB" | b"CalRGB" => Ok(Space::Rgb),
@@ -624,7 +741,8 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
             Some(b"Indexed" | b"I") => {
                 // Checked before recursing: Indexed is the only space that recurses, so refusing
                 // an Indexed base here also ends a cyclic base reference.
-                let nested = match a.get(1).map(|b| doc.resolve(b)).as_deref() {
+                let mut base_ref = None;
+                let nested = match a.get(1).map(|b| borrowed(doc, b, &mut base_ref)) {
                     Some(Object::Array(b)) => {
                         matches!(b.first().and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec)).as_deref(), Some(b"Indexed" | b"I"))
                     }
@@ -634,13 +752,22 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
                 if nested {
                     return Err("nested indexed colour spaces aren't valid".into());
                 }
-                let base = space(doc, a.get(1), budget)?;
+                let base = space(doc, a.get(1), budget, inline)?;
                 let hival = match a.get(2).map(|value| doc.resolve(value)).as_deref() {
                     Some(Object::Int(value)) if (0..=255).contains(value) => *value as u8,
                     _ => return Err("an indexed colour space with an invalid hival".into()),
                 };
-                let table = match a.get(3).map(|t| doc.resolve(t)).as_deref() {
-                    Some(Object::String(s)) => s.bytes.clone(),
+                let mut table_ref = None;
+                let table = match a.get(3).map(|t| borrowed(doc, t, &mut table_ref)) {
+                    Some(Object::String(s)) => {
+                        // Only these entries are addressable (at most 256 × 4 bytes).
+                        let n = (usize::from(hival) + 1) * base.components();
+                        let bytes = s.bytes.get(..n).unwrap_or(&s.bytes);
+                        if inline && !budget.pay_pixels(bytes.len() as u64) {
+                            return Err(FilterError::Spent.to_string());
+                        }
+                        bytes.to_vec()
+                    }
                     // Through its parameters given by reference too, as the image's samples.
                     Some(Object::Stream(t)) => {
                         let Ok(tf) = filters(doc, t) else {

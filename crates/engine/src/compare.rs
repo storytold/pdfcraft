@@ -460,6 +460,9 @@ pub struct OfficeExport {
     /// its own limits (it repeats a picture's data at every placement) or one whose rotation it
     /// couldn't bake in; their other content is kept. A picture no format can encode (a JPX image,
     /// say) is left out of every format without being listed.
+    /// Inline images count at each placement and have their own input and sample size limits.
+    /// If the picture count or clip and graphics state budget runs out, the page is listed
+    /// and pictures collected before the limit are kept.
     pub truncated_pages: Vec<usize>,
 }
 
@@ -548,30 +551,56 @@ impl crate::Document {
                         }
                     })
                     .collect();
-                let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
+                let mut pictures = Vec::new();
                 let mut over_budget = false;
-                let images = placed
-                    .iter()
-                    .filter_map(|im| {
-                        let object = im.object?;
-                        let prepared = encoded.entry(object).or_insert_with(|| {
-                            let refused = image_work.refused();
-                            let (ext, bytes) = pdfcraft_create::image_file_reusing(cos, object, &mut *image_work, &mut masks)
-                                .map_err(|_| image_work.refused() > refused)?;
+                if images {
+                    let result = pdfcraft_edit::images::visit_reading_images(cos, i, true, image_work, |im, inline, image_work| {
+                        if inline.is_some() && image_bytes == 0 {
+                            over_budget = true;
+                            return;
+                        }
+                        let mut store = |(ext, bytes): (&'static str, Vec<u8>)| -> PreparedImage {
                             image_bytes = image_bytes.checked_sub(bytes.len()).ok_or(true)?;
                             Ok((if ext == "jpg" { "jpg" } else { "png" }, Arc::from(bytes)))
-                        });
-                        over_budget |= matches!(prepared, Err(true));
-                        let (ext, bytes) = prepared.clone().ok()?;
-                        Some(pdfcraft_export::Image {
+                        };
+                        let prepared = if let Some(pic) = inline {
+                            // Inline samples belong to this placement, even in a repeated Form.
+                            pdfcraft_create::inline_image_file(cos, pic.resources, pic.dict, pic.data, pic.fill, image_work)
+                                .map_err(|e| matches!(e, pdfcraft_create::InlineError::Limit))
+                                .and_then(store)
+                        } else if let Some(object) = im.object {
+                            encoded
+                                .entry(object)
+                                .or_insert_with(|| {
+                                    let refused = image_work.refused();
+                                    let file = pdfcraft_create::image_file_reusing(cos, object, &mut *image_work, &mut masks)
+                                        .map_err(|_| image_work.refused() > refused)?;
+                                    store(file)
+                                })
+                                .clone()
+                        } else {
+                            return;
+                        };
+                        let (ext, bytes) = match prepared {
+                            Ok(file) => file,
+                            Err(limit) => {
+                                over_budget |= limit;
+                                return;
+                            }
+                        };
+                        pictures.push(pdfcraft_export::Image {
                             ext,
                             bytes,
                             rect: visible_rect(im.rect),
                             size: [im.matrix[0].hypot(im.matrix[1]) * unit, im.matrix[2].hypot(im.matrix[3]) * unit],
                             rotation: im.matrix[1].atan2(im.matrix[0]).to_degrees() - f64::from(info.rotation),
-                        })
-                    })
-                    .collect();
+                        });
+                    });
+                    // Selecting a palette need not paint a picture. A stencil that
+                    // runs out of work reports its own limit at the placement.
+                    over_budget |= result.unwrap_or(false);
+                }
+                let images = pictures;
                 if forms_unread || over_budget {
                     truncated.push(i);
                 }
