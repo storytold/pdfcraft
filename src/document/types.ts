@@ -12,10 +12,18 @@ export type DocumentFormat =
   | 'docx'
   | 'xlsx'
   | 'pptx'
+  | 'rtf'
+  | 'odt'
+  | 'ods'
+  | 'odp'
+  | 'epub'
   | 'txt'
   | 'csv'
+  | 'tsv'
   | 'markdown'
   | 'html'
+  | 'xml'
+  | 'json'
   | 'jpg'
   | 'png'
   | 'webp';
@@ -25,10 +33,18 @@ export const ALL_DOCUMENT_FORMATS: readonly DocumentFormat[] = [
   'docx',
   'xlsx',
   'pptx',
+  'rtf',
+  'odt',
+  'ods',
+  'odp',
+  'epub',
   'txt',
   'csv',
+  'tsv',
   'markdown',
   'html',
+  'xml',
+  'json',
   'jpg',
   'png',
   'webp',

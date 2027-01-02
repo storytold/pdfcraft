@@ -206,4 +206,52 @@
   1. Port `workspaceRouter`, `ConversionQueue`, and `documentCompare` contracts into Kotlin/WorkManager + Rust `crates/office` and verify on Android 12+ phone/tablet hardware.
   2. Run external cross-vendor interoperability tests (Microsoft Word/Excel/PowerPoint and LibreOffice) on exported/round-tripped files and converted PDFs.
 
+---
+
+## PC-017 Universal Offline Document Conversion Status (2027-01-01)
+
+- **Implemented & Verified on Web:** Runtime-agnostic conversion model (`src/conversion/conversionModel.ts`), offline 11-format pipeline with validation & honest fidelity reports (`src/conversion/conversionPipeline.ts`), browser `pdf.js`/canvas bridge (`src/conversion/browserBridges.ts`), responsive batch converter UI (`src/components/UniversalConverterModal.tsx`), `CreateConvertView`/`App.tsx` wiring, hex-string PDF text extraction (`documentCompare.ts`), Android Kotlin mirror (`apps/pdfcraft-android/android/feature/convert/`), and golden-file tests (`tests/universalConversion.test.ts`). See `docs/architecture/PC-017_UNIVERSAL_CONVERSION.md`.
+- **Verification:** `bun test` (**102 pass, 0 fail** across 13 files), `compile_applet` (pass), `lint_applet` (pass), headless Chromium desktop (`1440×900`), tablet (`768×1024`), & phone (`390×844`) (**0 errors, 0 warnings**).
+- **Remaining PC-017 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Compile and execute `ConversionPipelinePolicyTest.kt` via Gradle and wire WorkManager background batch conversion to Rust `crates/office` + `crates/export`.
+  2. Run interoperability verification on converted PDFs/Office files in Microsoft Office, LibreOffice, and Adobe Acrobat Reader.
+
+---
+
+## PC-018 Expanded Document Format Support Status (2027-01-01)
+
+- **Implemented & Verified on Web (19 total formats):** Evaluated 12 additional formats in `src/formats/formatEvaluation.ts` and `docs/architecture/PC-018_DOCUMENT_FORMATS.md`. Integrated **8** passing quality gates (`rtf`, `odt`, `ods`, `odp`, `epub`, `xml`, `json`, `tsv`) with zero-dependency clean-room codecs (`rtfCodec.ts`, `odfCodec.ts`, `epubCodec.ts`, `structuredTextCodec.ts`), `ExtendedDocumentAdapter` (honest read-only `editor: null` for ODF/EPUB), `ExtendedDocumentWorkspace.tsx`, router/capabilities/converter integration, Android Kotlin policy mirror (`ConversionPipelinePolicy.kt`), and comprehensive tests (`tests/extendedFormats.test.ts`). Intentionally **deferred 4** (`yaml`, `rst`, `latex`, `asciidoc`) behind quality gates and surfaced them transparently in `CreateConvertView.tsx`.
+- **Verification:** `bun test` (**114 pass, 0 fail, 408 expect()** across 14 files), `compile_applet` (pass), `lint_applet` (pass), headless Chromium desktop (`1440×900`) & phone (`390×844`) (**0 errors, 0 warnings**).
+- **Defects Fixed During Verification:** Corrected 32-bit central-dir offset in `writeOdfZip` (`odfCodec.ts`), aligned TSV↔CSV assertions to RFC 4180, replaced legacy hardcoded 11-format allowlist in `SharedWorkspaceBar.tsx` with `ALL_DOCUMENT_FORMATS` so extended formats show accurate badges/labels instead of `PDF`, and updated `DocActionsModal` (`ToolModals.tsx`) so rename/download/actions preserve real extensions and units (`sheets`/`slides`/`chapters`).
+- **Remaining PC-018 items on Android/Rust/Interop CI host (`NOT RUNNABLE` here):**
+  1. Compile and execute `ConversionPipelinePolicy.kt` via Gradle and evaluate Rust/native parsers for RTF/ODF/EPUB on Android 12+ hardware.
+  2. Run external cross-vendor interoperability tests against real LibreOffice Writer/Calc/Impress, Calibre, and Adobe Digital Editions documents (including encrypted/complex ODF and EPUB fixtures).
+  3. Revisit deferred formats (`YAML`, `RST`, `LaTeX`, `AsciiDoc`) only after approving lightweight, license-compatible offline engines.
+
+---
+
+## PC-019 On-Device Document Scanner Status (2027-01-01)
+
+- **Implemented & Verified on Web:** Zero-dependency pure CV pipeline (`src/scanner/imageProcessing.ts`), runtime-agnostic model/presets/PDF builder (`src/scanner/scannerModel.ts`), EXIF-aware canvas bridge (`src/scanner/canvasBridge.ts`), full-screen responsive scanner workspace (`src/components/DocumentScannerWorkspace.tsx`), `App.tsx`/`CreateConvertView.tsx` wiring, Android Kotlin policy mirror (`apps/pdfcraft-android/android/feature/scanner/`), and automated tests (`tests/documentScanner.test.ts`). See `docs/architecture/PC-019_DOCUMENT_SCANNER.md`.
+- **Verification:** `bun test` (**126 pass, 0 fail** across 15 files), `compile_applet` (pass), `lint_applet` (pass), headless Chromium desktop (`1440×900`), tablet (`768×1024`), & phone (`390×844`) (**0 errors, 0 warnings**). Confirmed `99% edge lock`, perspective unwarping, adaptive B&W shadow cleanup, reorder, and 2-page PDF save directly into the library viewer.
+- **Defects Fixed During Verification:** Replaced Node `Buffer` base64 fallback with pure RFC 4648 decoder for strict browser `tsc` (`scannerModel.ts`), tuned low-light shadow/unevenness detection relative to dynamic range (`imageProcessing.ts`), replaced undefined `--pc-canvas` backdrop token with opaque `--pc-surface-container` (`DocumentScannerWorkspace.tsx`), and fixed mobile `390×844` vertical image scaling inside the review stage.
+- **Remaining PC-019 items on Android/Hardware CI host (`NOT RUNNABLE` here):**
+  1. Compile and run `DocumentScannerPolicyTest.kt` via Gradle and wire CameraX capture/torch/focus controls on Android 12+ phones and tablets.
+  2. Test physical camera autofocus, flash, low-light noise, EXIF rotation from real gallery photos, and curved book-spine scans on target devices.
+  3. Optionally add offline OCR text-layer embedding as a future enhancement.
+
+---
+
+## PC-020 Fully Offline OCR Status (2027-01-01)
+
+- **Implemented & Verified on Web:** Engine evaluation (`docs/audit/OCR_ENGINE_EVALUATION.md`), architecture & corpus report (`docs/architecture/PC-020_OFFLINE_OCR.md`), honest language-pack registry & validator (`src/ocr/ocrModel.ts`), zero-dependency offline OCR engine & sequential batch queue (`src/ocr/ocrEngine.ts`), IndexedDB + `pdf.js` browser bridge (`src/ocr/ocrBrowserBridge.ts`), full-screen `OcrWorkspace.tsx`, `ToolsView`/`CreateConvertView`/`App.tsx` wiring, Android policy mirror (`apps/pdfcraft-android/android/feature/ocr/`), and automated tests (`tests/offlineOcr.test.ts`).
+- **Measured Synthetic English Corpus:** `clean-memo` **100.0%** char / **100.0%** word (`98%` conf), `receipt-totals` **100.0%** char / **100.0%** word (`99%` conf), `shadowed-low-light` **100.0%** char / **100.0%** word (`99%` conf). Real-world multi-font English, Hindi (`hin`), and Gujarati (`guj`) are **not** covered by this synthetic corpus.
+- **Verification:** `bun test` (**132 pass, 0 fail**, 408 expect() across 16 files), `bun audit` (**0 vulnerabilities** across 179 packages), `compile_applet` (pass), `lint_applet` (pass), and Chromium verification (`1440×900`, `1024×768`, `768×1024`, `390×844` landscape/portrait, plus `setOffline(true)`): `boxDelta: 0` SVG alignment, `0` horizontal overflow, `0` external requests, honest gating (`downloadBtns: 0`), stale-state reset on re-run, and `Save Searchable PDF` opening directly in the viewer.
+- **Hardening applied during verification:** Blocked control characters in pack filenames; validated `.pcocr` glyph features are finite in `[0, 1]` with string length caps; enforced `.traineddata` offset `>= headerLen` and exact signed 64-bit `-1` absent markers; cleared stale OCR results/edits/images before re-runs; switched `OfflineOcrPolicy.parsePageRange` to `toIntOrNull()` and documented target asset state for `eng`.
+- **Remaining PC-020 items on Android/Rust/Asset CI host (`NOT RUNNABLE` here):**
+  1. Integrate native Tesseract 5 (`tessdata_fast`, Apache-2.0) in `crates/ocr` for Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB aligned), unify Kotlin feature package names when wiring Gradle, and run `OfflineOcrPolicyTest.kt`.
+  2. Bundle or explicitly provide SHA-256-verified `eng.traineddata`, `hin.traineddata`, and `guj.traineddata` plus OFL Unicode TTF font subsets (`Noto Sans Devanagari`/`Gujarati` via `craft-fonts`) for searchable Indic PDFs — never Adobe-installed font copies.
+  3. Measure real-world multi-font/camera OCR accuracy (CER/WER) across English, Hindi, and Gujarati document corpora before marking Hindi/Gujarati supported.
+  4. Optional follow-ups: pre-cache `pdf.worker.mjs` for cold-offline Web PDF viewing, and spill per-page JPEG preview buffers to OPFS/IndexedDB for 100+ page OCR batches.
+
 

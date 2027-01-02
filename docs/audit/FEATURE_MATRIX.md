@@ -287,4 +287,79 @@
 | Document comparison (structured & cross-format) | `documentCompare.ts`, `DocumentCompareModal` | **Verified (Web)** | `xlsx-structured`, `pptx-structured`, bounded LCS `text-diff` (`DOCX↔DOCX`, `PDF↔PDF`, `Office↔PDF`), streaming FlateDecode cap (`2 MiB`/`8 MiB`), `aria-modal="true"`. |
 | Consistent phone & tablet UI | `SharedWorkspaceBar` responsive layout | **Verified (Web)** | Verified at `390×844`, `768×1024`, and `1440×900` (`scrollW === vw`, `overlaps === false`, `1 job`/`2 jobs` grammar, `Escape` closes drawers cleanly). |
 
+---
+
+## 17. Universal Offline Document Conversion (PC-017)
+
+**Location:** `src/conversion/conversionModel.ts`, `src/conversion/conversionPipeline.ts`, `src/conversion/browserBridges.ts`, `src/components/UniversalConverterModal.tsx`, `src/components/CreateConvertView.tsx`, `src/App.tsx`, `tests/universalConversion.test.ts`, `apps/pdfcraft-android/android/feature/convert/`  
+**Verification:** See `docs/architecture/PC-017_UNIVERSAL_CONVERSION.md`. `bun test` **102/102 pass** (13 files), `compile_applet` + `lint_applet` pass, headless Chromium desktop (`1440×900`), tablet (`768×1024`), & mobile (`390×844`) 0 errors/0 warnings. Android Kotlin/Gradle & MS Office/LibreOffice interop `NOT RUNNABLE` here.
+
+| Capability | Web Implementation | Android Mirror | Status | Notes |
+| --- | --- | --- | --- | --- |
+| 11 input formats (`DOCX`, `XLSX`, `PPTX`, `TXT`, `CSV`, `MD`, `HTML`, `JPG`, `PNG`, `WebP`, `PDF`) | `conversionPipeline.ts` | `ConversionPipelinePolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Zero cloud services; OLE2-encrypted & empty inputs rejected safely. |
+| Output targets (`PDF`, `original`, `PNG`, `JPG`, `WebP`, `TXT`, `CSV`) | `conversionPipeline.ts`, `browserBridges.ts` | `ConversionPipelinePolicy.kt` | **Verified (Web)** | Image rasterization/WebP transcoding use local canvas; PDF→TXT supports hex + literal strings offline. |
+| Batch queue, progress, cancel, retry & re-run | `UniversalConverterModal.tsx` | Planned WorkManager binding | **Verified (Web)** | Supports device upload & multi-select from library; `Re-run batch` after changing settings. |
+| Page range, size, orientation, margins, compression & quality | `conversionModel.ts`, `conversionPipeline.ts` | `ConversionPipelinePolicy.kt` | **Verified (Web)** | Live dashed-margin layout preview; verified `A4`/`Legal` landscape geometry in golden tests. |
+| Output validation & honest fidelity reports | `validateConversionOutput`, `buildFidelityReport` | Planned parity | **Verified (Web)** | Validates headers/containers/dimensions/rows; lists preserved, approximated, dropped, unsupported + disclaimer. |
+| HTML XSS/script stripping & source preservation | `sanitizeHtmlToBlocks`, `extractHtmlTablesToCsv` | Planned parity | **Verified (Web)** | Strips `<script>`, `<style>`, `<iframe>`, active embeds; source files never mutated. |
+
+---
+
+## 18. Expanded Document Format Support (PC-018)
+
+**Location:** `src/formats/formatEvaluation.ts`, `src/formats/rtfCodec.ts`, `src/formats/odfCodec.ts`, `src/formats/epubCodec.ts`, `src/formats/structuredTextCodec.ts`, `src/document/adapters/extendedAdapter.ts`, `src/components/ExtendedDocumentWorkspace.tsx`, `src/components/SharedWorkspaceBar.tsx`, `src/components/ToolModals.tsx`, `src/components/CreateConvertView.tsx`, `src/document/types.ts`, `src/document/capabilities.ts`, `src/document/runtime.ts`, `src/document/workspaceRouter.ts`, `src/conversion/conversionModel.ts`, `src/conversion/conversionPipeline.ts`, `src/App.tsx`, `tests/extendedFormats.test.ts`, `apps/pdfcraft-android/android/feature/convert/ConversionPipelinePolicy.kt`  
+**Verification:** See `docs/architecture/PC-018_DOCUMENT_FORMATS.md`. Zero new npm dependencies added; `bun test` **114/114 pass** (14 files, 408 assertions), `compile_applet` + `lint_applet` pass, headless Chromium desktop (`1440×900`) & phone (`390×844`) 0 errors / 0 warnings. Android Kotlin/Gradle, Rust `crates/*`, and external Office/LibreOffice/Calibre/ADE interoperability are `NOT RUNNABLE` here.
+
+| Format | Tier / Action | Engine & Security Highlights | Status |
+| :--- | :--- | :--- | :--- |
+| `RTF` (`.rtf`) | Integrated (Preview, partial edit, export PDF/TXT) | Clean-room RTF 1.5–1.9 parser; Windows-1252 `\'xx`, `\uN` with `\ucN` skip; ignores `\object`/`\objdata` OLE payloads with warning; depth cap `64`, output cap `25 MiB`. | **Verified (Web) / Uncompiled (Android)** |
+| `ODT` (`.odt`) | Integrated (Read-only preview, export PDF/TXT) | Clean-room ODF 1.2/1.3 reusing `opcZip.ts`; uncompressed `mimetype` first; rejects `manifest:encryption-data` & XXE; strips/flags `Basic/`/`Dialogs/`/`Scripts/` macros. | **Verified (Web) / Uncompiled (Android)** |
+| `ODS` (`.ods`) | Integrated (Read-only preview, export PDF/CSV/TXT) | Sheet tabs + verbatim `table:formula` preservation; caps repeats (`256` cols / `5,000` rows) & skips trailing Calc empty repeats; strips macros & rejects XXE. | **Verified (Web) / Uncompiled (Android)** |
+| `ODP` (`.odp`) | Integrated (Read-only preview, export PDF/TXT) | Slide cards + speaker notes; 16:9 PDF export; strips macros & rejects encrypted manifest / XXE. | **Verified (Web) / Uncompiled (Android)** |
+| `EPUB` (`.epub`) | Integrated (Read-only preview, export PDF/TXT) | EPUB 2/3 chapter nav + Dublin Core metadata; bare `<!DOCTYPE html>` allowed while blocking `<!ENTITY`/subsets/`SYSTEM`/`PUBLIC`; rejects DRM chapters, warns on benign font obfuscation; strips `<script>`/`<style>`/`<iframe>`. | **Verified (Web) / Uncompiled (Android)** |
+| `XML` (`.xml`) | Integrated (Preview, edit, export PDF/TXT) | Well-formedness validator, nesting cap `64`, attr cap `256`, node cap `50,000`, XXE/DTD blocked. | **Verified (Web) / Uncompiled (Android)** |
+| `JSON` (`.json`) | Integrated (Preview, edit, export PDF/CSV/TXT) | Depth cap `64`; filters `__proto__`/`constructor`/`prototype` keys on CSV export; rejects non-arrays for CSV. | **Verified (Web) / Uncompiled (Android)** |
+| `TSV` (`.tsv`/`.tab`) | Integrated (Preview, edit, export PDF/CSV/TXT) | RFC 4180 CSV conversion with proper quoted tabs/newlines/quotes handling; table preview. | **Verified (Web) / Uncompiled (Android)** |
+| `YAML`, `RST`, `LaTeX`, `AsciiDoc` | **Deferred by quality gate** | Intentionally excluded until audited, lightweight, license-compatible offline engines are approved. Surfaced transparently in `CreateConvertView`. | **Deferred** |
+
+---
+
+## 19. On-Device Document Scanner (PC-019)
+
+**Location:** `src/scanner/scannerModel.ts`, `src/scanner/imageProcessing.ts`, `src/scanner/canvasBridge.ts`, `src/components/DocumentScannerWorkspace.tsx`, `src/components/CreateConvertView.tsx`, `src/App.tsx`, `tests/documentScanner.test.ts`, `apps/pdfcraft-android/android/feature/scanner/`  
+**Verification:** See `docs/architecture/PC-019_DOCUMENT_SCANNER.md`. Zero new npm dependencies and zero cloud scanning services; `bun test` **126/126 pass** (15 files, 408 expect()), `compile_applet` + `lint_applet` pass, headless Chromium desktop (`1440×900`), tablet (`768×1024`), & phone (`390×844`) verified with 0 console errors / 0 warnings. Android Kotlin/Gradle & physical camera hardware testing are `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/scanner/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Live camera capture & torch/facing-mode controls | `DocumentScannerWorkspace.tsx` (`getUserMedia`) | `DocumentScannerPolicy.kt` | **Verified (Fallback Web) / Uncompiled (Android)** | Handles `permission-denied`, `not-found`, `in-use`, `insecure-context`, `unsupported` with Retry + Gallery fallback. |
+| Gallery multi-image import (EXIF-aware) | `canvasBridge.ts` (`createImageBitmap`) | Planned Photo Picker binding | **Verified (Web)** | Capped by device compatibility profile (`1600`/`2000`/`2400 px`). |
+| Auto document edge detection & live overlay | `detectDocumentEdges` (Otsu + Sobel hull quad) | Planned CameraX/native parity | **Verified (Web)** | Achieved `99% edge lock` on skewed shadowed receipt fixture; safe inset fallback when edges are unclear. |
+| Perspective correction & manual 4-corner crop | `warpPerspective` (8×8 homography, bilinear), draggable SVG handles | `isConvexQuad`, `computeOutputDimensions` | **Verified (Web) / Uncompiled (Android)** | Touch & pointer-friendly corner handles, `Auto-detect`, `Full frame`, `Reset edges`. |
+| Rotation, presets & enhancement modes | `rotatePixelBuffer`, `applyScanEnhancements` | `ScanPresetId`, `ScanColorMode` | **Verified (Web) / Uncompiled (Android)** | `Receipt`, `Notes`, `Book`, `Printed page`; `Original`, `Enhanced`, `Grayscale`, adaptive Bradley–Roth `B&W`. |
+| Low light, shadow & uneven background cleanup | `analyzeScanLighting`, integral-image normalization | Planned native parity | **Verified (Web)** | Locally flattens diagonal shadows and dim lighting; flags hints automatically. |
+| Multi-page filmstrip, reorder, duplicate & delete | `DocumentScannerWorkspace.tsx`, `reorderScanPages`, `removeScanPage` | `reorderPages` | **Verified (Web) / Uncompiled (Android)** | Add pages from camera or gallery; keyboard shortcuts (`ArrowLeft`/`ArrowRight`/`Space`/`Escape`). |
+| Offline PDF generation & save to library | `generateScannedPdfBytes` (`pdf-lib`) | Planned native exporter | **Verified (Web)** | Supports `Auto`, `A4`, `US Letter`, and `Receipt (80mm)` roll width with `Compact`/`Balanced`/`Crisp` presets. |
+
+---
+
+## 20. Fully Offline OCR (PC-020)
+
+**Location:** `src/ocr/ocrModel.ts`, `src/ocr/ocrEngine.ts`, `src/ocr/ocrBrowserBridge.ts`, `src/components/OcrWorkspace.tsx`, `src/components/ToolsView.tsx`, `src/components/CreateConvertView.tsx`, `src/App.tsx`, `tests/offlineOcr.test.ts`, `apps/pdfcraft-android/android/feature/ocr/`, `docs/audit/OCR_ENGINE_EVALUATION.md`, `docs/architecture/PC-020_OFFLINE_OCR.md`  
+**Verification:** Zero new npm dependencies (`bun audit`: 0 vulnerabilities across 179 packages), zero cloud OCR calls, zero external requests, and zero silent downloads. `bun test` **132/132 pass** (16 files, 408 expect()), `compile_applet` + `lint_applet` pass. Chromium (`1440×900`, `1024×768`, `768×1024`, `390×844` landscape/portrait, and `setOffline(true)`) verified `boxDelta: 0` SVG box alignment, `0` horizontal overflow, stale-state reset on re-run, honest language gating (`downloadBtns: 0`), and `Save Searchable PDF` opening directly in the viewer. Android Kotlin/Gradle & native `libtesseract` (`hin`/`guj` `tessdata_fast`) are `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/ocr/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| OCR engine evaluation & architecture | `docs/audit/OCR_ENGINE_EVALUATION.md` | `OfflineOcrPolicy.kt` | **Complete** | Recommends Apache-2.0 Tesseract 5 (`tessdata_fast`) for native Android/Rust; rejects GMS ML Kit for sovereign/F-Droid builds. |
+| Priority language gating (`eng`, `hin`, `guj`) | `DEFAULT_OCR_LANGUAGE_PACKS`, `canRunOcrForLanguage` | `priorityLanguages`, `canRecognize` | **Honest / Verified** | `eng` basic printed Latin ready offline; **`hin` and `guj` honestly marked `Assets required` (not claimed supported yet).** |
+| Explicit local language pack import & validation | `validateLanguagePackBytes` (`.pcocr` & `.traineddata`), IndexedDB | `isValidTraineddataSize` | **Verified (Web) / Uncompiled (Android)** | SHA-256 checksum, control-char filename blocking, `.pcocr` `[0,1]` feature/length bounds, `.traineddata` signed 64-bit `-1` & `>= headerLen` checks, 32/64 MB caps, zero silent downloads. |
+| Text extraction, confidence boxes & correction | `recognizePixelBuffer`, `OcrWorkspace.tsx` | `UNCERTAIN_CONFIDENCE_THRESHOLD` | **Verified (Web)** | Synthetic English corpus: **100.0% char / 100.0% word** (`clean-memo`, `receipt-totals`, `shadowed-low-light`). Aspect-ratio-locked preview wrapper (`boxDelta: 0` on desktop, tablet & phone); re-run clears stale edits/pages. |
+| Multi-page background job, cancel & low-memory | `runOcrBatchJob`, `evaluateOcrMemoryBudget` | `computeMemoryBudget`, `parsePageRange` | **Verified (Web) / Uncompiled (Android)** | Sequential 1-page-at-a-time processing with canvas teardown, mid-job cancellation, and clean failure reporting. |
+| Searchable PDF generation & library save | `generateSearchablePdfBytes` (`pdf-lib`, `opacity: 0`) | Planned native exporter | **Verified (Web)** | Verified in Chromium opening directly in reader with searchable text layer; honors text corrections and warns transparently on non-WinAnsi Unicode (`hin`/`guj`) until OFL TTF font subsets are bundled. |
+
+**Known Limitations (PC-020):**
+- Cold-offline Web PDF viewer rendering fails to fetch lazy `pdf.worker.mjs` from Vite dev server without a pre-cached bundle / Service Worker (OCR itself & searchable PDF generation succeeded fully offline).
+- `pageImagesRef` retains per-page JPEG preview data URLs in JS heap until saved/closed (fine for typical scans; large 100+ page batches will need temp OPFS/IndexedDB spill).
+- Non-secure `http://` WebViews lack `crypto.subtle` and fall back to a non-cryptographic tag (`noncrypto-...`) for SHA-256 display; Android native builds always use real SHA-256.
+- Native Kotlin package names remain mixed across feature folders (`com.pdfcraft.feature.ocr`, `convert`, `pptx`, `scanner` vs `ai.storyteller.pdfcraft.*` vs `io.github.dikshant363.pdfcraft.*`) until Gradle unification.
+
 

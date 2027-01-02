@@ -8,6 +8,7 @@ import {
   FileOutput,
   FilePenLine,
   FilePlus2,
+  FileSearch,
   LayoutGrid,
   MessageSquareText,
   Signature,
@@ -21,6 +22,7 @@ interface ToolsViewProps {
   onToolForFile: (tool: FileToolAction) => void;
   onOpenCreate: () => void;
   onOpenScan: () => void;
+  onOpenOcr: () => void;
   onOpenCombine: () => void;
 }
 
@@ -36,6 +38,7 @@ export function ToolsView({
   onToolForFile,
   onOpenCreate,
   onOpenScan,
+  onOpenOcr,
   onOpenCombine,
 }: ToolsViewProps) {
   const [cat, setCat] = useState<ToolCategory>('All');
@@ -80,6 +83,14 @@ export function ToolsView({
       hue: ToolHues.scan,
       cats: ['Create'] as ToolCategory[],
       onClick: onOpenScan,
+    },
+    {
+      name: 'Offline OCR',
+      about: 'Extract text & create searchable PDFs',
+      Icon: FileSearch,
+      hue: ToolHues.ocr,
+      cats: ['Create', 'Convert'] as ToolCategory[],
+      onClick: onOpenOcr,
     },
     {
       name: 'Combine files',

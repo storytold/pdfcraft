@@ -17,7 +17,7 @@ import {
 import { getCapabilitiesForFormat } from '../document/capabilities';
 import type { ConversionJobSnapshot } from '../document/conversionQueue';
 import { compareDocuments, type DocumentComparisonReport } from '../document/documentCompare';
-import type { DocumentFormat } from '../document/types';
+import { ALL_DOCUMENT_FORMATS, type DocumentFormat } from '../document/types';
 import { getSupportedConvertTargets, getWorkspaceForFormat, inferFormatFromFileName } from '../document/workspaceRouter';
 import { extractPdfTexts } from '../lib/pdfEngine';
 import { loadDocBytes } from '../lib/storage';
@@ -27,11 +27,22 @@ import { formatBytes } from '../theme';
 function formatColorClasses(format: DocumentFormat): string {
   switch (format) {
     case 'docx':
+    case 'odt':
       return 'bg-blue-500/12 text-blue-700 dark:text-blue-300';
     case 'xlsx':
+    case 'ods':
+    case 'tsv':
+    case 'csv':
       return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300';
     case 'pptx':
+    case 'odp':
       return 'bg-amber-500/12 text-amber-700 dark:text-amber-300';
+    case 'epub':
+      return 'bg-violet-500/12 text-violet-700 dark:text-violet-300';
+    case 'rtf':
+    case 'xml':
+    case 'json':
+      return 'bg-slate-500/14 text-slate-700 dark:text-slate-300';
     default:
       return 'bg-rose-500/12 text-rose-700 dark:text-rose-300';
   }
@@ -39,8 +50,8 @@ function formatColorClasses(format: DocumentFormat): string {
 
 function resolveDocFormat(doc: StoredDocMeta): DocumentFormat {
   const raw = (doc.format || inferFormatFromFileName(doc.name)).toLowerCase();
-  if (raw === 'docx' || raw === 'xlsx' || raw === 'pptx' || raw === 'pdf' || raw === 'csv' || raw === 'txt' || raw === 'markdown' || raw === 'html' || raw === 'jpg' || raw === 'png' || raw === 'webp') {
-    return raw;
+  if (ALL_DOCUMENT_FORMATS.includes(raw as DocumentFormat)) {
+    return raw as DocumentFormat;
   }
   return 'pdf';
 }

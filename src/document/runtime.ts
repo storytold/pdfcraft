@@ -18,10 +18,18 @@ export const FORMAT_EXTENSIONS: Record<DocumentFormat, string> = {
   docx: 'docx',
   xlsx: 'xlsx',
   pptx: 'pptx',
+  rtf: 'rtf',
+  odt: 'odt',
+  ods: 'ods',
+  odp: 'odp',
+  epub: 'epub',
   txt: 'txt',
   csv: 'csv',
+  tsv: 'tsv',
   markdown: 'md',
   html: 'html',
+  xml: 'xml',
+  json: 'json',
   jpg: 'jpg',
   png: 'png',
   webp: 'webp',
@@ -32,10 +40,18 @@ export const FORMAT_MIME_TYPES: Record<DocumentFormat, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  rtf: 'application/rtf',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  epub: 'application/epub+zip',
   txt: 'text/plain',
   csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
   markdown: 'text/markdown',
   html: 'text/html',
+  xml: 'application/xml',
+  json: 'application/json',
   jpg: 'image/jpeg',
   png: 'image/png',
   webp: 'image/webp',
@@ -295,10 +311,18 @@ function formatFromMime(mimeType?: string): DocumentFormat | null {
   if (clean === FORMAT_MIME_TYPES.docx) return 'docx';
   if (clean === FORMAT_MIME_TYPES.xlsx) return 'xlsx';
   if (clean === FORMAT_MIME_TYPES.pptx) return 'pptx';
+  if (clean === 'application/rtf' || clean === 'text/rtf') return 'rtf';
+  if (clean === FORMAT_MIME_TYPES.odt) return 'odt';
+  if (clean === FORMAT_MIME_TYPES.ods) return 'ods';
+  if (clean === FORMAT_MIME_TYPES.odp) return 'odp';
+  if (clean === FORMAT_MIME_TYPES.epub) return 'epub';
   if (clean === 'text/plain') return 'txt';
   if (clean === 'text/csv' || clean === 'application/csv') return 'csv';
+  if (clean === 'text/tab-separated-values' || clean === 'application/tsv') return 'tsv';
   if (clean === 'text/markdown' || clean === 'text/x-markdown') return 'markdown';
   if (clean === 'text/html' || clean === 'application/xhtml+xml') return 'html';
+  if (clean === 'application/xml' || clean === 'text/xml') return 'xml';
+  if (clean === 'application/json' || clean === 'text/json') return 'json';
   if (clean === 'image/jpeg' || clean === 'image/jpg') return 'jpg';
   if (clean === 'image/png') return 'png';
   if (clean === 'image/webp') return 'webp';
@@ -315,17 +339,34 @@ function formatFromExtension(ext: string): DocumentFormat | null {
       return 'xlsx';
     case 'pptx':
       return 'pptx';
+    case 'rtf':
+      return 'rtf';
+    case 'odt':
+      return 'odt';
+    case 'ods':
+      return 'ods';
+    case 'odp':
+      return 'odp';
+    case 'epub':
+      return 'epub';
     case 'txt':
     case 'log':
       return 'txt';
     case 'csv':
       return 'csv';
+    case 'tsv':
+    case 'tab':
+      return 'tsv';
     case 'md':
     case 'markdown':
       return 'markdown';
     case 'html':
     case 'htm':
       return 'html';
+    case 'xml':
+      return 'xml';
+    case 'json':
+      return 'json';
     case 'jpg':
     case 'jpeg':
       return 'jpg';
@@ -410,8 +451,35 @@ export function detectDocumentFormat(
     };
   }
 
-  // 3. OOXML ZIP container inspection.
+  // 3. OOXML / ODF / EPUB ZIP container inspection.
   if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    // 3a. ODF & EPUB mandate uncompressed `mimetype` as the very first ZIP entry.
+    const firstMethod = bytes.length >= 30 ? readU16LE(bytes, 8) : -1;
+    const firstCompSize = bytes.length >= 30 ? readU32LE(bytes, 18) : 0;
+    const firstNameLen = bytes.length >= 30 ? readU16LE(bytes, 26) : 0;
+    const firstExtraLen = bytes.length >= 30 ? readU16LE(bytes, 28) : 0;
+    if (firstMethod === 0 && firstNameLen === 8 && firstCompSize > 0 && firstCompSize <= 128) {
+      const nStart = 30;
+      const nEnd = nStart + firstNameLen;
+      if (nEnd + firstExtraLen + firstCompSize <= bytes.length && asciiAt(bytes, nStart, 'mimetype')) {
+        const mimeStr = new TextDecoder('utf-8', { fatal: false })
+          .decode(bytes.subarray(nEnd + firstExtraLen, nEnd + firstExtraLen + firstCompSize))
+          .trim();
+        if (mimeStr === FORMAT_MIME_TYPES.odt) {
+          return { format: 'odt', mimeType: FORMAT_MIME_TYPES.odt, extension: 'odt', confidence: 0.99, detectedBy: 'zip_structure', maybeEncrypted: false };
+        }
+        if (mimeStr === FORMAT_MIME_TYPES.ods) {
+          return { format: 'ods', mimeType: FORMAT_MIME_TYPES.ods, extension: 'ods', confidence: 0.99, detectedBy: 'zip_structure', maybeEncrypted: false };
+        }
+        if (mimeStr === FORMAT_MIME_TYPES.odp) {
+          return { format: 'odp', mimeType: FORMAT_MIME_TYPES.odp, extension: 'odp', confidence: 0.99, detectedBy: 'zip_structure', maybeEncrypted: false };
+        }
+        if (mimeStr === FORMAT_MIME_TYPES.epub) {
+          return { format: 'epub', mimeType: FORMAT_MIME_TYPES.epub, extension: 'epub', confidence: 0.99, detectedBy: 'zip_structure', maybeEncrypted: false };
+        }
+      }
+    }
+
     const entries = scanZipEntryNames(bytes);
     const matches = (prefix: string) => entries.some((n) => n.toLowerCase().startsWith(prefix));
     if (matches('word/')) {
@@ -423,9 +491,20 @@ export function detectDocumentFormat(
     if (matches('ppt/')) {
       return { format: 'pptx', mimeType: FORMAT_MIME_TYPES.pptx, extension: 'pptx', confidence: 0.98, detectedBy: 'zip_structure', maybeEncrypted: false };
     }
+    if (entries.includes('META-INF/container.xml') && entries.some((n) => n.toLowerCase().endsWith('.opf'))) {
+      return { format: 'epub', mimeType: FORMAT_MIME_TYPES.epub, extension: 'epub', confidence: 0.95, detectedBy: 'zip_structure', maybeEncrypted: false };
+    }
     // Streaming ZIP without readable local sizes: fall back to MIME / extension.
     const hint = formatFromMime(mimeType) ?? formatFromExtension(ext);
-    if (hint === 'docx' || hint === 'xlsx' || hint === 'pptx') {
+    if (
+      hint === 'docx' ||
+      hint === 'xlsx' ||
+      hint === 'pptx' ||
+      hint === 'odt' ||
+      hint === 'ods' ||
+      hint === 'odp' ||
+      hint === 'epub'
+    ) {
       return {
         format: hint,
         mimeType: FORMAT_MIME_TYPES[hint],
@@ -452,9 +531,38 @@ export function detectDocumentFormat(
     }
   }
 
-  // 5. Text-family formats via MIME, HTML sniff, or extension.
+  // 4b. RTF magic signature (`{\rtf`)
+  if (bytes.length >= 5) {
+    let rtfStart = 0;
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) rtfStart = 3;
+    while (rtfStart < Math.min(bytes.length, 32) && (bytes[rtfStart] === 0x20 || bytes[rtfStart] === 0x09 || bytes[rtfStart] === 0x0a || bytes[rtfStart] === 0x0d)) {
+      rtfStart++;
+    }
+    if (asciiAt(bytes, rtfStart, '{\\rtf')) {
+      return {
+        format: 'rtf',
+        mimeType: FORMAT_MIME_TYPES.rtf,
+        extension: 'rtf',
+        confidence: 0.99,
+        detectedBy: 'magic_bytes',
+        maybeEncrypted: false,
+      };
+    }
+  }
+
+  // 5. Text-family & structured formats via MIME, extension, or header sniff.
+  const isTextFamily = (f: DocumentFormat | null): f is DocumentFormat =>
+    f === 'txt' ||
+    f === 'csv' ||
+    f === 'tsv' ||
+    f === 'markdown' ||
+    f === 'html' ||
+    f === 'xml' ||
+    f === 'json' ||
+    f === 'rtf';
+
   const mimeHit = formatFromMime(mimeType);
-  if (mimeHit && (mimeHit === 'txt' || mimeHit === 'csv' || mimeHit === 'markdown' || mimeHit === 'html')) {
+  if (isTextFamily(mimeHit)) {
     return {
       format: mimeHit,
       mimeType: FORMAT_MIME_TYPES[mimeHit],
@@ -466,7 +574,7 @@ export function detectDocumentFormat(
   }
 
   const extHit = formatFromExtension(ext);
-  if (extHit && (extHit === 'txt' || extHit === 'csv' || extHit === 'markdown' || extHit === 'html')) {
+  if (isTextFamily(extHit)) {
     return {
       format: extHit,
       mimeType: FORMAT_MIME_TYPES[extHit],
@@ -483,6 +591,16 @@ export function detectDocumentFormat(
       format: 'html',
       mimeType: FORMAT_MIME_TYPES.html,
       extension: 'html',
+      confidence: 0.9,
+      detectedBy: 'magic_bytes',
+      maybeEncrypted: false,
+    };
+  }
+  if (textHead.startsWith('<?xml')) {
+    return {
+      format: 'xml',
+      mimeType: FORMAT_MIME_TYPES.xml,
+      extension: 'xml',
       confidence: 0.9,
       detectedBy: 'magic_bytes',
       maybeEncrypted: false,

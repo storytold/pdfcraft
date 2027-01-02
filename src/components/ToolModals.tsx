@@ -31,6 +31,7 @@ import {
 } from '../lib/pdfEngine';
 import { loadDocBytes } from '../lib/storage';
 import { SecurityAndSignaturesPanel } from './SecurityAndSignaturesPanel';
+import { inferFormatFromFileName } from '../document/workspaceRouter';
 
 interface ModalShellProps {
   title: string;
@@ -840,30 +841,29 @@ export function FileOptionsSheet({
   onPrint: () => void;
   onDelete: () => void;
 }) {
-  const lower = doc.name.toLowerCase();
-  const ext =
-    doc.format === 'docx' || lower.endsWith('.docx')
-      ? 'docx'
-      : doc.format === 'xlsx' || lower.endsWith('.xlsx')
-        ? 'xlsx'
-        : doc.format === 'pptx' || lower.endsWith('.pptx')
-          ? 'pptx'
-          : 'pdf';
-  const isOffice = ext === 'docx' || ext === 'xlsx' || ext === 'pptx';
+  const dotIdx = doc.name.lastIndexOf('.');
+  const rawExt = dotIdx > 0 ? doc.name.slice(dotIdx + 1).toLowerCase() : '';
+  const inferredFmt = doc.format || inferFormatFromFileName(doc.name);
+  const ext = rawExt || (inferredFmt === 'markdown' ? 'md' : inferredFmt);
+  const isNonPdf = inferredFmt !== 'pdf';
   const unitLabel =
-    ext === 'xlsx'
+    inferredFmt === 'xlsx' || inferredFmt === 'ods'
       ? doc.pageCount === 1
         ? 'sheet'
         : 'sheets'
-      : ext === 'pptx'
+      : inferredFmt === 'pptx' || inferredFmt === 'odp'
         ? doc.pageCount === 1
           ? 'slide'
           : 'slides'
-        : doc.pageCount === 1
-          ? 'page'
-          : 'pages';
+        : inferredFmt === 'epub'
+          ? doc.pageCount === 1
+            ? 'chapter'
+            : 'chapters'
+          : doc.pageCount === 1
+            ? 'page'
+            : 'pages';
 
-  const extRegex = new RegExp(`\\.${ext}$`, 'i');
+  const extRegex = new RegExp(`\\.${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const [renaming, setRenaming] = useState(false);
   const [nameInput, setNameInput] = useState(doc.name.replace(extRegex, ''));
 
@@ -906,13 +906,13 @@ export function FileOptionsSheet({
   const actions = [
     { label: 'Open', Icon: FileText, onClick: () => { onClose(); onOpen(); } },
     { label: doc.starred ? 'Unstar' : 'Star', Icon: Star, onClick: () => { onToggleStar(); onClose(); } },
-    ...(isOffice && onConvertToPdf
+    ...(isNonPdf && onConvertToPdf
       ? [{ label: 'Convert to PDF (background)', Icon: FileOutput, onClick: () => { onClose(); onConvertToPdf(); } }]
       : [{ label: 'Export as...', Icon: FileOutput, onClick: () => { onClose(); onExport(); } }]),
     ...(onCompare
       ? [{ label: 'Compare with…', Icon: Copy, onClick: () => { onClose(); onCompare(); } }]
       : []),
-    { label: isOffice ? `Download ${ext.toUpperCase()}` : 'Download PDF', Icon: Download, onClick: () => { onDownload(); onClose(); } },
+    { label: isNonPdf ? `Download ${ext.toUpperCase()}` : 'Download PDF', Icon: Download, onClick: () => { onDownload(); onClose(); } },
     { label: 'Print', Icon: Printer, onClick: () => { onClose(); onPrint(); } },
     { label: 'Rename', Icon: Pencil, onClick: () => setRenaming(true) },
     { label: 'Duplicate', Icon: Copy, onClick: () => { onDuplicate(); onClose(); } },

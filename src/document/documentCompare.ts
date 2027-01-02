@@ -396,20 +396,41 @@ function unescapePdfLiteral(raw: string): string {
     .replace(/\\([()\\])/g, '$1');
 }
 
+function decodePdfHexString(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  let out = '';
+  for (let i = 0; i + 1 < clean.length; i += 2) {
+    const byte = Number.parseInt(clean.slice(i, i + 2), 16);
+    if (Number.isFinite(byte) && byte >= 0x20 && byte !== 0x7f) {
+      out += String.fromCharCode(byte);
+    }
+  }
+  return out;
+}
+
 function extractTextTokensFromContentStream(streamText: string): string[] {
   const out: string[] = [];
   const tjMatches = streamText.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g);
   for (const m of tjMatches) {
     if (m[1]) out.push(unescapePdfLiteral(m[1]));
   }
+  const hexTjMatches = streamText.matchAll(/<([0-9A-Fa-f\s]+)>\s*Tj/g);
+  for (const m of hexTjMatches) {
+    if (m[1]) {
+      const decoded = decodePdfHexString(m[1]);
+      if (decoded.trim()) out.push(decoded);
+    }
+  }
   const arrayMatches = streamText.matchAll(/\[([\s\S]*?)\]\s*TJ/g);
   for (const arr of arrayMatches) {
     const body = arr[1] ?? '';
     const parts: string[] = [];
-    for (const str of body.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)) {
-      if (str[1]) parts.push(unescapePdfLiteral(str[1]));
+    for (const token of body.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>/g)) {
+      if (token[1]) parts.push(unescapePdfLiteral(token[1]));
+      else if (token[2]) parts.push(decodePdfHexString(token[2]));
     }
-    if (parts.length > 0) out.push(parts.join(''));
+    const joined = parts.join('');
+    if (joined.trim()) out.push(joined);
   }
   return out;
 }

@@ -69,9 +69,10 @@ import {
   ExportModal,
   FileOptionsSheet,
   ProtectInfoModal,
-  ScanModal,
   SettingsModal,
 } from './components/ToolModals';
+import { DocumentScannerWorkspace } from './components/DocumentScannerWorkspace';
+import { OcrWorkspace } from './components/OcrWorkspace';
 import { CropPagesModal, OrganizePagesModal } from './components/OrganizeCropModals';
 import { PdfEditWorkspace } from './components/PdfEditWorkspace';
 import { CreateDocxModal, DocxEditorWorkspace } from './components/DocxEditorWorkspace';
@@ -89,6 +90,8 @@ import {
   DocumentInfoModal,
   SharedWorkspaceBar,
 } from './components/SharedWorkspaceBar';
+import { UniversalConverterModal } from './components/UniversalConverterModal';
+import { ExtendedDocumentWorkspace } from './components/ExtendedDocumentWorkspace';
 import {
   InMemoryDocumentSource,
   OfficeDocumentAdapter,
@@ -179,6 +182,10 @@ export default function App() {
   const [createXlsxOpen, setCreateXlsxOpen] = useState(false);
   const [createPptxOpen, setCreatePptxOpen] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [ocrState, setOcrState] = useState<{ open: boolean; initialDoc: StoredDocMeta | null }>({
+    open: false,
+    initialDoc: null,
+  });
   const [combineOpen, setCombineOpen] = useState(false);
   const [combineInitialIds, setCombineInitialIds] = useState<string[] | undefined>();
   const [menuDoc, setMenuDoc] = useState<StoredDocMeta | null>(null);
@@ -194,6 +201,10 @@ export default function App() {
   const [jobsDrawerOpen, setJobsDrawerOpen] = useState(false);
   const [compareDoc, setCompareDoc] = useState<StoredDocMeta | null>(null);
   const [infoDoc, setInfoDoc] = useState<StoredDocMeta | null>(null);
+  const [converterState, setConverterState] = useState<{ open: boolean; initialDoc: StoredDocMeta | null }>({
+    open: false,
+    initialDoc: null,
+  });
 
   const docsRef = useRef<StoredDocMeta[]>(docs);
   docsRef.current = docs;
@@ -617,6 +628,32 @@ export default function App() {
             const created = await storeNewDocx(finalName, bytes, makeActive);
             workingDocs.push(created);
             openedCount++;
+          } else if (route.workspace === 'extended-preview') {
+            const extMeta = normalizeDocMeta({
+              id: createId(),
+              name: finalName,
+              size: bytes.byteLength,
+              pageCount: 1,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              openedAt: Date.now(),
+              starred: false,
+              favorite: false,
+              folder: 'Browser Storage',
+              localFolder: 'General',
+              format: route.format,
+              sourceKind: 'indexeddb',
+              permissionState: 'granted',
+              version: 1,
+            });
+            await saveDocBytes(extMeta.id, bytes);
+            workingDocs.push(extMeta);
+            setDocs((prev) => [extMeta, ...prev]);
+            if (makeActive) {
+              setActiveDocId(extMeta.id);
+            }
+            recordEvent(extMeta.id, extMeta.name, 'imported', `Imported ${route.format.toUpperCase()} document`);
+            openedCount++;
           } else if (route.workspace === 'pdf-viewer') {
             const created = await storeNewPdf(finalName, bytes, makeActive ? tool : undefined);
             workingDocs.push(created);
@@ -744,6 +781,7 @@ export default function App() {
         else if (exportDoc) setExportDoc(null);
         else if (compareDoc) setCompareDoc(null);
         else if (infoDoc) setInfoDoc(null);
+        else if (converterState.open) setConverterState({ open: false, initialDoc: null });
         else if (jobsDrawerOpen) setJobsDrawerOpen(false);
         else if (protectDoc) setProtectDoc(null);
         else if (activeDocId) setActiveDocId(null);
@@ -779,6 +817,7 @@ export default function App() {
     combineOpen,
     compareDoc,
     compressDoc,
+    converterState.open,
     createOpen,
     createDocxOpen,
     createXlsxOpen,
@@ -1397,6 +1436,33 @@ export default function App() {
             );
           }
 
+          if (
+            activeFormat === 'rtf' ||
+            activeFormat === 'odt' ||
+            activeFormat === 'ods' ||
+            activeFormat === 'odp' ||
+            activeFormat === 'epub' ||
+            activeFormat === 'xml' ||
+            activeFormat === 'json' ||
+            activeFormat === 'tsv'
+          ) {
+            return (
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                {sharedBar}
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <ExtendedDocumentWorkspace
+                    docMeta={activeDoc}
+                    format={activeFormat}
+                    onClose={() => setActiveDocId(null)}
+                    onSaveExportedPdf={saveExportedPdf}
+                    onOpenConverter={(d) => setConverterState({ open: true, initialDoc: d })}
+                    onShowToast={showToast}
+                  />
+                </div>
+              </div>
+            );
+          }
+
           return (
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
               {sharedBar}
@@ -1567,12 +1633,16 @@ export default function App() {
                 onOpenCreatePptx={() => setCreatePptxOpen(true)}
                 onPhotosToPdf={() => photoInputRef.current?.click()}
                 onOpenScan={() => setScanOpen(true)}
+                onOpenOcr={() => setOcrState({ open: true, initialDoc: null })}
                 onOpenCombine={() => {
                   setCombineInitialIds(undefined);
                   setCombineOpen(true);
                 }}
                 onBrowse={() => triggerBrowse('open')}
                 onExportDoc={(doc) => setExportDoc(doc)}
+                onOpenUniversalConverter={(initialDoc) =>
+                  setConverterState({ open: true, initialDoc: initialDoc ?? null })
+                }
               />
             )}
 
@@ -1582,6 +1652,7 @@ export default function App() {
                 onToolForFile={(tool) => triggerBrowse(tool)}
                 onOpenCreate={() => setCreateOpen(true)}
                 onOpenScan={() => setScanOpen(true)}
+                onOpenOcr={() => setOcrState({ open: true, initialDoc: null })}
                 onOpenCombine={() => {
                   setCombineInitialIds(undefined);
                   setCombineOpen(true);
@@ -1795,12 +1866,24 @@ export default function App() {
         />
       )}
       {scanOpen && (
-        <ScanModal
+        <DocumentScannerWorkspace
           onClose={() => setScanOpen(false)}
-          onCreated={async (name, bytes) => {
+          onSavedPdf={async (name, bytes) => {
             await storeNewPdf(name, bytes, 'open');
             showToast(`Saved ${name}`);
           }}
+        />
+      )}
+      {ocrState.open && (
+        <OcrWorkspace
+          libraryDocs={activeDocs}
+          initialDoc={ocrState.initialDoc}
+          onClose={() => setOcrState({ open: false, initialDoc: null })}
+          onSavedPdf={async (name, bytes) => {
+            await storeNewPdf(name, bytes, 'open');
+            showToast(`Saved searchable PDF: ${name}`);
+          }}
+          onShowToast={showToast}
         />
       )}
       {combineOpen && (
@@ -1923,6 +2006,54 @@ export default function App() {
           onClose={() => setInfoDoc(null)}
         />
       )}
+      <UniversalConverterModal
+        open={converterState.open}
+        libraryDocs={activeDocs}
+        initialDoc={converterState.initialDoc}
+        onClose={() => setConverterState({ open: false, initialDoc: null })}
+        onToast={showToast}
+        onSavePdfToLibrary={async (name, bytes, sourceName) => {
+          const current = docsRef.current;
+          const hasConflict = current.some(
+            (d) =>
+              !d.deletedAt &&
+              d.folder === 'Browser Storage' &&
+              (d.localFolder || 'General') === 'General' &&
+              d.name.toLowerCase() === name.toLowerCase()
+          );
+          const finalName = hasConflict
+            ? buildUniqueCopyName(current, name, 'Browser Storage', 'General')
+            : name;
+          const saved = await storeNewPdf(finalName, bytes, undefined, {
+            folder: 'Browser Storage',
+            localFolder: 'General',
+          });
+          docsRef.current = [saved, ...docsRef.current];
+          recordEvent(saved.id, saved.name, 'exported', `Converted from ${sourceName}`);
+        }}
+        onSaveOfficeToLibrary={async (format, name, bytes, sourceName) => {
+          const current = docsRef.current;
+          const hasConflict = current.some(
+            (d) =>
+              !d.deletedAt &&
+              d.folder === 'Browser Storage' &&
+              (d.localFolder || 'General') === 'General' &&
+              d.name.toLowerCase() === name.toLowerCase()
+          );
+          const finalName = hasConflict
+            ? buildUniqueCopyName(current, name, 'Browser Storage', 'General')
+            : name;
+          const opts = { folder: 'Browser Storage', localFolder: 'General' };
+          const saved =
+            format === 'docx'
+              ? await storeNewDocx(finalName, bytes, false, opts)
+              : format === 'xlsx'
+                ? await storeNewXlsx(finalName, bytes, false, opts)
+                : await storeNewPptx(finalName, bytes, false, opts);
+          docsRef.current = [saved, ...docsRef.current];
+          recordEvent(saved.id, saved.name, 'exported', `Preserved ${format.toUpperCase()} copy from ${sourceName}`);
+        }}
+      />
 
       {/* Toast */}
       {toast && (

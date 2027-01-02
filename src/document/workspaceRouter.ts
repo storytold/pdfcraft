@@ -20,6 +20,7 @@ export type WorkspaceTarget =
   | 'docx-editor'
   | 'xlsx-editor'
   | 'pptx-editor'
+  | 'extended-preview'
   | 'convert-image-to-pdf'
   | 'unsupported';
 
@@ -46,13 +47,31 @@ export interface UnifiedSavePlan {
 }
 
 export const SUPPORTED_OPEN_ACCEPT =
-  '.pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/png,image/jpeg,image/webp';
+  '.pdf,.docx,.xlsx,.pptx,.rtf,.odt,.ods,.odp,.epub,.xml,.json,.tsv,.png,.jpg,.jpeg,.webp,' +
+  'application/pdf,' +
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document,' +
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,' +
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation,' +
+  'application/rtf,text/rtf,' +
+  'application/vnd.oasis.opendocument.text,' +
+  'application/vnd.oasis.opendocument.spreadsheet,' +
+  'application/vnd.oasis.opendocument.presentation,' +
+  'application/epub+zip,application/xml,text/xml,application/json,text/tab-separated-values,' +
+  'image/png,image/jpeg,image/webp';
 
 export function inferFormatFromFileName(name: string): DocumentFormat {
   const lower = name.toLowerCase();
   if (lower.endsWith('.docx')) return 'docx';
   if (lower.endsWith('.xlsx')) return 'xlsx';
   if (lower.endsWith('.pptx')) return 'pptx';
+  if (lower.endsWith('.rtf')) return 'rtf';
+  if (lower.endsWith('.odt')) return 'odt';
+  if (lower.endsWith('.ods')) return 'ods';
+  if (lower.endsWith('.odp')) return 'odp';
+  if (lower.endsWith('.epub')) return 'epub';
+  if (lower.endsWith('.xml')) return 'xml';
+  if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.tsv') || lower.endsWith('.tab')) return 'tsv';
   if (lower.endsWith('.csv')) return 'csv';
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
   if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
@@ -77,6 +96,15 @@ export function getWorkspaceForFormat(format: DocumentFormat): {
       return { workspace: 'xlsx-editor', label: 'Native XLSX Spreadsheet Editor', preservesNativeStructure: true };
     case 'pptx':
       return { workspace: 'pptx-editor', label: 'Native PPTX Presentation Editor', preservesNativeStructure: true };
+    case 'rtf':
+    case 'odt':
+    case 'ods':
+    case 'odp':
+    case 'epub':
+    case 'xml':
+    case 'json':
+    case 'tsv':
+      return { workspace: 'extended-preview', label: `${format.toUpperCase()} Preview & Export`, preservesNativeStructure: true };
     case 'png':
     case 'jpg':
     case 'webp':

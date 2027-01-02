@@ -4,12 +4,14 @@ import {
   Combine,
   FileOutput,
   FilePlus2,
+  FileSearch,
   FileSpreadsheet,
   FolderOpen,
   ImagePlus,
   Presentation,
 } from 'lucide-react';
 import { getAllFormatCapabilities } from '../document/capabilities';
+import { PC018_FORMAT_EVALUATIONS } from '../formats/formatEvaluation';
 import type { StoredDocMeta } from '../types';
 import { ToolHues, tileTint } from '../theme';
 
@@ -22,9 +24,11 @@ interface CreateConvertViewProps {
   onOpenCreatePptx: () => void;
   onPhotosToPdf: () => void;
   onOpenScan: () => void;
+  onOpenOcr: () => void;
   onOpenCombine: () => void;
   onBrowse: () => void;
   onExportDoc: (doc: StoredDocMeta) => void;
+  onOpenUniversalConverter: (initialDoc?: StoredDocMeta | null) => void;
 }
 
 function formatSupportLabel(level: string): string {
@@ -43,13 +47,27 @@ export function CreateConvertView({
   onOpenCreatePptx,
   onPhotosToPdf,
   onOpenScan,
+  onOpenOcr,
   onOpenCombine,
   onBrowse,
   onExportDoc,
+  onOpenUniversalConverter,
 }: CreateConvertViewProps) {
   const capabilities = useMemo(() => getAllFormatCapabilities(), []);
+  const deferredFormats = useMemo(
+    () => PC018_FORMAT_EVALUATIONS.filter((f) => f.gateStatus === 'deferred'),
+    []
+  );
 
   const creationCards = [
+    {
+      title: 'Universal offline converter',
+      description: 'Batch-convert 19 formats including PDF, Office, RTF, ODT, ODS, ODP, EPUB, XML, JSON, TSV, HTML, Markdown, CSV, TXT, and images with validation and fidelity reports.',
+      Icon: FileOutput,
+      hue: ToolHues.export,
+      action: () => onOpenUniversalConverter(null),
+      cta: 'Open converter',
+    },
     {
       title: 'Word document (.docx)',
       description: 'Create and edit styled DOCX documents with tables, images, headers, and PDF export offline.',
@@ -91,12 +109,20 @@ export function CreateConvertView({
       cta: 'Select images',
     },
     {
-      title: 'Camera scan',
-      description: 'Capture paper pages using your device camera into a portable PDF.',
+      title: 'Document scanner',
+      description: 'Scan receipts, notes, books, and pages with edge detection, perspective crop, and offline B&W cleanup.',
       Icon: Camera,
       hue: ToolHues.scan,
       action: onOpenScan,
       cta: 'Open scanner',
+    },
+    {
+      title: 'Offline OCR',
+      description: 'Recognize text locally (English built-in; Hindi & Gujarati via explicit local packs) and build searchable PDFs.',
+      Icon: FileSearch,
+      hue: ToolHues.ocr,
+      action: onOpenOcr,
+      cta: 'Open OCR',
     },
     {
       title: 'Combine PDFs',
@@ -265,9 +291,13 @@ export function CreateConvertView({
                               New PPTX
                             </button>
                           ) : (
-                            <span className="text-[12.5px] text-[var(--pc-text-tertiary)]">
-                              Native only
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onOpenUniversalConverter(null)}
+                              className="text-[13px] font-semibold text-[var(--pc-accent)] hover:underline"
+                            >
+                              Convert
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -275,6 +305,41 @@ export function CreateConvertView({
                   })}
                 </tbody>
               </table>
+            </div>
+          </section>
+
+          <section className="space-y-3">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[var(--pc-label)]">
+                Deferred by quality gate
+              </h2>
+              <p className="mt-1 text-[13.5px] text-[var(--pc-text-secondary)]">
+                Evaluated in PC-018 and intentionally kept out of production until an audited,
+                lightweight, license-compatible offline engine is approved.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {deferredFormats.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[14.5px] font-semibold text-[var(--pc-label)]">
+                      {entry.label}
+                    </h3>
+                    <span className="shrink-0 rounded bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      Deferred
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--pc-text-secondary)]">
+                    {entry.rationale}
+                  </p>
+                  <p className="mt-1.5 text-[11.5px] text-[var(--pc-text-tertiary)]">
+                    Bundle impact: {entry.estimatedBinaryDelta}
+                  </p>
+                </div>
+              ))}
             </div>
           </section>
         </div>
