@@ -712,6 +712,14 @@ fn figures_with_placeholder_alternate_text_need_a_description() {
 }
 
 #[test]
+fn nested_figure_placeholder_is_only_reported_as_unread() {
+    let doc = structure_doc(&["<< /S /Figure /Alt (A map of the river valley) /K 4 0 R >>".into(), "<< /S /Figure /Alt (image1.png) >>".into()]);
+    let r = checked(&doc, &[Rule::FiguresAltText, Rule::NestedAltText]);
+    assert_eq!(r.result(Rule::NestedAltText).unwrap().status, Status::Failed);
+    assert_eq!(r.result(Rule::FiguresAltText).unwrap().status, Status::Passed);
+}
+
+#[test]
 fn a_rule_lists_its_first_findings_and_counts_the_rest() {
     let figures = vec!["<< /S /Figure >>".to_string(); 300].join(" ");
     let doc = structure_doc(&[format!("<< /S /Document /K [{figures}] >>")]);

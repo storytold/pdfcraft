@@ -702,7 +702,7 @@ impl Visitor for Checks {
                 self.add(Rule::FiguresAltText, e.index, || finding(e, "no alternate text"));
             }
             // #7730: alternate text that describes nothing counts as none (WCAG F30).
-            Kind::Figure => {
+            Kind::Figure if !e.alt_above => {
                 if let Some((kind, alt)) = &e.placeholder {
                     let what = match kind {
                         Placeholder::FileName => "its alternate text \"{alt}\" is a file name, not a description",
