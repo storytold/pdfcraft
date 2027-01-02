@@ -19,7 +19,7 @@ pub enum FolderError {
     /// The document has no folder: it was never saved to a file.
     #[error("this document isn't saved in a folder")]
     NoFolder,
-    /// The document's folder could not be listed.
+    /// The document's folder could not be listed, or an entry in it could not be read.
     #[error("couldn't read {folder}: {source}")]
     Read {
         /// The folder that could not be read.
@@ -41,10 +41,17 @@ pub enum FolderError {
 /// The PDF after (`forward`) or before the document at `current` in its folder. `None` at the
 /// first or last PDF. A document that is no longer in the folder keeps its place by name.
 pub fn neighbor(current: &Path, forward: bool) -> Result<Option<PathBuf>, FolderError> {
-    neighbor_within(current, forward, MAX_FOLDER_ENTRIES)
+    neighbor_allowed(current, forward, |_| true)
 }
 
-fn neighbor_within(current: &Path, forward: bool, limit: usize) -> Result<Option<PathBuf>, FolderError> {
+/// [`neighbor`] over only the entries `allow` accepts. `allow` is asked of each visible PDF
+/// entry's path before its metadata or link target is read, so a caller holding the folder to
+/// its read root does not touch entries out of it.
+pub fn neighbor_allowed(current: &Path, forward: bool, allow: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>, FolderError> {
+    neighbor_within(current, forward, MAX_FOLDER_ENTRIES, allow)
+}
+
+fn neighbor_within(current: &Path, forward: bool, limit: usize, allow: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>, FolderError> {
     let Some(name) = current.file_name() else {
         return Err(FolderError::NoFolder);
     };
@@ -54,8 +61,11 @@ fn neighbor_within(current: &Path, forward: bool, limit: usize) -> Result<Option
         _ if current.is_absolute() => return Err(FolderError::NoFolder),
         _ => Path::new("."),
     };
-    let entries = list_pdfs_within(folder, limit)?;
-    if let Some(index) = entries.iter().position(|entry| same_file(entry, current)) {
+    let entries = list_pdfs_within(folder, limit, allow)?;
+    // The entry named as the current file first: a link beside it that resolves to the same
+    // file (`a.pdf` -> `b.pdf` while `b.pdf` is open) does not take its place.
+    let named = entries.iter().position(|entry| entry.file_name() == Some(name));
+    if let Some(index) = named.or_else(|| entries.iter().position(|entry| same_file(entry, current))) {
         return Ok(if forward { entries.get(index + 1).cloned() } else { index.checked_sub(1).and_then(|before| entries.get(before).cloned()) });
     }
     // A file renamed or deleted since it was opened keeps its place by name.
@@ -70,15 +80,15 @@ fn neighbor_within(current: &Path, forward: bool, limit: usize) -> Result<Option
 /// The visible PDF files directly inside `folder`, in navigation order. Fails when the folder
 /// cannot be read or holds more than [`MAX_FOLDER_ENTRIES`] entries.
 pub fn list_pdfs(folder: &Path) -> Result<Vec<PathBuf>, FolderError> {
-    list_pdfs_within(folder, MAX_FOLDER_ENTRIES)
+    list_pdfs_within(folder, MAX_FOLDER_ENTRIES, |_| true)
 }
 
-fn list_pdfs_within(folder: &Path, limit: usize) -> Result<Vec<PathBuf>, FolderError> {
+fn list_pdfs_within(folder: &Path, limit: usize, allow: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>, FolderError> {
     let read = std::fs::read_dir(folder).map_err(|source| FolderError::Read { folder: folder.to_path_buf(), source })?;
     let mut entries = Vec::new();
     let mut seen = 0usize;
     for entry in read {
-        let Ok(entry) = entry else { continue };
+        let entry = entry.map_err(|source| FolderError::Read { folder: folder.to_path_buf(), source })?;
         seen += 1;
         if seen > limit {
             return Err(FolderError::TooMany { folder: folder.to_path_buf(), limit });
@@ -88,8 +98,17 @@ fn list_pdfs_within(folder: &Path, limit: usize) -> Result<Vec<PathBuf>, FolderE
             continue;
         }
         let path = entry.path();
+        // Asked before the metadata lookup follows the link, as opening the file would.
+        if !allow(&path) {
+            continue;
+        }
         // Follows links, as opening the file does.
-        let Ok(metadata) = std::fs::metadata(&path) else { continue };
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            // Gone between the listing and this check: not a PDF of this folder any more.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(FolderError::Read { folder: folder.to_path_buf(), source }),
+        };
         if !metadata.is_file() || skipped_attributes(&metadata) {
             continue;
         }
@@ -324,11 +343,43 @@ mod tests {
         for name in ["a.pdf", "b.pdf", "c.pdf"] {
             dir.file(name);
         }
-        match neighbor_within(&dir.path("a.pdf"), true, 2) {
+        match neighbor_within(&dir.path("a.pdf"), true, 2, |_| true) {
             Err(FolderError::TooMany { limit, .. }) => assert_eq!(limit, 2),
             other => panic!("expected the scan limit to be reported, got {other:?}"),
         }
-        assert_eq!(neighbor_within(&dir.path("a.pdf"), true, 3).unwrap(), Some(dir.path("b.pdf")));
+        assert_eq!(neighbor_within(&dir.path("a.pdf"), true, 3, |_| true).unwrap(), Some(dir.path("b.pdf")));
+    }
+
+    #[test]
+    fn only_allowed_entries_become_neighbors() {
+        let dir = TempFolder::new("allowed");
+        dir.file("a.pdf");
+        dir.file("b.pdf");
+        dir.file("c.pdf");
+        let allow = |entry: &Path| entry.file_name() != Some(OsStr::new("b.pdf"));
+        assert_eq!(neighbor_allowed(&dir.path("a.pdf"), true, allow).unwrap(), Some(dir.path("c.pdf")));
+        assert_eq!(neighbor_allowed(&dir.path("c.pdf"), false, allow).unwrap(), Some(dir.path("a.pdf")));
+        assert_eq!(neighbor_allowed(&dir.path("b.pdf"), true, allow).unwrap(), Some(dir.path("c.pdf")), "a hidden entry keeps its place by name");
+    }
+
+    #[test]
+    fn the_entry_named_like_the_current_file_wins_over_an_alias() {
+        let dir = TempFolder::new("alias");
+        dir.file("b.pdf");
+        let c = dir.file("c.pdf");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(dir.path("b.pdf"), dir.path("a.pdf")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(dir.path("b.pdf"), dir.path("a.pdf")).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        let linked = false;
+        if !linked {
+            eprintln!("skipped: symbolic links can't be made here");
+            return;
+        }
+        // `a.pdf` resolves to `b.pdf`, which comes first in the listing: `b.pdf` keeps its own place.
+        assert_eq!(neighbor(&dir.path("b.pdf"), true).unwrap(), Some(c.clone()));
+        assert_eq!(neighbor(&c, false).unwrap(), Some(dir.path("b.pdf")));
     }
 
     #[test]

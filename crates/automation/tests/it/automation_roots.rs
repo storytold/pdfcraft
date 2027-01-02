@@ -459,6 +459,44 @@ fn other_shares_and_devices_are_refused_by_name() {
     }
 }
 
+/// #4267: stepping through a folder lists only the document's own folder, and only while the read
+/// root allows reading it; an entry out of the read root is skipped and the refusal names no file.
+#[test]
+fn folder_navigation_stays_inside_the_read_root() {
+    let (mut server, base) = confined("folder-navigation", true, true);
+    std::fs::write(base.join("out/leak.pdf"), pdf("Outside the read root")).unwrap();
+    let a = ok(&mut server, "doc_open", json!({"path": s(&base.join("in/a.pdf"))}));
+    let a_id = a["doc"].as_u64().unwrap();
+    let b = ok(&mut server, "doc_open_next_in_folder", json!({"doc": a_id}));
+    assert_eq!((b["opened"].as_bool(), b["name"].as_str()), (Some(true), Some("b.pdf")), "{b}");
+
+    // A document saved under the write root only has no readable folder: refused before listing.
+    let saved = ok(&mut server, "doc_open", json!({"path": s(&base.join("in/a.pdf"))}));
+    let saved_id = saved["doc"].as_u64().unwrap();
+    ok(&mut server, "doc_save", json!({"doc": saved_id, "path": s(&base.join("out/a.pdf"))}));
+    let (error, text) = call(&mut server, "doc_open_next_in_folder", json!({"doc": saved_id}));
+    assert!(error && text.contains("outside the read root"), "{text}");
+    assert!(!text.contains("leak.pdf"), "the refused step names no file of the folder: {text}");
+
+    // A link inside the read root that leads out is not a candidate for a confined client.
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(base.join("out/leak.pdf"), base.join("in/leak.pdf")).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(base.join("out/leak.pdf"), base.join("in/leak.pdf")).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let linked = false;
+    if !linked {
+        eprintln!("skipped the link case: symbolic links can't be made here");
+        return;
+    }
+    let inside = ok(&mut server, "doc_open", json!({"path": s(&base.join("in/b.pdf"))}));
+    let inside_id = inside["doc"].as_u64().unwrap();
+    let end = ok(&mut server, "doc_open_next_in_folder", json!({"doc": inside_id}));
+    assert_eq!(end["opened"], false, "the link out isn't a neighbor: {end}");
+    assert_eq!(end["at_end"], "last", "{end}");
+    assert!(!end.to_string().contains("leak.pdf"), "{end}");
+}
+
 #[test]
 fn without_roots_nothing_is_confined() {
     let base = folders("none");

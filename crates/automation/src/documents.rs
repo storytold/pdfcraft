@@ -270,9 +270,9 @@ impl Automation {
             None => (requested, None),
         };
         let path = self.resolve(requested, false)?;
-        let (_, mut value) = self.open_resolved(&path, a.opt_str("password")?)?;
+        let (id, mut value) = self.open_resolved(&path, a.opt_str("password")?)?;
         if let Some(destination) = destination {
-            let doc = self.doc(a)?;
+            let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
             let (applied, destination, warning) = crate::links::destination_report(doc, destination);
             value["destination_applied"] = json!(applied);
             value["destination"] = destination;
@@ -304,7 +304,16 @@ impl Automation {
     pub(crate) fn doc_open_in_folder(&mut self, a: &Args, forward: bool) -> Result<Value> {
         let own = self.doc(a)?.path.clone().ok_or_else(|| failed(pdfcraft_engine::FolderError::NoFolder))?;
         let direction = if forward { "next" } else { "previous" };
-        let Some(next) = pdfcraft_engine::folder_nav::neighbor(Path::new(&own), forward).map_err(failed)? else {
+        // A confined client needs read authority for the document's own folder before anything
+        // in it is listed (a document saved to a write-only root has no folder to step through),
+        // and each candidate is held to the read root before its link target is followed.
+        self.resolve(&own, false)?;
+        let roots = self.roots.clone();
+        let allowed = move |candidate: &Path| match &roots {
+            Some(roots) => roots.check_path(&candidate.to_string_lossy(), candidate, crate::file_access::Access::Read).is_ok(),
+            None => true,
+        };
+        let Some(next) = pdfcraft_engine::folder_nav::neighbor_allowed(Path::new(&own), forward, allowed).map_err(failed)? else {
             let message = if forward { "This is the last PDF in its folder" } else { "This is the first PDF in its folder" };
             return Ok(json!({
                 "opened": false,

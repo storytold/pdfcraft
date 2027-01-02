@@ -216,8 +216,8 @@ struct PendingOpen {
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
     target_group: Option<last_session::OpenGroup>,
-    /// A clean tab to close once this open puts its document in front (next PDF in folder).
-    replace_clean: Option<DocId>,
+    /// A clean view to close once this open puts its document in front (next PDF in folder).
+    replace_clean: Option<u64>,
 }
 
 /// A named destination being looked up in a document.

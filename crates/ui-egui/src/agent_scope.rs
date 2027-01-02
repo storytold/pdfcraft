@@ -38,6 +38,12 @@ pub fn confine<R>(guard: Option<&Guard>, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// The guard in force on this thread, for work that finishes later under the same guard (a folder
+/// scan an agent's request started).
+pub fn current() -> Option<Guard> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
 /// Whether an agent's folders are in force on this thread.
 pub fn confined() -> bool {
     CURRENT.with(|current| current.borrow().is_some())

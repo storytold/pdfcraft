@@ -216,6 +216,57 @@ fn view_rail_buttons_step_through_the_folder() {
 }
 
 #[test]
+fn stepping_from_a_split_view_replaces_that_view_only() {
+    let files = TempPdfs::new("split-view");
+    let a = files.file("a.pdf", 1);
+    let scan2 = files.file("scan2.pdf", 2);
+    let (mut h, jobs) = open_harness(&a);
+    // Split the view: both panes show a.pdf (one document, two views), the twin is active.
+    assert!(h.execute("view.split"));
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2);
+    assert_eq!(h.state().views[0].id, h.state().views[1].id);
+    assert_eq!(h.state().active, Some(1));
+    let (first_key, first_id) = (h.state().views[0].view_key(), h.state().views[0].id);
+
+    assert!(h.execute("file.open_next_in_folder"));
+    run_jobs(&mut h, &jobs);
+    assert_eq!(shown_paths(h.state()), vec![a.clone(), scan2.clone()], "the neighbor replaces the active twin");
+    assert_eq!(h.state().views[0].view_key(), first_key, "the main view of a.pdf stays");
+    assert_eq!(h.state().views[0].id, first_id);
+}
+
+#[test]
+fn an_agents_step_keeps_the_guard_until_the_neighbor_opens() {
+    use pdfcraft_ui_egui::agent_scope::{self, FileUse, Guard};
+    let files = TempPdfs::new("agent-guard");
+    let a = files.file("a.pdf", 1);
+    let scan2 = files.file("scan2.pdf", 2);
+    let (mut h, jobs) = open_harness(&a);
+    // The agent may read the open document but not its neighbor. The step is asked under the
+    // guard, and its scan finishes later with the guard no longer in force on the UI thread.
+    let allowed = a.clone();
+    let guard: Guard =
+        Arc::new(
+            move |path: &std::path::Path, use_: FileUse| {
+                if use_ == FileUse::Read && path == std::path::Path::new(&allowed) { Ok(()) } else { Err("outside the agent folders".into()) }
+            },
+        );
+    assert!(agent_scope::confine(Some(&guard), || h.execute("file.open_next_in_folder")));
+    run_jobs(&mut h, &jobs);
+    assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("outside the agent folders"));
+    assert_eq!(shown_paths(h.state()), vec![a.clone()], "the refused neighbor didn't open");
+    assert_eq!(h.state().views.len(), 1);
+
+    // With the folder readable, the same deferred open goes through.
+    let guard: Guard =
+        Arc::new(move |_: &std::path::Path, use_: FileUse| if use_ == FileUse::Read { Ok(()) } else { Err("outside the agent folders".into()) });
+    assert!(agent_scope::confine(Some(&guard), || h.execute("file.open_next_in_folder")));
+    run_jobs(&mut h, &jobs);
+    assert_eq!(shown_paths(h.state()), vec![scan2], "the guard allows the neighbor");
+}
+
+#[test]
 fn an_unsaved_document_is_told_it_has_no_folder() {
     let (app, jobs) = crate::control::app_with_manual_jobs();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {

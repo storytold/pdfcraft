@@ -77,16 +77,27 @@ impl PdfCraftApp {
                 self.notify_tr("This document isn't saved in a folder");
                 return;
             };
+            // An agent's step starts only while its folders allow reading the document's file,
+            // and the scan and the open it leads to keep that guard.
+            let guard = crate::agent_scope::current();
+            if let Some(guard) = &guard
+                && let Err(refused) = guard(std::path::Path::new(&path), crate::agent_scope::FileUse::Read)
+            {
+                self.notify(refused);
+                return;
+            }
             // One scan at a time; a second keypress while it runs has nothing newer to ask for.
             if self.folder_step_jobs.contains(&()) {
                 return;
             }
-            let replace_clean = (!self.has_unsaved_work(index)).then_some(id);
+            let source_view = self.views[index].view_key();
+            let replace_clean = (!self.has_unsaved_work(index)).then_some(source_view);
             let current = std::path::PathBuf::from(path);
             self.folder_step_jobs.submit((), Priority::VISIBLE, move |_| FolderStepDone {
                 forward,
-                source: id,
+                source_view,
                 replace_clean,
+                guard,
                 result: pdfcraft_engine::folder_nav::neighbor(&current, forward),
             });
         }
@@ -101,22 +112,26 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_folder_step(&mut self) {
         let mut latest = None;
-        while let Some(done) = self.folder_step_jobs.try_recv() {
-            latest = Some(done.result);
+        while let Some(finished) = self.folder_step_jobs.try_recv() {
+            latest = Some(finished.result);
         }
         let Some(done) = latest else { return };
         match done.result {
             Ok(Some(next)) => {
-                // The source tab was closed while the folder was read: nothing left to step from.
-                if !self.views.iter().any(|view| view.id == done.source) {
+                // The view the keypress stepped from was closed while the folder was read: nothing left to step from.
+                if !self.views.iter().any(|view| view.view_key() == done.source_view) {
                     return;
                 }
-                // Replace only if the source was clean when asked and still is when the neighbor opens.
+                // Replace only if the source view was clean when asked and still is when the neighbor opens.
                 let replace = done
                     .replace_clean
-                    .filter(|&id| !self.views.iter().position(|view| view.id == id).is_some_and(|index| self.has_unsaved_work(index)));
+                    .filter(|&key| self.views.iter().position(|view| view.view_key() == key).is_some_and(|index| !self.has_unsaved_work(index)));
                 let next = next.to_string_lossy().into_owned();
-                self.open_path_replacing(&next, replace);
+                // The open runs here, after the scan job, under the guard the step started with.
+                let outcome = crate::agent_scope::confine(done.guard.as_ref(), || self.open_path_replacing(&next, replace));
+                if let crate::state::OpenOutcome::Failed(reason) = outcome {
+                    self.notify(reason);
+                }
             }
             Ok(None) => self.notify_tr(if done.forward { "This is the last PDF in its folder" } else { "This is the first PDF in its folder" }),
             Err(pdfcraft_engine::FolderError::NoFolder) => self.notify_tr("This document isn't saved in a folder"),

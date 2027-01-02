@@ -341,6 +341,7 @@ impl PdfCraftApp {
                         after_open: pending.after_open,
                         display_override: pending.display_override,
                         target_group: pending.target_group,
+                        replace_clean: pending.replace_clean,
                     });
                 }
                 Err(error) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error.to_string())]),
@@ -382,6 +383,7 @@ impl PdfCraftApp {
                     after_open: None,
                     display_override: None,
                     target_group: None,
+                    replace_clean: None,
                     #[cfg(target_arch = "wasm32")]
                     attachment: false,
                 });
@@ -851,7 +853,7 @@ impl PdfCraftApp {
                 then: p.then,
                 priority: Priority::VISIBLE,
                 target_group: p.target_group,
-                replace_clean: None,
+                replace_clean: p.replace_clean,
             });
             if let Some(pending) = self.pending_opens.iter_mut().find(|pending| pending.token == token) {
                 pending.display_override = p.display_override;
@@ -902,6 +904,7 @@ impl PdfCraftApp {
                     prompt.after_open = after_open;
                     prompt.display_override = p.display_override;
                     prompt.target_group = target_group;
+                    prompt.replace_clean = p.replace_clean;
                     prompt.attachment = p.attachment;
                 }
             }
@@ -971,22 +974,20 @@ impl PdfCraftApp {
         self.open_path_request(path, None, None, None, None)
     }
 
-    /// Open `path` as the next step from a clean tab `replace_clean`, which closes once the
-    /// neighbor is in front and the tab still has no unsaved work.
+    /// Open `path` as the next step from a clean view `replace_clean` (`DocView::view_key`),
+    /// which closes once the neighbor is in front and the view still has no unsaved work.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_path_replacing(&mut self, path: &str, replace_clean: Option<DocId>) -> OpenOutcome {
+    pub(crate) fn open_path_replacing(&mut self, path: &str, replace_clean: Option<u64>) -> OpenOutcome {
         self.open_path_request(path, None, None, None, replace_clean)
     }
 
-    /// Close `source` when it still shows no unsaved work and is not the opened document itself.
+    /// Close the view `source` when it still shows no unsaved work and is not the opened document
+    /// itself. The view key, not the document, names it: split views share a document.
     #[cfg(not(target_arch = "wasm32"))]
-    fn replace_clean_tab(&mut self, source: Option<DocId>, opened: DocId) {
+    fn replace_clean_tab(&mut self, source: Option<u64>, opened: DocId) {
         let Some(source) = source else { return };
-        if source == opened {
-            return;
-        }
-        let Some(index) = self.views.iter().position(|view| view.id == source) else { return };
-        if self.has_unsaved_work(index) {
+        let Some(index) = self.views.iter().position(|view| view.view_key() == source) else { return };
+        if self.views[index].id == opened || self.has_unsaved_work(index) {
             return;
         }
         self.close_tab(index);
@@ -1021,7 +1022,7 @@ impl PdfCraftApp {
         then: Option<&'static str>,
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
-        replace_clean: Option<DocId>,
+        replace_clean: Option<u64>,
     ) -> OpenOutcome {
         let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
@@ -1042,7 +1043,7 @@ impl PdfCraftApp {
         then: Option<&'static str>,
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<crate::last_session::OpenGroup>,
-        replace_clean: Option<DocId>,
+        replace_clean: Option<u64>,
     ) -> OpenOutcome {
         // An agent in the open window opens only from its read folder (`agent_scope`).
         if let Err(refused) = crate::agent_scope::check(std::path::Path::new(path), crate::agent_scope::FileUse::Read) {
@@ -1080,13 +1081,15 @@ impl PdfCraftApp {
                 pending.target_group = target_group;
             }
             if replace_clean.is_some() {
+                // A reused background open comes to the front so the clean view can be replaced.
                 pending.replace_clean = replace_clean;
+                pending.activate = true;
             }
             return OpenOutcome::Pending;
         }
         // The same file named again while its password is being asked for joins that prompt
-        // instead of queuing a second one; a display override, a place to open at or a tool it
-        // brings is kept.
+        // instead of queuing a second one; a display override, a place to open at, a clean view
+        // to replace or a tool it brings is kept.
         if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
             if display_override.is_some() {
                 prompt.display_override = display_override;
@@ -1099,6 +1102,11 @@ impl PdfCraftApp {
             }
             if target_group.is_some() {
                 prompt.target_group = target_group;
+            }
+            if replace_clean.is_some() {
+                // The unlock must come to the front so the clean view can be replaced.
+                prompt.replace_clean = replace_clean;
+                prompt.activate = true;
             }
             return OpenOutcome::Pending;
         }
