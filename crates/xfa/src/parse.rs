@@ -1418,18 +1418,23 @@ fn data_order(root: XmlNode, name: Option<&str>, warnings: &mut Vec<String>) -> 
         }
         let index = order.0.len();
         order.0.push(Default::default());
-        if node.attribute((DD, "model")).is_none_or(|m| m == "ordered") {
-            for c in node.children().filter(|n| n.is_element()) {
-                // A namespace or a structural group needs more than a local-name match.
-                if c.tag_name().namespace().is_some() {
-                    order.0.get_mut(index)?.clear();
-                    break;
-                }
-                let pos = visit(c, order, depth + 1)?;
-                if order.0.get_mut(index)?.insert(c.tag_name().name().into(), pos).is_some() {
-                    order.0.get_mut(index)?.clear();
-                    break;
-                }
+        // The model sequences this group's own children only: the groups below
+        // are listed either way, each with a model of its own.
+        order.0.get_mut(index)?.unordered = node.attribute((DD, "model")).is_some_and(|m| m != "ordered");
+        for c in node.children().filter(|n| n.is_element()) {
+            // A namespace or a structural group needs more than a local-name match.
+            if c.tag_name().namespace().is_some() {
+                let group = order.0.get_mut(index)?;
+                group.children.clear();
+                group.unordered = true;
+                break;
+            }
+            let pos = visit(c, order, depth + 1)?;
+            let group = order.0.get_mut(index)?;
+            if group.children.insert(c.tag_name().name().into(), pos).is_some() {
+                group.children.clear();
+                group.unordered = true;
+                break;
             }
         }
         Some(index)

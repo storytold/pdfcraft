@@ -923,11 +923,21 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
-/// Child names mapped to their positions in the default data description, in
-/// document order. A position also indexes the next level. Empty for forms
-/// without an ordered description.
+/// One group of the default data description: its child names mapped to their
+/// positions, in document order, and whether those positions sequence the
+/// children. An unordered or ambiguous group keeps its children in the order
+/// they arrive, but its children are still listed so their own groups can be
+/// reached.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DataOrder(pub(crate) Vec<std::collections::BTreeMap<String, usize>>);
+pub(crate) struct DataGroup {
+    pub(crate) unordered: bool,
+    pub(crate) children: std::collections::BTreeMap<String, usize>,
+}
+
+/// The groups of the default data description. A position also indexes the
+/// next level. Empty for forms without a description.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DataOrder(pub(crate) Vec<DataGroup>);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
