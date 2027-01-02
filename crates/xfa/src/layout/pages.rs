@@ -174,7 +174,10 @@ impl Layouter<'_> {
     }
 
     pub(super) fn push_block(&mut self, b: Block) -> Result<(), XfaError> {
-        for s in b.spans {
+        let mut spans = b.spans.into_iter().peekable();
+        let mut start = self.item_count();
+        while let Some(s) = spans.next() {
+            let keep = s.keep;
             if s.face.underline {
                 let w = s.face.width(&s.text);
                 let y = s.baseline + s.face.size * UNDERLINE_DROP;
@@ -183,6 +186,21 @@ impl Layouter<'_> {
             if !s.text.trim().is_empty() {
                 self.push(Item::Text(s))?;
             }
+            if keep.is_some() && spans.peek().is_some_and(|next| next.keep == keep) {
+                continue;
+            }
+            if keep.is_some()
+                && let Some(items) = self.pages.last().and_then(|p| p.items.get(start..))
+            {
+                let (top, bottom) = items
+                    .iter()
+                    .filter_map(super::common::solid_extent)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(t, b), (a, z)| (t.min(a), b.max(z)));
+                if top < bottom {
+                    self.keep_whole(start, Rect::new(0.0, top, 0.0, bottom - top));
+                }
+            }
+            start = self.item_count();
         }
         Ok(())
     }

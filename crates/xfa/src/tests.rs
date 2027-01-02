@@ -3720,6 +3720,25 @@ fn a_positioned_subform_taller_than_a_page_continues_on_the_next_pages() {
 }
 
 #[test]
+fn rich_paragraphs_can_avoid_an_internal_break_when_they_fit_a_fresh_area() {
+    let pages = |style: &str, extra: &str| {
+        let body = format!(
+            r#"<draw name="copy" w="2in"><font size="10pt"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>intro</p><p style="{style}">A<br/>B<br/>C<br/>D{extra}</p><p>end</p></body></exData></value></draw>"#
+        );
+        let xml = one_area_form(r#"layout="tb""#, &body).replace(r#"h="10in""#, r#"h="48pt""#);
+        layout_xml(&xml).unwrap().pages.iter().map(texts).collect::<Vec<_>>()
+    };
+    let kept = pages("page-break-inside: avoid", "");
+    assert_eq!(kept[0], ["intro"]);
+    assert_eq!(kept[1], ["A", "B", "C", "D"]);
+    let normal = pages("page-break-inside:avoid; page-break-inside:auto", "");
+    assert!(normal[0].len() > kept[0].len());
+    let oversized = pages("page-break-inside:avoid", "<br/>E<br/>F");
+    assert!(oversized.iter().all(|page| !page.is_empty()));
+    assert_eq!(oversized.concat(), ["intro", "A", "B", "C", "D", "E", "F", "end"]);
+}
+
+#[test]
 fn wrapped_and_fixed_height_blocks_taller_than_a_page_are_split_too() {
     let fields: String = (0..60).map(|i| format!(r#"<field name="f{i}" w="3.5in" h="0.8in"><ui><textEdit/></ui></field>"#)).collect();
     // Left-to-right wrapping: 30 lines of 0.8in.
@@ -6138,7 +6157,7 @@ fn embedded_field_values_expand_to_a_bounded_amount_of_text() {
     let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
     let value = "word ".repeat(3_300);
     let run = Run { embed: Some("f".into()), ..Run::default() };
-    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], h_align: None }] };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], ..Default::default() }] };
     let b = text::layout(&rich, Rect::new(0.0, 0.0, 500.0, 0.0), &Para::default(), &face, &|_, _| value.clone());
     let kept: usize = b.spans.iter().map(|s| s.text.len()).sum();
     assert!(kept > 0);
