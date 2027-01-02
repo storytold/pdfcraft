@@ -115,26 +115,35 @@ pub(crate) fn prints(doc: &Document, d: &Dict, content: Content) -> bool {
 /// Standalone indirect objects can themselves hold references (ISO 32000-2 §7.3.10).
 /// Cycles and longer chains are unusable, like other invalid annotation values.
 fn annotation_value(doc: &Document, value: &Object) -> Option<std::sync::Arc<Object>> {
+    annotation_object(doc, value).map(|(_, value)| value)
+}
+
+/// The resolved value and, when indirect, the reference to the final object rather than an alias.
+fn annotation_object(doc: &Document, value: &Object) -> Option<(Option<ObjRef>, std::sync::Arc<Object>)> {
     let mut value = std::sync::Arc::new(value.clone());
     let mut seen = std::collections::HashSet::new();
+    let mut last_ref = None;
     while let Object::Ref(reference) = &*value {
         if seen.len() == 64 || !seen.insert(*reference) {
             return None;
         }
+        last_ref = Some(*reference);
         value = doc.get(*reference);
     }
-    Some(value)
+    Some((last_ref, value))
 }
 
-/// The normal appearance stream to draw, resolving the annotation's `/AS` state name.
+/// The normal appearance stream to draw, resolving the annotation's `/AS` state name. The returned
+/// reference points to the stream itself, so imposition can place it as a Form XObject.
 pub(crate) fn appearance(doc: &Document, d: &Dict) -> Option<ObjRef> {
     let ap = doc.resolve(d.get(b"AP")?);
-    let normal = ap.as_dict()?.get(b"N")?.clone();
-    match &*doc.resolve(&normal) {
-        Object::Stream(_) => normal.as_ref(),
+    let (reference, normal) = annotation_object(doc, ap.as_dict()?.get(b"N")?)?;
+    match &*normal {
+        Object::Stream(_) => reference,
         Object::Dict(states) => {
             let state = annotation_value(doc, d.get(b"AS")?)?;
-            states.get(state.as_name()?)?.as_ref()
+            let (reference, appearance) = annotation_object(doc, states.get(state.as_name()?)?)?;
+            if matches!(&*appearance, Object::Stream(_)) { reference } else { None }
         }
         _ => None,
     }
