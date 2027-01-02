@@ -12,6 +12,15 @@ disallowed-methods = [
     { path = "egui::Ui::radio", reason = "use radio from crates/ui-egui/src/widgets.rs, which is outlined and filled" },
     { path = "egui::Ui::radio_value", reason = "use radio_value from crates/ui-egui/src/widgets.rs, which is outlined and filled" },
     { path = "egui::RadioButton::new", reason = "use radio from crates/ui-egui/src/widgets.rs, which is outlined and filled" },
+    # PdfCraft's own entries: text goes through the shared text components, so it takes the theme's type roles and
+    # inks and is named in the accessibility tree.
+    { path = "egui::Ui::label", reason = "use craft_ui::display::Text, or craft_ui::text::SelectableText for text to copy" },
+    { path = "egui::Ui::heading", reason = "use craft_ui::display::Text with a TypeRole" },
+    { path = "egui::Ui::monospace", reason = "use craft_ui::text::SelectableText::mono or Text with TypeRole::Mono" },
+    { path = "egui::Ui::code", reason = "use craft_ui::text::SelectableText::mono or Text with TypeRole::Mono" },
+    { path = "egui::Ui::small", reason = "use craft_ui::display::Text with a TypeRole" },
+    { path = "egui::Ui::strong", reason = "use craft_ui::display::Text with a TypeRole" },
+    { path = "egui::Ui::weak", reason = "use craft_ui::display::Text with a Shade" },
     # The raw RSA private-key operations: see disallowed-types below.
     { path = "rsa::hazmat::rsa_decrypt", reason = "rsa is for verification only (RUSTSEC-2023-0071, ADR-0009); use aws-lc-rs" },
     { path = "rsa::hazmat::rsa_decrypt_and_check", reason = "rsa is for verification only (RUSTSEC-2023-0071, ADR-0009); use aws-lc-rs" },
@@ -48,5 +57,10 @@ disallowed-types = [
     { path = "rsa::pss::BlindedSigningKey", reason = "rsa is for verification only (RUSTSEC-2023-0071, ADR-0009); use aws-lc-rs" },
     { path = "rsa::oaep::DecryptingKey", reason = "rsa is for verification only (RUSTSEC-2023-0071, ADR-0009); use aws-lc-rs" },
     { path = "egui::ComboBox", reason = "use craft_ui::ComboBox: egui's combo box menu can't grow back while open (egui#5225)" },
+    # PdfCraft's own entries: text, grids and windows come from craft-ui, as above.
+    { path = "egui::RichText", reason = "use craft_ui::display::Text (role, shade, tone) or Text::styled spans" },
+    { path = "egui::Label", reason = "use craft_ui::display::Text, or craft_ui::text::SelectableText for text to copy" },
+    { path = "egui::Grid", reason = "use craft_ui::layout_components::Grid, or craft_ui::table::Table for rows to select" },
+    { path = "egui::Window", reason = "use a craft_ui::dialog::DialogHost dialog" },
 ]
 cognitive-complexity-threshold = 30
