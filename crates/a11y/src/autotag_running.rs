@@ -186,7 +186,7 @@ fn vertical(rotation: i64, [x0, y0, x1, y1]: [f64; 4]) -> (f64, f64) {
 }
 
 /// Lowercase, whitespace collapsed, and each digit run, and a roman numeral standing alone or
-/// after `page`, replaced by `#`.
+/// after `page`, replaced by `#`. Digit runs split by a space (a number shown in two strings, or two numbers side by side) are one.
 fn normalise(text: &str) -> String {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
@@ -215,6 +215,9 @@ fn normalise(text: &str) -> String {
                 in_digits = false;
             }
         }
+    }
+    while out.contains("# #") {
+        out = out.replace("# #", "#");
     }
     out
 }
@@ -290,6 +293,7 @@ mod tests {
     fn digits_and_roman_numerals_match_any_number() {
         assert_eq!(normalise("Page 12  of 30"), "page # of #");
         assert_eq!(normalise("Annual Report 2026"), "annual report #");
+        assert_eq!(normalise("14\u{2014}1997 11"), normalise("14\u{2014}199711"), "a number shown in two strings");
         assert_eq!(normalise("xiv"), "#");
         assert_eq!(normalise("Page IX"), "page #");
         assert_eq!(normalise("mid"), "mid", "not a canonical numeral");
@@ -305,6 +309,16 @@ mod tests {
         let found = run(&[page(1), page(2), page(3)], Some(10.0));
         for page in found {
             assert_eq!(page, [Some(Edge::Top), None, Some(Edge::Bottom)]);
+        }
+    }
+
+    #[test]
+    fn a_footer_whose_number_is_shown_in_two_strings_still_repeats() {
+        // Three spellings of one footer, each on a third of the pages: only as one number does it repeat.
+        let footer = ["14\u{2014}1997", "14\u{2014}1997 11", "14\u{2014}1997 1 1"].repeat(2);
+        let found = run(&footer.into_iter().map(|f| vec![line("Body", 400.0), line(f, 30.0)]).collect::<Vec<_>>(), Some(10.0));
+        for page in found {
+            assert_eq!(page, [None, Some(Edge::Bottom)]);
         }
     }
 

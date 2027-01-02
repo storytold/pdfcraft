@@ -6,8 +6,12 @@
 //! where the body is not bold, bold at no less than 90% of the body size on at most two lines.
 //! Levels rank the heading styles (size, then bold) over the whole document, largest first, capped
 //! at 6, and never skip a level after the heading before (the `heading-nesting` check).
+//!
+//! Text in table cells is no evidence of the body style. Where a document has at most
+//! [`MAX_CHARS`] characters outside its tables, that text need not hold any body text, so it is
+//! compared with the cells' style too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pdfcraft_content::{Matrix, Op};
@@ -18,6 +22,8 @@ use pdfcraft_fonts::pdf::Metrics;
 pub(crate) const HEADING_SIZE_RATIO: f64 = 1.15;
 /// Bold text this much of the body size or more can be a heading by weight.
 const WEIGHT_SIZE_RATIO: f64 = 0.9;
+/// With little text outside the tables, text this much larger than their cells is a heading.
+const CELL_SIZE_RATIO: f64 = 1.35;
 const MAX_LINES: usize = 3;
 const MAX_WEIGHT_LINES: usize = 2;
 const MAX_CHARS: usize = 200;
@@ -25,6 +31,13 @@ const MAX_CHARS: usize = 200;
 const MAX_SAVED: usize = 64;
 /// Distinct fonts measured per document; text in any further font counts as unstyled.
 const MAX_FONTS: usize = 256;
+/// Shown strings this many font sizes apart or more on one line are separate words.
+pub(crate) const WORD_GAP_EM: f64 = 0.2;
+/// Text raised or lowered by at most this many of its object's font sizes is a superscript or
+/// subscript on the line, not text placed elsewhere.
+const MAX_RISE_EM: f64 = 0.7;
+/// Text larger than this, in user space units, is not measured.
+const MAX_SIZE: f64 = 1e6;
 /// Characters of an object's text kept for finding running headers and footers; longer text is
 /// body text.
 pub(crate) const MAX_KEPT_CHARS: usize = 256;
@@ -40,26 +53,60 @@ pub(crate) struct Evidence {
     /// Characters shown, whitespace excluded.
     pub chars: usize,
     pub letters: bool,
-    /// The text shown, at most [`MAX_KEPT_CHARS`] characters, with a space at each line move.
+    /// The text shown, at most [`MAX_KEPT_CHARS`] characters, with a space at each line move and
+    /// where a gap of [`WORD_GAP_EM`] font sizes separates two shown strings.
     pub text: String,
     /// `[x0, y0, x1, y1]` in user space around each shown string's run from its origin to where
     /// it advances to, and from its baseline to one font size above. `None` when any of it is in
     /// glyphs whose widths the font does not declare ([`Metrics::width_declared`]) or that have no
     /// Unicode mapping, or in a font that writes vertically.
     pub extent: Option<[f64; 4]>,
+    /// `[x0, y0, x1, y1]` in user space: the left and right ends of the text's advance and the
+    /// lowest and highest baseline. `None` unless all of it runs left to right along the x axis
+    /// in glyphs whose widths the font declares ([`Metrics::width_declared`]) and that have a
+    /// Unicode mapping, in a font that writes horizontally. The baseline is the line's: text
+    /// raised or lowered by up to [`MAX_RISE_EM`] font sizes is on it, and further has no place.
+    pub place: Option<[f64; 4]>,
+    /// Some of it is in glyphs without a Unicode mapping, or in a font past [`MAX_FONTS`]: it
+    /// paints, but what it says is not known.
+    pub unmapped: bool,
+    /// Some of it is at a size past [`MAX_SIZE`]: it paints, but is neither read nor measured.
+    pub oversized: bool,
+}
+
+impl Evidence {
+    /// Whether the object paints text, known or not.
+    pub(crate) fn paints(&self) -> bool {
+        self.chars > 0 || self.unmapped || self.oversized
+    }
 }
 
 /// The structure type for each text object, in document order: `H1`–`H6` or `P`.
 pub(crate) fn roles(objects: &[Evidence]) -> Vec<&'static str> {
+    roles_beside(objects, &[])
+}
+
+/// [`roles`] for the text objects outside a document's tables, whose cells are `cells`.
+pub(crate) fn roles_beside(objects: &[Evidence], cells: &[Evidence]) -> Vec<&'static str> {
     const HEADINGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
     let Some((body, body_bold)) = body_style(objects) else { return vec!["P"; objects.len()] };
+    let little = objects.iter().fold(0usize, |n, e| n.saturating_add(e.chars)) <= MAX_CHARS;
+    let cell_style = body_style(cells).filter(|_| little);
+    // A style is compared with the tables' cells only when no text set in it reads as a sentence or a
+    // paragraph, so that no line of an introduction becomes a heading.
+    let style = |e: &Evidence| (half_points(e.size), e.bold);
+    let running: HashSet<(i64, bool)> = objects.iter().filter(|e| e.chars > 0 && !title_like(e)).map(style).collect();
     let candidate = |e: &Evidence| {
         let fits = e.lines >= 1 && e.lines <= MAX_LINES && e.chars <= MAX_CHARS && e.letters;
         let by_size = e.size >= body * HEADING_SIZE_RATIO;
         let by_weight = e.bold && !body_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= body * WEIGHT_SIZE_RATIO;
-        fits && (by_size || by_weight)
+        let over_cells = cell_style.filter(|_| !running.contains(&style(e))).is_some_and(|(cell, cell_bold)| {
+            let by_weight = e.bold && !cell_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= cell * WEIGHT_SIZE_RATIO;
+            e.size >= cell * CELL_SIZE_RATIO || by_weight
+        });
+        fits && (by_size || by_weight || over_cells)
     };
-    let mut styles: Vec<(i64, bool)> = objects.iter().filter(|e| candidate(e)).map(|e| (half_points(e.size), e.bold)).collect();
+    let mut styles: Vec<(i64, bool)> = objects.iter().filter(|e| candidate(e)).map(style).collect();
     styles.sort_by(|a, b| b.cmp(a));
     styles.dedup();
     let ranks: HashMap<(i64, bool), usize> = styles.into_iter().enumerate().map(|(rank, style)| (style, rank)).collect();
@@ -70,12 +117,20 @@ pub(crate) fn roles(objects: &[Evidence]) -> Vec<&'static str> {
             if !candidate(e) {
                 return "P";
             }
-            let rank = ranks.get(&(half_points(e.size), e.bold)).copied().unwrap_or(0);
+            let rank = ranks.get(&style(e)).copied().unwrap_or(0);
             let level = rank.saturating_add(1).min(previous.saturating_add(1)).min(HEADINGS.len());
             previous = level;
             HEADINGS.get(level.saturating_sub(1)).copied().unwrap_or("P")
         })
         .collect()
+}
+
+/// Whether an object's text could be a title: one or two lines that do not end as a sentence does.
+/// A colon, semicolon or comma ends one too: it leads into the table.
+fn title_like(e: &Evidence) -> bool {
+    const ENDS: &str = ".?!:;,\u{2026}\u{3002}\u{FF0E}\u{FF01}\u{FF1F}\u{FF1A}\u{FF1B}\u{FF0C}\u{3001}\u{61F}\u{6D4}\u{964}";
+    let text = e.text.trim_end_matches(|c: char| c.is_whitespace() || ")]\"'\u{2019}\u{201D}\u{300D}\u{FF09}".contains(c));
+    e.lines <= MAX_WEIGHT_LINES && !text.ends_with(|c: char| ENDS.contains(c))
 }
 
 fn half_points(size: f64) -> i64 {
@@ -163,20 +218,44 @@ struct Shown {
     /// Text shown whose run is not known: in glyphs without a declared width or a Unicode mapping,
     /// in a vertical font, or out of range.
     unbounded: bool,
+    place: Option<[f64; 4]>,
+    /// Text shown other than left to right along the x axis, in glyphs without a declared width
+    /// or a Unicode mapping, or in a vertical font.
+    unplaced: bool,
+    unmapped: bool,
+    oversized: bool,
+    /// The furthest any placed text is raised or lowered, in user space.
+    rise: f64,
+    /// The largest size text is shown at, in user space.
+    largest: f64,
+    /// Where the last shown string advanced to, in user space.
+    end: Option<(f64, f64)>,
 }
 
 impl Shown {
     fn show(&mut self, state: &State, bytes: &[u8]) {
+        let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
+        let size = (state.size * c.hypot(d)).abs();
+        // Text of no size draws nothing, whatever its font, so it is not text the object shows.
+        if size <= 0.0 {
+            return;
+        }
         // A vertical font's glyphs advance down the page, invisible or not, so the text after
         // them is placed where the extents do not follow.
         self.unbounded |= state.vertical;
+        self.unplaced |= state.vertical;
         let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible) else {
             self.unbounded |= state.metrics.is_none();
+            self.unplaced |= state.metrics.is_none();
+            // Text in a font past the measuring cap still paints: what it says is not known.
+            self.unmapped |= state.metrics.is_none() && !state.invisible && !bytes.is_empty();
             return;
         };
         // Codes without a Unicode mapping still paint glyphs: the text's extent is not known.
         let unmapped = metrics.codes(bytes).iter().any(|&(code, _)| metrics.text_of(code).is_none());
         self.unbounded |= unmapped;
+        self.unplaced |= unmapped;
+        self.unmapped |= unmapped;
         let text = metrics.decode(bytes);
         let chars = text.chars().filter(|c| !c.is_whitespace()).count();
         if chars == 0 {
@@ -190,14 +269,32 @@ impl Shown {
             self.keep(" ");
         }
         self.moved = false;
-        let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
-        let size = (state.size * c.hypot(d)).abs();
-        if !size.is_finite() || size <= 0.0 || size > 1e6 {
+        if !size.is_finite() || size > MAX_SIZE {
+            (self.oversized, self.unbounded, self.unplaced) = (true, true, true);
             return;
+        }
+        self.largest = self.largest.max(size);
+        // The gap, along the line, since the string before: a producer may space words by moving.
+        let along = a.hypot(b);
+        let gap = self.end.map_or(0.0, |(x, y)| ((e - x) * a + (f - y) * b) / along);
+        if gap >= WORD_GAP_EM * size && !self.text.ends_with(' ') && !text.starts_with(' ') {
+            self.keep(" ");
         }
         self.keep(&text);
         let run = advance(state, metrics, bytes);
         self.unbounded |= !run.declared;
+        let end = e + run.width * a;
+        self.end = Some((end, f + run.width * b));
+        // A negative `Tz` mirrors the glyphs and runs the text right to left, and a negative font
+        // size turns it upside down as well.
+        let level = state.size > 0.0 && a > 0.0 && d > 0.0 && b.abs() <= a * 1e-3 && c.abs() <= d * 1e-3 && state.spacing[2] > 0.0;
+        if level && run.declared && state.rise.is_finite() && end.is_finite() && f.is_finite() {
+            let [x0, y0, x1, y1] = self.place.unwrap_or([e, f, e, f]);
+            self.place = Some([x0.min(e).min(end), y0.min(f), x1.max(e).max(end), y1.max(f)]);
+            self.rise = self.rise.max((state.rise * d).abs());
+        } else {
+            self.unplaced = true;
+        }
         let (low, high) = (state.rise, state.rise + state.size);
         for along in run.span {
             let (x, y) = (e + along * a, f + along * b);
@@ -233,9 +330,10 @@ impl Shown {
     }
 
     fn finish(self) -> Evidence {
+        let raised = self.rise > MAX_RISE_EM * self.largest;
         let chars = self.by_size.values().fold(0usize, |n, v| n.saturating_add(v.0));
         let Some((size, (count, bold))) = self.by_size.into_iter().max_by_key(|&(s, (n, _))| (n, s)) else {
-            return Evidence::default();
+            return Evidence { unmapped: self.unmapped, oversized: self.oversized, ..Evidence::default() };
         };
         Evidence {
             size: size as f64 / 2.0,
@@ -245,6 +343,9 @@ impl Shown {
             letters: self.letters,
             text: self.text,
             extent: self.extent.filter(|_| !self.unbounded),
+            place: self.place.filter(|_| !self.unplaced && !raised),
+            unmapped: self.unmapped,
+            oversized: self.oversized,
         }
     }
 }
@@ -505,6 +606,11 @@ mod tests {
     /// with no widths whose name is no standard face as `/F2`, and one whose `/Widths` covers
     /// only `a` as `/F3`.
     fn walk(content: &[u8]) -> Vec<Evidence> {
+        walk_with(content, &mut Fonts::default())
+    }
+
+    /// [`walk`] with `fonts` carrying what earlier pages measured.
+    fn walk_with(content: &[u8], fonts: &mut Fonts) -> Vec<Evidence> {
         let doc = Document::new_empty();
         let mut resources = Dict::new();
         for (name, base, widths) in [("F1", "Helvetica-Bold", None), ("F2", "HouseFont", None), ("F3", "HouseFont", Some(500))] {
@@ -521,7 +627,15 @@ mod tests {
         let ops = pdfcraft_content::parse(content).ops;
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
-        evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)
+        evidence(&doc, fonts, &resources, &ops, &spans)
+    }
+
+    #[test]
+    fn text_in_a_font_past_the_measuring_cap_paints_unless_invisible() {
+        let mut fonts = Fonts { measured: MAX_FONTS, ..Fonts::default() };
+        let found = walk_with(b"BT /F1 10 Tf 72 700 Td (Cell) Tj ET BT /F1 10 Tf 3 Tr 72 700 Td (Cell) Tj ET", &mut fonts);
+        assert_eq!(found[0], Evidence { unmapped: true, ..Evidence::default() }, "it paints, though it is not measured");
+        assert_eq!(found[1], Evidence::default(), "render mode 3 paints nothing");
     }
 
     #[test]
@@ -535,8 +649,37 @@ mod tests {
         // "Title" is 2.056 em wide in Helvetica-Bold, at 18 units from x 20.
         assert_eq!(rounded(found[0].extent), Some([20.0, 20.0, 57.008, 38.0]), "the run and one font size above it, through Tm and cm");
         assert_eq!(found[1].text, "one two three");
+        assert_eq!(rounded(found[0].place), Some([20.0, 20.0, 57.008, 20.0]));
+        assert_eq!(rounded(found[1].place), Some([10.0, 36.0, 39.34, 50.0]));
         assert_eq!(found[2], Evidence::default());
         assert_eq!(found.len(), 3);
+    }
+
+    #[test]
+    fn the_place_spans_the_advance_with_character_word_and_horizontal_spacing() {
+        let found = walk(b"q BT /F1 10 Tf 2 Tc 3 Tw 50 Tz 0 0 Td (a b) Tj ET Q BT /F1 10 Tf [(a) -1000 (b)] TJ ET BT /F1 10 Tf 5 0 (a b) \" ET");
+        // a, space and b are 0.556, 0.278 and 0.611 em: 14.45 at size 10, plus 2 after each of
+        // the three glyphs and 3 after the space, at half width. Q restores the spacing.
+        assert_eq!(rounded(found[0].place), Some([0.0, 0.0, 11.725, 0.0]));
+        assert_eq!(rounded(found[1].place), Some([0.0, 0.0, 21.67, 0.0]), "a TJ number moves the next glyph");
+        assert_eq!(rounded(found[2].place), Some([0.0, 0.0, 19.45, 0.0]), "\" sets the word spacing first");
+    }
+
+    #[test]
+    fn text_that_is_turned_or_in_an_unknown_font_has_no_place() {
+        let found = walk(b"BT /F1 10 Tf 0 1 -1 0 50 50 Tm (a) Tj ET BT /F1 10 Tf (a) Tj /F9 10 Tf (b) Tj ET BT /F1 10 Tf -1 0 0 1 50 0 Tm (a) Tj ET");
+        assert_eq!(found[0].place, None, "vertical");
+        assert_eq!(found[1].place, None, "part of it has no widths");
+        assert_eq!(found[2].place, None, "right to left");
+    }
+
+    #[test]
+    fn text_mirrored_by_tz_or_in_widths_the_font_does_not_declare_has_no_place() {
+        let found = walk(b"q BT /F1 10 Tf -100 Tz 50 0 Td (a) Tj ET Q BT /F2 10 Tf (a) Tj ET BT /F3 10 Tf (ab) Tj ET BT /F3 10 Tf (a) Tj ET");
+        assert_eq!(found[0].place, None, "a negative Tz runs right to left");
+        assert_eq!(found[1].place, None, "no /Widths, and Helvetica only a guess");
+        assert_eq!(found[2].place, None, "b is past /Widths");
+        assert_eq!(rounded(found[3].place), Some([0.0, 0.0, 5.0, 0.0]), "a is in /Widths");
     }
 
     #[test]
@@ -547,6 +690,42 @@ mod tests {
         assert_eq!(rounded(found[0].extent), Some([72.0, 400.0, 122.0, 420.0]));
         assert_eq!(rounded(found[1].extent), Some([72.0, 580.0, 90.34, 590.0]));
         assert_eq!(rounded(found[2].extent), Some([72.0, 760.0, 95.9, 770.0]));
+    }
+
+    #[test]
+    fn a_rise_of_a_superscript_keeps_the_lines_place_and_a_further_one_has_none() {
+        let found = walk(b"BT /F1 10 Tf 0 0 Td (a) Tj /F1 6 Tf 4 Ts (a) Tj ET BT /F1 6 Tf (a) Tj ET BT /F1 10 Tf 8 Ts (a) Tj ET");
+        // "a" is 0.556 em wide in Helvetica-Bold.
+        assert_eq!(rounded(found[0].place), Some([0.0, 0.0, 8.896, 0.0]), "the baseline is the line's");
+        assert_eq!(rounded(found[1].place), Some([0.0, 0.0, 3.336, 0.0]), "a superscript alone in its object");
+        assert_eq!(found[2].place, None);
+    }
+
+    #[test]
+    fn the_rise_limit_follows_the_size_as_drawn_not_its_half_point() {
+        let placed = |size: f64, rise: f64| walk(format!("BT /F1 {size} Tf {rise} Ts (a) Tj ET").as_bytes())[0].place.is_some();
+        assert!(placed(10.1, 7.05), "the limit is 7.07");
+        assert!(!placed(9.9, 6.98), "the limit is 6.93");
+    }
+
+    #[test]
+    fn a_negative_font_size_has_no_place() {
+        let found = walk(b"BT /F1 -10 Tf 200 400 Td (A) Tj ET BT /F1 10 Tf 200 400 Td (A) Tj ET");
+        assert_eq!((found[0].text.as_str(), found[0].place), ("A", None));
+        assert!(found[1].place.is_some());
+    }
+
+    #[test]
+    fn oversized_text_takes_the_place_and_extent_of_its_whole_object() {
+        let found = walk(b"BT /F1 10 Tf 72 700 Td (Cell) Tj /F1 2000000 Tf (Huge) Tj ET");
+        assert_eq!((found[0].text.as_str(), found[0].place, found[0].extent, found[0].oversized), ("Cell", None, None, true));
+    }
+
+    #[test]
+    fn a_gap_between_shown_strings_separates_words_and_kerning_does_not() {
+        let found = walk(b"BT /F1 10 Tf [(the) -300 (quick) 40 (ly) -300 ( fox)] TJ ET BT /F1 10 Tf (one) Tj 40 0 Td (two) Tj ET");
+        assert_eq!(found[0].text, "the quickly fox");
+        assert_eq!(found[1].text, "one two");
     }
 
     fn rounded(extent: Option<[f64; 4]>) -> Option<[f64; 4]> {
@@ -587,7 +766,7 @@ mod tests {
         assert_eq!(found[0].lines, 2, "a Tm on the same baseline is not a new line");
         assert_eq!(found[1].lines, 4, "\" and TD each start a line, and T* uses TD's leading");
         assert_eq!(found[2].chars, 5, "render mode 3 and 7 text is not counted");
-        assert_eq!(found[3], Evidence::default(), "a size past 1e6 is dropped");
+        assert_eq!(found[3], Evidence { oversized: true, ..Evidence::default() }, "a size past 1e6 is not measured, but it paints");
     }
 
     /// The evidence for each `BT`..`ET` of `content` in two-byte Type 0 fonts declaring every
@@ -618,6 +797,29 @@ mod tests {
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
         evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)
+    }
+
+    #[test]
+    fn text_in_glyphs_without_a_unicode_mapping_has_no_place() {
+        let found = walk_type0(b"BT /F1 12 Tf 72 760 Td (Cell) Tj /U 12 Tf 0 -360 Td <00410042> Tj ET BT /U 12 Tf <00410042> Tj ET BT /H 12 Tf 72 760 Td <00410042> Tj ET");
+        assert_eq!((found[0].chars, found[0].place, found[0].unmapped), (4, None, true));
+        assert_eq!(found[1], Evidence { unmapped: true, ..Evidence::default() }, "nothing mapped, but it paints");
+        assert_eq!((rounded(found[2].place), found[2].unmapped), (Some([72.0, 760.0, 96.0, 760.0]), false));
+    }
+
+    #[test]
+    fn text_of_no_size_leaves_its_object_as_it_was() {
+        let found = walk_type0(b"BT /F1 12 Tf 72 760 Td (Cell) Tj ET BT /F1 12 Tf 72 760 Td (Cell) Tj /U 0 Tf 0 -360 Td <00410042> Tj /V 0 Tf <00410042> Tj ET BT /None 0 Tf (x) Tj ET");
+        assert!(found[0].place.is_some());
+        assert_eq!(found[1], found[0]);
+        assert_eq!(found[2], Evidence::default(), "a font that cannot be read");
+    }
+
+    #[test]
+    fn text_in_a_vertical_font_has_no_place() {
+        let found = walk_type0(b"BT /V 12 Tf 72 760 Td <00410042> Tj ET BT /H 12 Tf 72 760 Td <00410042> Tj ET");
+        assert_eq!((found[0].chars, found[0].place), (2, None));
+        assert_eq!(rounded(found[1].place), Some([72.0, 760.0, 96.0, 760.0]));
     }
 
     #[test]
@@ -654,5 +856,37 @@ mod tests {
         let found = walk_type0(format!("BT /V 12 Tf 72 760 Td {glyphs} Tj ET BT /H 12 Tf 72 760 Td {glyphs} Tj ET").as_bytes());
         assert_eq!((found[0].chars, found[0].extent), (30, None));
         assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 432.0, 772.0]));
+    }
+
+    #[test]
+    fn text_that_ends_as_a_sentence_in_any_script_is_not_a_title() {
+        let ends = |text: &str| !title_like(&Evidence { text: text.into(), lines: 1, ..Evidence::default() });
+        for text in [
+            "In stock.",
+            "In stock?",
+            "In stock!",
+            "In stock:",
+            "In stock;",
+            "In stock,",
+            "In stock\u{2026}",
+            "\u{54C1}\u{3002}",
+            "\u{54C1}\u{FF0E}",
+            "\u{54C1}\u{FF01}",
+            "\u{54C1}\u{FF1F}",
+            "\u{54C1}\u{FF1A}",
+            "\u{54C1}\u{FF1B}",
+            "\u{54C1}\u{FF0C}",
+            "\u{54C1}\u{3001}",
+            "\u{645}\u{61F}",
+            "\u{645}\u{6D4}",
+            "\u{915}\u{964}",
+            "(see below.) ",
+            "\u{201C}Sold.\u{201D}",
+        ] {
+            assert!(ends(text), "{text}");
+        }
+        for text in ["In stock", "Parts (in stock)", "\u{201C}Sold\u{201D}", "\u{54C1}"] {
+            assert!(!ends(text), "{text}");
+        }
     }
 }
