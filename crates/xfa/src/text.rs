@@ -15,7 +15,7 @@ pub enum Family {
 
 impl Family {
     pub fn of(typeface: &str) -> Family {
-        let t = typeface.to_ascii_lowercase();
+        let t = pdfcraft_fonts::pdf::strip_subset_prefix(typeface).to_ascii_lowercase();
         // Preserve the pitch of common form fonts, including PostScript family
         // names with a style suffix. Both line breaking and drawing use this face.
         let family = t.split_once('-').map_or(t.as_str(), |(name, _)| name);
@@ -462,6 +462,12 @@ fn fallback_metrics_preserve_columns_and_serif_wrapping() {
         assert_eq!(face(name).width("iiii"), face(name).width("WWWW"), "{name}");
         assert!(height(name, width) > height("Arial", width), "{name}");
     }
+    // A PDF subset tag changes neither the pitch nor where a line wraps.
+    let subset = face("ABCDEF+Consolas-Bold");
+    assert_eq!(subset.width("iiii"), subset.width("WWWW"));
+    assert_eq!(height("ABCDEF+Consolas-Bold", width), height("Consolas-Bold", width));
+    assert_ne!(face("Custom+Consolas").width("iiii"), subset.width("iiii"));
+    assert_eq!(face("ABCDEF+Cambria").width("iiiWW"), face("Cambria").width("iiiWW"));
     let serif_width = (sans.width("iiii iiii") + face("Times").width("iiii iiii")) / 2.0;
     for name in ["Cambria", "Palatino Linotype", "Book Antiqua"] {
         assert!(height(name, serif_width) > height("sans-serif", serif_width), "{name}");
