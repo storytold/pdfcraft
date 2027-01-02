@@ -1697,6 +1697,20 @@ mod formcalc {
         o.result.unwrap_or_default()
     }
 
+    #[test]
+    fn accounting_pictures_keep_the_sign_when_formcalc_reads_a_balance_back() {
+        for (symbol, marker, blank) in [("CR", "CR", "  "), ("cr", "CR", ""), ("DB", "DB", "  "), ("db", "DB", "")] {
+            let picture = format!("num(en_US){{z,zz9.99{symbol}}}");
+            assert_eq!(calc(&format!(r#"Parse("{picture}", "1,234.50{marker}")"#)), "-1234.5");
+            assert_eq!(calc(&format!(r#"Format("{picture}", -1234.5)"#)), format!("1,234.50{marker}"));
+            assert_eq!(calc(&format!(r#"Concat(Format("{picture}", -0.001), "!")"#)), format!("0.00{blank}!"));
+            assert_eq!(calc(&format!(r#"Parse("{picture}", Format("{picture}", 3.75))"#)), "3.75");
+        }
+        assert_eq!(calc(r#"Parse("99CR", "12DB") == null"#), "1");
+        assert_eq!(calc(r#"Parse("num{99cr}", "-12CR") == null"#), "1");
+        assert_eq!(calc(r#"Parse("z,zz9.99db", "1,23.45DB") == null"#), "1");
+    }
+
     /// A negative value that rounds to zero under the picture prints without a minus sign.
     #[test]
     fn format_does_not_print_negative_zero() {
