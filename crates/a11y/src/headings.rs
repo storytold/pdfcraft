@@ -36,8 +36,8 @@ struct Walker<'a> {
     page_index: HashMap<ObjRef, usize>,
     seen: HashSet<ObjRef>,
     visits: usize,
-    /// Per page: the text each MCID shows (read once per page).
-    texts: HashMap<usize, HashMap<i64, String>>,
+    /// Per page: the text and boundary glyph geometry each MCID shows (read once per page).
+    texts: HashMap<usize, HashMap<i64, McidText>>,
     /// What is left of [`MAX_TITLE_SOURCE_BYTES`].
     title_left: usize,
     /// [`Walker::attr`] declined a string the allowance could not hold, since the last reset.
@@ -229,6 +229,7 @@ impl Walker<'_> {
     /// The text the marked content shows (`page`: where marks without a page of their own are).
     fn marked_text(&mut self, marks: &[(Option<ObjRef>, i64)], page: usize) -> Option<String> {
         let mut out = String::new();
+        let mut prev: Option<(usize, (f64, f64))> = None;
         // The title is cut to MAX_TITLE characters later: stop gathering well before a heading
         // that repeats one mark many times can pile up gigabytes.
         let mut gathered = 0usize;
@@ -237,25 +238,37 @@ impl Walker<'_> {
                 break;
             }
             let page = p.and_then(|p| self.page_index.get(&p).copied()).unwrap_or(page);
-            if let Some(text) = self.texts_of(page).get(id) {
-                gathered = gathered.saturating_add(text.len()).saturating_add(1);
-                if join_needs_space(&out, text) {
-                    out.push(' ');
-                }
-                out.push_str(text);
+            let Some(piece) = self.texts_of(page).get(id) else { continue };
+            if piece.text.is_empty() {
+                continue;
             }
+            gathered = gathered.saturating_add(piece.text.len()).saturating_add(1);
+            let brk = match (prev, piece.first) {
+                (Some((prev_page, end)), Some(start)) if prev_page == page => glyph_break(&start.trm, end, start.font_size, start.horizontal_scale),
+                _ => GlyphBreak::Line,
+            };
+            if brk.needs_space(&out, &piece.text) {
+                out.push(' ');
+            }
+            out.push_str(&piece.text);
+            prev = piece.last_end.map(|end| (page, end));
         }
         Some(out).filter(|t| !t.trim().is_empty())
     }
 
-    fn texts_of(&mut self, page: usize) -> &HashMap<i64, String> {
+    fn texts_of(&mut self, page: usize) -> &HashMap<i64, McidText> {
         let (doc, pages) = (self.doc, self.pages);
-        self.texts.entry(page).or_insert_with(|| pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default())
+        self.texts.entry(page).or_insert_with(|| pages.get(page).map(|p| mcid_pieces(doc, &p.dict)).unwrap_or_default())
     }
 }
 
 fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
     d.get(key).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
+}
+
+/// The text and boundary glyph geometry each marked-content id shows on a page.
+fn mcid_pieces(doc: &Document, page: &Dict) -> HashMap<i64, McidText> {
+    mcid_texts_in(doc, &sub(doc, page, b"Resources"), &page_content(doc, page))
 }
 
 /// The text each marked-content id shows on a page (text drawn directly in the page content).
@@ -266,7 +279,7 @@ fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
 /// Text-positioning operators alone don't break words: producers that place every glyph with its
 /// own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
-    mcid_texts_in(doc, &sub(doc, page, b"Resources"), &page_content(doc, page))
+    mcid_pieces(doc, page).into_iter().map(|(id, p)| (id, p.text)).collect()
 }
 
 /// [`mcid_texts`] for the marked content of a form XObject, which numbers its marked content on
@@ -281,18 +294,51 @@ pub(crate) fn form_mcid_texts(doc: &Document, form: ObjRef, page: Option<&Dict>)
         Some(_) => sub(doc, &s.dict, b"Resources"),
         None => page.map(|p| sub(doc, p, b"Resources")).unwrap_or_default(),
     };
-    mcid_texts_in(doc, &res, &data)
+    mcid_texts_in(doc, &res, &data).into_iter().map(|(id, p)| (id, p.text)).collect()
+}
+
+/// The placement of a marked-content sequence's first visible glyph, for measuring the break from
+/// the sequence before it.
+#[derive(Clone, Copy)]
+struct GlyphStart {
+    trm: Matrix,
+    font_size: f64,
+    horizontal_scale: f64,
+}
+
+/// The text a marked-content sequence shows, together with its first glyph's placement and last
+/// glyph's end point in user space so separate sequences can tell same-line gaps from line wraps.
+#[derive(Default)]
+struct McidText {
+    text: String,
+    first: Option<GlyphStart>,
+    last_end: Option<(f64, f64)>,
+}
+
+impl McidText {
+    fn push_glyph(&mut self, glyph: &str, start: GlyphStart, prev_end: Option<(f64, f64)>, end: (f64, f64)) {
+        if self.first.is_none() && !glyph.is_empty() {
+            self.first = Some(start);
+        }
+        if prev_end.is_some_and(|prev| glyph_break(&start.trm, prev, start.font_size, start.horizontal_scale).needs_space(&self.text, glyph)) {
+            self.text.push(' ');
+        }
+        self.text.push_str(glyph);
+        if !glyph.is_empty() {
+            self.last_end = Some(end);
+        }
+    }
 }
 
 /// The text each marked-content id shows in decoded `content` drawn with resources `res`.
-fn mcid_texts_in(doc: &Document, res: &Dict, content: &[u8]) -> HashMap<i64, String> {
+fn mcid_texts_in(doc: &Document, res: &Dict, content: &[u8]) -> HashMap<i64, McidText> {
     let (fonts, props) = (sub(doc, res, b"Font"), sub(doc, res, b"Properties"));
     let mut metrics: HashMap<Vec<u8>, std::rc::Rc<Metrics>> = HashMap::new();
     // Built once per font object, however many resource names alias it.
     let mut by_font: HashMap<ObjRef, std::rc::Rc<Metrics>> = HashMap::new();
     // The id each open marked-content sequence is in: its own, else the enclosing one's.
     let mut stack: Vec<Option<i64>> = Vec::new();
-    let mut out: HashMap<i64, String> = HashMap::new();
+    let mut out: HashMap<i64, McidText> = HashMap::new();
     // Where each id's last glyph ended, in user space.
     let mut ends: HashMap<i64, (f64, f64)> = HashMap::new();
     let mut gs = TextState::default();
@@ -417,22 +463,19 @@ fn mcid_texts_in(doc: &Document, res: &Dict, content: &[u8]) -> HashMap<i64, Str
             };
             for (code, len) in m.codes(&s.bytes) {
                 let trm = tm.then(&gs.ctm);
-                // A glyph's text is only built while its id still takes more.
-                if let Some(id) = id
-                    && out.get(&id).is_none_or(|t| t.len() < MAX_TITLE * 4)
-                    && let Some(glyph) = m.text_of(code)
-                {
-                    let text = out.entry(id).or_default();
-                    let space = ends.get(&id).is_some_and(|end| glyph_break(&trm, *end, gs.size, gs.scale).needs_space(text, &glyph));
-                    if space {
-                        text.push(' ');
-                    }
-                    text.push_str(&glyph);
-                }
                 let advance = m.width(code) * gs.size + gs.char_spacing + if m.is_space(code, len) { gs.word_spacing } else { 0.0 };
                 tm = Matrix::translate(advance * gs.scale, 0.0).then(&tm);
+                let end = tm.then(&gs.ctm).apply(0.0, 0.0);
+                // A glyph's text is only built while its id still takes more.
+                if let Some(id) = id
+                    && out.get(&id).is_none_or(|p| p.text.len() < MAX_TITLE * 4)
+                    && let Some(glyph) = m.text_of(code)
+                {
+                    let start = GlyphStart { trm, font_size: gs.size, horizontal_scale: gs.scale };
+                    out.entry(id).or_default().push_glyph(&glyph, start, ends.get(&id).copied(), end);
+                }
                 if let Some(id) = id {
-                    ends.insert(id, tm.then(&gs.ctm).apply(0.0, 0.0));
+                    ends.insert(id, end);
                 }
             }
         }

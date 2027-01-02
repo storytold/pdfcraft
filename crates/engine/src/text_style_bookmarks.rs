@@ -60,6 +60,10 @@ const MAX_STYLES: usize = 200;
 pub(crate) struct Line {
     pub(crate) page: usize,
     pub(crate) text: String,
+    /// Whether the source line started or ended with an explicit ideographic space (U+3000)
+    /// before whitespace normalization stripped it.
+    pub(crate) leading_ideographic_space: bool,
+    pub(crate) trailing_ideographic_space: bool,
     pub(crate) style: TextStyle,
     /// Top, bottom, left and right of its box as displayed (after the page's `/Rotate`, y up), so
     /// reading order and the join of a heading's lines are right on a turned page. Only
@@ -126,6 +130,9 @@ pub(crate) fn read_lines(doc: &Document) -> (Vec<Line>, usize) {
         let mut on_page: Vec<Line> = found
             .into_iter()
             .filter_map(|l| {
+                let edge_trimmed = l.text.trim_matches(|c: char| c.is_whitespace() && c != '\u{3000}');
+                let leading_ideographic_space = edge_trimmed.starts_with('\u{3000}');
+                let trailing_ideographic_space = edge_trimmed.ends_with('\u{3000}');
                 let text = l.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 // `size` is the size the line is shown at in user space (the `Tf` size times the
                 // text rendering matrix), so `1 Tf` with a 14× text matrix is 14.
@@ -136,6 +143,8 @@ pub(crate) fn read_lines(doc: &Document) -> (Vec<Line>, usize) {
                 ok.then(|| Line {
                     page,
                     text,
+                    leading_ideographic_space,
+                    trailing_ideographic_space,
                     style: TextStyle {
                         font: without_subset_tag(&l.base_font).to_string(),
                         size: (size * 10.0).round() / 10.0,
@@ -198,14 +207,21 @@ pub fn styles(doc: &Document) -> Vec<TextStyleUse> {
 }
 
 /// Appends a wrapped line `next` onto `title`, bounded by `max_chars` characters. Inserts a word
-/// space only when the boundary needs one (omitted between unspaced Chinese and Japanese
-/// characters) and at least one character of `next` also fits.
-pub(crate) fn append_wrapped_line(title: &mut String, next: &str, max_chars: usize) {
+/// space when `force_space` is set (e.g. an explicit U+3000 ideographic space sat at the wrap) or
+/// when the boundary needs one (omitted between unspaced Chinese and Japanese characters),
+/// provided `title` is non-empty, no whitespace already sits at the boundary, and at least one
+/// character of `next` also fits.
+pub(crate) fn append_wrapped_line(title: &mut String, next: &str, max_chars: usize, force_space: bool) {
     let mut room = max_chars.saturating_sub(title.chars().count());
     if room == 0 || next.is_empty() {
         return;
     }
-    if pdfcraft_a11y::join_needs_space(title, next) {
+    let need_space = if force_space {
+        !title.is_empty() && !title.ends_with(char::is_whitespace) && !next.starts_with(char::is_whitespace)
+    } else {
+        pdfcraft_a11y::join_needs_space(title, next)
+    };
+    if need_space {
         if room <= 1 {
             return;
         }
@@ -228,10 +244,13 @@ pub fn headings(doc: &Document, levels: &[TextStyle]) -> Vec<OutlineEntry> {
             open = None;
             continue;
         };
-        let continues = open.as_ref().is_some_and(|(l, above)| *l == level && line.continues(above));
-        if continues {
+        let continuation = open
+            .as_ref()
+            .filter(|(l, above)| *l == level && line.continues(above))
+            .map(|(_, above)| above.trailing_ideographic_space || line.leading_ideographic_space);
+        if let Some(force_space) = continuation {
             if let Some(e) = entries.last_mut() {
-                append_wrapped_line(&mut e.title, &line.text, MAX_TITLE_CHARS);
+                append_wrapped_line(&mut e.title, &line.text, MAX_TITLE_CHARS, force_space);
             }
         } else {
             if entries.len() >= MAX_BOOKMARKS {
@@ -301,5 +320,33 @@ mod tests {
         let found = headings(&doc, &[style]);
         let titles: Vec<&str> = found.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["第一章引言", "はじめに設定", "Getting started with the toolkit", "Chapter 1 引言", "第1章 Overview", near_cap.as_str()]);
+    }
+
+    #[test]
+    fn wrapped_cjk_headings_keep_explicit_ideographic_space_but_drop_ordinary_space() {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+            6 beginbfchar <01> <7B2C> <02> <4E00> <03> <7AE0> <04> <5F15> <05> <8A00> <06> <3000> endbfchar \
+            1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end";
+        let page = "BT /F1 18 Tf 72 740 Td <01020306> Tj ET BT /F1 18 Tf 72 720 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 660 Td <010203> Tj ET BT /F1 18 Tf 72 640 Td <060405> Tj ET \
+             BT /F1 18 Tf 72 580 Td <0102030620> Tj ET BT /F1 18 Tf 72 560 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 500 Td <01020320> Tj ET BT /F1 18 Tf 72 480 Td <0405> Tj ET \
+             BT /F1 18 Tf 72 420 Td <010203> Tj ET BT /F1 18 Tf 72 400 Td <0405> Tj ET";
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding \
+            /FirstChar 1 /LastChar 6 /Widths [1000 1000 1000 1000 1000 1000] \
+            /FontDescriptor << /MissingWidth 500 >> /ToUnicode 6 0 R >>";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", page)
+            .obj(font)
+            .stream("", cmap)
+            .build();
+        let doc = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let style = styles(&doc)[0].style.clone();
+        let found = headings(&doc, &[style]);
+        let titles: Vec<&str> = found.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["第一章 引言", "第一章 引言", "第一章 引言", "第一章引言", "第一章引言"]);
     }
 }
