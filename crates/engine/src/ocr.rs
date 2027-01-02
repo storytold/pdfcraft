@@ -129,7 +129,8 @@ pub struct OcrSettings {
     /// replace it in the same step ([`Edit::RemoveInvisibleText`]). Visible text still counts,
     /// and a page where nothing is found keeps its old layer. A page that also shows text is
     /// only read when `force_ocr` or `skip_text_pages` off says so; its invisible text is then
-    /// replaced too, and the text that shows stays.
+    /// replaced too, and the text that shows stays. A page whose content can't be read completely
+    /// is not read: what can't be read may hold an earlier recognition.
     pub replace_invisible_text: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
@@ -202,6 +203,11 @@ fn has_own_visible_text(r: &mut PageRenderer, page: usize) -> Result<bool, Strin
 /// recognition by another program that can be replaced: Edit asks before reading it again
 /// ([`OcrSettings::replace_invisible_text`]).
 pub const ONLY_AN_EARLIER_RECOGNITION: &str = "the page's only text is an earlier recognition by another program, which reading it again can replace";
+
+/// Why a job that replaces the earlier recognition ([`OcrSettings::replace_invisible_text`]) passes
+/// over a page of which part can't be read: an earlier recognition there would stay beside the new
+/// words, and text that shows there would be read again.
+const NOT_READ_WHOLE: &str = "the page's content can't be read completely, so an earlier recognition on it could be missed";
 
 /// The document's objects for a job, opened from its bytes the first time they are needed.
 fn objects<'a>(
@@ -912,7 +918,12 @@ impl OcrSteps {
         // apart is not read: its words would be added again.
         let unclear = |e: String| skip(&format!("the text that shows can't be told from the earlier recognition: {e}"));
         let (existing, own) = if settings.replace_invisible_text {
-            (visible_text(r, page).map(|t| boxes(&t)).map_err(unclear)?, has_own_visible_text(r, page).map_err(unclear)?)
+            let shown = visible_text(r, page).map_err(unclear)?;
+            // Cut at the renderer's limits, it isn't all the text that shows.
+            if shown.truncated {
+                return Err(skip(NOT_READ_WHOLE));
+            }
+            (boxes(&shown), has_own_visible_text(r, page).map_err(unclear)?)
         } else {
             let all = r
                 .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
@@ -940,12 +951,15 @@ impl OcrSteps {
             }
         }
         // A page whose earlier recognition can't come off whole is not read: the new words would
-        // sit beside what stays of it.
-        if settings.replace_invisible_text
-            && objects(&mut self.objects, &self.job.bytes, self.job.password.as_deref())
-                .is_none_or(|d| pdfcraft_edit::invisible_text(d, page) == pdfcraft_edit::InvisibleText::Stays)
-        {
-            return Err(skip("its earlier recognition can't be taken off whole, so it isn't replaced"));
+        // sit beside what stays of it. Nor is a page whose content can't be read completely, also
+        // where no earlier recognition was found on the rest of it.
+        if settings.replace_invisible_text {
+            let objects = objects(&mut self.objects, &self.job.bytes, self.job.password.as_deref());
+            match objects.map_or(pdfcraft_edit::InvisibleText::Unread, |d| pdfcraft_edit::invisible_text(d, page)) {
+                pdfcraft_edit::InvisibleText::Stays => return Err(skip("its earlier recognition can't be taken off whole, so it isn't replaced")),
+                pdfcraft_edit::InvisibleText::Unread => return Err(skip(NOT_READ_WHOLE)),
+                pdfcraft_edit::InvisibleText::Removable | pdfcraft_edit::InvisibleText::None => {}
+            }
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.
@@ -1181,15 +1195,16 @@ impl Session {
 
     /// [`Self::apply_ocr`]; with `replace`, each page that gets words loses its invisible text
     /// first, in the same step ([`OcrSettings::replace_invisible_text`]). A page whose invisible
-    /// text can't come off whole gets no words (a job passes it over before reading; a document
-    /// changed since is judged here), and the other pages are still written.
+    /// text can't come off whole, or whose content can't be read completely, gets no words (a job
+    /// passes it over before reading; a document changed since is judged here), and the other pages
+    /// are still written.
     fn apply_ocr_with(&mut self, id: DocId, found: &[OcrPage], replace: bool) -> Result<usize, EditError> {
         let mut edits: Vec<Edit> = Vec::new();
         let mut words = 0usize;
         for p in found.iter().filter(|p| !p.words.is_empty()) {
             if replace {
                 match self.get(id).map_or(pdfcraft_edit::InvisibleText::None, |d| d.invisible_text(p.page)) {
-                    pdfcraft_edit::InvisibleText::Stays => continue,
+                    pdfcraft_edit::InvisibleText::Stays | pdfcraft_edit::InvisibleText::Unread => continue,
                     pdfcraft_edit::InvisibleText::Removable => edits.push(Edit::RemoveInvisibleText { page: p.page }),
                     pdfcraft_edit::InvisibleText::None => {}
                 }
@@ -2183,23 +2198,33 @@ mod tests {
     /// A PDF whose pages draw `contents` (300 by 200 points), with the font `/F1` and the form
     /// `/Fm` drawing `form` in their resources.
     fn pdf_of_pages(contents: &[&str], form: &str) -> Arc<Vec<u8>> {
+        pdf_of_streams(&contents.iter().map(|c| ("", c.as_bytes())).collect::<Vec<_>>(), ("", form.as_bytes()), "")
+    }
+
+    /// [`pdf_of_pages`], each stream given as what its dictionary says besides its length, and its
+    /// stored bytes; `entries` goes into every page's dictionary.
+    fn pdf_of_streams(contents: &[(&str, &[u8])], form: (&str, &[u8]), entries: &str) -> Arc<Vec<u8>> {
         let n = contents.len();
         let (font, fm) = (3 + 2 * n, 4 + 2 * n);
         let kids: String = (0..n).map(|i| format!("{} 0 R ", 3 + i)).collect();
-        let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>")];
+        let mut objs = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>").into_bytes()];
         let resources = format!("<< /Font << /F1 {font} 0 R >> /XObject << /Fm {fm} 0 R >> >>");
         for i in 0..n {
-            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {} 0 R /Resources {resources} >>", 3 + n + i));
+            let content = 3 + n + i;
+            objs.push(
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {content} 0 R /Resources {resources} {entries} >>")
+                    .into_bytes(),
+            );
         }
-        let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len());
-        for c in contents {
-            objs.push(stream("", c));
+        let stream = |dict: &str, data: &[u8]| [format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat();
+        for (dict, data) in contents {
+            objs.push(stream(dict, data));
         }
-        objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
-        objs.push(stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources {resources}"), form));
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        objs.push(stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Resources {resources} {}", form.0), form.1));
         let mut pdf = b"%PDF-1.7\n".to_vec();
         for (i, o) in objs.iter().enumerate() {
-            pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+            pdf.extend_from_slice(&[format!("{} 0 obj\n", i + 1).as_bytes(), o, b"\nendobj\n"].concat());
         }
         pdf.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
         Arc::new(pdf)
@@ -2271,6 +2296,60 @@ mod tests {
         let pages = crate::tests::page_texts(&s, id);
         assert!(pages[0].contains("word") && !pages[0].contains("earlier"), "{pages:?}");
         assert!(pages[1].contains("kept") && !pages[1].contains("word"), "{pages:?}");
+    }
+
+    /// Part of a page that can't be read may hold an earlier recognition, also where none is found
+    /// on the rest: replacing passes the page over with that reason before reading it, and a result
+    /// that comes anyway (the document changed since) adds no words. Only adding words reads such a
+    /// page as before, and replacing reads a scan that is read whole and has no earlier recognition.
+    #[test]
+    fn a_page_not_read_whole_is_not_recognized_again() {
+        let scan: &[u8] = b"0 0 10 10 re f\n";
+        // A Flate stream (one stored block) damaged after `scan`: the text behind it is lost.
+        let len = u16::try_from(scan.len()).unwrap();
+        let header = [&[0x78, 0x01, 0x00][..], &len.to_le_bytes(), &(!len).to_le_bytes()].concat();
+        let damaged = [&header, scan, &[0x07], b"BT /F1 12 Tf 3 Tr 20 100 Td (lost) Tj ET"].concat();
+        let (flate, none) = ("/Filter /FlateDecode", ("", &b""[..]));
+        let replace = OcrSettings { replace_invisible_text: true, ..Default::default() };
+        for (what, pdf) in [
+            ("a content stream damaged partway", pdf_of_streams(&[(flate, &damaged)], none, "")),
+            ("a content stream not decoded", pdf_of_streams(&[("/Filter /NoSuchFilter", scan)], none, "")),
+            ("a form damaged partway", pdf_of_streams(&[("", b"/Fm Do")], (flate, &damaged), "")),
+        ] {
+            let (r, fake) = fake_recognizers();
+            let mut s = Session::new();
+            let id = s.open("scan.pdf", None, pdf, None).unwrap();
+            let found = s.recognize_text_with(id, &[], replace.clone(), &r).unwrap();
+            assert_eq!((fake.calls(), why_skipped(&found)), (0, Some(NOT_READ_WHOLE)), "{what}");
+
+            let found = s.ocr_job(id, &[], OcrSettings::default()).unwrap().run(&r, |_, _| true);
+            assert_eq!((fake.calls(), why_skipped(&found)), (1, None), "{what}, only adding words");
+            assert_eq!(s.apply_ocr_with(id, &found, true), Ok(0), "{what}: a replacing result adds nothing");
+            assert_eq!(s.get(id).unwrap().can_undo(), None, "{what}: the page is as it was");
+        }
+
+        let (r, fake) = fake_recognizers();
+        let mut s = Session::new();
+        let id = s.open("scan.pdf", None, pdf_of_streams(&[("", scan)], none, ""), None).unwrap();
+        let found = s.recognize_text_with(id, &[], replace, &r).unwrap();
+        assert_eq!((fake.calls(), why_skipped(&found)), (1, None), "read whole, without an earlier recognition");
+        assert!(crate::tests::page_texts(&s, id).concat().contains("word"), "and the words are added");
+    }
+
+    /// Text cut at the renderer's limits isn't all the text that shows, so replacing passes such a
+    /// page over too. Here an annotation is cut, which the check of the page's own content
+    /// doesn't read.
+    #[test]
+    fn a_page_whose_text_is_cut_is_not_recognized_again() {
+        let past_the_limit = pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), &vec![b' '; (256 << 20) + 1]);
+        let stamp = "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [0 0 300 200] /AP << /N 6 0 R >> >>]";
+        let pdf = pdf_of_streams(&[("", b"0 0 10 10 re f")], ("/Filter /FlateDecode", &past_the_limit.raw), stamp);
+        let (r, fake) = fake_recognizers();
+        let mut s = Session::new();
+        let id = s.open("scan.pdf", None, pdf, None).unwrap();
+        let replace = OcrSettings { replace_invisible_text: true, ..Default::default() };
+        let found = s.recognize_text_with(id, &[], replace, &r).unwrap();
+        assert_eq!((fake.calls(), why_skipped(&found)), (0, Some(NOT_READ_WHOLE)));
     }
 
     /// Recognizing a file replaces its earlier layer as recognizing an open document does, and

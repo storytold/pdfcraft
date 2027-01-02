@@ -234,8 +234,40 @@ fn invisible_text_beside_a_stream_not_read_whole_stays() {
     doc.set(second, crate::tests::damaged_flate(b"BT /F1 9 Tf 0 Tr 10 600 Td (shown) Tj ET\n", b"BT /F1 9 Tf 3 Tr 10 500 Td (lost) Tj ET"));
     let page = pdfcraft_model::pages(&doc)[0].obj;
     doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(second)]))).unwrap();
-    assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::Unread);
     assert!(remove_invisible_text(&mut doc, 0).is_err());
+}
+
+/// A page whose content isn't read whole says so also where no invisible text is found: the part
+/// not read may hold some. That part can be in a content stream or in a form the page draws,
+/// damaged partway or not decoded at all. Read whole, the same page has none.
+#[test]
+fn a_page_not_read_whole_says_so_where_no_invisible_text_is_found() {
+    let damaged = || crate::tests::damaged_flate(b"BT /F1 9 Tf 10 600 Td (shown) Tj ET\n", b"BT /F1 9 Tf 3 Tr 10 500 Td (lost) Tj ET");
+    let undecoded = || {
+        let mut dict = pdfcraft_cos::Dict::new();
+        dict.set(b"Filter".to_vec(), Object::name("NoSuchFilter"));
+        pdfcraft_cos::Stream::from_raw(dict, b"BT /F1 9 Tf 3 Tr 10 500 Td (lost) Tj ET".to_vec())
+    };
+    // Object 4 is the page's content stream, object 7 the form it draws.
+    for (what, number, mut stream) in [
+        ("a content stream damaged partway", 4, damaged()),
+        ("a content stream not decoded", 4, undecoded()),
+        ("a form damaged partway", 7, damaged()),
+        ("a form not decoded", 7, undecoded()),
+    ] {
+        let mut doc = page("BT /F1 9 Tf 10 700 Td (shown) Tj ET /Part Do", &[("Part", "0 0 10 10 re f")]);
+        assert_eq!(invisible_text(&doc, 0), InvisibleText::None, "read whole");
+        if number == 7 {
+            stream.dict.set(b"Subtype".to_vec(), Object::name("Form"));
+        }
+        let at = pdfcraft_cos::ObjRef::new(number, 0);
+        doc.set(at, stream.clone());
+        assert_eq!(invisible_text(&doc, 0), InvisibleText::Unread, "{what}");
+        assert!(remove_invisible_text(&mut doc, 0).is_err(), "{what}");
+        let Object::Stream(kept) = &*doc.get(at) else { panic!("not a stream") };
+        assert_eq!(kept.raw, stream.raw, "{what}: stored as it was");
+    }
 }
 
 /// A form that holds only invisible text is no longer drawn, whether it sets the mode itself or

@@ -14,7 +14,7 @@
 //! Invisible text inside marked content with `/ActualText` stays: the replacement text would go
 //! on reading from whatever else the span marks, such as the scan itself. Content in or after a
 //! stream that does not decode whole is left alone, as other content edits do. A page with
-//! invisible text that has to stay is not changed at all.
+//! invisible text that has to stay, or whose content can't be read whole, is not changed at all.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -48,10 +48,11 @@ pub enum InvisibleText {
     None,
     /// All of it can be taken off ([`remove_invisible_text`]).
     Removable,
-    /// Some of it has to stay: drawn together with what shows, marked by a replacement text, in a
-    /// stream damaged partway, or past what the check reads. A page whose content can't be read
-    /// counts here too.
+    /// Some of it has to stay: drawn together with what shows, or marked by a replacement text.
     Stays,
+    /// Part of the page's content can't be read (a stream or a form damaged partway, not decoded at
+    /// all, or past what the check reads), so what invisible text that part holds isn't known.
+    Unread,
 }
 
 /// The text rendering mode that shows nothing (ISO 32000-2 §9.3.6).
@@ -108,6 +109,8 @@ struct Plan {
     /// that paints something besides (at any depth), in marked content with `/ActualText`, or in
     /// content after a stream that does not decode whole.
     kept: usize,
+    /// A content stream or a form the page draws isn't read whole: what the rest holds isn't known.
+    unread: bool,
 }
 
 /// How deep forms drawing forms are followed when counting what would stay, and how many forms
@@ -198,18 +201,20 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
     // A text object still open at the end: its invisible shows stay.
     kept += text.map_or(0, |shows| invisible_of(&shows));
     edits.sort_by_key(|(range, _)| range.start);
-    // What a stream not read whole holds isn't known: invisible text in it would stay beside the
-    // new words, so none is taken off.
-    if removed.any() && streams.iter().any(|s| s.read != Read::Whole) {
-        kept = kept.saturating_add(1);
-    }
-    Ok(Plan { page: p, streams, pieces, edits, removed, kept })
+    // Invisible text in a part that isn't read would stay beside the new words, whether or not the
+    // rest has any.
+    let unread = forms.unread || streams.iter().any(|s| s.read != Read::Whole);
+    Ok(Plan { page: p, streams, pieces, edits, removed, kept, unread })
 }
 
 /// What page `page`'s (0-based) invisible text allows: none, all of it can go (there is some, none
-/// of it has to stay, and the page's content can be written without it), or some has to stay.
+/// of it has to stay, and the page's content can be written without it), some has to stay, or it
+/// isn't known, since part of the page's content can't be read.
 pub fn invisible_text(doc: &Document, page: usize) -> InvisibleText {
-    let Ok(plan) = plan(doc, page) else { return InvisibleText::Stays };
+    let Ok(plan) = plan(doc, page) else { return InvisibleText::Unread };
+    if plan.unread {
+        return InvisibleText::Unread;
+    }
     if plan.kept > 0 {
         return InvisibleText::Stays;
     }
@@ -229,10 +234,14 @@ pub fn can_remove_invisible_text(doc: &Document, page: usize) -> bool {
 
 /// Take the invisible text off page `page` (0-based), as the module describes. Nothing to take
 /// off is no error: the count says so. Invisible text that can't go without what shows (see
-/// [`can_remove_invisible_text`]) is an error, and the page is left as it is: a new layer added
-/// over a part of the old one would hold its words twice.
+/// [`can_remove_invisible_text`]) is an error, and so is content that can't be read whole, which may
+/// hold some; the page is then left as it is: a new layer added over a part of the old one would
+/// hold its words twice.
 pub fn remove_invisible_text(doc: &mut Document, page: usize) -> Result<InvisibleTextRemoved, EditError> {
     let plan = plan(doc, page)?;
+    if plan.unread {
+        return Err(EditError::Invalid("part of the page's content can't be read, and an earlier recognition in it can't be taken off".into()));
+    }
     if plan.kept > 0 {
         return Err(EditError::Invalid(
             "some of the page's invisible text is drawn together with what shows, so the earlier recognition can't be taken off".into(),
@@ -380,19 +389,29 @@ struct Forms<'d> {
     /// How many scopes a form's readings in a mode depended on, each count once.
     depends: HashMap<(ObjRef, i64), Vec<usize>>,
     visits: usize,
+    /// A form counted as [`UNREAD`].
+    unread: bool,
     /// The page's `/Properties`, where a form without its own looks a marked-content name up.
     properties: Rc<Dict>,
 }
 
 impl<'d> Forms<'d> {
     fn new(doc: &'d Document, properties: &Dict) -> Self {
-        Self { doc, budget: DecodeBudget::page(), read: HashMap::new(), depends: HashMap::new(), visits: 0, properties: Rc::new(properties.clone()) }
+        Self {
+            doc,
+            budget: DecodeBudget::page(),
+            read: HashMap::new(),
+            depends: HashMap::new(),
+            visits: 0,
+            unread: false,
+            properties: Rc::new(properties.clone()),
+        }
     }
 
     /// What the XObject `name` (looked up in `scope`) draws in text rendering mode `mode` (a form
     /// starts from the state it is drawn in), `depth` forms deep, and how many of `scope`'s scopes
     /// that depends on ([`ALL_SCOPES`]). Past [`MAX_DEPTH`] or [`MAX_VISITS`], or a form that
-    /// does not decode, counts as [`UNREAD`].
+    /// does not decode whole, counts as [`UNREAD`].
     fn text_of(&mut self, scope: &Scope<'_>, name: &[u8], mode: i64, depth: usize) -> (FormText, usize) {
         let doc = self.doc;
         let Some((entry, out)) = scope.find(name) else { return (NO_TEXT, ALL_SCOPES) };
@@ -415,24 +434,29 @@ impl<'d> Forms<'d> {
             return (NO_TEXT, reach);
         }
         self.visits += 1;
-        let (found, inner_reach) = if depth >= MAX_DEPTH || self.visits > MAX_VISITS {
-            (UNREAD, 0)
+        // Damaged partway, a form may draw more than what decoded.
+        let data = if depth >= MAX_DEPTH || self.visits > MAX_VISITS {
+            None
         } else {
-            match self.budget.decode(stream) {
-                Ok(data) => {
-                    // A form without `/XObject` resources of its own looks names up where it is drawn.
-                    let resources = stream.dict.get(b"Resources").map(|r| doc.resolve(r));
-                    let own = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"XObject")).map(|x| doc.resolve(x));
-                    let empty = Dict::new();
-                    let xobjects = own.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
-                    let inner = Scope { owner: key.map(|(r, _)| r), xobjects, outer: Some(scope) };
-                    // Marked-content names in the form's own `/Properties`, else in the page's.
-                    let own_properties = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"Properties")).map(|x| doc.resolve(x));
-                    let page_properties = Rc::clone(&self.properties);
-                    let properties = own_properties.as_deref().and_then(Object::as_dict).unwrap_or(&page_properties);
-                    self.read_form(&inner, properties, &data, mode, depth)
-                }
-                Err(_) => (UNREAD, 0),
+            self.budget.decode_with_damage(doc, stream, usize::MAX).ok().filter(|&(_, damaged)| !damaged)
+        };
+        let (found, inner_reach) = match data {
+            Some((data, _)) => {
+                // A form without `/XObject` resources of its own looks names up where it is drawn.
+                let resources = stream.dict.get(b"Resources").map(|r| doc.resolve(r));
+                let own = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"XObject")).map(|x| doc.resolve(x));
+                let empty = Dict::new();
+                let xobjects = own.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
+                let inner = Scope { owner: key.map(|(r, _)| r), xobjects, outer: Some(scope) };
+                // Marked-content names in the form's own `/Properties`, else in the page's.
+                let own_properties = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"Properties")).map(|x| doc.resolve(x));
+                let page_properties = Rc::clone(&self.properties);
+                let properties = own_properties.as_deref().and_then(Object::as_dict).unwrap_or(&page_properties);
+                self.read_form(&inner, properties, &data, mode, depth)
+            }
+            None => {
+                self.unread = true;
+                (UNREAD, 0)
             }
         };
         // The form's own scope comes first in `inner_reach`; the rest are `scope`'s. What the form
