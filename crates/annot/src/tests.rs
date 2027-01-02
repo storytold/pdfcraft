@@ -6759,3 +6759,134 @@ fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_
         if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
     }
 }
+
+#[test]
+fn indirect_comment_subtypes_remain_editable_but_noncomments_do_not() {
+    for (subtype, inline) in [("Text", false), ("Text", true), ("FreeText", false), ("Link", false), ("Widget", true)] {
+        let mut doc = fixture();
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        let name = doc.add(Object::name(subtype));
+        d.set(b"Subtype".to_vec(), Object::Ref(name));
+        d.set(b"Rect".to_vec(), num_array(&[100.0, 100.0, 300.0, 150.0]));
+        d.set(b"DA".to_vec(), PdfString::text("/Helv 12 Tf 0 g"));
+        d.set(b"Contents".to_vec(), PdfString::text("before"));
+        let p = page_refs(&doc).unwrap()[0];
+        let mut a = annots(&doc, p);
+        a.push(if inline { Object::Dict(d) } else { Object::Ref(doc.add(Object::Dict(d))) });
+        let idx = a.len() - 1;
+        set_annots(&mut doc, p, a).unwrap();
+        let mut doc = reopen(&doc);
+        if matches!(subtype, "Text" | "FreeText") {
+            set_contents(&mut doc, 0, idx, "edited", &meta("m")).unwrap();
+            let doc = reopen(&doc);
+            let changed = &list(&doc, 0)[idx];
+            assert_eq!(text(changed, b"Contents"), "edited");
+            assert_eq!(doc.resolve(changed.get(b"Subtype").unwrap()).as_name(), Some(subtype.as_bytes()));
+            if subtype == "FreeText" {
+                assert!(ap_content(&doc, changed).contains("edited"));
+            }
+            let mut doc = doc;
+            assert!(props(&doc, 0, idx).is_some());
+            move_annotation(&mut doc, 0, idx, 10.0, 5.0, &meta("m")).unwrap();
+            set_style(&mut doc, 0, idx, StyleChange { color: Some([0.0, 1.0, 0.0]), ..StyleChange::default() }, &meta("m")).unwrap();
+            assert_eq!(doc.resolve(list(&doc, 0)[idx].get(b"Subtype").unwrap()).as_name(), Some(subtype.as_bytes()));
+            delete_annotation(&mut doc, 0, idx).unwrap();
+            assert_eq!(list(&doc, 0).len(), 1);
+        } else {
+            assert_eq!(set_contents(&mut doc, 0, idx, "edited", &meta("m")), Err(AnnotError::NoSuchAnnotation { page: 0, index: idx }));
+            assert_eq!(text(&list(&doc, 0)[idx], b"Contents"), "before");
+        }
+    }
+}
+
+#[test]
+fn indirect_note_icon_and_info_changes_are_drawn() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [10.0, 100.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let page = page_ref(&doc, 0).unwrap();
+    let r = annots(&doc, page)[n].as_ref().unwrap();
+    let subtype = doc.add(Object::name("Text"));
+    doc.update_dict(r, |d| d.set(b"Subtype".to_vec(), Object::Ref(subtype))).unwrap();
+    let mut doc = reopen(&doc);
+    let before = ap_content(&doc, &list(&doc, 0)[n]);
+    set_info(&mut doc, 0, n, Some("Grace"), Some("Question"), Some(NoteIcon::Help), &meta("")).unwrap();
+    let back = reopen(&doc);
+    let d = &list(&back, 0)[n];
+    assert_eq!((text(d, b"T").as_str(), text(d, b"Subj").as_str()), ("Grace", "Question"));
+    assert_eq!(d.name(b"Name"), Some(&b"Help"[..]));
+    assert_ne!(ap_content(&back, d), before);
+    assert!(matches!(set_info(&mut doc, 0, 0, None, None, Some(NoteIcon::Key), &meta("")), Err(AnnotError::Invalid(_))));
+}
+
+#[test]
+fn indirect_foreign_freetext_restyle_preserves_undrawable_appearance() {
+    let mut doc = fixture();
+    let mut foreign = Dict::new();
+    foreign.set(b"Type".to_vec(), Object::name("Annot"));
+    let subtype = doc.add(Object::name("FreeText"));
+    foreign.set(b"Subtype".to_vec(), Object::Ref(subtype));
+    foreign.set(b"Rect".to_vec(), num_array(&[100.0, 400.0, 300.0, 430.0]));
+    foreign.set(b"DA".to_vec(), PdfString::text("0 g /Helv 12 Tf"));
+    foreign.set(b"Contents".to_vec(), PdfString::text("欢迎"));
+    let mut drawn = Dict::new();
+    drawn.set(b"Type".to_vec(), Object::name("XObject"));
+    drawn.set(b"Subtype".to_vec(), Object::name("Form"));
+    drawn.set(b"BBox".to_vec(), num_array(&[0.0, 0.0, 200.0, 30.0]));
+    // Our original synthetic drawing is deliberately distinct from a rebuilt text appearance.
+    let drawn = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(drawn, b"0 0 200 30 re f".to_vec())));
+    let mut ap = Dict::new();
+    ap.set(b"N".to_vec(), Object::Ref(drawn));
+    foreign.set(b"AP".to_vec(), Object::Dict(ap));
+    let r = doc.add(Object::Dict(foreign));
+    let p = page_ref(&doc, 0).unwrap();
+    let mut a = annots(&doc, p);
+    let idx = a.len();
+    a.push(Object::Ref(r));
+    set_annots(&mut doc, p, a).unwrap();
+    let mut doc = reopen(&doc);
+    let before = list(&doc, 0)[idx].clone();
+    let result = set_style(&mut doc, 0, idx, StyleChange { color: Some([1.0, 0.0, 0.0]), ..StyleChange::default() }, &meta(""));
+    assert!(matches!(result, Err(AnnotError::Undrawable(_))), "{result:?}");
+    assert_eq!(list(&doc, 0)[idx], before);
+    assert!(matches!(set_rect(&mut doc, 0, idx, [40.0, 40.0, 180.0, 90.0], &meta("")), Err(AnnotError::Undrawable(_))));
+    assert_eq!(list(&doc, 0)[idx], before);
+    // Explicit new text is allowed, as in the direct-subtype control.
+    set_contents(&mut doc, 0, idx, "Hello", &meta("")).unwrap();
+    assert!(ap_content(&doc, &list(&doc, 0)[idx]).contains("Hello"));
+}
+
+#[test]
+fn indirect_line_and_polyline_endings_keep_the_same_room_as_direct() {
+    for (shape, subtype, points) in [
+        (
+            Shape::Line { from: [50.0, 60.0], to: [150.0, 60.0], start: LineEnding::None, end: LineEnding::None },
+            "Line",
+            vec![[75.0, 80.0], [175.0, 80.0]],
+        ),
+        (
+            Shape::PolyLine { vertices: vec![[50.0, 60.0], [100.0, 75.0], [150.0, 60.0]], start: LineEnding::None, end: LineEnding::None },
+            "PolyLine",
+            vec![[75.0, 80.0], [125.0, 95.0], [175.0, 80.0]],
+        ),
+    ] {
+        let mut results = Vec::new();
+        for indirect in [false, true] {
+            let mut d = fixture();
+            let n = add_annotation(&mut d, &new(0, shape.clone()), &meta("line")).unwrap();
+            if indirect {
+                let a = annots(&d, page_ref(&d, 0).unwrap())[n].as_ref().unwrap();
+                let s = d.add(Object::name(subtype));
+                d.update_dict(a, |d| d.set(b"Subtype".to_vec(), Object::Ref(s))).unwrap();
+            }
+            set_style(&mut d, 0, n, StyleChange::new(None, None, None, Some(vec![LineEnding::None, LineEnding::OpenArrow])), &meta("style")).unwrap();
+            let grown = rect(&list(&d, 0)[n]);
+            set_points(&mut d, 0, n, &points, &meta("reshape")).unwrap();
+            let back = reopen(&d);
+            let after = &list(&back, 0)[n];
+            assert_eq!(after.get(b"Subtype").unwrap().as_ref().is_some(), indirect);
+            results.push((grown, rect(after), ap_content(&back, after)));
+        }
+        assert_eq!(results[0], results[1], "{subtype}");
+    }
+}
