@@ -55,8 +55,8 @@ struct Walker<'a> {
 const MAX_TITLE_SOURCE_BYTES: usize = 32 << 20;
 
 /// Whether `c` is of a writing system that puts no space between words: Chinese and Japanese
-/// characters, their punctuation and fullwidth forms. A wrapped line between two of them joins
-/// without a word space.
+/// characters, their punctuation and fullwidth forms other than Latin letters and digits. A
+/// wrapped line between two of them joins without a word space.
 fn is_unspaced(c: char) -> bool {
     matches!(
         c,
@@ -65,7 +65,12 @@ fn is_unspaced(c: char) -> bool {
             | '\u{3400}'..='\u{4DBF}' // CJK extension A
             | '\u{4E00}'..='\u{9FFF}' // CJK unified ideographs
             | '\u{F900}'..='\u{FAFF}' // CJK compatibility ideographs
-            | '\u{FF01}'..='\u{FF9F}' // fullwidth forms, halfwidth Katakana
+            // Fullwidth punctuation and halfwidth Katakana, leaving out fullwidth digits
+            // (U+FF10–FF19) and fullwidth Latin letters (U+FF21–FF3A, U+FF41–FF5A).
+            | '\u{FF01}'..='\u{FF0F}'
+            | '\u{FF1A}'..='\u{FF20}'
+            | '\u{FF3B}'..='\u{FF40}'
+            | '\u{FF5B}'..='\u{FF9F}'
             | '\u{20000}'..='\u{3FFFF}' // CJK extension B onwards
     )
 }
@@ -275,9 +280,10 @@ fn mcid_pieces(doc: &Document, page: &Dict) -> HashMap<i64, McidText> {
 ///
 /// Word breaks come from where the glyphs are, as on the page: a glyph that starts on another
 /// line, more than 0.2 em past the end of the previous glyph of the same id, or back over more
-/// than an em from it, starts a new word (the em is the font size times |`Tz`|; see [`glyph_break`]).
-/// Text-positioning operators alone don't break words: producers that place every glyph with its
-/// own `Td` (Chromium) would otherwise read as "C h a p t e r".
+/// than an em from it, starts a new word (the em is the font size times |`Tz`|; see
+/// [`glyph_break`]), except that a line wrap between two Chinese or Japanese characters adds no
+/// space ([`join_needs_space`]). Text-positioning operators alone don't break words: producers
+/// that place every glyph with its own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     mcid_pieces(doc, page).into_iter().map(|(id, p)| (id, p.text)).collect()
 }
@@ -313,19 +319,61 @@ struct McidText {
     text: String,
     first: Option<GlyphStart>,
     last_end: Option<(f64, f64)>,
+    /// A break seen on a glyph with no Unicode text, held until the next non-empty glyph arrives
+    /// so line wraps and horizontal gaps are not dropped on empty-ToUnicode or unmapped glyphs.
+    pending_break: GlyphBreak,
 }
 
 impl McidText {
+    fn defer_break(&mut self, start: GlyphStart, prev_end: Option<(f64, f64)>) {
+        if let Some(prev) = prev_end {
+            let brk = glyph_break(&start.trm, prev, start.font_size, start.horizontal_scale);
+            self.pending_break = self.pending_break.max(brk);
+        }
+    }
+
     fn push_glyph(&mut self, glyph: &str, start: GlyphStart, prev_end: Option<(f64, f64)>, end: (f64, f64)) {
-        if self.first.is_none() && !glyph.is_empty() {
+        let brk =
+            prev_end.map_or(GlyphBreak::None, |prev| glyph_break(&start.trm, prev, start.font_size, start.horizontal_scale)).max(self.pending_break);
+        if glyph.is_empty() {
+            self.pending_break = brk;
+            return;
+        }
+        self.pending_break = GlyphBreak::None;
+        if self.first.is_none() {
             self.first = Some(start);
         }
-        if prev_end.is_some_and(|prev| glyph_break(&start.trm, prev, start.font_size, start.horizontal_scale).needs_space(&self.text, glyph)) {
+        if brk.needs_space(&self.text, glyph) {
             self.text.push(' ');
         }
         self.text.push_str(glyph);
-        if !glyph.is_empty() {
-            self.last_end = Some(end);
+        self.last_end = Some(end);
+    }
+}
+
+/// Records one drawn glyph for marked-content `id`, updating its last glyph end point.
+///
+/// Glyphs that carry no Unicode text (unmapped or empty ToUnicode) still advance the cursor, so
+/// any line wrap or horizontal gap they introduce is deferred on `id` until the next non-empty
+/// glyph arrives.
+fn record_glyph(
+    out: &mut HashMap<i64, McidText>,
+    ends: &mut HashMap<i64, (f64, f64)>,
+    id: i64,
+    glyph: Option<&str>,
+    start: GlyphStart,
+    end: (f64, f64),
+) {
+    let prev_end = ends.insert(id, end);
+    if out.get(&id).is_some_and(|p| p.text.len() >= MAX_TITLE * 4) {
+        return;
+    }
+    match glyph {
+        Some(text) if !text.is_empty() => out.entry(id).or_default().push_glyph(text, start, prev_end, end),
+        _ => {
+            if let Some(piece) = out.get_mut(&id) {
+                piece.defer_break(start, prev_end);
+            }
         }
     }
 }
@@ -465,17 +513,10 @@ fn mcid_texts_in(doc: &Document, res: &Dict, content: &[u8]) -> HashMap<i64, Mci
                 let trm = tm.then(&gs.ctm);
                 let advance = m.width(code) * gs.size + gs.char_spacing + if m.is_space(code, len) { gs.word_spacing } else { 0.0 };
                 tm = Matrix::translate(advance * gs.scale, 0.0).then(&tm);
-                let end = tm.then(&gs.ctm).apply(0.0, 0.0);
-                // A glyph's text is only built while its id still takes more.
-                if let Some(id) = id
-                    && out.get(&id).is_none_or(|p| p.text.len() < MAX_TITLE * 4)
-                    && let Some(glyph) = m.text_of(code)
-                {
-                    let start = GlyphStart { trm, font_size: gs.size, horizontal_scale: gs.scale };
-                    out.entry(id).or_default().push_glyph(&glyph, start, ends.get(&id).copied(), end);
-                }
                 if let Some(id) = id {
-                    ends.insert(id, end);
+                    let start = GlyphStart { trm, font_size: gs.size, horizontal_scale: gs.scale };
+                    let end = tm.then(&gs.ctm).apply(0.0, 0.0);
+                    record_glyph(&mut out, &mut ends, id, m.text_of(code).as_deref(), start, end);
                 }
             }
         }
@@ -505,9 +546,12 @@ impl Default for TextState {
 }
 
 /// How a glyph relates to the previous glyph of the same marked-content id.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Ordered by precedence so a deferred break across empty-text glyphs preserves line wraps over
+/// same-line gaps over no break.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum GlyphBreak {
     /// Continues the current word on the same line.
+    #[default]
     None,
     /// Separated by a horizontal gap on the same line (an explicit word space or jump).
     Gap,
@@ -548,5 +592,56 @@ fn glyph_break(trm: &Matrix, end: (f64, f64), font_size: f64, horizontal_scale: 
         GlyphBreak::Gap
     } else {
         GlyphBreak::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_content::Matrix;
+
+    use super::{GlyphStart, McidText, join_needs_space};
+
+    fn start_at(x: f64, y: f64) -> GlyphStart {
+        GlyphStart { trm: Matrix::translate(x, y), font_size: 18.0, horizontal_scale: 1.0 }
+    }
+
+    #[test]
+    fn fullwidth_latin_and_digits_keep_space_on_wrap() {
+        assert!(join_needs_space("ＧＥＴＴＩＮＧ", "ＳＴＡＲＴＥＤ"));
+        assert!(join_needs_space("ａｂｃ", "ｄｅｆ"));
+        assert!(join_needs_space("２０２６", "２０２７"));
+        assert!(!join_needs_space("第一章：", "引言"));
+        assert!(!join_needs_space("ｶﾀ", "ｶﾅ"));
+    }
+
+    #[test]
+    fn empty_text_glyph_at_wrap_start_preserves_line_break() {
+        // Wrapped Latin with an empty-text glyph at the start of line 2 keeps the space.
+        let mut latin = McidText::default();
+        latin.push_glyph("abc", start_at(72.0, 700.0), None, (99.0, 700.0));
+        latin.push_glyph("", start_at(72.0, 678.0), Some((99.0, 700.0)), (81.0, 678.0));
+        latin.push_glyph("x", start_at(81.0, 678.0), Some((81.0, 678.0)), (90.0, 678.0));
+        assert_eq!(latin.text, "abc x");
+
+        // Wrapped CJK with an empty-text glyph at the start of line 2 still omits the space.
+        let mut cjk = McidText::default();
+        cjk.push_glyph("第一章", start_at(72.0, 700.0), None, (126.0, 700.0));
+        cjk.push_glyph("", start_at(72.0, 678.0), Some((126.0, 700.0)), (81.0, 678.0));
+        cjk.push_glyph("引言", start_at(81.0, 678.0), Some((81.0, 678.0)), (117.0, 678.0));
+        assert_eq!(cjk.text, "第一章引言");
+
+        // A same-line horizontal gap before an empty-text glyph keeps the space.
+        let mut gapped = McidText::default();
+        gapped.push_glyph("第一章", start_at(72.0, 700.0), None, (126.0, 700.0));
+        gapped.push_glyph("", start_at(144.0, 700.0), Some((126.0, 700.0)), (153.0, 700.0));
+        gapped.push_glyph("引言", start_at(153.0, 700.0), Some((153.0, 700.0)), (189.0, 700.0));
+        assert_eq!(gapped.text, "第一章 引言");
+
+        // An adjacent non-zero-width empty-text glyph mid-word does not insert a spurious space.
+        let mut adjacent = McidText::default();
+        adjacent.push_glyph("ab", start_at(72.0, 700.0), None, (90.0, 700.0));
+        adjacent.push_glyph("", start_at(90.0, 700.0), Some((90.0, 700.0)), (99.0, 700.0));
+        adjacent.push_glyph("c", start_at(99.0, 700.0), Some((99.0, 700.0)), (108.0, 700.0));
+        assert_eq!(adjacent.text, "abc");
     }
 }
