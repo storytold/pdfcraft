@@ -297,11 +297,19 @@ fn driver_section(d: &PrintDraft) -> Option<PrintSection> {
         }
         for o in chunk {
             let current = d.driver_choices.get(&o.key).unwrap_or(&o.default);
-            let opts = o.choices.iter().map(|(k, l)| (k.clone(), lbl(l))).collect();
+            let opts = o.choices.iter().map(|(k, l)| (k.clone(), driver_choice_label(o, k, l))).collect();
             params.push(choice(&driver_key(&o.key), lbl(&o.label), opts, current));
         }
     }
     Some(section(params))
+}
+
+/// A driver choice's own name; "Use queue default" is ours, so it is translated around the tray's name.
+fn driver_choice_label(option: &spool::PrinterOption, key: &str, label: &str) -> Label {
+    match spool::queue_tray(key).and_then(|tray| option.choices.iter().find(|(k, _)| k == tray)) {
+        Some((_, tray)) => lbl(crate::i18n::fmt(tl!("Use queue default ({tray})"), &[("tray", tray)])),
+        None => lbl(label),
+    }
 }
 
 /// The field key of a driver option.

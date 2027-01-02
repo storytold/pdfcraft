@@ -278,7 +278,50 @@ pub(crate) fn printer_options_via_within(
     // macOS the paper tray also starts on Auto Select, which is what a job naming no tray asks
     // for, so the printer isn't held on an empty default tray (#3752, storytold/craft-libs#232).
     apply_queue_defaults(&mut options, &current);
+    offer_queue_tray(&mut options, &current);
     options
+}
+
+/// Starts the paper tray choice that asks for the queue's own default tray; the tray's PPD keyword
+/// follows. A keyword has no `:`, so it is never one of the driver's choices.
+const QUEUE_TRAY: &str = "queue:";
+
+/// The paper tray's option key, as craft-print names it.
+const TRAY: &str = "InputSlot";
+
+/// The tray `choice` stands for when it is "Use queue default"; `None` for any other choice.
+pub fn queue_tray(choice: &str) -> Option<&str> {
+    choice.strip_prefix(QUEUE_TRAY)
+}
+
+/// Offer the queue's own tray (`current`, from [`parse_lpoptions`]) right after Auto Select, which
+/// hides it: a queue set up for one tray can then be printed to as it is set up (#7148). Auto Select
+/// stays the default, since a tray the user set up looks the same here as the driver's own default,
+/// which may be empty (#3752). Nothing is added without Auto Select, where the queue's tray already
+/// is the default, or when the queue names no tray the driver has.
+#[cfg_attr(not(all(unix, not(target_arch = "wasm32"))), allow(dead_code))]
+pub(crate) fn offer_queue_tray(options: &mut [PrinterOption], current: &[(String, String)]) {
+    let Some(tray) = options.iter_mut().find(|o| o.choices.first().is_some_and(|(c, _)| c == AUTO_SELECT)) else { return };
+    let queue = current.iter().find(|(key, _)| key.eq_ignore_ascii_case(&tray.key)).and_then(|(_, value)| {
+        // CUPS matches choices without regard to case; the PPD's spelling is kept.
+        tray.choices.iter().find(|(c, _)| c.eq_ignore_ascii_case(value))
+    });
+    if let Some((keyword, label)) = queue {
+        let choice = (format!("{QUEUE_TRAY}{keyword}"), format!("Use queue default ({label})"));
+        tray.choices.insert(1, choice);
+    }
+}
+
+/// `job` with "Use queue default" replaced by the tray it stands for; other options are left alone.
+/// The tray has to be named: `lp_args` asks for Auto Select when a job names none.
+pub(crate) fn with_queue_tray(job: &Job) -> Job {
+    let mut named = job.clone();
+    for (_, value) in named.options.iter_mut().filter(|(key, _)| key.eq_ignore_ascii_case(TRAY)) {
+        if let Some(tray) = queue_tray(value) {
+            *value = tray.to_string();
+        }
+    }
+    named
 }
 
 /// Caps that match [`craft_print::parse_ppd`]: a malformed spooler answer is not allowed to
@@ -421,6 +464,7 @@ pub(crate) fn with_job_info(job: &Job, owner: Option<&str>) -> Job {
 
 /// The job as the system spooler takes it.
 fn spooled(job: &Job) -> Job {
+    let job = &with_queue_tray(job);
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     let job = &with_ppd_media(job, |printer| ppd_papers_in(printer, std::path::Path::new("/etc/cups/ppd")));
     #[cfg(target_os = "macos")]
