@@ -191,6 +191,8 @@ pub struct DocInfo {
     pub runtime_highlight: bool,
     /// The document's layers (optional content groups), for `getOCGs`, in the viewer's order.
     pub layers: Vec<crate::Layer>,
+    /// Complete bookmark snapshot, or None if unavailable or over the script limits.
+    pub bookmarks: Option<std::sync::Arc<[crate::Bookmark]>>,
 }
 
 /// The icon a script's message shows: `app.alert`'s `nIcon` and `xfa.host.messageBox`'s

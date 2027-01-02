@@ -2467,6 +2467,36 @@ fn outline_titles(items: &[pdfcraft_render::OutlineItem]) -> Vec<String> {
 }
 
 #[test]
+fn scripts_walk_the_current_bookmark_tree() {
+    let (mut s, id) = session_with(2);
+    let read = |s: &mut Session, script: &str| {
+        let out = s.run_javascript(id, script, None).unwrap();
+        assert_eq!(out.error, None);
+        out.result.unwrap()
+    };
+    assert_eq!(read(&mut s, "this.bookmarkRoot.children === null"), "true");
+    for (parent, index, title) in [(vec![], 0, "Start"), (vec![], 1, "Notes"), (vec![1], 0, "Détail")] {
+        s.apply(id, Edit::AddBookmark { parent, index, title: title.into(), page: 0, left: None, top: None }).unwrap();
+    }
+    s.apply(id, Edit::SetBookmarkStyle { path: vec![1], bold: Some(true), italic: Some(true) }).unwrap();
+    s.apply(id, Edit::SetBookmarkColor { path: vec![1], color: Some([0.0, 0.5, 1.0]) }).unwrap();
+    let script = r#"var root = this.bookmarkRoot, chapter = root.children[1], leaf = chapter.children[0];
+        [root.parent === null, chapter.parent === this.bookmarkRoot, leaf.parent === chapter, leaf.doc === this,
+         root.children[0].name, chapter.name, chapter.open, chapter.style, chapter.color.join(","), leaf.name, leaf.children === null].join("|")"#;
+    assert_eq!(read(&mut s, script), "true|true|true|true|Start|Notes|true|3|RGB,0,0.5,1|Détail|true");
+    s.apply(id, Edit::RenameBookmark { path: vec![1], title: "Index".into() }).unwrap();
+    assert_eq!(read(&mut s, "this.bookmarkRoot.children[1].name"), "Index");
+    s.undo(id).unwrap();
+    assert_eq!(read(&mut s, "this.bookmarkRoot.children[1].name"), "Notes");
+    let write = s.run_javascript(id, "this.bookmarkRoot.children[1].name = 'Changed'", None).unwrap();
+    assert!(write.error.is_some());
+    assert_eq!(read(&mut s, "this.bookmarkRoot.children[1].name"), "Notes");
+    s.doc_mut(id).unwrap().info.outline_more = true;
+    let partial = s.run_javascript(id, "this.bookmarkRoot.children.length", None).unwrap();
+    assert!(partial.error.is_some(), "a truncated outline must not look complete");
+}
+
+#[test]
 fn bookmark_edits_show_in_the_viewer_undo_and_save() {
     let (mut s, id) = session_with(3);
     let titles = |s: &Session| outline_titles(&s.get(id).unwrap().info.outline);

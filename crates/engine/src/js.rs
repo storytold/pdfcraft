@@ -462,6 +462,38 @@ pub(crate) fn replace_runtime(runtime: &mut Runtime) {
     *runtime = std::sync::Arc::new(std::sync::Mutex::new(next));
 }
 
+/// Keep only a complete outline. The viewer already bounds its depth and count. Limit
+/// script objects and title bytes separately, before copying any over-budget title.
+fn script_bookmarks(info: &pdfcraft_render::DocInfo) -> Option<std::sync::Arc<[pdfcraft_js::Bookmark]>> {
+    if info.outline_more {
+        return None;
+    }
+    let mut bookmarks = Vec::new();
+    let mut bytes = 1_usize << 20;
+    let mut stack = vec![(0, info.outline.iter())];
+    while let Some((parent, siblings)) = stack.last_mut() {
+        let Some(item) = siblings.next() else {
+            stack.pop();
+            continue;
+        };
+        if bookmarks.len() >= 1024 {
+            return None;
+        }
+        bytes = bytes.checked_sub(item.title.len())?;
+        bookmarks.push(pdfcraft_js::Bookmark {
+            parent: *parent,
+            name: item.title.clone(),
+            open: item.open,
+            color: item.color.unwrap_or([0.0; 3]),
+            style: u8::from(item.italic) | (u8::from(item.bold) << 1),
+        });
+        if !item.children.is_empty() {
+            stack.push((bookmarks.len(), item.children.iter()));
+        }
+    }
+    Some(bookmarks.into())
+}
+
 pub struct JsRunner {
     pub runtime: Runtime,
     pub doc: pdfcraft_js::DocInfo,
@@ -482,6 +514,12 @@ pub struct JsRunner {
 }
 
 impl JsRunner {
+    /// The viewer's outline and layers belong to the same snapshot as the current page.
+    pub(crate) fn set_viewer_info(&mut self, info: &pdfcraft_render::DocInfo) {
+        self.doc.layers = crate::live_scripts::js_layers(info);
+        self.doc.bookmarks = script_bookmarks(info);
+    }
+
     pub(crate) fn invalidate_field_snapshots(&mut self) {
         self.snapshot_fields.clear();
         self.last_snapshot = None;
@@ -555,6 +593,8 @@ impl JsRunner {
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
+        // The viewer will rebuild its outline when the batch completes. Leave it unavailable
+        // to intervening callbacks instead of returning bookmarks a structural edit removed.
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
         self.calculations = None;
@@ -588,6 +628,7 @@ impl JsRunner {
             icon_epoch: 0,
             icon_versions: Default::default(),
             layers: Vec::new(),
+            bookmarks: None,
         };
         // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
         // Keep them in the file and in Document JavaScripts, but do not initialize an
@@ -1226,7 +1267,7 @@ impl Session {
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        runner.set_viewer_info(&doc.info);
         let fields = pdfcraft_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
@@ -1846,7 +1887,7 @@ impl Session {
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
         // show them (#169).
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        runner.set_viewer_info(&doc.info);
         let fields = pdfcraft_forms::fields(cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
@@ -1954,7 +1995,7 @@ impl Session {
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        runner.set_viewer_info(&doc.info);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
             script: script.into(),

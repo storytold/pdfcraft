@@ -17,6 +17,8 @@ pub(crate) struct Host {
     pub(crate) console: Vec<String>,
     pub(crate) requests: Vec<Request>,
     pub(crate) doc: DocInfo,
+    /// Built on first access, only for this run's document snapshot.
+    pub(crate) bookmark_root: Option<super::JsObject>,
     pub(crate) calculations: Vec<(usize, String)>,
     pub(crate) calculate_depth: usize,
     pub(crate) calculation_evaluations: usize,

@@ -7,7 +7,7 @@
 //!
 //! - `event`: `value`, `change`, `willCommit`, `rc`, `name`, `type`, `target`, `targetName`.
 //! - the document (`this`, also the global object): `getField`, `numFields`,
-//!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
+//!   `getNthFieldName`, `bookmarkRoot` (read-only), `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
 //!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
 //!   `getTemplate`, `spawnPageFromTemplate`.
 //! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
@@ -39,6 +39,8 @@ use boa_engine::property::Attribute;
 use boa_engine::realm::Realm;
 use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
+mod bookmarks;
+pub use bookmarks::Bookmark;
 mod document;
 mod format;
 mod globals;
