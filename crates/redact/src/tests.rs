@@ -9235,3 +9235,135 @@ fn an_image_on_data_in_another_file_is_removed_whole() {
         assert!(content(&doc, 0).contains("/Im Do"), "{dict}: {}", content(&doc, 0));
     }
 }
+
+
+#[test]
+fn flate_wrapped_jpeg_redaction_preserves_surroundings() {
+    use std::io::Write;
+
+    let mut gray = vec![200u8; 16 * 16];
+
+    for k in 0..16 {
+        gray[k] = 20;
+        gray[15 * 16 + k] = 20;
+        gray[k * 16] = 20;
+        gray[k * 16 + 15] = 20;
+    }
+
+    let mut jpeg = Vec::new();
+
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(
+        &mut jpeg,
+        95,
+    )
+    .encode(
+        &gray,
+        16,
+        16,
+        ::image::ExtendedColorType::L8,
+    )
+    .unwrap();
+
+    let mut encoder = flate2::write::ZlibEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    );
+
+    encoder.write_all(&jpeg).unwrap();
+    let wrapped = encoder.finish().unwrap();
+
+    let img = stream(
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
+        &wrapped,
+    );
+
+    let mut doc = one_page(
+        b"q 300 0 0 300 0 0 cm /Im0 Do Q",
+        "/XObject << /Im0 7 0 R >>",
+        vec![img],
+    );
+
+    mark(
+        &mut doc,
+        0,
+        &[[125.0, 125.0, 175.0, 175.0]],
+        "",
+    );
+
+    let report = apply(&mut doc, None).unwrap();
+
+    assert_eq!(
+        (report.images_removed, report.images_cleared),
+        (0, 1),
+        "{report:?}"
+    );
+
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+
+    let resources = doc
+        .resolve(page.dict.get(b"Resources").unwrap())
+        .as_dict()
+        .cloned()
+        .unwrap();
+
+    let xobjects = doc
+        .resolve(resources.get(b"XObject").unwrap())
+        .as_dict()
+        .cloned()
+        .unwrap();
+
+    let replacement = xobjects
+        .iter()
+        .find(|(name, _)| name.starts_with(b"PCRedacted"))
+        .map(|(_, value)| value.clone())
+        .expect("Redacted image replacement missing");
+
+    let Object::Stream(image) = &*doc.resolve(&replacement)
+    else {
+        panic!("Replacement is not an image stream");
+    };
+
+    let pixels = image.decoded().unwrap();
+
+    assert_eq!(pixels.len(), 256);
+
+    let at = |x: usize, y: usize| pixels[y * 16 + x];
+
+    assert_eq!(at(7, 7), 0);
+    assert_eq!(at(8, 8), 0);
+
+    assert!(at(4, 4) > 100);
+    assert!(at(11, 11) > 100);
+
+    assert!(at(0, 0) < 100);
+    assert!(at(15, 15) < 100);
+}
+
+#[test]
+fn corrupt_flate_wrapped_jpeg_is_removed_whole() {
+    let img = stream(
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
+        b"invalid compressed JPEG data",
+    );
+
+    let mut doc = one_page(
+        b"q 300 0 0 300 0 0 cm /Im0 Do Q",
+        "/XObject << /Im0 7 0 R >>",
+        vec![img],
+    );
+
+    mark(
+        &mut doc,
+        0,
+        &[[125.0, 125.0, 175.0, 175.0]],
+        "",
+    );
+
+    let report = apply(&mut doc, None).unwrap();
+
+    assert_eq!(
+        (report.images_removed, report.images_cleared),
+        (1, 0),
+        "{report:?}"
+    );
+}

@@ -7078,6 +7078,7 @@ version = "0.24.0"
 dependencies = [
  "aho-corasick",
  "craft-xml",
+ "flate2",
  "image",
  "pdfcraft-annot",
  "pdfcraft-content",
