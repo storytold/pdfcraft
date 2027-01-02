@@ -273,10 +273,15 @@ fn catalog(doc: &Document) -> Dict {
 
 /// The XMP metadata stream of the catalog, as text.
 fn metadata(doc: &Document) -> Option<String> {
+    metadata_bytes(doc).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The catalog's metadata stream, decoded.
+fn metadata_bytes(doc: &Document) -> Option<Vec<u8>> {
     let cat = catalog(doc);
     let m = doc.resolve(cat.get(b"Metadata")?);
     match &*m {
-        Object::Stream(s) => s.decoded_within(xmp::MAX_XMP_BYTES).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Object::Stream(s) => s.decoded_within(xmp::MAX_XMP_BYTES).ok(),
         _ => None,
     }
 }
@@ -1286,6 +1291,23 @@ fn info(doc: &Document, key: &str) -> Option<String> {
     i.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text()))
 }
 
+/// Sets or removes the title of the document information and returns the one it had.
+fn replace_info_title(doc: &mut Document, title: Option<Object>) -> Result<Option<Object>, pdfcraft_cos::CosError> {
+    let Some(entry) = doc.trailer().get(b"Info").cloned() else { return Ok(None) };
+    let Some(mut d) = doc.resolve(&entry).as_dict().cloned() else { return Ok(None) };
+    let earlier = d.remove(b"Title");
+    if let Some(title) = title {
+        d.set(b"Title".to_vec(), title);
+    }
+    match entry {
+        Object::Ref(r) => doc.set_existing(r, Object::Dict(d))?,
+        _ => doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(d)),
+    }
+    Ok(earlier)
+}
+
+const BLANK_TITLE_REMOVED: &str = "Removed the blank title from the document information";
+
 /// What [`convert`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
@@ -1578,6 +1600,13 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     // for a file that then passes the checks (#6845).
     let earlier_metadata = cat.get(b"Metadata").cloned();
     let x = xmp::packet(doc, level);
+    // A blank title would differ from the one the new metadata keeps from the earlier packet
+    // (6.6.3). It is put back together with the earlier metadata.
+    let mut blank_title = None;
+    if info(doc, "Title").is_some_and(|t| xmp::blank(&t)) && xmp::value(&x, "dc:title").is_some() {
+        blank_title = replace_info_title(doc, None)?;
+        fixed.push(BLANK_TITLE_REMOVED.into());
+    }
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
     md.set(b"Subtype".to_vec(), Object::name("XML"));
@@ -1673,6 +1702,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     // Checked with the identification in place, to learn whether the file can carry it.
     let mut remaining = verify(doc, level);
     if !remaining.is_empty() {
+        if blank_title.is_some() {
+            replace_info_title(doc, blank_title)?;
+        }
         // Archives trust the identification, so a file that doesn't conform must not carry one
         // this run wrote (#6845): the catalog keeps the metadata it had before.
         doc.update_dict(root, |c| match earlier_metadata {
@@ -1683,7 +1715,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         })?;
         doc.free(m);
         let claim = format!("Identified the file as {} in its XMP metadata", level.label());
-        fixed.retain(|f| *f != claim);
+        fixed.retain(|f| *f != claim && f != BLANK_TITLE_REMOVED);
         // The list is taken from the document as it now is, without the identification a failed
         // conversion takes back, so it names every problem the saved file has. When nothing
         // remained the document is unchanged and the first check stands.

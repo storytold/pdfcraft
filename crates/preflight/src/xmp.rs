@@ -243,37 +243,116 @@ pub fn iso_date(pdf: &str) -> Option<String> {
     Some(format!("{y}-{mo}-{da}T{h}:{mi}:{s}{tz}"))
 }
 
-fn info(doc: &Document, key: &str) -> Option<String> {
-    let i = doc.trailer().get(b"Info").map(|i| doc.resolve(i))?;
-    i.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).filter(|s| !s.is_empty())
+/// Whether a document information entry says nothing, as Document Properties has it.
+pub(crate) fn blank(value: &str) -> bool {
+    value.chars().all(|c| c == '\0' || c.is_whitespace())
 }
 
-/// The XMP packet for `doc` declaring `level`, from its document information.
+fn info(doc: &Document, key: &str) -> Option<String> {
+    let i = doc.trailer().get(b"Info").map(|i| doc.resolve(i))?;
+    i.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).filter(|s| !blank(s))
+}
+
+/// Namespace URIs of RDF and of the schemas that mirror the document information.
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+
+/// The element that holds the value of a property or array item: its `rdf:value` when it has
+/// qualifiers (ISO 16684-1 7.9.2.5), which may stand in an `rdf:Description`.
+fn value_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> (&'a craft_xml::El, NsScope<'a>) {
+    let child =
+        |el: &'a craft_xml::El, scope: &NsScope<'a>, local| el.elements().map(|c| (c, scope.child(c))).find(|(c, scope)| scope.is(c, RDF, local));
+    let (node, scope) = child(el, scope, "Description").unwrap_or_else(|| (el, scope.clone()));
+    child(node, &scope, "value").unwrap_or((node, scope))
+}
+
+/// The text of a property or array item. `rdf:value` may be an attribute too, and a URI may be
+/// given as `rdf:resource`.
+fn text_of<'a>(el: &'a craft_xml::El, scope: &NsScope<'a>) -> String {
+    let (node, scope) = value_of(el, scope);
+    let attr = scope.attr(node, RDF, "value").or_else(|| scope.attr(node, RDF, "resource"));
+    attr.map_or_else(|| node.text(), Into::into).trim().to_owned()
+}
+
+/// The values the document's own packet gives a property, by its expanded name: each item of an
+/// array, and of a language alternative the default one. Only the document's properties are read,
+/// not those of a structure in them (a file it was made from has a title too).
+fn stated(root: &craft_xml::El, ns: &str, local: &str) -> Vec<String> {
+    let top = NsScope::root().child(root);
+    let rdf = if top.is(root, RDF, "RDF") {
+        Some((root, top))
+    } else {
+        root.elements().map(|el| (el, top.child(el))).find(|(el, scope)| scope.is(el, RDF, "RDF"))
+    };
+    let Some((rdf, scope)) = rdf else { return Vec::new() };
+    for description in rdf.elements() {
+        let scope = scope.child(description);
+        if let Some(v) = scope.attr(description, ns, local) {
+            return vec![v.trim().to_owned()];
+        }
+        let Some(property) = description.elements().find(|p| scope.child(p).is(p, ns, local)) else { continue };
+        let outer = scope.child(property);
+        let (holder, scope) = value_of(property, &outer);
+        let array = holder.elements().find(|a| {
+            let scope = scope.child(a);
+            ["Alt", "Seq", "Bag"].iter().any(|kind| scope.is(a, RDF, kind))
+        });
+        let Some(array) = array else {
+            return vec![text_of(property, &outer)];
+        };
+        let scope = scope.child(array);
+        let item = |li| text_of(li, &scope.child(li));
+        let mut items = array.elements().filter(|li| scope.child(li).is(li, RDF, "li"));
+        if array.local() != "Alt" {
+            return items.map(item).collect();
+        }
+        let first = items.next();
+        let default = first.into_iter().chain(items).find(|li| li.attr("xml:lang") == Some("x-default"));
+        return default.or(first).map(item).into_iter().collect();
+    }
+    Vec::new()
+}
+
+/// The XMP packet for `doc` declaring `level`, from its document information. What only the packet
+/// `doc` has states (PDF 2.0 files keep their title there) is carried over, so it isn't lost.
 pub fn packet(doc: &Document, level: crate::Level) -> String {
+    let earlier = crate::metadata_bytes(doc).and_then(|b| parse(&crate::xmp_types::unicode(&b)));
+    let said = |ns, local| earlier.as_ref().map(|root| stated(root, ns, local)).unwrap_or_default();
+    let texts = |key, ns, local| match info(doc, key) {
+        Some(v) => vec![esc(&v)],
+        None => said(ns, local).iter().filter(|v| !v.is_empty()).map(|v| esc(v)).collect(),
+    };
+    let text = |key, ns, local| texts(key, ns, local).into_iter().next();
+    let date = |key, local| {
+        let own = info(doc, key).and_then(|d| iso_date(&d));
+        own.or_else(|| said(XMP, local).into_iter().find(|d| crate::xmp_types::date(d)))
+    };
     let mut props = String::new();
-    if let Some(t) = info(doc, "Title") {
-        props.push_str(&format!("   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\n", esc(&t)));
+    if let Some(t) = text("Title", DC, "title") {
+        props.push_str(&format!("   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{t}</rdf:li></rdf:Alt></dc:title>\n"));
     }
-    if let Some(a) = info(doc, "Author") {
-        props.push_str(&format!("   <dc:creator><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></dc:creator>\n", esc(&a)));
+    let authors: String = texts("Author", DC, "creator").iter().map(|a| format!("<rdf:li>{a}</rdf:li>")).collect();
+    if !authors.is_empty() {
+        props.push_str(&format!("   <dc:creator><rdf:Seq>{authors}</rdf:Seq></dc:creator>\n"));
     }
-    if let Some(s) = info(doc, "Subject") {
-        props.push_str(&format!("   <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:description>\n", esc(&s)));
+    if let Some(s) = text("Subject", DC, "description") {
+        props.push_str(&format!("   <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{s}</rdf:li></rdf:Alt></dc:description>\n"));
     }
-    if let Some(k) = info(doc, "Keywords") {
-        props.push_str(&format!("   <pdf:Keywords>{}</pdf:Keywords>\n", esc(&k)));
+    for (key, ns, local, name) in [
+        ("Keywords", PDF, "Keywords", "pdf:Keywords"),
+        ("Producer", PDF, "Producer", "pdf:Producer"),
+        ("Creator", XMP, "CreatorTool", "xmp:CreatorTool"),
+    ] {
+        if let Some(v) = text(key, ns, local) {
+            props.push_str(&format!("   <{name}>{v}</{name}>\n"));
+        }
     }
-    if let Some(p) = info(doc, "Producer") {
-        props.push_str(&format!("   <pdf:Producer>{}</pdf:Producer>\n", esc(&p)));
-    }
-    if let Some(c) = info(doc, "Creator") {
-        props.push_str(&format!("   <xmp:CreatorTool>{}</xmp:CreatorTool>\n", esc(&c)));
-    }
-    if let Some(d) = info(doc, "CreationDate").and_then(|d| iso_date(&d)) {
-        props.push_str(&format!("   <xmp:CreateDate>{d}</xmp:CreateDate>\n"));
-    }
-    if let Some(d) = info(doc, "ModDate").and_then(|d| iso_date(&d)) {
-        props.push_str(&format!("   <xmp:ModifyDate>{d}</xmp:ModifyDate>\n"));
+    for (key, local) in [("CreationDate", "CreateDate"), ("ModDate", "ModifyDate")] {
+        if let Some(d) = date(key, local) {
+            props.push_str(&format!("   <xmp:{local}>{d}</xmp:{local}>\n"));
+        }
     }
     format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
