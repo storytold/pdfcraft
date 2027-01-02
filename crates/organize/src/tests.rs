@@ -3508,6 +3508,39 @@ fn duplicate_pages_keeps_links_to_pages_not_copied() {
     assert_eq!(link_targets(&doc, 3), [Some(4), Some(4), Some(3), None]);
 }
 
+/// A duplicated page is on the document's own layers, not on copies of them: the copy's content, a
+/// layer membership and a link that switches the layer all name the same group as the original.
+#[test]
+fn duplicate_pages_stay_on_the_same_layers() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /Order [6 0 R 7 0 R] /OFF [7 0 R] >> >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),                                                    // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /L1 6 0 R /L2 7 0 R /M 8 0 R >> >> \
+         /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /SetOCGState /State [/Toggle 6 0 R] >> >>] >>"
+            .into(), // 3
+        body("L1"),                                                                                                                    // 4
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),                                                               // 5
+        "<< /Type /OCG /Name (Network) >>".into(),                                                                                     // 6
+        "<< /Type /OCG /Name (Draft) >>".into(),                                                                                       // 7
+        "<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AnyOn >>".into(),                                                                      // 8
+    ];
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    let layers = catalog(&doc).get(b"OCProperties").cloned();
+    duplicate_pages(&mut doc, &[0], None).unwrap();
+    assert_eq!(catalog(&doc).get(b"OCProperties").cloned(), layers, "no layer is added");
+
+    let (network, draft) = (Object::Ref(ObjRef::new(6, 0)), Object::Ref(ObjRef::new(7, 0)));
+    let copy = doc.get(pages(&doc).unwrap()[1].obj).as_dict().cloned().unwrap();
+    let resources = doc.resolve(copy.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let names = doc.resolve(resources.get(b"Properties").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!((names.get(b"L1"), names.get(b"L2")), (Some(&network), Some(&draft)));
+    let membership = doc.resolve(names.get(b"M").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(membership.get(b"OCGs").and_then(Object::as_array).cloned(), Some(vec![network.clone(), draft]));
+    let action = annots(&doc, 1)[0].get(b"A").map(|a| doc.resolve(a)).unwrap();
+    let state = action.as_dict().and_then(|a| a.get(b"State")).and_then(Object::as_array).cloned().unwrap();
+    assert_eq!(state.last(), Some(&network), "the copied link switches the same layer");
+}
+
 /// A page left uncopied may be named by another accepted generation than the page tree lists it
 /// under (its header says 1, the xref 0): the duplicated page's links to it, direct and named,
 /// still lead there.
