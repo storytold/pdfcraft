@@ -881,6 +881,24 @@ pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
     })
 }
 
+/// Whether the paragraph open in the active tab waits for the keyboard.
+fn paragraph_asks(app: &PdfCraftApp) -> bool {
+    app.active.and_then(|i| app.views.get(i)).and_then(|v| v.session.line_editor.as_ref()).is_some_and(|ed| ed.focus)
+}
+
+/// The page draws before the dock's windows, and a window that appears (the toolbar, back from behind the expanded All
+/// tools view) takes the keyboard from what has it. An open paragraph that got the keyboard in this pass and has lost it
+/// already asks again in the next one, when the window is up.
+fn keep_the_paragraphs_keyboard(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let Some(view) = app.active.and_then(|i| app.views.get_mut(i)) else { return };
+    let Some(ed) = view.session.line_editor.as_mut() else { return };
+    // Still waiting when the page was not drawn: the dock also runs to be measured.
+    if !ed.focus && view.session.line_editor_focus.is_some_and(|id| !ctx.memory(|m| m.has_focus(id))) {
+        ed.focus = true;
+        ctx.request_repaint();
+    }
+}
+
 /// Draws the dock. Call after the top bars and before the central panel.
 ///
 /// The area gets the app's workspace `Arc` and reports every change of the pass; they are applied to `app.dock` here,
@@ -935,6 +953,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if *app.dock_shown != keep {
         *app.dock_shown = keep;
     }
+    let asks = paragraph_asks(app);
     let shown = std::mem::take(&mut app.dock_shown);
     let specs = std::mem::take(&mut app.dock_specs);
     // The dock measures its footer before laying out the scrollable icons above it.
@@ -958,6 +977,9 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     };
     app.dock_specs = specs;
     app.dock_shown = shown;
+    if asks {
+        keep_the_paragraphs_keyboard(app, ui.ctx());
+    }
     // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
     let rtl = Env::of(ui).direction.is_rtl();
     let area = output.float_space.as_ref().map(|space| space.area);

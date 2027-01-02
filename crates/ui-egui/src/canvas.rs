@@ -387,6 +387,8 @@ pub struct PageSession {
     /// prepared, so one click on grouped text starts editing it.
     pub(crate) grouped_text_click: Option<(usize, [f64; 2])>,
     pub line_editor: Option<crate::edit_text_ui::LineEditor>,
+    /// The widget that got the keyboard when the open paragraph last asked for it.
+    pub(crate) line_editor_focus: Option<egui::Id>,
     /// The paragraph editor whose edit was just queued. It opens again with its typing if the
     /// edit fails, as a refused form field does.
     pub(crate) applied_editor: Option<crate::edit_text_ui::LineEditor>,
@@ -488,6 +490,7 @@ impl PageSession {
             edit_lines: HashMap::new(),
             grouped_text_click: None,
             line_editor: None,
+            line_editor_focus: None,
             applied_editor: None,
             pending_text_open: None,
             text_background: Default::default(),

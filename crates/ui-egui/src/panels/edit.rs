@@ -430,6 +430,8 @@ impl PdfCraftApp {
 
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
+        // `ed` stands for the open editor until it is put back: the edits made here rewrite its paragraph.
+        self.views[index].session.line_editor = None;
         // Typing the page doesn't have yet goes in first, as its own step, so Undo takes back the format alone (#9549).
         let typed = match ed.typing_style() {
             Some(style) => {
@@ -443,13 +445,14 @@ impl PdfCraftApp {
                 // more than one paragraph of it (a new list row starts one): then the typing step is taken back, and
                 // typing and format go in as one step, as before.
                 let id = self.views[index].id;
-                let kept = self
-                    .session
-                    .get(id)
-                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
-                    .unwrap_or(false);
-                if kept {
-                    ed.typing_applied();
+                let source = self.session.get(id).and_then(|doc| {
+                    let block = doc.text_blocks(ed.page).into_iter().nth(ed.block)?;
+                    let kept = block.editor_text.split_whitespace().eq(ed.text.split_whitespace());
+                    kept.then(|| (block, doc.text_lines(ed.page)))
+                });
+                let kept = source.is_some();
+                if let Some(source) = source {
+                    ed.typing_applied(source);
                 } else if self.session.undo(id).is_err() {
                     self.views[index].session.line_editor = Some(ed);
                     return;

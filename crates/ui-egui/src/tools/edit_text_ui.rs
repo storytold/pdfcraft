@@ -25,6 +25,7 @@ use craft::ui::fonts::FontRef;
 use craft::ui::runtime::focus::FocusRequest;
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use pdfcraft_cos::ObjRef;
 use pdfcraft_engine::{Edit, ObjectKind, ObjectTarget};
 use pdfcraft_render::DocInfo;
 
@@ -282,6 +283,49 @@ impl TypingHistory {
     }
 }
 
+/// The `block` of an editor whose paragraph is gone ([`LineEditor::follow`]): the engine refuses an edit of it, so the
+/// typing stays in its box. Not `usize::MAX`, since the refusal counts paragraphs from one.
+pub(crate) const NO_PARAGRAPH: usize = usize::MAX - 1;
+
+/// `rect` moved, and made smaller if it must be, to lie in `area`: both as `[left, bottom, right, top]`.
+fn moved_into(rect: [f32; 4], area: [f32; 4]) -> [f32; 4] {
+    let span = |axis: usize| {
+        let (low, high) = (area[axis], area[axis + 2]);
+        let size = (rect[axis + 2] - rect[axis]).min(high - low);
+        let from = rect[axis].min(high - size).max(low);
+        (from, from + size)
+    };
+    let ((left, right), (bottom, top)) = (span(0), span(1));
+    [left, bottom, right, top]
+}
+
+/// Said when the paragraph an open editor would rewrite is gone.
+pub(crate) fn paragraph_lost_message() -> String {
+    let message = tl!(
+        "The paragraph you were editing was changed or removed by another edit, so what you typed can't be applied. It is still in its box: copy what you need, then press Esc to discard it."
+    );
+    message.to_string()
+}
+
+/// Where the page `obj`, which was at `page`, is among `pages`.
+pub(crate) fn page_now(pages: &[ObjRef], obj: ObjRef, page: usize) -> Option<usize> {
+    if pages.get(page) == Some(&obj) { Some(page) } else { pages.iter().position(|p| *p == obj) }
+}
+
+/// Whether two readings of a page have the same paragraph: its words, place and look, whatever its number is.
+fn same_paragraph(
+    (was, was_lines): (&pdfcraft_engine::TextBlock, &[pdfcraft_engine::TextLine]),
+    (now, now_lines): (&pdfcraft_engine::TextBlock, &[pdfcraft_engine::TextLine]),
+) -> bool {
+    let look = |l: &pdfcraft_engine::TextLine| (l.text.clone(), l.base_font.clone(), l.size, l.bold, l.italic, l.color);
+    let was_look = was.lines.iter().filter_map(|&i| was_lines.get(i)).map(look);
+    let now_look = now.lines.iter().filter_map(|&i| now_lines.get(i)).map(look);
+    pdfcraft_engine::BlockKey::of(was).find(std::slice::from_ref(now), 0).is_some()
+        && was.editor_text == now.editor_text
+        && (was.rotation, was.invisible, was.clips) == (now.rotation, now.invisible, now.clips)
+        && was_look.eq(now_look)
+}
+
 /// A paragraph being edited.
 #[derive(Clone, Debug)]
 pub struct LineEditor {
@@ -289,6 +333,8 @@ pub struct LineEditor {
     pub selection: Option<TextSelection>,
     pub font_resource: Option<String>,
     pub page: usize,
+    /// The page itself, which names it when `page` has moved.
+    page_obj: Option<ObjRef>,
     pub block: usize,
     pub text: String,
     original: String,
@@ -306,6 +352,8 @@ pub struct LineEditor {
     size: f32,
     /// Take the keyboard focus on the next frame.
     pub focus: bool,
+    /// The document refused the typing: bring the box on screen ([`crate::PdfCraftApp::apply_text_of_put_down_tool`]).
+    pub(crate) reveal: bool,
     /// The Format text panel's values, and what the paragraph had (to send only changes).
     pub look: pdfcraft_engine::AddedText,
     look0: pdfcraft_engine::AddedText,
@@ -592,8 +640,10 @@ impl LineEditor {
         pdfcraft_engine::paragraph_align::remap(&self.original, &self.text, &self.look0.aligns)
     }
 
-    /// After [`Self::typing_style`]'s rewrite: the page has the typed text; the format is still to apply.
-    pub(crate) fn typing_applied(&mut self) {
+    /// After [`Self::typing_style`]'s rewrite: the page has the typed text, in the paragraph `source`; the format is
+    /// still to apply.
+    pub(crate) fn typing_applied(&mut self, source: (pdfcraft_engine::TextBlock, Vec<pdfcraft_engine::TextLine>)) {
+        self.source = Some(source);
         self.look0.aligns = self.typed_aligns();
         self.original = self.text.clone();
     }
@@ -619,6 +669,70 @@ impl LineEditor {
     pub(crate) fn matches_current_paragraph(&self, doc: &pdfcraft_engine::Document, page: usize) -> bool {
         let Some((source, lines)) = &self.source else { return false };
         doc.text_blocks(page).get(self.block) == Some(source) && doc.text_lines(page) == *lines
+    }
+
+    /// Whether [`Self::follow`] did not find the paragraph.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.block == NO_PARAGRAPH
+    }
+
+    /// The editor, to be brought on screen since the document refused its typing.
+    pub(crate) fn refused(mut self) -> Self {
+        self.reveal = true;
+        self
+    }
+
+    /// Where the box is on its page, in user space.
+    pub(crate) fn source_rect(&self) -> [f32; 4] {
+        self.source_rect
+    }
+
+    /// Points the editor at its paragraph again after another edit: its page may have moved, and `block` is only a place
+    /// in the page's list of paragraphs. False when the page does not have exactly one paragraph as the editor opened
+    /// it. `block` then names none, so that the typing never replaces another one's text, until undoing that edit
+    /// brings the paragraph back.
+    pub(crate) fn follow(&mut self, doc: &pdfcraft_engine::Document) -> bool {
+        let Some((source, lines)) = &self.source else { return true };
+        let page = match (self.page_obj, doc.page_objects()) {
+            (Some(obj), Some(pages)) => page_now(&pages, obj, self.page),
+            _ => Some(self.page),
+        };
+        let Some(page) = page else {
+            self.page = self.page.min(doc.info.pages.len().saturating_sub(1));
+            self.lose_paragraph(&doc.info);
+            return false;
+        };
+        self.page = page;
+        if self.matches_current_paragraph(doc, page) {
+            return true;
+        }
+        let (blocks, now) = (doc.text_blocks(page), doc.text_lines(page));
+        let same = |b: &pdfcraft_engine::TextBlock| same_paragraph((source, lines.as_slice()), (b, now.as_slice()));
+        let found: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| same(b)).map(|(i, _)| i).collect();
+        let [block] = found[..] else {
+            self.lose_paragraph(&doc.info);
+            return false;
+        };
+        self.source_rect = blocks[block].rect.map(|v| v as f32);
+        self.block = block;
+        self.source = blocks.into_iter().nth(block).map(|b| (b, now));
+        true
+    }
+
+    /// The document's pages, which were the objects `before`, are now the objects `now`, in the same order.
+    pub(crate) fn pages_renumbered(&mut self, before: &[ObjRef], now: &[ObjRef]) {
+        let at = self.page_obj.and_then(|obj| page_now(before, obj, self.page));
+        if let Some(obj) = at.and_then(|at| now.get(at)) {
+            self.page_obj = Some(*obj);
+        }
+    }
+
+    /// The paragraph is gone. Its box stays on the page as it is now, where it can be read and closed.
+    fn lose_paragraph(&mut self, info: &DocInfo) {
+        self.block = NO_PARAGRAPH;
+        if let Some(page) = info.pages.get(self.page) {
+            self.source_rect = moved_into(self.source_rect, page.crop);
+        }
     }
 
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
@@ -1008,6 +1122,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         selection: None,
         font_resource: None,
         page,
+        page_obj: doc.page_objects().and_then(|pages| pages.get(page).copied()),
         block,
         history: TypingHistory::new(Typed::of(text.clone(), None, look.aligns.clone())),
         text: text.clone(),
@@ -1020,6 +1135,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         max_width,
         size: (l.size as f32 * scale).clamp(8.0, 72.0),
         focus: true,
+        reveal: false,
         look: look.clone(),
         look0: look,
         family_chosen: false,
@@ -1499,6 +1615,9 @@ fn editor_session(
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
         (output, host.galley())
     };
+    if fresh {
+        session.line_editor_focus = ctx.memory(|m| m.focused());
+    }
     ed.follow_selection(selection_before, selection);
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
@@ -1724,6 +1843,7 @@ mod tests {
             selection: None,
             font_resource: None,
             page: 0,
+            page_obj: None,
             block: 0,
             text: block.text.clone(),
             original: block.text.clone(),
@@ -1735,6 +1855,7 @@ mod tests {
             max_width: 400.0,
             size: block.size as f32,
             focus: true,
+            reveal: false,
             look: look_of(&block),
             look0: look_of(&block),
             family_chosen: false,
@@ -1980,6 +2101,337 @@ mod tests {
         assert_eq!(doc.text_lines(0).iter().map(|l| l.text.as_str()).collect::<String>(), "Text preview");
     }
 
+    fn one_view(ctx: &egui::Context) -> crate::PdfCraftApp {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "two.pdf", None, two_paragraphs()).unwrap();
+        app
+    }
+
+    /// Opens paragraph `block` of `page` in tab `tab` and types `text` over it.
+    fn type_over(app: &mut crate::PdfCraftApp, tab: usize, page: usize, block: usize, text: &str) {
+        let doc = app.session.get(app.views[tab].id).unwrap();
+        let source = doc.text_blocks(page).remove(block);
+        let look = look_of(&source);
+        app.views[tab].session.line_editor = Some(LineEditor {
+            selection: None,
+            font_resource: None,
+            page,
+            page_obj: Some(doc.page_objects().unwrap()[page]),
+            block,
+            text: text.into(),
+            original: source.editor_text.clone(),
+            rect: Rect::NOTHING,
+            source_rect: source.rect.map(|v| v as f32),
+            multiline: false,
+            overflow: false,
+            max_width: 400.0,
+            size: source.size as f32,
+            focus: false,
+            reveal: false,
+            history: TypingHistory::new(Typed::of(source.editor_text.clone(), None, look.aligns.clone())),
+            source: Some((source, doc.text_lines(page))),
+            look: look.clone(),
+            look0: look,
+            family_chosen: false,
+            size_chosen: false,
+            extras: Extras::default(),
+            extras0: Extras::default(),
+            rise: Vec::new(),
+        });
+    }
+
+    fn paragraphs(app: &crate::PdfCraftApp, page: usize) -> Vec<String> {
+        app.session.get(app.views[0].id).unwrap().text_blocks(page).into_iter().map(|b| b.text).collect()
+    }
+
+    /// The page, paragraph and text open in tab `tab`.
+    fn open_in(app: &crate::PdfCraftApp, tab: usize) -> Option<(usize, usize, &str)> {
+        app.views[tab].session.line_editor.as_ref().map(|ed| (ed.page, ed.block, ed.text.as_str()))
+    }
+
+    const ALPHA: &str = "Alpha beta gamma delta epsilon zeta eta theta";
+    const IOTA: &str = "Iota kappa lambda mu nu xi omicron pi rho";
+
+    /// Replace all empties the paragraph above the open one, which takes its number. However the
+    /// typing goes in after that, it goes in its own paragraph; an open paragraph that was itself replaced is not
+    /// written over the result.
+    #[test]
+    fn replace_all_does_not_send_the_open_paragraph_to_another_one() {
+        for way in 0..4 {
+            let ctx = egui::Context::default();
+            let mut app = one_view(&ctx);
+            type_over(&mut app, 0, 0, 1, "Typed words");
+            app.views[0].open_replace();
+            let find = app.views[0].find.as_mut().unwrap();
+            find.case_query = if way == 3 { "Iota".into() } else { ALPHA.into() };
+            find.replacement = if way == 3 { "Jota".into() } else { String::new() };
+            app.replace_found(&ctx, 0, true);
+            let id = app.views[0].id;
+            match way {
+                0 => {
+                    let edit = take_paragraph_edit(&mut app.views[0].session);
+                    app.views[0].session.pending_edit = edit;
+                    assert!(app.process_pending_edits(&ctx));
+                }
+                1 => assert!(app.close_text_editors(&ctx, 0, id)),
+                2 => app.put_down_edit_text(&ctx),
+                _ => assert!(!app.commit_typing_in(&ctx, id)),
+            }
+            if way == 3 {
+                assert_eq!(paragraphs(&app, 0), [ALPHA, "Jota kappa lambda mu nu xi omicron pi rho"]);
+            } else {
+                assert_eq!(paragraphs(&app, 0), ["Typed words"], "way {way}");
+            }
+        }
+    }
+
+    /// Undo takes back a Replace all that changed the open paragraph, and the typing is still in its box, for its own
+    /// paragraph. While that paragraph is gone, Undo and Redo step the document; once it is back, Undo steps the typing.
+    #[test]
+    fn undoing_a_replace_all_keeps_the_typing_and_finds_its_paragraph() {
+        let ctx = egui::Context::default();
+        let mut app = one_view(&ctx);
+        type_over(&mut app, 0, 0, 1, "Typed words");
+        let ed = app.views[0].session.line_editor.as_mut().unwrap();
+        let now = ed.typed();
+        ed.history.record(EditKind::Typed, now);
+        app.views[0].open_replace();
+        let find = app.views[0].find.as_mut().unwrap();
+        (find.case_query, find.replacement) = ("Iota".into(), "Jota".into());
+        app.replace_found(&ctx, 0, true);
+        assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        let id = app.views[0].id;
+        let rotation = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().info.pages[0].rotation;
+        let gone = Some((0, NO_PARAGRAPH, "Typed words"));
+
+        app.undo(&ctx);
+        assert_eq!((rotation(&app), open_in(&app, 0)), (0, gone));
+        app.redo(&ctx);
+        assert_eq!((rotation(&app), open_in(&app, 0)), (90, gone));
+        app.undo(&ctx);
+        app.undo(&ctx);
+        assert_eq!(paragraphs(&app, 0), [ALPHA, IOTA]);
+        assert_eq!(open_in(&app, 0), Some((0, 1, "Typed words")));
+
+        app.undo(&ctx);
+        assert_eq!(open_in(&app, 0), Some((0, 1, IOTA)));
+        app.redo(&ctx);
+        assert_eq!(open_in(&app, 0), Some((0, 1, "Typed words")));
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(paragraphs(&app, 0), [ALPHA, "Typed words"]);
+    }
+
+    /// With the paragraph gone, Undo and Redo still step the typing in an added text box first, whether the document has
+    /// a Redo or not. Applied before the step instead, it would be a new edit, which drops the document's Redo.
+    #[test]
+    fn a_lost_paragraph_does_not_make_undo_or_redo_apply_a_text_box() {
+        let ctx = egui::Context::default();
+        let mut app = one_view(&ctx);
+        type_over(&mut app, 0, 0, 0, "Mine");
+        let theirs = Edit::EditTextBlock { page: 0, block: 0, text: "Theirs".into(), style: Default::default() };
+        assert!(app.apply_edit(&ctx, theirs));
+        let id = app.views[0].id;
+        type_note(&mut app);
+        assert!(app.session.get(id).unwrap().can_redo().is_none());
+        let ed = app.views[0].session.line_editor.as_mut().unwrap();
+        let mut now = ed.typed();
+        ed.history.record(EditKind::Typed, now.clone());
+        assert!(ed.history.step(&mut now, Step::Undo) && ed.history.can_redo());
+        assert!(!app.open_box_can_redo(), "Redo goes to the text box, which has none");
+        app.undo(&ctx);
+        assert_eq!(note(&app), Some(""));
+        assert!(app.open_box_can_redo(), "the menu offers it");
+        app.redo(&ctx);
+        assert_eq!(note(&app), Some("Note"));
+
+        app.views[0].session.content.draft = None;
+        assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        app.undo(&ctx);
+        assert_eq!(open_in(&app, 0), Some((0, NO_PARAGRAPH, "Mine")));
+        type_note(&mut app);
+        for (undo, text) in [(false, "Note"), (true, ""), (false, "Note")] {
+            if undo {
+                app.undo(&ctx);
+            } else {
+                app.redo(&ctx);
+            }
+            assert_eq!(note(&app), Some(text));
+            assert!(app.session.get(id).unwrap().can_redo().is_some(), "the rotation can still be redone");
+        }
+
+        app.views[0].session.content.draft = None;
+        app.redo(&ctx);
+        assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
+        assert_eq!(open_in(&app, 0), Some((0, NO_PARAGRAPH, "Mine")));
+    }
+
+    /// Opens an added text box on the first page and types "Note" in it.
+    fn type_note(app: &mut crate::PdfCraftApp) {
+        let style = crate::content_ui::default_style();
+        let mut draft = crate::content_ui::TextDraft::new(0, None, [20.0, 20.0, 120.0, 40.0], String::new(), style);
+        draft.text = "Note".into();
+        draft.history.record(EditKind::Typed, Typed::of("Note".into(), None, Vec::new()));
+        app.views[0].session.content.draft = Some(draft);
+    }
+
+    /// What is typed in the added text box.
+    fn note(app: &crate::PdfCraftApp) -> Option<&str> {
+        app.views[0].session.content.draft.as_ref().map(|d| d.text.as_str())
+    }
+
+    /// Save As writes the file in full, with other object numbers. A paragraph open with nothing typed yet stays open,
+    /// and what is typed after that goes in it, not in the same words on another page.
+    #[test]
+    fn a_paragraph_open_during_a_full_save_keeps_its_page() {
+        for (pages, page) in [(1, 0), (4, 0), (4, 1), (4, 2), (4, 3)] {
+            let ctx = egui::Context::default();
+            let mut app = one_view(&ctx);
+            for _ in 0..pages {
+                assert!(app.apply_edit(&ctx, Edit::DuplicatePages { pages: vec![0], at: None }));
+            }
+            // The copies' numbers go down when the file is written without the first page.
+            assert!(app.apply_edit(&ctx, Edit::DeletePages { pages: vec![0] }));
+            let id = app.views[0].id;
+            type_over(&mut app, 0, page, 0, ALPHA);
+            let objects = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().page_objects().unwrap();
+            let before = objects(&app);
+            app.host_save = Some(Box::new(|_, _, _| Ok(())));
+            assert_eq!(app.save_to_host(&ctx, id, "copy.pdf", crate::SaveTarget::As), Some(true));
+            assert_ne!(objects(&app), before, "the save numbers the pages again");
+            assert_eq!(open_in(&app, 0), Some((page, 0, ALPHA)));
+
+            app.views[0].session.line_editor.as_mut().unwrap().text = "Typed words".into();
+            assert!(app.commit_typing_in(&ctx, id), "page {page} of {pages}");
+            for p in 0..pages {
+                assert_eq!(paragraphs(&app, p), [if p == page { "Typed words" } else { ALPHA }, IOTA], "page {page} of {pages}");
+            }
+        }
+    }
+
+    /// Revert opens the saved file again and discards what was typed, in an open paragraph too.
+    #[test]
+    fn revert_discards_the_open_paragraph() {
+        let ctx = egui::Context::default();
+        let mut app = one_view(&ctx);
+        type_over(&mut app, 0, 0, 0, "Mine");
+        app.revert_active(&ctx);
+        assert_eq!(open_in(&app, 0), None);
+    }
+
+    /// The app in a window, with [`two_paragraphs`] open.
+    fn in_window() -> egui_kittest::Harness<'static, crate::PdfCraftApp> {
+        let app = one_view(&egui::Context::default());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            app
+        });
+        h.run_steps(4);
+        h
+    }
+
+    /// The expanded All tools view and the OCR Verify screen cover the page: a refused paragraph puts them away, so that
+    /// Escape reaches the box.
+    #[test]
+    fn a_refused_paragraph_is_shown_instead_of_the_views_that_cover_the_page() {
+        let mut h = in_window();
+        let ctx = h.ctx.clone();
+        let id = h.state().views[0].id;
+        h.state_mut().expand_all_tools(&ctx);
+        h.state_mut().ocr_verify.open = true;
+        h.run_steps(3);
+        assert!(h.state().all_tools_full && h.state().ocr_verify.open);
+        type_over(h.state_mut(), 0, 0, 0, "Mine");
+        let theirs = Edit::EditTextBlock { page: 0, block: 0, text: "Theirs".into(), style: Default::default() };
+        assert!(h.state_mut().apply_edit(&ctx, theirs));
+        assert!(!h.state_mut().commit_typing_in(&ctx, id), "the Save stops");
+        h.run_steps(4);
+        assert!(!h.state().all_tools_full && !h.state().ocr_verify.open, "the page is shown");
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(open_in(h.state(), 0), None);
+        assert!(h.state_mut().commit_typing_in(&ctx, id));
+    }
+
+    /// The last page is deleted with its paragraph open: the box goes on the page that is left, inside it, where Escape
+    /// discards it. Undo brings the page back, and the box with it.
+    #[test]
+    fn the_box_of_a_paragraph_on_a_deleted_page_goes_on_a_page_that_is_left() {
+        let mut h = in_window();
+        let ctx = h.ctx.clone();
+        let id = h.state().views[0].id;
+        assert!(h.state_mut().apply_edit(&ctx, Edit::InsertBlankPage { at: 0, width: 300.0, height: 100.0 }));
+        type_over(h.state_mut(), 0, 1, 0, "Mine");
+        assert!(h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![1] }));
+        assert_eq!(open_in(h.state(), 0), Some((0, NO_PARAGRAPH, "Mine")));
+        let [left, bottom, right, top] = h.state().views[0].session.line_editor.as_ref().unwrap().source_rect();
+        assert!(0.0 <= left && left < right && right <= 300.0 && 0.0 <= bottom && bottom < top && top <= 100.0);
+
+        h.state_mut().undo(&ctx);
+        assert_eq!(open_in(h.state(), 0), Some((1, 0, "Mine")));
+        assert!(h.state_mut().apply_edit(&ctx, Edit::InsertBlankPage { at: 0, width: 300.0, height: 100.0 }));
+        assert_eq!(open_in(h.state(), 0), Some((2, 0, "Mine")), "it follows its page");
+
+        assert!(h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![2] }));
+        assert!(!h.state_mut().commit_typing_in(&ctx, id), "the Save stops");
+        h.run_steps(4);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(open_in(h.state(), 0), None);
+        assert!(h.state_mut().commit_typing_in(&ctx, id));
+    }
+
+    /// Only Edit text draws the box of an open paragraph. When a Save is refused because of one, the box comes on
+    /// screen with the keyboard in it, from Read mode, the page grid and another page, and from outside what is left
+    /// of its page: Escape then discards it, and the next Save goes through.
+    #[test]
+    fn a_refused_paragraph_is_shown_and_escape_lets_the_save_through() {
+        use pdfcraft_engine::{BoxSpec, PageBox};
+        let mut h = in_window();
+        let ctx = h.ctx.clone();
+        let id = h.state().views[0].id;
+        assert!(h.state_mut().apply_edit(&ctx, Edit::InsertBlankPage { at: 1, width: 400.0, height: 300.0 }));
+        h.state_mut().switch_mode(&ctx, crate::Mode::Read, true);
+        h.state_mut().views[0].go_to_page(1);
+        h.run_steps(3);
+        h.state_mut().views[0].organize = true;
+        type_over(h.state_mut(), 0, 0, 0, "Mine");
+        let theirs = Edit::EditTextBlock { page: 0, block: 0, text: "Theirs".into(), style: Default::default() };
+        assert!(h.state_mut().apply_edit(&ctx, theirs));
+        // Below both paragraphs.
+        let spec = BoxSpec::Rect([0.0, 0.0, 400.0, 100.0]);
+        assert!(h.state_mut().apply_edit(&ctx, Edit::SetPageBox { pages: vec![0], which: PageBox::Crop, spec }));
+        assert!(!h.state_mut().commit_typing_in(&ctx, id), "the Save stops");
+        h.run_steps(4);
+        let app = h.state();
+        assert_eq!((app.quick_tool, app.mode == crate::Mode::Read), (crate::QuickTool::EditText, false));
+        assert_eq!((app.views[0].organize, app.views[0].current()), (false, 0));
+        assert_eq!(open_in(app, 0).map(|(_, _, text)| text), Some("Mine"));
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(open_in(h.state(), 0), None);
+        assert!(h.state_mut().commit_typing_in(&ctx, id));
+        assert_eq!(paragraphs(h.state(), 0), ["Theirs", IOTA]);
+    }
+
+    /// Leaving Edit with a paragraph the document refuses says so once, and Edit text stays up with the keyboard in it.
+    #[test]
+    fn leaving_edit_with_a_refused_paragraph_tries_it_once() {
+        let ctx = egui::Context::default();
+        let mut app = one_view(&ctx);
+        app.enter_mode(&ctx, crate::Mode::Edit);
+        app.apply_text_of_put_down_tool(&ctx);
+        type_over(&mut app, 0, 0, 0, "Mine");
+        app.views[0].session.line_editor.as_mut().unwrap().block = NO_PARAGRAPH;
+        app.enter_mode(&ctx, crate::Mode::AllTools);
+        app.last_edit_refusal = None;
+        app.apply_text_of_put_down_tool(&ctx);
+        assert_eq!(app.last_edit_refusal, None, "it is not tried again");
+        assert_eq!(app.quick_tool, crate::QuickTool::EditText);
+        assert!(app.views[0].session.line_editor.as_ref().is_some_and(|ed| ed.focus));
+    }
+
     #[test]
     fn a_refused_text_box_does_not_lose_the_open_paragraph() {
         let (mut app, mut ed) = preview_app();
@@ -2188,6 +2640,7 @@ mod tests {
     fn value_based_line_spacing_in_style() {
         let ed = LineEditor {
             page: 0,
+            page_obj: None,
             block: 0,
             text: "Paragraph text".to_string(),
             original: "Paragraph text".to_string(),
@@ -2203,6 +2656,7 @@ mod tests {
             family_chosen: false,
             size_chosen: false,
             focus: true,
+            reveal: false,
             look: pdfcraft_engine::AddedText::default(),
             look0: pdfcraft_engine::AddedText::default(),
             extras: Extras { line_spacing: 1.33, underline: true, ..Default::default() },

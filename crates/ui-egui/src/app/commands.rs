@@ -1,4 +1,4 @@
-use super::{DocId, LeftPanel, Mode, PdfCraftApp, QuickTool, RightPanel, edit_text_ui};
+use super::{DocId, LeftPanel, Mode, PdfCraftApp, QuickTool, RightPanel};
 
 impl PdfCraftApp {
     /// Run a catalogue command. Commands that aren't implemented yet say which milestone ships them.
@@ -136,10 +136,8 @@ impl PdfCraftApp {
     /// paragraph's text removed with no editor over it.
     pub(crate) fn put_down_edit_text(&mut self, ctx: &egui::Context) {
         self.quick_tool = QuickTool::Select;
-        if let Some(ed) = self.active.and_then(|i| self.views.get_mut(i)).and_then(|v| v.session.line_editor.take())
-            && let Some(edit) = edit_text_ui::finished_edit(ed)
-        {
-            self.apply_edit(ctx, edit);
+        if let Some(i) = self.active {
+            self.close_paragraph(ctx, i);
         }
     }
 
@@ -147,9 +145,13 @@ impl PdfCraftApp {
     /// text or Edit text is put down, however that happened: a toolbar button, a key, a menu, a
     /// command. Left open, the document stayed unmodified, with no undo step, until a click on
     /// the page or a save applied it. Text that can't be applied keeps its tool up, so it stays
-    /// shown, as Undo leaves it. Read mode keeps every tool down (`enter_mode`), so there the
-    /// text and its warning are kept without the tool.
+    /// shown, as Undo leaves it. Read mode keeps every tool down (`enter_mode`), so there added
+    /// text and its warning are kept without the tool. A refused paragraph is brought on screen
+    /// instead of being tried again.
     pub(crate) fn apply_text_of_put_down_tool(&mut self, ctx: &egui::Context) {
+        if self.show_refused_paragraph(ctx) {
+            return;
+        }
         let up = matches!(self.quick_tool, QuickTool::EditText | QuickTool::AddText).then_some(self.quick_tool);
         let Some(was) = std::mem::replace(&mut self.text_tool_up, up) else { return };
         if up.is_some() {
@@ -160,6 +162,29 @@ impl PdfCraftApp {
             self.quick_tool = was;
             self.text_tool_up = Some(was);
         }
+    }
+
+    /// Brings the active tab's paragraph on screen when the document refused it, with the keyboard in it: only
+    /// Edit text draws its box, and while it is open every Save is refused. True when there was one.
+    fn show_refused_paragraph(&mut self, ctx: &egui::Context) -> bool {
+        let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
+        let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.reveal) else { return false };
+        (ed.reveal, ed.focus) = (false, true);
+        let (page, rect) = (ed.page, ed.source_rect());
+        // The page grid, the expanded All tools view and the OCR Verify screen (which keeps its review) would hide
+        // the box.
+        view.organize = false;
+        self.all_tools_full = false;
+        self.ocr_verify.open = false;
+        if let Some(doc) = self.session.get(view.id) {
+            view.reveal_rect(page, rect, &doc.info);
+        }
+        if self.mode == Mode::Read {
+            self.switch_mode(ctx, Mode::Edit, true);
+        }
+        self.quick_tool = QuickTool::EditText;
+        self.text_tool_up = Some(QuickTool::EditText);
+        true
     }
 
     /// Switches workspace because the user chose to (mode bar, Read mode command). Entering Read

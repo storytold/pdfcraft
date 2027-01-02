@@ -1081,6 +1081,9 @@ impl PdfCraftApp {
                 {
                     view.document_changed(ctx, &info);
                 }
+                if let Some(i) = self.views.iter().position(|v| v.id == doc) {
+                    self.follow_paragraph(i);
+                }
                 // Edit's own step is marked, by its identity in the history (a run that found
                 // nothing wrote no step). Marks of steps no document holds any more are let go.
                 let step = self.session.get(doc).and_then(|d| d.undo_step()).filter(|s| Some(*s) != step_before);

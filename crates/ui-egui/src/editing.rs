@@ -224,6 +224,29 @@ fn form_edit_pages(
     (changed_pages, unbaked)
 }
 
+/// What is said of an edit the document refused.
+fn refusal_text(edit: &Edit, label: &pdfcraft_engine::Label, e: &pdfcraft_engine::EditError) -> String {
+    if matches!(edit, Edit::EditTextBlock { block: crate::edit_text_ui::NO_PARAGRAPH, .. }) {
+        return crate::edit_text_ui::paragraph_lost_message();
+    }
+    let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(e) } else { e.to_string() };
+    crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(label)), ("e", &message)])
+}
+
+/// Points the paragraph open in a view at its place in `doc` again. Whether it is gone with typing in its box; a box
+/// with none closes, since it holds the text as it was.
+fn paragraph_lost(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document) -> bool {
+    let Some(ed) = session.line_editor.as_mut() else { return false };
+    if ed.follow(doc) {
+        return false;
+    }
+    let typed = ed.has_changes();
+    if !typed {
+        session.line_editor = None;
+    }
+    typed
+}
+
 /// How a queued scroll commit's draft moves for the widget deletes of the pass edit (planned before the pass).
 enum Follow {
     Drop,
@@ -245,6 +268,41 @@ impl PdfCraftApp {
     /// Apply an edit to the document of tab `i`, which need not be the active one (the old half
     /// of a side-by-side comparison), returning why it failed (already shown to the user).
     fn try_apply_edit_at(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
+        let key = self.views.get(i).map(|v| v.view_key());
+        let result = self.apply_edit_now(ctx, i, edit);
+        if result.is_ok()
+            && let Some(i) = key.and_then(|key| self.tab_with_key(key))
+        {
+            self.follow_paragraph(i);
+        }
+        result
+    }
+
+    /// After an edit made in tab `i` with a paragraph open there (Replace all): whatever sends its typing later
+    /// names it by its number, which that edit may have changed.
+    pub(crate) fn follow_paragraph(&mut self, i: usize) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let Some(doc) = self.session.get(view.id) else { return };
+        let told = view.session.line_editor.as_ref().is_some_and(|ed| ed.is_lost());
+        if paragraph_lost(&mut view.session, doc) && !told {
+            self.notify(crate::edit_text_ui::paragraph_lost_message());
+        }
+    }
+
+    /// Applies the paragraph open in tab `i`, if there is one, and closes it. False when the document refuses it: it
+    /// stays open with what was typed.
+    pub(crate) fn close_paragraph(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(ed) = self.views.get_mut(i).and_then(|v| v.session.line_editor.take()) else { return true };
+        let Some(edit) = crate::edit_text_ui::finished_edit(ed.clone()) else { return true };
+        let applied = self.apply_edit(ctx, edit);
+        if !applied && let Some(view) = self.views.get_mut(i) {
+            view.session.line_editor = Some(ed.refused());
+        }
+        applied
+    }
+
+    /// [`Self::try_apply_edit_at`] without looking at the paragraph open on the page.
+    fn apply_edit_now(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return Err(pdfcraft_engine::EditError::NoDocument) };
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
@@ -396,8 +454,7 @@ impl PdfCraftApp {
                         view.session.pending_text_open = None;
                     }
                 }
-                let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
-                let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
+                let text = refusal_text(&edit, &label, &e);
                 self.last_edit_refusal = Some(text.clone());
                 self.notify(text);
                 Err(e)
@@ -466,8 +523,9 @@ impl PdfCraftApp {
     /// Applying the typing first was a new edit, which dropped the document's Redo, and then the
     /// typing was taken back all at once. True when the box took the step.
     fn undo_in_page_box(&mut self) -> bool {
+        let waits = self.lost_paragraph_waits(true);
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
+        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| !waits && ed.has_unsaved_text()) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
             if stepped {
                 ed.drop_pending_rise();
@@ -498,8 +556,9 @@ impl PdfCraftApp {
     /// doesn't have yet stays as it is, since applying it first is a new edit, which drops the
     /// document's Redo. True when the box took the step.
     fn redo_in_page_box(&mut self) -> bool {
+        let waits = self.lost_paragraph_waits(false);
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        if let Some(ed) = view.session.line_editor.as_mut() {
+        if let Some(ed) = view.session.line_editor.as_mut().filter(|_| !waits) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo);
             if stepped {
                 ed.drop_pending_rise();
@@ -512,9 +571,34 @@ impl PdfCraftApp {
         false
     }
 
+    /// Whether the open paragraph is gone, and an open text box or the document has a step to take. The step is then
+    /// theirs, the box's first, not the paragraph's: the document's may bring the paragraph back, and what was typed must
+    /// still be there.
+    fn lost_paragraph_waits(&self, undo: bool) -> bool {
+        let Some((i, id)) = self.active_ids() else { return false };
+        let Some(view) = self.views.get(i) else { return false };
+        let text_box = view.session.content.draft.as_ref();
+        view.session.line_editor.as_ref().is_some_and(|ed| ed.is_lost())
+            && (text_box.is_some_and(|d| d.has_unapplied_typing() || (!undo && d.history.can_redo()))
+                || self.session.get(id).and_then(|d| if undo { d.can_undo() } else { d.can_redo() }).is_some())
+    }
+
+    /// [`Self::close_text_editors`] before Undo or Redo, except for a paragraph that is gone: it can't be applied, so
+    /// it stays open with what was typed.
+    fn close_text_editors_for_step(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        let lost = self.views.get_mut(i).and_then(|v| v.session.line_editor.take_if(|ed| ed.is_lost()));
+        let closed = self.close_text_editors(ctx, i, id);
+        if lost.is_some()
+            && let Some(view) = self.views.get_mut(i)
+        {
+            view.session.line_editor = lost;
+        }
+        closed
+    }
+
     fn history_step(&mut self, ctx: &egui::Context, undo: bool) {
         let Some((i, id)) = self.active_ids() else { return };
-        if !self.close_text_editors(ctx, i, id) {
+        if !self.close_text_editors_for_step(ctx, i, id) {
             return;
         }
         let target_image = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).and_then(|s| {
@@ -548,6 +632,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
+                self.follow_paragraph(i);
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);
@@ -586,13 +671,7 @@ impl PdfCraftApp {
             self.notify(crate::content_ui::undrawable_message(c));
             return false;
         }
-        if let Some(ed) = view.session.line_editor.take()
-            && let Some(edit) = crate::edit_text_ui::finished_edit(ed.clone())
-            && !self.apply_edit(ctx, edit)
-        {
-            if let Some(view) = self.views.get_mut(i) {
-                view.session.line_editor = Some(ed);
-            }
+        if !self.close_paragraph(ctx, i) {
             return false;
         }
         let added = self.session.get(id).map(|d| d.added().to_vec()).unwrap_or_default();
@@ -615,10 +694,11 @@ impl PdfCraftApp {
     /// menu by then, so unlike [`Self::page_box_can_redo`] this doesn't ask for it.
     pub(crate) fn open_box_can_redo(&self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get(i)) else { return false };
-        if let Some(ed) = &view.session.line_editor {
-            return ed.history.can_redo();
+        let text_box = view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo());
+        match &view.session.line_editor {
+            Some(ed) => (ed.history.can_redo() && !self.lost_paragraph_waits(false)) || (ed.is_lost() && text_box),
+            None => text_box,
         }
-        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
     }
 
     /// Typing in a box on the page (a paragraph being edited, added text) that the page doesn't
@@ -1830,6 +1910,8 @@ impl PdfCraftApp {
     fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
+        // The document may have changed through another view. A paragraph that is gone is refused below.
+        paragraph_lost(&mut view.session, doc);
         // Both are taken out of the view before either edit runs, so keep what is needed to put
         // back whichever one the document refuses: typed text must not be lost.
         let (draft, select_added, editor) = (view.session.content.draft.clone(), view.session.content.select_added, view.session.line_editor.clone());
@@ -1842,7 +1924,7 @@ impl PdfCraftApp {
                 (view.session.content.draft, view.session.content.select_added) = (draft, select_added);
             }
             if !paragraph_ok {
-                view.session.line_editor = editor;
+                view.session.line_editor = editor.map(crate::edit_text_ui::LineEditor::refused);
             }
         }
         added_ok && paragraph_ok
