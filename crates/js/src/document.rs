@@ -428,7 +428,53 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     // A parent name (e.g. "total" for "total.0"): its first kid stands in, as for groups.
     let prefix = format!("{name}.");
     let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| f.name.clone());
-    Ok(kid.map_or(JsValue::null(), |k| field_object(ctx, &k).into()))
+    if let Some(kid) = kid {
+        return Ok(field_object(ctx, &kid).into());
+    }
+    // A numeric suffix can be part of a real field name. Interpret it as a widget
+    // index only after trying both literal names and parents.
+    let Some((base, suffix)) = name.rsplit_once('.') else { return Ok(JsValue::null()) };
+    let Some(index) = suffix.parse::<usize>().ok().filter(|i| i.to_string() == suffix) else { return Ok(JsValue::null()) };
+    let (key, widget_id) = {
+        let h = host(ctx)?.borrow();
+        let Some(f) = h.fields.iter().find(|f| f.name == base) else { return Ok(JsValue::null()) };
+        let Some(widget) = f.widgets.get(index) else { return Ok(JsValue::null()) };
+        ((JsString::from(base), f.object_id, f.instance_id), widget.object_id)
+    };
+    widget_object(ctx, key, index, widget_id)
+}
+
+/// A read-only view of one widget. Recheck both identities on every read so a retained
+/// reference cannot silently switch to a different copy after a widget is deleted.
+fn widget_object(ctx: &mut Context, key: FieldKey, index: usize, widget_id: u64) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsProxy;
+    use boa_engine::property::PropertyDescriptor;
+    fn get(_: &JsValue, _: &[JsValue], capture: &(FieldKey, usize, u64, JsString), ctx: &mut Context) -> JsResult<JsValue> {
+        let (key, index, id, prop) = capture;
+        let field = read(ctx, key)?;
+        let w = field.widgets.get(*index).filter(|w| w.object_id == *id).ok_or_else(|| error("The widget is no longer available"))?;
+        Ok(match prop.to_std_string_escaped().as_str() {
+            "name" => s(&format!("{}.{index}", field.name)),
+            "type" => s(field.kind.name()),
+            "page" => w.page.map_or_else(JsValue::undefined, |page| JsValue::from(page as f64)),
+            "rect" => {
+                // A whole-field rect assignment changes the first widget immediately.
+                let rect = if *index == 0 { field.rect.unwrap_or(w.rect) } else { w.rect };
+                JsArray::from_iter(rect.map(JsValue::from), ctx).into()
+            }
+            "value" => value_of(&field, ctx),
+            _ => JsValue::undefined(),
+        })
+    }
+    let doc = ctx.global_object();
+    let target = ObjectInitializer::new(ctx).property(js_string!("doc"), doc, Attribute::READONLY).build();
+    for prop in ["name", "type", "page", "rect", "value"] {
+        let prop = JsString::from(prop);
+        let capture = (key.clone(), index, widget_id, prop.clone());
+        let getter = function(ctx, NativeFunction::from_copy_closure_with_captures(get, capture));
+        target.define_property_or_throw(prop, PropertyDescriptor::builder().get(getter).enumerable(true), ctx)?;
+    }
+    Ok(JsProxy::builder(target).set(|_, _, _| Err(error("Editing an indexed widget is not supported"))).build(ctx)?.into())
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

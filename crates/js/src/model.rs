@@ -33,6 +33,14 @@ pub const DISPLAY_NO_PRINT: i32 = 2;
 
 pub const DISPLAY_NO_VIEW: i32 = 3;
 
+/// A widget in the field's own order, with its rectangle in rotated user space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetGeometry {
+    pub object_id: u64,
+    pub page: Option<usize>,
+    pub rect: [f64; 4],
+}
+
 /// A field as scripts see it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldState {
@@ -62,6 +70,7 @@ pub struct FieldState {
     pub caption: Option<String>,
     /// A setter ran, even if its text equals widget 0: other widgets may differ.
     pub caption_written: bool,
+    pub widgets: std::sync::Arc<[WidgetGeometry]>,
     pub rect: Option<[f64; 4]>,
     pub page_rotation: i64,
     pub page_crop: [f64; 4],
@@ -101,6 +110,7 @@ impl FieldState {
             fill_color: None,
             caption: None,
             caption_written: false,
+            widgets: Default::default(),
             rect: None,
             page_rotation: 0,
             page_crop: [0.0; 4],

@@ -357,11 +357,21 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             .windows(2)
             .find_map(|p| (p.get(1) == Some(&"Tf")).then(|| p.first()?.parse::<f64>().ok()).flatten())
             .unwrap_or(0.0);
+    s.widgets = f
+        .widgets
+        .iter()
+        .map(|w| {
+            let page = w.page.unwrap_or(0);
+            let rotation = geometry.page_rotations.get(page).copied().unwrap_or(0);
+            let crop = geometry.page_boxes.get(page).map_or([0.0; 4], |boxes| boxes[1]);
+            pdfcraft_js::WidgetGeometry { object_id: field_object_id(w.obj), page: w.page, rect: pdfcraft_js::rotate_rect(w.rect, crop, rotation) }
+        })
+        .collect();
     if let Some(w) = f.widgets.first() {
         let page = w.page.unwrap_or(0);
         s.page_rotation = geometry.page_rotations.get(page).copied().unwrap_or(0);
         s.page_crop = geometry.page_boxes.get(page).map_or([0.0; 4], |boxes| boxes[1]);
-        s.rect = Some(pdfcraft_js::rotate_rect(w.rect, s.page_crop, s.page_rotation));
+        s.rect = s.widgets.first().map(|widget| widget.rect);
         s.icon = doc
             .get(w.obj)
             .as_dict()

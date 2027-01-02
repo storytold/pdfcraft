@@ -3896,6 +3896,26 @@ fn form_refresh_keeps_first_value_when_field_names_repeat() {
 }
 
 #[test]
+fn scripts_can_locate_a_repeated_widget_on_its_own_page() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 100.0, 180.0, 125.0], kind: NewField::Text { multiline: false }, name: Some("Phone".into()) })
+        .unwrap();
+    s.apply(id, Edit::DuplicateField { name: "Phone".into(), pages: vec![1] }).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let script = r#"var first = getField("Phone.0"), second = getField("Phone.1");
+        getField("Phone").value = "shared";
+        [first.page, second.page, second.name, second.doc === this, second.value,
+        first.rect[2] - first.rect[0] === second.rect[1] - second.rect[3],
+        first.rect[2] - first.rect[0] > second.rect[2] - second.rect[0],
+        getField("Phone.2") === null, getField("Phone.-1") === null].join("|")"#;
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("0|1|Phone.1|true|shared|true|true|true|true"));
+    let write = s.run_javascript(id, "getField('Phone.1').hidden = true", None).unwrap();
+    assert!(write.error.is_some(), "an unsupported widget write must be reported");
+}
+
+#[test]
 fn multiselect_choice_indices_stay_sorted_through_engine_save_and_reopen() {
     let (mut s, id) = session_with(1);
     s.apply(
