@@ -124,19 +124,25 @@ impl PdfCraftApp {
         let Some(path) = doc.path.as_deref().map(absolute) else { return };
         let pages = doc.info.pages.len();
         let Some(last) = self.last_views.iter().find(|l| l.path == path).cloned() else { return };
+        // Split panes of one file save one record each, so several records can share a
+        // path. The page and zoom come from the first record, as before; the display
+        // comes from the first record whose display the reader chose, when there is one,
+        // so an unchosen pane saved ahead of a chosen one cannot hide his choice (#5985).
+        let chosen = self.last_views.iter().find(|l| l.path == path && l.display_chosen).cloned();
+        let display_from = chosen.as_ref().unwrap_or(&last);
         let Some(view) = self.views.get_mut(index) else { return };
         if !self.always_default_view {
             // A page display the reader deliberately set in Preferences stands over a
             // remembered display he did not choose (#5985). A display he chose in this
             // document stands over the Preferences default: the later, narrower choice is
             // his current word on this file.
-            if !self.view_defaults_explicit || last.display_chosen {
-                if let Some((display, continuous)) = canvas::parse_display_token(&last.display) {
+            if !self.view_defaults_explicit || display_from.display_chosen {
+                if let Some((display, continuous)) = canvas::parse_display_token(&display_from.display) {
                     view.view.display = display;
                     view.view.continuous = continuous;
                 }
-                view.view.cover = last.cover;
-                view.display_chosen = last.display_chosen;
+                view.view.cover = display_from.cover;
+                view.display_chosen = display_from.display_chosen;
             }
             if let Some(defaults) = ViewDefaults::default().with_zoom(&last.zoom) {
                 match defaults.fit {

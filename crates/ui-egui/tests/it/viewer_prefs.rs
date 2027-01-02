@@ -334,6 +334,28 @@ fn a_chosen_remembered_display_wins_over_a_deliberate_default() {
     assert_eq!((v.view.display, v.view.continuous), (craft::pages::PageDisplay::Single, false));
 }
 
+/// #5985: split panes of one file save one remembered record each. When the first record
+/// for the path is a display the reader never chose and a later one is his choice, the
+/// chosen display is the one restored, over a deliberate Preferences default; the page
+/// still comes from the first record.
+#[test]
+fn a_chosen_display_in_a_later_record_for_the_same_file_is_restored() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-split-records-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    let json_path = serde_json::to_string(&path).unwrap();
+    app.apply_settings(
+        &pdfcraft_ui_egui::settings::import_json(&format!(
+            r#"{{"last_views": [{{"path": {json_path}, "page": 1, "zoom": "fit-width", "display": "continuous"}}, {{"path": {json_path}, "page": 0, "zoom": "fit-width", "display": "single", "display_chosen": true}}]}}"#
+        ))
+        .0,
+    );
+    app.view_defaults_explicit = true;
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path), fixture("")).unwrap();
+    let v = &app.views[0];
+    assert_eq!((v.view.display, v.view.continuous, v.current()), (craft::pages::PageDisplay::Single, false, 1));
+    assert!(v.display_chosen, "the restored display is the reader's choice");
+}
+
 /// #5985: closing a document whose layout came from the document itself remembers that
 /// display as the document's, not as the reader's choice; setting the display in the view
 /// remembers it as his choice.
