@@ -583,6 +583,7 @@ pub struct Area {
 /// A radio button group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExclGroup {
+    pub caption: Option<Caption>,
     pub common: Common,
     pub layout: Layout,
     pub fields: Vec<Field>,

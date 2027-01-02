@@ -10,6 +10,10 @@ use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_w
 pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
+        // An embed is ordinary visible text, even when the source widget is hidden.
+        if f.ui == Ui::PasswordEdit {
+            continue;
+        }
         let path = data_path(tpl, &som);
         // Floating fields use the display picture, and the edit picture only without one (p. 221):
         // a time in a display picture this doesn't read stays as it is.

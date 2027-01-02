@@ -5,6 +5,20 @@ use super::{
     Subform, Ui, Value, data_path, text,
 };
 
+/// A question beside or above/below a group of radio buttons (XFA 3.3 pp. 643–645).
+pub(super) struct GroupCaption<'a> {
+    pub cap: &'a crate::model::Caption,
+    pub style: Ctx,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl GroupCaption<'_> {
+    pub fn beside(&self) -> bool {
+        matches!(self.cap.placement, Placement::Left | Placement::Right)
+    }
+}
+
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
 /// its place in the packed container's box.
 pub(super) type Packed = (Vec<(usize, usize)>, Rect);
@@ -69,7 +83,18 @@ impl Layouter<'_> {
             None => match node {
                 Node::Subform(_) | Node::ExclGroup(_) | Node::Area(_) => {
                     let inner = (avail_w - c.margin.horizontal()).max(1.0);
-                    (self.content_width(node, inner, ctx, depth) + c.margin.horizontal()).min(avail_w)
+                    let content = self.content_width(node, inner, ctx, depth);
+                    let width = match node {
+                        Node::ExclGroup(g) if let Some(q) = self.group_caption(g, inner, ctx, outer_para, depth) => {
+                            if q.beside() {
+                                content + q.width
+                            } else {
+                                content.max(q.width)
+                            }
+                        }
+                        _ => content,
+                    };
+                    (width + c.margin.horizontal()).min(avail_w)
                 }
                 Node::Draw(d) => match &d.value {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
@@ -123,7 +148,11 @@ impl Layouter<'_> {
         match node {
             Node::Draw(d) => self.value_height(&d.value, inner_w, ctx),
             Node::Field(f) => self.field_height(f, inner_w, ctx, outer_para),
-            Node::ExclGroup(g) => self.group_height(g, inner_w, ctx, depth),
+            Node::ExclGroup(g) => match self.group_caption(g, inner_w, ctx, outer_para, depth) {
+                Some(q) if q.beside() => self.group_height(g, (inner_w - q.width).max(0.0), ctx, depth).max(q.height),
+                Some(q) => self.group_height(g, inner_w, ctx, depth) + q.height,
+                None => self.group_height(g, inner_w, ctx, depth),
+            },
             Node::Area(a) => self.positioned_height(&a.children, inner_w, ctx, depth),
             Node::Subform(s) => match s.layout {
                 Layout::Positioned => self.positioned_height(&s.children, inner_w, ctx, depth),
@@ -178,6 +207,11 @@ impl Layouter<'_> {
             Node::Area(a) => (&a.children, Layout::Positioned),
             _ => return avail_w,
         };
+        self.children_width(children, layout, avail_w, ctx, depth)
+    }
+
+    /// The natural width of `children` laid out by `layout` within `avail_w`.
+    fn children_width(&self, children: &[Node], layout: Layout, avail_w: f64, ctx: &Ctx, depth: usize) -> f64 {
         // Each child under the SOM index it is drawn at.
         let sibs = SomIndices::of(children);
         let visible = children.iter().enumerate().filter(|(_, k)| k.common().presence.occupies());
@@ -219,22 +253,33 @@ impl Layouter<'_> {
     /// it out at that width keeps it on its lines; `None` for what isn't text, or text that draws
     /// nothing.
     fn natural_width(&self, v: &Value, font: &Font, para: &Para) -> Option<f64> {
+        self.natural_width_in(v, font, para, "")
+    }
+
+    /// [`Self::natural_width`] for text laid out at `scope` (the SOM of what holds it): the fields
+    /// it embeds show that instance's values ([`Self::embed_in`]).
+    fn natural_width_in(&self, v: &Value, font: &Font, para: &Para, scope: &str) -> Option<f64> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
             _ => return None,
         };
         // No text (a bordered spacer or rule): nothing to size to, so it keeps what it has room for.
-        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed(id, max));
+        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed_in(id, max, scope));
         (w > 0.0).then_some(w + 0.01)
     }
 
     /// How tall value `v` is laid out `w` wide: text wrapped in the context's font and paragraph,
     /// an image at its aspect ratio, and nothing for lines, rectangles and empty values.
     fn value_height(&self, v: &Value, w: f64, ctx: &Ctx) -> f64 {
+        self.value_height_in(v, w, ctx, "")
+    }
+
+    /// [`Self::value_height`] for text laid out at `scope`, as [`Self::natural_width_in`].
+    fn value_height_in(&self, v: &Value, w: f64, ctx: &Ctx, scope: &str) -> f64 {
         match v {
-            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
-            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
+            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, scope)),
+            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, scope)),
             Value::Image { data, .. } => crate::image::size(data).map_or(w, |(iw, ih)| if iw > 0 { w * ih as f64 / iw as f64 } else { w }),
             Value::Line { .. } | Value::Rectangle(_) | Value::Empty => 0.0,
         }
@@ -357,6 +402,57 @@ impl Layouter<'_> {
         let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
         text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
+    }
+
+    /// Measure the question in the group's font and the surrounding paragraph.
+    /// An invisible label still takes space, while a hidden label takes none.
+    /// A side question without a reserve takes the width the choices leave (for choices that
+    /// wrap, what the widest one leaves), so that it wraps rather than runs under them, unless
+    /// that is less than a glyph's width; `depth` is the group's, for measuring them.
+    pub(super) fn group_caption<'a>(&self, g: &'a ExclGroup, w: f64, ctx: &Ctx, outer_para: &Para, depth: usize) -> Option<GroupCaption<'a>> {
+        let cap = g.caption.as_ref()?;
+        if !cap.presence.occupies()
+            || (cap.value.is_empty() && cap.reserve.is_none())
+            || cap.placement == Placement::Inline
+            || !matches!(cap.value, Value::Text(_) | Value::Rich(_) | Value::Empty)
+        {
+            return None;
+        }
+        let style = Ctx { font: ctx.font.apply(&cap.font), para: outer_para.apply(&cap.para), som: ctx.som.clone() };
+        // The fields the question embeds show the group instance's own values, as it is drawn.
+        let natural = || self.natural_width_in(&cap.value, &style.font, &style.para, &style.som).map_or(0.0, |t| t + 2.0);
+        let (width, height) = match cap.placement {
+            Placement::Top | Placement::Bottom => {
+                (natural().min(w), cap.reserve.unwrap_or_else(|| self.value_height_in(&cap.value, w, &style, &style.som)))
+            }
+            _ => {
+                let width = cap.reserve.map_or_else(
+                    || {
+                        // Fields are leaves: measuring these copies caches nothing.
+                        let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
+                        let choices = match g.layout {
+                            // Packed choices wrap, so they need only room for the widest one.
+                            Layout::LrTb | Layout::RlTb | Layout::Row => {
+                                let sibs = SomIndices::of(&nodes);
+                                (nodes.iter().enumerate())
+                                    .filter(|(_, k)| k.common().presence.occupies())
+                                    .map(|(i, k)| self.size_at(k, w, ctx, depth + 1, sibs.at(i)).0)
+                                    .fold(0.0, f64::max)
+                                    .min(w)
+                            }
+                            _ => self.children_width(&nodes, g.layout, w, ctx, depth),
+                        };
+                        let room = w - choices;
+                        // Choices that leave less than a glyph's width to the question would break
+                        // it into letters: keep the question as it was.
+                        natural().min(if room >= style.font.size * style.font.h_scale { room } else { w })
+                    },
+                    |r| r.min(w),
+                );
+                (width, self.value_height_in(&cap.value, width.max(1.0), &style, &style.som))
+            }
+        };
+        Some(GroupCaption { cap, style, width, height })
     }
 
     /// The height of an exclusion group's fields at `inner_w`, by the group's layout: stacked
@@ -497,6 +593,14 @@ impl Layouter<'_> {
                     let inner = (w - f.common.margin.horizontal()).max(1.0);
                     let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
                     clamp_opt(content + f.common.margin.vertical(), f.common.min_h, f.common.max_h)
+                }
+                // A group's question is laid out in the width the group is drawn at, the
+                // column's: a wider declared width would measure it too short.
+                Node::ExclGroup(g) if g.common.h.is_none() && g.caption.is_some() => {
+                    let own = ctx.with_som(&g.common, sibs.at(i));
+                    let inner = (w - g.common.margin.horizontal()).max(1.0);
+                    let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
+                    clamp_opt(content + g.common.margin.vertical(), g.common.min_h, g.common.max_h)
                 }
                 _ => ch,
             };
