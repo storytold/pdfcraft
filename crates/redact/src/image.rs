@@ -236,9 +236,87 @@ pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
 
 /// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects,
 /// `Err(())` when the image can't be cleared (the caller removes it).
+#[cfg(test)]
 #[allow(clippy::result_unit_err)]
 pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, ()> {
     decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
+}
+
+/// Rewrite a supported image and its soft mask together. The caller MUST attach the returned
+/// mask as a fresh indirect object before writing the replacement image.
+#[allow(clippy::result_unit_err)]
+pub(crate) fn clear_with_mask(
+    doc: &Document,
+    s: &Stream,
+    ctm: &Matrix,
+    rects: &[[f64; 4]],
+    budget: &mut ImageBudget,
+) -> Result<Option<(Stream, Option<Stream>)>, ()> {
+    if !s.dict.contains(b"SMask") {
+        return decode_and_clear(doc, s, ctm, rects, budget).ok_or(()).map(|result| result.map(|image| (image, None)));
+    }
+    // A color-key /Mask, nested mask, matte, nonstandard decode, or mismatched dimensions
+    // needs different compositing semantics. Never retain the original streams in that case.
+    if s.dict.contains(b"ImageMask") || s.dict.contains(b"Decode") || !matches!(s.dict.get(b"Mask"), None | Some(Object::Array(_))) {
+        return Err(());
+    }
+    if int_entry(doc, &s.dict, b"BitsPerComponent") != Some(8)
+        || !matches!(s.dict.get(b"ColorSpace").map(|v| crate::globals::followed(doc, v)).as_deref(), Some(Object::Name(n)) if n.as_slice() == b"DeviceRGB")
+    {
+        return Err(());
+    }
+    // Only the known color-key [9 9] is permitted alongside a soft mask.
+    // Hayro gives /SMask precedence, but we remove the obsolete key from the copy.
+    if let Some(key) = s.dict.get(b"Mask") {
+        let Object::Array(values) = key else { return Err(()) };
+        if values.len() != 2 || values.iter().any(|v| v.as_int() != Some(9)) {
+            return Err(());
+        }
+    }
+    let mask_obj = crate::globals::followed(doc, s.dict.get(b"SMask").ok_or(())?);
+    let Object::Stream(mask) = &*mask_obj else { return Err(()) };
+    if mask.dict.contains(b"SMask")
+        || mask.dict.contains(b"Mask")
+        || mask.dict.contains(b"Matte")
+        || mask.dict.contains(b"ImageMask")
+        || !matches!(int_entry(doc, &mask.dict, b"BitsPerComponent"), Some(1 | 8))
+        || !matches!(
+            (int_entry(doc, &mask.dict, b"Width"), int_entry(doc, &s.dict, b"Width")),
+            (Some(m), Some(p)) if p > 0 && (m == p || p.checked_mul(2) == Some(m))
+        )
+        || !matches!(
+            (int_entry(doc, &mask.dict, b"Height"), int_entry(doc, &s.dict, b"Height")),
+            (Some(m), Some(p)) if p > 0 && (m == p || p.checked_mul(2) == Some(m))
+        )
+        || !matches!(mask.dict.get(b"ColorSpace").map(|v| crate::globals::followed(doc, v)).as_deref(), Some(Object::Name(n)) if n.as_slice() == b"DeviceGray")
+    {
+        return Err(());
+    }
+    // Decode both using the existing bounded, fail-closed pixel-clearing path.
+    // Accept only the standard mapping or the exact inverted 1-bit mapping.
+    let inverted = match mask.dict.get(b"Decode") {
+        None => false,
+        Some(Object::Array(a)) if a.len() == 2 && a[0].as_f64() == Some(0.0) && a[1].as_f64() == Some(1.0) => false,
+        Some(Object::Array(a))
+            if a.len() == 2
+                && a[0].as_f64() == Some(1.0)
+                && a[1].as_f64() == Some(0.0)
+                && int_entry(doc, &mask.dict, b"BitsPerComponent") == Some(1) =>
+        {
+            true
+        }
+        _ => return Err(()),
+    };
+    let mut unmasked = s.clone();
+    unmasked.dict.remove(b"Mask");
+    unmasked.dict.remove(b"SMask");
+    let Some(image) = decode_and_clear(doc, &unmasked, ctm, rects, budget).ok_or(())? else {
+        return Ok(None);
+    };
+    let Some(new_mask) = decode_and_clear_mask(doc, mask, ctm, rects, budget, inverted).ok_or(())? else {
+        return Err(());
+    };
+    Ok(Some((image, Some(new_mask))))
 }
 
 /// What the stream's filter chain says about the codecs this path can clear. `None` when the
@@ -285,6 +363,17 @@ fn int_entry(doc: &Document, dict: &Dict, key: &[u8]) -> Option<i64> {
 }
 
 fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
+    decode_and_clear_mask(doc, s, ctm, rects, budget, false)
+}
+
+fn decode_and_clear_mask(
+    doc: &Document,
+    s: &Stream,
+    ctm: &Matrix,
+    rects: &[[f64; 4]],
+    budget: &mut ImageBudget,
+    inverted_soft_mask: bool,
+) -> Option<Option<Stream>> {
     // Separate masks can retain the original image data.
     if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") {
         return None;
@@ -351,7 +440,7 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
         let inverted = first.as_deref().and_then(Object::as_f64) == Some(1.0);
         !inverted
     } else {
-        false
+        inverted_soft_mask
     };
     let mut cleared = 0usize;
     for j in 0..h {
