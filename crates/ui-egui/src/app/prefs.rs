@@ -20,6 +20,60 @@ pub(crate) fn date_text_for_pdf(session: &Session) -> Result<String, String> {
 /// The longest author name kept (Preferences ▸ Identity, restored settings).
 pub(crate) const MAX_AUTHOR_CHARS: usize = 200;
 
+/// The format Add text gives new text, without the text or its box (#4864).
+fn text_style_json(s: &pdfcraft_engine::AddedText) -> serde_json::Value {
+    use pdfcraft_engine::{FontFamily, TextAlign};
+    // Page font resources and per-paragraph alignment belong to the document.
+    // New boxes use the RGB appearance of a print ink.
+    serde_json::json!({
+        "family": match s.family { FontFamily::Helvetica => "helvetica", FontFamily::Times => "times", FontFamily::Courier => "courier" },
+        "bold": s.bold,
+        "italic": s.italic,
+        "size": s.size,
+        "color": s.color,
+        "align": match s.align { TextAlign::Left => "left", TextAlign::Center => "center", TextAlign::Right => "right", TextAlign::Justify => "justify" },
+        "char_spacing": s.char_spacing,
+    })
+}
+
+/// Read [`text_style_json`] back. Settings are untrusted: each field is taken on its own, and one
+/// that is missing, unknown or out of range keeps the current value.
+fn restore_text_style(style: &mut pdfcraft_engine::AddedText, v: &serde_json::Value) {
+    use pdfcraft_engine::{FontFamily, TextAlign};
+    match v["family"].as_str() {
+        Some("helvetica") => style.family = FontFamily::Helvetica,
+        Some("times") => style.family = FontFamily::Times,
+        Some("courier") => style.family = FontFamily::Courier,
+        _ => {}
+    }
+    match v["align"].as_str() {
+        Some("left") => style.align = TextAlign::Left,
+        Some("center") => style.align = TextAlign::Center,
+        Some("right") => style.align = TextAlign::Right,
+        Some("justify") => style.align = TextAlign::Justify,
+        _ => {}
+    }
+    if let Some(on) = v["bold"].as_bool() {
+        style.bold = on;
+    }
+    if let Some(on) = v["italic"].as_bool() {
+        style.italic = on;
+    }
+    if let Some(size) = v["size"].as_f64().filter(|s| pdfcraft_engine::ADDED_FONT_SIZE_RANGE.contains(s)) {
+        style.size = size;
+    }
+    let color = v["color"].as_array().and_then(|channels| {
+        let [r, g, b] = channels.as_slice() else { return None };
+        fill_sign::valid_text_color([r.as_f64()?, g.as_f64()?, b.as_f64()?])
+    });
+    if let Some(color) = color {
+        style.set_color(color);
+    }
+    if let Some(gap) = v["char_spacing"].as_f64().filter(|g| g.abs() <= pdfcraft_engine::ADDED_CHAR_SPACING_LIMIT) {
+        style.char_spacing = gap;
+    }
+}
+
 /// The saved text of a JSON-text setting, parsed; `None` when absent or not JSON.
 fn parsed(text: &Option<String>) -> Option<serde_json::Value> {
     text.as_deref().and_then(|t| serde_json::from_str(t).ok())
@@ -203,6 +257,7 @@ impl PdfCraftApp {
             language: Some(self.language.clone()),
             flatten_fill_sign: Some(self.flatten_fill_sign_on_save),
             ask_to_lock_signatures: Some(self.ask_to_lock_signatures),
+            text_style: json_text(&text_style_json(&self.text_style)),
             fill_text_size: Some(self.fill_text_size),
             fill_text_color: Some(self.fill_text_color),
             show_page_edge_shadows: Some(self.show_page_edge_shadows),
@@ -547,6 +602,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = b.ask_to_lock_signatures {
             self.ask_to_lock_signatures = on;
+        }
+        if let Some(style) = parsed(&b.text_style) {
+            restore_text_style(&mut self.text_style, &style);
         }
         if let Some(size) = b.fill_text_size.and_then(fill_sign::valid_text_size) {
             self.fill_text_size = size;

@@ -3248,3 +3248,129 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     assert_eq!(unchanged(&h), before, "Escape cancels without writing");
     assert_eq!(items(&h), [("FreeText".to_owned(), Some(text.to_owned()))]);
 }
+
+/// #4864: the format Add text gives new text survives a restart; a damaged value keeps the
+/// current one, field by field.
+#[test]
+fn add_text_format_survives_settings_restore() {
+    use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
+    let mut app = crate::control::new_app();
+    app.text_style = AddedText {
+        family: FontFamily::Courier,
+        bold: true,
+        italic: true,
+        size: 24.0,
+        color: [1.0, 0.0, 0.5],
+        align: TextAlign::Justify,
+        char_spacing: 2.0,
+        ..AddedText::default()
+    };
+    let settings = app.settings_snapshot();
+
+    let mut restored = crate::control::new_app();
+    assert_ne!(restored.text_style, app.text_style);
+    restored.apply_settings(&settings);
+    assert_eq!(restored.text_style, app.text_style);
+
+    // Every size the edit accepts (1 to 500 pt) comes back, including those outside Fill & Sign's.
+    for size in [1.0, 3.5, 400.0, 500.0] {
+        let mut app = crate::control::new_app();
+        app.text_style.size = size;
+        let mut back = crate::control::new_app();
+        restore_from(&mut back, &app);
+        assert_eq!(back.text_style.size, size);
+    }
+    for size in [0.5, 500.5] {
+        let mut app = crate::control::new_app();
+        app.text_style.size = size;
+        let mut back = crate::control::new_app();
+        restore_from(&mut back, &app);
+        assert_eq!(back.text_style.size, 12.0, "{size} pt is refused");
+    }
+
+    // Each field is judged alone: the bad ones keep what was there, the good one applies.
+    restore_json(
+        &mut restored,
+        r#"{"text_style":{"family":"comic","bold":"yes","size":1e9,"color":[2,0],"align":7,"char_spacing":1e9,"italic":false}}"#,
+    );
+    let want = AddedText { italic: false, ..app.text_style.clone() };
+    assert_eq!(restored.text_style, want);
+    restore_json(&mut restored, r#"{"text_style":"junk"}"#);
+    restore_json(&mut restored, r#"{"text_style":{"size":null,"color":[0,0,0]}}"#);
+    assert_eq!(restored.text_style, AddedText { color: [0.0; 3], ..want });
+}
+
+/// Invalid RGB components keep Add Text's current color while independently valid fields restore.
+#[test]
+fn add_text_format_rejects_out_of_range_colours_without_changing_other_fields() {
+    let mut app = crate::control::new_app();
+    let original = [0.2, 0.4, 0.6];
+    let mut changed = Vec::new();
+    for color in ["[2,0,0]", "[0,2,0]", "[0,0,2]", "[-0.1,0,0]", "[0,-0.1,0]", "[0,0,-0.1]", "[null,0,0]", "[true,0,0]", "[0,0]", "\"red\""] {
+        app.text_style.color = original;
+        app.text_style.bold = false;
+        restore_json(&mut app, &format!(r#"{{"text_style":{{"color":{color},"bold":true}}}}"#));
+        assert!(app.text_style.bold, "a valid neighboring field restores: {color}");
+        if app.text_style.color != original {
+            changed.push(color);
+        }
+    }
+    assert!(changed.is_empty(), "invalid colors changed the current format: {changed:?}");
+    for color in [[0.0; 3], [1.0; 3], [0.25, 0.5, 0.75]] {
+        app.text_style.color = color;
+        let mut restored = crate::control::new_app();
+        restore_from(&mut restored, &app);
+        assert_eq!(restored.text_style.color, color, "valid color round trip");
+    }
+}
+
+/// A page font, paragraph overrides and print ink are specific to the edited text.
+/// A new box takes the standard family and RGB colour, even after a restart.
+#[test]
+fn add_text_format_keeps_document_data_out_of_settings() {
+    use pdfcraft_engine::{AddedText, FontFamily, TextAlign, TextInk};
+    let mut app = crate::control::new_app();
+    app.text_style = AddedText {
+        text: "Only in the document".into(),
+        rect: [1.0, 2.0, 30.0, 40.0],
+        family: FontFamily::Times,
+        font_resource: Some("PageFont".into()),
+        size: 19.0,
+        aligns: vec![Some(TextAlign::Right)],
+        ..AddedText::default()
+    };
+    app.text_style.set_ink(Some(TextInk::Gray(0.5)));
+    let mut settings = app.settings_snapshot();
+    let saved = settings.behavior.text_style.as_deref().unwrap();
+    assert!(!saved.contains("Only in the document") && !saved.contains("PageFont"));
+    let mut back = crate::control::new_app();
+    back.apply_settings(&settings);
+    let expected = AddedText { family: FontFamily::Times, size: 19.0, color: app.text_style.color, ..AddedText::default() };
+    assert_eq!(back.text_style, expected);
+
+    settings.behavior.text_style = Some("broken JSON".into());
+    settings.behavior.fill_text_size = Some(20.0);
+    back.apply_settings(&settings);
+    assert_eq!(back.text_style, expected);
+    assert_eq!(back.fill_text_size, 20.0);
+}
+
+#[test]
+fn add_text_format_falls_back_for_an_unavailable_family() {
+    use pdfcraft_engine::FontFamily;
+    let mut app = crate::control::new_app();
+    let mut settings = app.settings_snapshot();
+    settings.behavior.text_style =
+        Some(r#"{"family":"MissingFace","font_resource":"PageFont","bold":true,"size":22,"color":[0.25,0.5,0.75]}"#.into());
+    app.apply_settings(&settings);
+    let style = &app.text_style;
+    assert_eq!(style.family, FontFamily::Helvetica);
+    assert!(style.font_resource.is_none());
+    assert!(style.bold);
+    assert_eq!(style.size, 22.0);
+    assert_eq!(style.color, [0.25, 0.5, 0.75]);
+    let saved = app.settings_snapshot();
+    let next: serde_json::Value = serde_json::from_str(saved.behavior.text_style.as_deref().unwrap()).unwrap();
+    assert_eq!(next["family"], "helvetica");
+    assert!(next.get("font_resource").is_none());
+}

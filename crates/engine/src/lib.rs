@@ -107,8 +107,8 @@ pub use pdfcraft_create::{
     CONVERTIBLE, CreateError, IMAGE_EXTENSIONS, ImagePage, ImageResolution, OFFICE_EXTENSIONS, SourceKind, TEXT_EXTENSIONS, decode_text, source_kind,
 };
 pub use pdfcraft_edit::added::{
-    CHAR_SPACING_LIMIT as ADDED_CHAR_SPACING_LIMIT, paste_place as added_paste_place, paste_rect as added_paste_rect, text_rect as added_text_rect,
-    text_width as added_text_width,
+    CHAR_SPACING_LIMIT as ADDED_CHAR_SPACING_LIMIT, FONT_SIZE_RANGE as ADDED_FONT_SIZE_RANGE, paste_place as added_paste_place,
+    paste_rect as added_paste_rect, text_rect as added_text_rect, text_width as added_text_width,
 };
 pub use pdfcraft_edit::paragraph_align;
 pub use pdfcraft_edit::{

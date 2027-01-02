@@ -103,6 +103,8 @@ pub struct Behavior {
     pub language: Option<String>,
     pub flatten_fill_sign: Option<bool>,
     pub ask_to_lock_signatures: Option<bool>,
+    /// JSON text: the format for new Add text boxes. Each property restores independently.
+    pub text_style: Option<String>,
     pub fill_text_size: Option<f64>,
     pub fill_text_color: Option<[f64; 3]>,
     pub show_page_edge_shadows: Option<bool>,
@@ -703,6 +705,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             language: r.string("language"),
             flatten_fill_sign: r.bool("flatten_fill_sign"),
             ask_to_lock_signatures: r.bool("ask_to_lock_signatures"),
+            text_style: r.text("text_style"),
             fill_text_size: r.f64("fill_text_size"),
             fill_text_color: r.typed("fill_text_color"),
             show_page_edge_shadows: r.bool("show_page_edge_shadows"),

@@ -2,7 +2,7 @@ use pdfcraft_content::Matrix;
 
 use super::draw::{draw, params};
 use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
-use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
+use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, FONT_SIZE_RANGE, Family, Ink, MarkerScan, TAG};
 use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
 /// A text item's gray or CMYK ink. Items written before inks, and an ink out of range or not
@@ -225,7 +225,7 @@ fn validate(c: &Content) -> Result<(), EditError> {
             if t.text.trim().is_empty() {
                 return Err(EditError::Invalid("type some text first".into()));
             }
-            if !(t.size.is_finite() && (1.0..=500.0).contains(&t.size)) {
+            if !(t.size.is_finite() && FONT_SIZE_RANGE.contains(&t.size)) {
                 return Err(EditError::Invalid("the font size must be between 1 and 500 points".into()));
             }
             if !(t.char_spacing.is_finite() && (-CHAR_SPACING_LIMIT..=CHAR_SPACING_LIMIT).contains(&t.char_spacing)) {
