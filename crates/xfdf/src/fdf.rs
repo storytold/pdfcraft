@@ -47,6 +47,8 @@ struct FdfCopy<'a> {
     source_pages: HashSet<ObjRef>,
     nodes: usize,
     bytes: usize,
+    /// What the export may still hold of attached files.
+    files: usize,
 }
 
 impl<'a> FdfCopy<'a> {
@@ -59,6 +61,7 @@ impl<'a> FdfCopy<'a> {
             source_pages: HashSet::new(),
             nodes: MAX_FDF_OBJECTS,
             bytes: MAX_FDF_BYTES,
+            files: super::attached::MAX_FILE_BYTES,
         }
     }
 
@@ -100,12 +103,20 @@ impl<'a> FdfCopy<'a> {
     /// Skip source-document links without cloning their values. A stamp's appearance (`/AP`) is
     /// copied with its streams and resources, so the stamp looks the same where it is imported;
     /// other comments carry their formatting entries and leave the appearance out, as XFDF does.
+    /// A file attachment comment carries its file (`/FS`).
     /// The dictionary and every retained entry are charged before any owned copy is made.
     fn annotation_dict(&mut self, dict: &Dict) -> Result<Dict, DataError> {
         self.charge_value(0)?;
         let stamp = dict.name(b"Subtype") == Some(b"Stamp".as_slice());
+        let attachment = dict.name(b"Subtype") == Some(b"FileAttachment".as_slice());
         let mut out = Dict::new();
         for (key, value) in dict.iter() {
+            if attachment && key.as_slice() == b"FS" {
+                if let Some(spec) = super::attached::fdf_spec(self.doc, dict, &mut self.files) {
+                    self.dict_entry(&mut out, key, &Object::Dict(spec), 1)?;
+                }
+                continue;
+            }
             if fdf_annot_skip_key(key.as_slice(), stamp) {
                 continue;
             }
@@ -529,6 +540,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     let body = fdf_body(&fdf)?;
     let mut report = Report::default();
     let mut budget = ImportBudget::new();
+    let mut files = pdfcraft_cos::DecodeBudget::new(super::attached::MAX_FILE_BYTES, 0);
     // Fields (with /Kids for hierarchical names).
     let mut values = Vec::new();
     if let Some(list) = body.get(b"Fields").map(|f| fdf.resolve(f)).and_then(|f| f.as_array().cloned()) {
@@ -588,6 +600,15 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         d.remove(b"Page");
         d.set(b"P".to_vec(), Object::Ref(page));
+        if d.name(b"Subtype") == Some(b"FileAttachment".as_slice())
+            && let Some((why, unreadable)) = super::attached::unusable(doc, &d, &mut files)
+        {
+            let name = text_of(doc, &d, b"NM").unwrap_or_else(|| "comment".to_string());
+            report.files_missing.push(super::attached::missing(&name, super::attached::file_name(doc, &d).as_deref(), why));
+            if unreadable {
+                d.remove(b"FS");
+            }
+        }
         let r = place(doc, page, d)?;
         later.remove(&r);
         if let Some(rect) = popup.as_ref().and_then(|p| rect_strict(&fdf, p.get(b"Rect"))) {

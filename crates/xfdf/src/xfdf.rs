@@ -381,6 +381,7 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
     let names = annotation_names(doc, &pages, only);
     // What the import reads of appearances, over all of the comments.
     let mut appearance_budget = super::appearance::MAX_IMPORT_APPEARANCE_BYTES;
+    let mut files = pdfcraft_cos::DecodeBudget::new(super::attached::MAX_FILE_BYTES, 0);
     for (pi, p) in pages.iter().enumerate() {
         for (ai, a) in p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default().into_iter().enumerate() {
             if only.is_some_and(|only| !only.contains(&(pi, ai))) {
@@ -464,6 +465,10 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             if own && let Some(keys) = own_keys(&d) {
                 let _ = write!(attrs, " pdfcraft:keys=\"{}\"", esc(&keys));
             }
+            let file = if sub == b"FileAttachment" { super::attached::write(doc, &d, &mut files) } else { None };
+            if let Some((file_attrs, _)) = &file {
+                attrs.push_str(file_attrs);
+            }
             let _ = write!(out, "<{tag}{attrs}>");
             // XFDF 3.0 carries a stamp's appearance, and none for a rect with no area; a copy and
             // paste (`own`) carries every comment's, so the copy looks the same, except a
@@ -472,6 +477,9 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             let has_area = rect.len() == 4 && rect[0] != rect[2] && rect[1] != rect[3];
             let carried = has_area && sub != b"Redact" && (own || sub == b"Stamp");
             xfdf_annot_children(doc, out, &d, pi, carried.then_some(&mut appearance_budget));
+            if let Some((_, data)) = &file {
+                out.push_str(data);
+            }
             let _ = writeln!(out, "</{tag}>");
         }
     }
@@ -1278,6 +1286,7 @@ pub(crate) fn import_xfdf_with(
         return Err(DataError::UnknownFormat);
     }
     let mut report = Report::default();
+    let mut files = pdfcraft_cos::DecodeBudget::new(super::attached::MAX_FILE_BYTES, 0);
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
     if let Some(p) = target_page
         && p >= pages.len()
@@ -1322,6 +1331,13 @@ pub(crate) fn import_xfdf_with(
                         d.set(b"AP".to_vec(), ap);
                     }
                     Err(why) => report.skipped.push(format!("{}: {why}", node.attr("name").unwrap_or(&tag))),
+                }
+            }
+            // The file a file attachment comment stands for (XFDF 3.0 "fileattachment").
+            if *subtype == "FileAttachment" {
+                match super::attached::read(doc, node, &mut files) {
+                    Ok(spec) => d.set(b"FS".to_vec(), spec),
+                    Err(why) => report.files_missing.push(super::attached::missing(node.attr("name").unwrap_or(&tag), node.attr("file"), &why)),
                 }
             }
             if let Some(prefix) = fresh {

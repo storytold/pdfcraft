@@ -18199,6 +18199,36 @@ fn form_data_the_form_refuses_is_reported_and_leaves_the_document_alone() {
     assert!(log.iter().any(|l| l.contains("refused") && l.contains("\"Choice\"") && !l.contains("Notes")), "{log:?}");
 }
 
+/// A file attachment comment imported or pasted without its file is said in the repair log, not slipped in.
+#[test]
+fn a_file_attachment_comment_imported_without_its_file_is_said() {
+    let xfdf = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><fileattachment page="0" rect="10,10,30,30" name="fa" file="a.txt"/></annots></xfdf>"#;
+    for edit in [
+        Edit::ImportData { name: "notes.xfdf".into(), bytes: Arc::new(xfdf.as_bytes().to_vec()) },
+        Edit::PasteComments { xfdf: xfdf.into(), page: 0, offset: None },
+    ] {
+        let (mut s, id) = session_with(1);
+        s.apply(id, edit).unwrap();
+        let log = s.get(id).unwrap().repair_log();
+        assert!(log.iter().any(|l| l.contains("1 file attachment comment without the attached file") && l.contains("fa: a.txt: ")), "{log:?}");
+    }
+}
+
+/// A pasted file attachment comment adds its file to the Attachments list, which its Save
+/// attachment… command reads; undo takes it out and redo brings it back.
+#[test]
+fn a_pasted_file_attachment_is_in_the_attachments_list() {
+    let xfdf = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><fileattachment page="0" rect="10,10,30,30" name="fa" file="a.txt"><data mode="filtered" encoding="ascii">hello</data></fileattachment></annots></xfdf>"#;
+    let (mut s, id) = session_with(1);
+    let files = |s: &Session| s.get(id).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    s.apply(id, Edit::PasteComments { xfdf: xfdf.into(), page: 0, offset: None }).unwrap();
+    assert_eq!(files(&s), ["a.txt"]);
+    s.undo(id).unwrap();
+    assert!(files(&s).is_empty(), "after undo");
+    s.redo(id).unwrap();
+    assert_eq!(files(&s), ["a.txt"], "after redo");
+}
+
 /// A comment imported or pasted without the appearance its file carried (unreadable there) is
 /// said in the repair log, which the interface shows and the tools return.
 #[test]

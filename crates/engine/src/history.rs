@@ -48,6 +48,12 @@ pub(crate) fn uses_scripts(edit: &Edit) -> bool {
     }
 }
 
+/// Whether XFDF text has a file attachment comment. Its element is read in any letter case.
+fn holds_file_attachment(xfdf: &str) -> bool {
+    const TAG: &[u8] = b"fileattachment";
+    xfdf.as_bytes().windows(TAG.len()).any(|w| w.eq_ignore_ascii_case(TAG))
+}
+
 pub(crate) fn scope_of(edit: &Edit) -> Scope {
     match edit {
         Edit::SetInfo { .. } => Scope::Metadata,
@@ -56,6 +62,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         Edit::AddAttachment { .. } | Edit::DeleteAttachment { .. } | Edit::EditAttachmentDescription { .. } => Scope::Full,
         // A file attachment also changes the Attachments list.
         Edit::AddAnnotation(a) if matches!(a.shape, Shape::Attachment { .. }) => Scope::Full,
+        Edit::PasteComments { xfdf, .. } if holds_file_attachment(xfdf) => Scope::Full,
         Edit::AddMeasurement(_)
         | Edit::AddAnnotation(_)
         | Edit::PasteComments { .. }

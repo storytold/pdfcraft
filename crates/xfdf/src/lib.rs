@@ -21,6 +21,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 use pdfcraft_forms::{FieldKind, FieldValue};
 
 mod appearance;
+mod attached;
 mod common;
 mod fdf;
 mod xfdf;
@@ -104,6 +105,9 @@ pub struct Report {
     /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
     /// so none is carried in. The comment itself is imported; each entry is its name.
     pub actions_dropped: Vec<String>,
+    /// File attachment comments that came without their file, each as "name: why". The comment
+    /// itself is imported.
+    pub files_missing: Vec<String>,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).

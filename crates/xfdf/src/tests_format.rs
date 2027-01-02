@@ -1110,6 +1110,155 @@ fn the_export_loop_writes_no_more_appearance_than_import_reads() {
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
 
+/// Add a file attachment comment named `nm` whose embedded file is `file`.
+fn attach(doc: &mut Document, nm: &str, name: &str, file: Stream) {
+    let file = doc.add(Object::Stream(file));
+    let mut files = Dict::new();
+    files.set(b"F".to_vec(), Object::Ref(file));
+    let mut spec = Dict::new();
+    spec.set(b"Type".to_vec(), Object::name("Filespec"));
+    spec.set(b"UF".to_vec(), PdfString::text(name));
+    spec.set(b"EF".to_vec(), Object::Dict(files));
+    let spec = doc.add(Object::Dict(spec));
+    let mut d = annot("FileAttachment", nm, [10.0, 10.0, 30.0, 30.0]);
+    d.set(b"FS".to_vec(), Object::Ref(spec));
+    put(doc, d);
+}
+
+/// The name and the bytes of the file that comment `nm` holds, and its embedded file dictionary.
+fn attached_file(doc: &Document, nm: &str) -> Option<(String, Vec<u8>, Dict)> {
+    let spec = doc.resolve(named(doc, nm).get(b"FS")?).as_dict()?.clone();
+    let files = sub_dict(doc, &spec, b"EF");
+    let file = doc.resolve(files.get(b"UF")?);
+    let Object::Stream(s) = &*file else { return None };
+    Some((text(doc, &spec, b"UF")?, s.decoded().unwrap(), s.dict.clone()))
+}
+
+/// Every byte value, so neither text nor a compressed form of it can stand for the file.
+fn every_byte() -> Vec<u8> {
+    (0..=255).cycle().take(5000).collect()
+}
+
+/// A file attachment comment is its file: exported and imported, or copied and pasted, it comes
+/// back with the same name, bytes, media type and date.
+#[test]
+fn an_attached_file_travels_with_its_comment() {
+    let mut src = pages(1);
+    let mut params = Dict::new();
+    params.set(b"ModDate".to_vec(), PdfString::text("D:20260102030405Z"));
+    let mut file = Dict::new();
+    file.set(b"Type".to_vec(), Object::name("EmbeddedFile"));
+    file.set(b"Subtype".to_vec(), Object::name("text/csv"));
+    file.set(b"Params".to_vec(), Object::Dict(params));
+    attach(&mut src, "fa", " relevé <1> & \"2\".csv", Stream::flate(file, &every_byte()));
+    let as_import = |bytes: &[u8]| {
+        let mut dst = pages(1);
+        let report = import(&mut dst, bytes).unwrap();
+        (dst, report)
+    };
+    let copied = |xml: &str| {
+        let mut dst = pages(1);
+        let report = import_comments(&mut dst, xml, Some(0), None, None).unwrap();
+        (dst, report)
+    };
+    for (how, (dst, report)) in [
+        ("XFDF", as_import(export_xfdf(&src, true, false, "src.pdf").as_bytes())),
+        ("FDF", as_import(&export_fdf(&src, true, false, "src.pdf").unwrap())),
+        ("copy", copied(&export_xfdf_comments(&src, &[(0, 0)], "src.pdf"))),
+    ] {
+        assert_eq!(report.comments, 1, "{how}");
+        assert!(report.files_missing.is_empty(), "{how}: {:?}", report.files_missing);
+        // As it is saved: the file is an object the document keeps.
+        let dst = Document::open(Arc::new(write_full(&dst, &SaveOptions::default()).unwrap())).unwrap();
+        let (name, data, stream) = attached_file(&dst, "fa").unwrap_or_else(|| panic!("{how}: the comment came without its file"));
+        assert_eq!((name.as_str(), data), (" relevé <1> & \"2\".csv", every_byte()), "{how}");
+        assert_eq!(stream.name(b"Subtype"), Some(b"text/csv".as_slice()), "{how}");
+        assert_eq!(text(&dst, &sub_dict(&dst, &stream, b"Params"), b"ModDate").as_deref(), Some("D:20260102030405Z"), "{how}");
+    }
+}
+
+/// An XFDF file with one file attachment comment, holding `data`.
+fn file_xfdf(data: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><fileattachment page="0" rect="10,10,30,30" name="fa" file="a.txt" size="999">{data}</fileattachment></annots></xfdf>"#
+    )
+}
+
+/// The encodings XFDF 3.0 has for the data are read, whatever the case of their names, and the
+/// size kept is the file's own.
+#[test]
+fn an_attached_file_is_read_in_every_xfdf_encoding() {
+    for data in [
+        r#"<data MODE="RAW" ENCODING="HEX">6869 0A2121</data>"#,
+        r#"<data mode="raw" encoding="ascii" filter="ASCIIHexDecode">68690A2121&gt;</data>"#,
+        r#"<data mode="filtered" encoding="hex" filter="FlateDecode">68690a2121</data>"#,
+        "<data mode=\"filtered\" encoding=\"ascii\">hi\n!!</data>",
+    ] {
+        let mut dst = pages(1);
+        let report = import(&mut dst, file_xfdf(data).as_bytes()).unwrap();
+        assert!(report.files_missing.is_empty(), "{data}: {:?}", report.files_missing);
+        let (name, bytes, stream) = attached_file(&dst, "fa").unwrap();
+        assert_eq!((name.as_str(), bytes.as_slice()), ("a.txt", b"hi\n!!".as_slice()), "{data}");
+        assert_eq!(sub_dict(&dst, &stream, b"Params").int(b"Size"), Some(5), "{data}");
+    }
+}
+
+/// A comment whose file is missing, unreadable or past the limit is imported, and the report
+/// says that its file did not come.
+#[test]
+fn an_attached_file_that_can_not_be_read_is_reported() {
+    let bomb = Stream::flate(Dict::new(), &vec![0; attached::MAX_FILE_BYTES + 1]);
+    let bomb = format!(r#"<data mode="raw" encoding="hex" filter="FlateDecode">{}</data>"#, appearance::hex_of(&bomb.raw, true));
+    for (data, why) in [
+        ("", "doesn't hold it"),
+        (r#"<data mode="raw" encoding="hex">6g</data>"#, "not hexadecimal"),
+        (r#"<data mode="raw" encoding="base64">aGk=</data>"#, "base64"),
+        (r#"<data mode="raw" encoding="hex" filter="FlateDecode">00112233</data>"#, "can't be read"),
+        (bomb.as_str(), "larger than"),
+    ] {
+        let mut dst = pages(1);
+        let report = import(&mut dst, file_xfdf(data).as_bytes()).unwrap();
+        assert_eq!(report.comments, 1, "{why}");
+        assert!(
+            matches!(report.files_missing.as_slice(), [m] if m.starts_with("fa: a.txt: ") && m.contains(why)),
+            "{why}: {:?}",
+            report.files_missing
+        );
+        assert!(!named(&dst, "fa").contains(b"FS"), "{why}");
+    }
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /NM (fa) /Page 0 >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let report = import(&mut pages(1), fdf).unwrap();
+    assert_eq!((report.comments, report.files_missing.len()), (1, 1), "{:?}", report.files_missing);
+}
+
+/// An FDF file specification whose stream gives nothing is not kept as if the file were there.
+#[test]
+fn an_fdf_file_that_can_not_be_read_is_reported() {
+    let mut fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /NM (fa) /Page 0 /FS << /UF (a.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n2 0 obj\n<< /Filter /FlateDecode /Length 4 >>\nstream\n".to_vec();
+    fdf.extend_from_slice(&[0x00, 0x11, 0x22, 0x33]);
+    fdf.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut dst = pages(1);
+    let report = import(&mut dst, &fdf).unwrap();
+    assert_eq!((report.comments, report.files_missing.as_slice()), (1, &["fa: a.txt: its data can't be read".to_string()][..]));
+    assert!(!named(&dst, "fa").contains(b"FS"));
+}
+
+/// A file past what one export holds is left out alone: the other comments and their files still
+/// go, and the import says which file is missing.
+#[test]
+fn a_file_too_large_to_export_leaves_the_others_in() {
+    let mut src = pages(1);
+    attach(&mut src, "big", "big.bin", Stream::from_raw(Dict::new(), vec![b'x'; attached::MAX_FILE_BYTES + 1]));
+    attach(&mut src, "small", "small.txt", Stream::from_raw(Dict::new(), b"small".to_vec()));
+    for bytes in [export_xfdf(&src, true, false, "src.pdf").into_bytes(), export_fdf(&src, true, false, "src.pdf").unwrap()] {
+        let mut dst = pages(1);
+        let report = import(&mut dst, &bytes).unwrap();
+        assert_eq!(report.comments, 2);
+        assert!(matches!(report.files_missing.as_slice(), [m] if m.starts_with("big: big.bin: ")), "{:?}", report.files_missing);
+        assert_eq!(attached_file(&dst, "small").unwrap().1, b"small");
+    }
+}
+
 /// Printable data is written as it is, so a budget it fits as text takes it (the size check
 /// counted it as hexadecimal, twice as long, and left the appearance out).
 #[test]

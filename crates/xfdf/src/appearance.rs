@@ -194,7 +194,7 @@ fn esc_data(s: &str) -> String {
 }
 
 /// Bytes as upper-case hexadecimal, with a line feed after every 80 characters when `wrap`.
-fn hex_of(bytes: &[u8], wrap: bool) -> String {
+pub(crate) fn hex_of(bytes: &[u8], wrap: bool) -> String {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(bytes.len().saturating_mul(2).saturating_add(bytes.len() / 40));
     for (i, b) in bytes.iter().enumerate() {
@@ -209,7 +209,7 @@ fn hex_of(bytes: &[u8], wrap: bool) -> String {
 
 /// Hexadecimal digits back to bytes, ignoring white space; `None` for any other character or an
 /// odd number of digits.
-fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
     let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !digits.len().is_multiple_of(2) {
         return None;
@@ -270,7 +270,8 @@ pub(crate) fn decode(text: &str, budget: &mut usize) -> Result<Node, String> {
     Ok(node)
 }
 
-fn attr<'a>(node: &'a craft_xml::El, name: &str) -> Option<&'a str> {
+/// An attribute by its name in any letter case.
+pub(crate) fn attr<'a>(node: &'a craft_xml::El, name: &str) -> Option<&'a str> {
     node.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
