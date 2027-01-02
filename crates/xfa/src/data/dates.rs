@@ -11,9 +11,13 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
             let rest = picture.get(a + 1..)?;
             rest.find('}').and_then(|b| rest.get(..b))
         })
-        .unwrap_or(picture)
-        .trim();
-    if inner.is_empty() || inner.chars().any(|c| !"YMDEJ-/., :".contains(c)) {
+        .unwrap_or(picture);
+    date_letters_from_body(inner.trim())
+}
+
+/// Normalize the letters of an already extracted picture body, preserving literal spaces.
+pub(crate) fn date_letters_from_body(inner: &str) -> Option<String> {
+    if inner.trim().is_empty() || inner.chars().any(|c| !"YMDEJ-/., :".contains(c)) {
         return None;
     }
     Some(inner.replace('E', "d").to_ascii_lowercase())
