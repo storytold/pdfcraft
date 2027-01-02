@@ -563,6 +563,10 @@ mod tests {
         // inputs and out_dir, walks only inside them (skipping links) and resolves every
         // discovered file again before `process` reads it or `publish` writes it. `doc_bates_multi`
         // resolves its paths before checking output collisions and using the probe helpers.
+        // `doc_save_with` resolves the save's target before `refuse_overwrite` and `replacement_check`
+        // look at it. `same_inode`, `file_key`, `link_count` and `publish_new_output` are only given a
+        // path `resolve` returned (a child of a resolved folder, or the target itself), or the recorded
+        // path of an open document, which was resolved when that document was opened or saved.
         const RESOLVED_BY_CALLER: &[&str] = &[
             "write_atomic",
             "read_input",
@@ -575,6 +579,12 @@ mod tests {
             "publish",
             "check_unique_outputs",
             "probe_files_for_resolved_outputs",
+            "refuse_overwrite",
+            "replacement_check",
+            "same_inode",
+            "file_key",
+            "link_count",
+            "publish_new_output",
         ];
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut files = vec![];

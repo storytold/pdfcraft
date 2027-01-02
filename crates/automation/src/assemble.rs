@@ -1,6 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
+use super::paths::{child, no_unused_name, output_names, publish_new_output, read_input, read_input_bytes, stopped_after, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -262,11 +262,21 @@ impl Automation {
 
     /// Write freshly created bytes to `out` and/or open them as a new document.
     pub(crate) fn deliver(&mut self, a: &Args, name: &str, bytes: Arc<Vec<u8>>) -> Result<Value> {
+        self.deliver_with(a, name, bytes, write_atomic)
+    }
+
+    /// [`deliver`](Self::deliver) for an output that must not replace a file: `out` is published only
+    /// if its name is still free when it is written.
+    fn deliver_new(&mut self, a: &Args, name: &str, bytes: Arc<Vec<u8>>) -> Result<Value> {
+        self.deliver_with(a, name, bytes, publish_new_output)
+    }
+
+    fn deliver_with(&mut self, a: &Args, name: &str, bytes: Arc<Vec<u8>>, write: fn(&Path, &[u8]) -> Result<()>) -> Result<Value> {
         let mut result = json!({ "bytes": bytes.len() });
         let out = a.opt_str("out")?;
         if let Some(out) = out {
             let path = self.resolve(out, true)?;
-            write_atomic(&path, &bytes)?;
+            write(&path, &bytes)?;
             result["path"] = json!(path.to_string_lossy());
         }
         if a.opt_bool("open")?.unwrap_or(out.is_none()) {
@@ -327,10 +337,12 @@ impl Automation {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
                 // Written to the first name still free when it is written, so a name another writer
                 // takes after a check is never replaced (#9427); every numbered name taken is this
-                // file's failure, not the whole call's.
-                Ok((_, stem, pdf)) => match crate::batch::write_new_first(&dir, output_names(&dir, &stem), &pdf)? {
-                    Some(target) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
-                    None => json!({ "path": p, "error": no_unused_name(&dir, &stem).to_string() }),
+                // file's failure, not the whole call's, and so is a write error: the files already
+                // written are reported with it, not lost to an early return.
+                Ok((_, stem, pdf)) => match crate::batch::write_new_first(&dir, output_names(&dir, &stem), &pdf) {
+                    Ok(Some(target)) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
+                    Ok(None) => json!({ "path": p, "error": no_unused_name(&dir, &stem).to_string() }),
+                    Err(e) => json!({ "path": p, "error": e.to_string() }),
                 },
                 Err(e) => json!({ "path": p, "error": e }),
             });
@@ -374,8 +386,14 @@ impl Automation {
             let out_dir = a.str("out_dir").map_err(|_| ToolError::InvalidArgs("separate files need out_dir".into()))?;
             json!({ "files": self.extract_separate(id, &pages, out_dir, &stem, delete)? })
         } else {
+            // An `out` file that is already there is refused before anything is extracted, and the
+            // file is published only while its name is still free: an extract never replaces a file.
+            if let Some(dest) = a.opt_str("out")? {
+                let path = self.resolve(dest, true)?;
+                self.refuse_taken(std::slice::from_ref(&path))?;
+            }
             let bytes = self.session.extract(id, &pages).map_err(failed)?;
-            self.deliver(a, &name, bytes)?
+            self.deliver_new(a, &name, bytes)?
         };
         if delete {
             let deleted = self.apply(a, Edit::DeletePages { pages })?;
@@ -387,49 +405,70 @@ impl Automation {
     /// Each of `pages` as its own `<stem>-page<n>.pdf` in `out_dir`, extracted and written one at a
     /// time, so only one page's PDF is held at once. The first page is extracted before `out_dir` is
     /// resolved and made, so a refusal (the permissions refuse every page alike, #5081) leaves nothing
-    /// behind; if a later page fails, the files this call created, and the directory if it made it,
-    /// are removed. With `keep_existing`, a name already taken gets a number instead of replacing that
-    /// file: once pages are deleted, the next ones have their numbers, and the file is their only copy.
+    /// behind. Without `keep_existing`, every name is checked before the first page is written: a taken
+    /// name refuses the extraction and no file is replaced. With `keep_existing`, a name already taken
+    /// gets a number instead: once pages are deleted, the next ones have their numbers, and the file is
+    /// their only copy. A page that fails stops the extraction with a receipt: the pages already written
+    /// are kept and not removed, and the directory is removed only if this call made it and it is empty.
     fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str, keep_existing: bool) -> Result<Vec<String>> {
         let Some(&first) = pages.first() else { return Ok(Vec::new()) };
         let mut first_bytes = Some(self.session.extract(id, &[first]).map_err(failed)?);
         let dir = self.resolve(out_dir, true)?;
+        // The file each page is written to, every one named before the first page is written.
+        let planned: Vec<PathBuf> = pages.iter().map(|&p| child(&dir, &format!("{stem}-page{}.pdf", p.saturating_add(1)))).collect();
+        if !keep_existing {
+            self.refuse_taken(&planned)?;
+        }
         let made_dir = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let (mut files, mut created) = (Vec::new(), Vec::new());
-        let outcome = pages.iter().try_for_each(|&p| -> Result<()> {
-            let bytes = match first_bytes.take() {
-                Some(bytes) => bytes,
-                None => self.session.extract(id, &[p]).map_err(failed)?,
-            };
-            let name = format!("{stem}-page{}", p.saturating_add(1));
-            let path = if keep_existing {
-                let path = crate::batch::write_new_first(&dir, output_names(&dir, &name), &bytes)?.ok_or_else(|| no_unused_name(&dir, &name))?;
-                created.push(path.clone());
-                path
-            } else {
-                let path = child(&dir, &format!("{name}.pdf"));
-                let existed = path.exists();
-                write_atomic(&path, &bytes)?;
-                if !existed {
-                    created.push(path.clone());
+        let mut write_pages = || -> Result<Vec<PathBuf>> {
+            let mut files: Vec<PathBuf> = Vec::new();
+            for (k, &p) in pages.iter().enumerate() {
+                let rest = &planned[k + 1..];
+                let bytes = match first_bytes.take() {
+                    Some(bytes) => bytes,
+                    None => match self.session.extract(id, &[p]) {
+                        Ok(bytes) => bytes,
+                        Err(e) => return Err(stopped_after(&files, Some((Some(planned[k].as_path()), e.to_string().as_str())), rest)),
+                    },
+                };
+                let name = format!("{stem}-page{}", p.saturating_add(1));
+                let path = if keep_existing {
+                    // The candidate the allocator last offered is the one that failed: a numbered name
+                    // when the base name was taken, and none when the failure came before any candidate.
+                    let offered = std::cell::RefCell::new(None::<PathBuf>);
+                    let candidates = output_names(&dir, &name).inspect(|c| *offered.borrow_mut() = Some(c.clone()));
+                    match crate::batch::write_new_first(&dir, candidates, &bytes) {
+                        Ok(Some(path)) => path,
+                        Ok(None) => {
+                            let taken = no_unused_name(&dir, &name).to_string();
+                            return Err(stopped_after(&files, Some((None, taken.as_str())), rest));
+                        }
+                        Err(e) => {
+                            let failed_path = offered.borrow().clone();
+                            return Err(stopped_after(&files, Some((failed_path.as_deref(), e.to_string().as_str())), rest));
+                        }
+                    }
+                } else {
+                    match publish_new_output(&planned[k], &bytes) {
+                        Ok(()) => planned[k].clone(),
+                        Err(e) => return Err(stopped_after(&files, Some((Some(planned[k].as_path()), e.to_string().as_str())), rest)),
+                    }
+                };
+                files.push(path);
+            }
+            Ok(files)
+        };
+        match write_pages() {
+            Ok(files) => Ok(files.iter().map(|path| path.to_string_lossy().into_owned()).collect()),
+            Err(e) => {
+                // remove_dir takes an empty folder only, so no file is removed here.
+                if made_dir {
+                    let _ = std::fs::remove_dir(&dir);
                 }
-                path
-            };
-            files.push(path.to_string_lossy().into_owned());
-            Ok(())
-        });
-        if let Err(e) = outcome {
-            // Best effort: whatever can't be removed stays, and the error reported is the extraction's.
-            for path in &created {
-                let _ = std::fs::remove_file(path);
+                Err(e)
             }
-            if made_dir {
-                let _ = std::fs::remove_dir(&dir);
-            }
-            return Err(e);
         }
-        Ok(files)
     }
 
     pub(crate) fn doc_combine(&mut self, a: &Args) -> Result<Value> {
@@ -561,9 +600,12 @@ impl Automation {
         };
         let dir = self.resolve(a.str("out_dir")?, true)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let mut files = Vec::new();
+        // Every part's name is planned and checked before the first part is written: a name already
+        // in the folder refuses the split with nothing written, and each part is then published only
+        // if its name is still free (no part replaces a file).
+        let mut planned: Vec<(PathBuf, usize, usize)> = Vec::new();
         let mut used = std::collections::HashSet::new();
-        for (i, (first, last, bytes)) in parts.iter().enumerate() {
+        for (i, (first, last, _)) in parts.iter().enumerate() {
             let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
             let mut base = match titles.iter().find(|t| t.0 + 1 == *first) {
                 Some((_, t)) => format!("{stem}-{}", safe(t)),
@@ -581,10 +623,21 @@ impl Automation {
                 n += 1;
                 unique = format!("{base}-{n}.pdf");
             }
-            let path = child(&dir, &unique);
-            write_atomic(&path, bytes)?;
-            files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
+            planned.push((child(&dir, &unique), *first, *last));
         }
+        let paths: Vec<PathBuf> = planned.iter().map(|(path, _, _)| path.clone()).collect();
+        self.refuse_taken(&paths)?;
+        // A part that fails stops the split with a receipt: the parts before it are kept, not removed.
+        let mut written: Vec<PathBuf> = Vec::new();
+        for (k, ((path, _, _), (_, _, bytes))) in planned.iter().zip(parts.iter()).enumerate() {
+            if let Err(e) = publish_new_output(path, bytes) {
+                let reason = e.to_string();
+                return Err(stopped_after(&written, Some((Some(path.as_path()), reason.as_str())), &paths[k + 1..]));
+            }
+            written.push(path.clone());
+        }
+        let files: Vec<Value> =
+            planned.iter().map(|(path, first, last)| json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last })).collect();
         Ok(json!({ "files": files }))
     }
 }

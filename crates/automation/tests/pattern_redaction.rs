@@ -85,6 +85,8 @@ fn pattern_redaction_tools_remove_or_refuse_without_leaking_or_changing_undo() {
             let bytes = fixture(cell, partial, compressed, retained);
             assert!(saved_has_secret(bytes.clone()));
             std::fs::write(dir.path().join("input.pdf"), bytes).unwrap();
+            // Each run saves its own output: the file the run before left is not replaced by this one.
+            let _ = std::fs::remove_file(dir.path().join("redacted.pdf"));
             let mut automation = Automation::new().with_root(dir.path()).unwrap().with_clock(|| 1_700_000_000);
             let id = tool(&mut automation, "doc_open", json!({"path": "input.pdf"}))["doc"].as_u64().unwrap();
             tool(&mut automation, "redact_mark", json!({"doc": id, "page": 1, "rect": [30, 150, 215, 195]}));

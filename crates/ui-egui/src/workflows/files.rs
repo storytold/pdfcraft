@@ -602,7 +602,9 @@ impl PdfCraftApp {
     /// when the user chooses the folder. `after` never runs when writing fails or is cancelled.
     /// Every name must be a plain file name ([`is_plain_file_name`]); otherwise nothing is written
     /// and no folder is asked for. With `keep_existing`, a name already taken in the folder gets a
-    /// number instead of replacing that file.
+    /// number instead of replacing that file. Without it, every name is checked against the folder
+    /// (and the open documents' files) before the first write: if any is taken, nothing is written
+    /// and the notice lists them ([`names_taken`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn write_files_then(
         &mut self,
@@ -631,9 +633,21 @@ impl PdfCraftApp {
                 if let Some(id) = active {
                     app.remember_export_folder_of(id, doc_path, dir.clone());
                 }
-                for (name, bytes) in &named {
+                if !keep_existing {
+                    let names: Vec<String> = named.iter().map(|(name, _)| name.clone()).collect();
+                    let open: Vec<String> = app.session.docs().iter().filter_map(|doc| doc.path.clone()).collect();
+                    if let Some(refusal) = names_taken(app.host.files(), &dir, &names, &open) {
+                        app.notify(refusal);
+                        return;
+                    }
+                }
+                // The names written so far, as they were written (numbered where the requested name was taken).
+                let mut kept: Vec<String> = Vec::new();
+                for (index, (name, bytes)) in named.iter().enumerate() {
                     let files = app.host.files();
                     let target = if keep_existing { crate::actions_ui::free_name(files, &dir, name) } else { Ok(name.clone()) };
+                    // The name the write is tried under: none when no free name was found, so nothing was tried.
+                    let attempted = target.clone().ok();
                     let written = target.and_then(|target| {
                         let path = dir.join(target);
                         files.write(&path, bytes, WriteIntent::SaveAs).map(|taken_by_host| (path, taken_by_host)).map_err(|e| e.to_string())
@@ -643,9 +657,30 @@ impl PdfCraftApp {
                             if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
                                 Self::mark_written(&path, zone);
                             }
+                            kept.push(attempted.unwrap_or_else(|| name.clone()));
                         }
                         Err(e) => {
-                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e)]);
+                            // The files already written stay; the notice says how many, which were kept,
+                            // the name that failed, and which were not tried.
+                            let done = index.to_string();
+                            let total = named.len().to_string();
+                            let kept = if kept.is_empty() { "none".to_string() } else { kept.join(", ") };
+                            let rest: Vec<&str> = named[index + 1..].iter().map(|(n, _)| n.as_str()).collect();
+                            let rest = if rest.is_empty() { "none".to_string() } else { rest.join(", ") };
+                            let shown = dir.display().to_string();
+                            let failed = attempted.unwrap_or_else(|| name.clone());
+                            app.notify_fmt(
+                                "Wrote {done} of {total} files to {dir}; couldn't write {name}: {e}. Kept: {kept}. Not attempted: {rest}",
+                                &[
+                                    ("done", &done),
+                                    ("total", &total),
+                                    ("dir", &shown),
+                                    ("name", &failed),
+                                    ("e", &e),
+                                    ("kept", &kept),
+                                    ("rest", &rest),
+                                ],
+                            );
                             return;
                         }
                     }
@@ -987,6 +1022,40 @@ impl PdfCraftApp {
 /// A file that couldn't be read: its name and why.
 type Unread = (String, String);
 
+/// Why the files `names` can't all be written into `dir` without replacing something, as the notice
+/// says: a name already in the folder (a file, a folder or a link, even a dangling one), a name that
+/// is the file of a document open in the app (`open`, their paths), or a name given twice. `None`
+/// when every name is free. Checked before the first write, so a refusal writes nothing.
+pub(crate) fn names_taken(files: &dyn craft::host::Files, dir: &std::path::Path, names: &[String], open: &[String]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let taken: Vec<String> = names
+        .iter()
+        .filter(|name| {
+            let path = dir.join(name);
+            let in_folder = files.exists(&path) || std::fs::symlink_metadata(&path).is_ok();
+            let open_here = open.iter().any(|document| names_open_file(document, &path));
+            let repeated = !seen.insert(name.to_lowercase());
+            in_folder || open_here || repeated
+        })
+        .cloned()
+        .collect();
+    if taken.is_empty() {
+        return None;
+    }
+    let list = taken.join(", ");
+    let shown = dir.display().to_string();
+    Some(crate::i18n::fmt(
+        tl!("Nothing was written. These names are taken, by a file in {dir}, an open document or another name in this batch: {names}"),
+        &[("names", &list), ("dir", &shown)],
+    ))
+}
+
+/// Whether the path `open` of a document open in the app names the file at `path`: equal, or the
+/// same once both are resolved on disk.
+pub(crate) fn names_open_file(open: &str, path: &std::path::Path) -> bool {
+    craft::platform::open::same_file(std::path::Path::new(open), path, path.canonicalize().ok().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1023,6 +1092,33 @@ mod tests {
         app.process_picks(&egui::Context::default());
         assert_eq!(files.requests().len(), 1);
         assert_eq!(files.file(&out.join("x.pdf")).as_deref(), Some(&b"%PDF"[..]));
+    }
+
+    #[test]
+    fn a_batch_that_would_replace_a_file_writes_nothing() {
+        let out = PathBuf::from("/scripted/split");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]).with_file(out.join("notes.txt"), b"keep".to_vec()));
+        let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
+        let pdf = || Arc::new(b"%PDF".to_vec());
+        app.write_files(&[("part 1.pdf".into(), pdf()), ("notes.txt".into(), pdf())], "t");
+        app.process_picks(&egui::Context::default());
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t.contains("notes.txt")), "the refusal names the taken file: {said:?}");
+        assert!(files.file(&out.join("part 1.pdf")).is_none(), "the free name is not written either");
+        assert_eq!(files.file(&out.join("notes.txt")).as_deref(), Some(&b"keep"[..]), "the existing file is unchanged");
+    }
+
+    #[test]
+    fn names_taken_lists_only_what_a_batch_would_replace() {
+        let dir = PathBuf::from("/scripted/out");
+        let files = ScriptedFiles::new().with_file(dir.join("a.pdf"), b"x".to_vec());
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        let open = vec![dir.join("open.pdf").to_string_lossy().into_owned()];
+        assert!(super::names_taken(&files, &dir, &names(&["b.pdf", "c.pdf"]), &[]).is_none());
+        let refusal = super::names_taken(&files, &dir, &names(&["b.pdf", "a.pdf"]), &[]).expect("a.pdf is taken");
+        assert!(refusal.contains("a.pdf") && !refusal.contains("b.pdf"), "{refusal}");
+        assert!(super::names_taken(&files, &dir, &names(&["open.pdf"]), &open).is_some(), "an open document's file is taken");
+        assert!(super::names_taken(&files, &dir, &names(&["x.pdf", "X.pdf"]), &[]).is_some(), "a name given twice is taken");
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {

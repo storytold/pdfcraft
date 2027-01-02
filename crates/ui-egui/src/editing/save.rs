@@ -577,6 +577,14 @@ impl PdfCraftApp {
     /// the browser's downloads on the web.
     fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
         let dest_text = dest.to_string_lossy().into_owned();
+        // Another open document's file is no destination: writing there would replace the file
+        // under that document, and what it shows would no longer match what it holds.
+        let open_elsewhere =
+            self.session.docs().iter().any(|d| d.id != id && d.path.as_deref().is_some_and(|p| crate::workflows::files::names_open_file(p, dest)));
+        if open_elsewhere {
+            self.notify_fmt("Couldn't save {name}: another open document is that file.", &[("name", &dest_text)]);
+            return false;
+        }
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
         #[cfg(target_arch = "wasm32")]
         let Some(snapshot) = self.delivery_snapshot(id, bytes.clone()) else { return false };
@@ -808,6 +816,24 @@ mod delivery_tests {
                 assert!(!failed.load(Ordering::SeqCst));
             }
         }
+    }
+
+    /// Save As onto the file of another open document is refused, and that file is left as it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn save_as_onto_another_open_document_is_refused() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-save-open-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = dir.join("other.pdf");
+        std::fs::write(&other, b"other document").unwrap();
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let source = app.views[0].id;
+        app.open_bytes(&ctx, "other.pdf", Some(other.to_string_lossy().into_owned()), include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        assert!(!app.save_doc_to(&ctx, source, &other, SaveTarget::As), "another open document's file is no destination");
+        assert_eq!(std::fs::read(&other).unwrap(), b"other document");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn app() -> PdfCraftApp {

@@ -185,6 +185,29 @@ fn guarded(a: &mut Automation, tool: &str, args: &Value) -> std::result::Result<
         Ok(Ok(_)) => Ok(()),
         // Any ToolError is a good outcome: the agent is told what was wrong.
         Ok(Err(ToolError::UnknownTool(_) | ToolError::InvalidArgs(_) | ToolError::Failed(_))) => Ok(()),
+        // A partial write must still say what happened to every file: a message for the agent, and a
+        // receipt object for a program that carries `completed`, `failed` and `not_attempted`.
+        Ok(Err(ToolError::Partial { message, receipt })) => {
+            let mut missing = Vec::new();
+            if message.is_empty() {
+                missing.push("a non-empty message".to_string());
+            }
+            match receipt.as_object() {
+                None => missing.push("a receipt object".to_string()),
+                Some(obj) => {
+                    for key in ["completed", "failed", "not_attempted"] {
+                        if !obj.contains_key(key) {
+                            missing.push(format!("receipt.{key}"));
+                        }
+                    }
+                }
+            }
+            if missing.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("{tool} on {args} returned Partial without {}; receipt was {receipt}", missing.join(", ")))
+            }
+        }
         Err(panic) => {
             let what = panic
                 .downcast_ref::<&str>()

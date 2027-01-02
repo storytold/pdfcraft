@@ -209,7 +209,7 @@ impl<S: Sessions> McpServer<S> {
                     return Ok(match session.call(&inner, &inner_args) {
                         Ok(content) => tool_content(&inner, content),
                         Err(ToolError::UnknownTool(t)) => tool_error(&format!("unknown tool {t:?}; use tool_search to find the right name")),
-                        Err(e) => tool_error(&e.to_string()),
+                        Err(e) => tool_failure(&e),
                     });
                 }
                 if let Some(def) = crate::tools::find(name) {
@@ -231,7 +231,7 @@ impl<S: Sessions> McpServer<S> {
                 match session.call(name, &args) {
                     Ok(content) => Ok(tool_content(name, content)),
                     Err(ToolError::UnknownTool(t)) => Err((INVALID_PARAMS, format!("unknown tool {t:?}"))),
-                    Err(e) => Ok(tool_error(&e.to_string())),
+                    Err(e) => Ok(tool_failure(&e)),
                 }
             }
             "resources/list" => Ok(json!({ "resources": self.resource_list()? })),
@@ -425,6 +425,16 @@ fn tool_content(name: &str, content: Vec<Content>) -> Value {
 /// A failed tool call, as the agent should read it.
 fn tool_error(message: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+/// A failed tool call. A multi-file write that stopped part way also gives its receipt as
+/// `structuredContent` (the files kept, the one that failed, and those not attempted).
+fn tool_failure(error: &ToolError) -> Value {
+    let mut result = tool_error(&error.to_string());
+    if let ToolError::Partial { receipt, .. } = error {
+        result["structuredContent"] = receipt.clone();
+    }
+    result
 }
 
 /// The resource behind a `pdfcraft://` URI.

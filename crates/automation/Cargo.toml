@@ -21,6 +21,9 @@ pdfcraft-prc-render = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
 tempfile = "3.27"
+# File identity on Windows (volume serial and file index, as a hard link has): a safe API, already
+# in the tree through walkdir. Unlicense/MIT; the MIT option is on the deny allow list.
+same-file = "1"
 base64 = { version = "0.23", optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
 craft-mcp-server = { workspace = true, optional = true }

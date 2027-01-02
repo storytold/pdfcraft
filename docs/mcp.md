@@ -265,7 +265,10 @@ render_preview {"doc":1,"page":1,"max_side":512}
 Every tool has a title and the four MCP annotation hints. Unknown top-level argument keys return
 JSON-RPC `-32602`; command parameter keys that do not belong to the mapped task tool are ignored
 with warnings. Task failures and escaped tool panics return `isError: true`, and the server keeps
-serving. A failed batch includes per-step errors and is marked `isError: true`.
+serving. A failed batch includes per-step errors and is marked `isError: true`. A multi-file write
+(split, page extract to files, folder exports) that stops after some files were written also returns
+`isError: true` with `structuredContent` `{completed, failed: {path, reason}, not_attempted}`: the files
+written are kept, not removed, and a retry needs its names free.
 
 Exports complete synchronously. A call's `progressToken` and cancellation notifications are
 harmlessly ignored; the server does not provide background export progress or cancellation.

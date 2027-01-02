@@ -123,9 +123,11 @@ fn saving_a_pdf_keeps_the_destinations_extended_attributes() {
             assert_eq!(&bytes[..len], *value, "full={full}, {name}");
         }
     }
-    // Save As preserves the destination's metadata, not attributes from the open input file.
+    // Save As preserves the destination's metadata, not attributes from the open input file. The
+    // destination starts as the document's last-saved bytes, so the save may replace it. It is
+    // written from those bytes rather than copied, so no attribute of the input comes with it.
     let other = dir.join("other.pdf");
-    std::fs::write(&other, fixture(1)).unwrap();
+    std::fs::write(&other, std::fs::read(&target).unwrap()).unwrap();
     setxattr(&other, "com.pdfcraft.test", b"destination", XattrFlags::empty()).unwrap();
     ok(&mut a, "doc_save", json!({"doc": doc, "path": "other.pdf"}));
     let mut bytes = [0u8; 256];
@@ -5672,7 +5674,8 @@ trailer << /Root 1 0 R >>\n%%EOF",
                 ok(&mut a, "edit_undo", json!({"doc":doc}));
                 assert_eq!(ok(&mut a, "accessibility_figures", json!({"doc":doc})), figures);
             }
-            let name = if dirty { "dirty.pdf" } else { "clean.pdf" };
+            // Named per outer round: a round never overwrites a file an earlier round wrote in a session that did not open it.
+            let name = format!("{}-{annotation_owned}.pdf", if dirty { "dirty" } else { "clean" });
             ok(&mut a, "doc_save", json!({"doc":doc,"path":name,"full":true}));
             let saved = CosDocument::open(Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
             let saved_figures = pdfcraft_engine::a11y::figures(&saved);
@@ -7008,7 +7011,10 @@ fn creating_images_with_dpi_through_tools() {
     let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     std::fs::write(dir.join("scan.png"), png).unwrap();
     let mut a = auto(&dir);
-    for (dpi, width, height) in [(None, 72.0, 72.0), (Some(72.0), 300.0, 150.0), (Some(300.0), 72.0, 36.0)] {
+    // Each round writes its own file: a file another open document holds is never written over, and
+    // the earlier rounds keep theirs open.
+    for (round, (dpi, width, height)) in [(None, 72.0, 72.0), (Some(72.0), 300.0, 150.0), (Some(300.0), 72.0, 36.0)].into_iter().enumerate() {
+        let made = format!("made-{round}.pdf");
         let mut args = json!({ "from": "images", "paths": ["scan.png"] });
         if let Some(dpi) = dpi {
             args["dpi"] = json!(dpi);
@@ -7017,8 +7023,8 @@ fn creating_images_with_dpi_through_tools() {
         let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
         assert!((info["pages"][0]["width"].as_f64().unwrap() - width).abs() < 0.02);
         assert!((info["pages"][0]["height"].as_f64().unwrap() - height).abs() < 0.02);
-        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "made.pdf" }));
-        let reopened = ok(&mut a, "doc_open", json!({ "path": "made.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": made }));
+        let reopened = ok(&mut a, "doc_open", json!({ "path": made }))["doc"].as_u64().unwrap();
         let render = a.call("page_render", &json!({ "doc": reopened, "page": 1, "dpi": 72 })).unwrap();
         let Content::Png { width: w, height: h, .. } = &render[0] else { panic!("expected PNG") };
         assert!((*w as f64 - width).abs() <= 1.0 && (*h as f64 - height).abs() <= 1.0);
@@ -13584,13 +13590,15 @@ fn growable_xfa_text_paginates_after_fill_save_and_print() {
         ok(&mut a, "doc_export_data", json!({ "doc": doc, "path": "data.xml", "what": "fields" }));
         let data = std::fs::read_to_string(dir.join("data.xml")).unwrap();
         assert!(data.contains(text.trim_end()), "the full value remains in the datasets");
-        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+        // Each round writes its own files: a round never overwrites the last one's, which a new session did not open.
+        let (saved, printed_name) = (format!("saved-{scripted}.pdf"), format!("printed-{scripted}.pdf"));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": saved }));
         ok(&mut a, "doc_close", json!({ "doc": doc }));
-        let reopened = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }));
+        let reopened = ok(&mut a, "doc_open", json!({ "path": saved }));
         assert_eq!(reopened["pages"], 3);
         let doc = reopened["doc"].as_u64().unwrap();
-        ok(&mut a, "doc_print", json!({ "doc": doc, "path": "printed.pdf" }));
-        let printed = ok(&mut a, "doc_open", json!({ "path": "printed.pdf" }));
+        ok(&mut a, "doc_print", json!({ "doc": doc, "path": printed_name }));
+        let printed = ok(&mut a, "doc_open", json!({ "path": printed_name }));
         assert_eq!(printed["pages"], 3);
         let output = ok(&mut a, "text_extract", json!({ "doc": printed["doc"] }));
         let printed_text = output["pages"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap()).collect::<Vec<_>>().join("\n");
@@ -15169,6 +15177,9 @@ fn private_crops_with_nested_state_resize_save_reopen_through_tools() {
         let re = ok(&mut a, "doc_open", json!({"path":"out/resized.pdf"}))["doc"].as_u64().unwrap();
         assert_eq!(ok(&mut a, "page_images", json!({"doc":re,"page":1})), images);
         assert_eq!(a.call("page_render", &json!({"doc":re,"page":1,"dpi":72})).unwrap(), resized);
+        // The reopened copy is a second open document on out/resized.pdf: it is closed before the
+        // writer's next round saves that file again, as another open document is never written over.
+        ok(&mut a, "doc_close", json!({"doc":re}));
         ok(&mut a, "edit_undo", json!({"doc":doc}));
         assert_eq!(a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72})).unwrap(), pixels);
         assert_eq!(ok(&mut a, "page_images", json!({"doc":doc,"page":1})), original);
@@ -16436,7 +16447,7 @@ fn redacting_clipping_titles_does_not_flood_the_page() {
     let glyph = "500 0 0 0 500 700 d1\n0 0 500 700 re f\n";
     let glyph_stream = format!("<< /Length {} >>\nstream\n{glyph}endstream", glyph.len());
     // Partial redaction clears the portion of the shading under the mark.
-    for (mode, translated, suffix) in [
+    for (case, (mode, translated, suffix)) in [
         (0, false, ""),
         (4, false, ""),
         (5, false, ""),
@@ -16445,7 +16456,11 @@ fn redacting_clipping_titles_does_not_flood_the_page() {
         (7, true, ""),
         (7, false, "(MASK) Tj"),
         (7, false, "/T3 48 Tf (X) Tj"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Each case writes its own file: a case never saves over the copy an earlier case left open.
         let (transform, x, y) = if translated { ("1 0 0 1 250 350 cm", -178, 310) } else { ("", 72, 660) };
         let body = format!(
             "q {transform} BT /F1 48 Tf {mode} Tr {x} {y} Td (Title) Tj 1 0 0 1 280 660 Tm {suffix} ET /Blue sh Q BT /F1 12 Tf 72 600 Td (Body text) Tj ET"
@@ -16469,7 +16484,7 @@ fn redacting_clipping_titles_does_not_flood_the_page() {
         );
         ok(&mut a, "redact_mark", json!({"doc": doc, "page": 1, "rect": [60, 90, 200, 140]}));
         ok(&mut a, "redact_apply", json!({"doc": doc, "pages": [1]}));
-        let path = format!("redacted-{mode}-{translated}.pdf");
+        let path = format!("redacted-{case}-{mode}-{translated}.pdf");
         ok(&mut a, "doc_save", json!({"doc": doc, "path": path}));
         ok(&mut a, "doc_close", json!({"doc": doc}));
         let reopened = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
@@ -18650,7 +18665,7 @@ fn extract_page_ranges_refuse_invalid_selections_before_output() {
 }
 
 /// Once page 1 is extracted and deleted, the next page is page 1: its file must not replace the
-/// first one, the only copy left. If a page can't be written, no page is deleted and no file is left.
+/// first one, the only copy left. If a page can't be written, no page is deleted; the files already written are kept and named in the error's receipt.
 #[test]
 fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
     let dir = workdir("extract-separate-again");
@@ -18673,8 +18688,10 @@ fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
         std::fs::write(full.join(format!("b-page2 ({n}).pdf")), "").unwrap();
     }
     let args = json!({ "doc": doc, "subset": "all", "separate": true, "delete": true, "out_dir": "full" });
-    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Failed(ref message)) if message.contains("no unused output name")));
-    assert!(!full.join("b-page1.pdf").exists(), "the file of the first page is removed");
+    // The first page's file was written before the second page had no name left: it is kept and
+    // named in the receipt, not removed.
+    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Partial { ref message, .. }) if message.contains("no unused output name")));
+    assert!(full.join("b-page1.pdf").is_file(), "the file of the first page is kept");
     assert_eq!(std::fs::read_to_string(full.join("b-page2.pdf")).unwrap(), "keep");
     assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty, "no page is deleted");
 }
