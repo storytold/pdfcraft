@@ -326,7 +326,7 @@ const MONTHS: [[&str; 12]; 5] = [
 
 /// Abbreviations that may end in a full stop, in the languages of [`MONTHS`] ("Sept.", "Ağu", "Okt.",
 /// "déc."), and the Austrian names of January and February. Italian "set" is left out: it is an
-/// English word too.
+/// English word too. Italian comes last: the month-first form leaves it out.
 const MONTH_ABBREVIATIONS: [&[&str]; 5] = [
     &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"],
     &["oca", "şub", "mar", "nis", "may", "haz", "tem", "ağu", "eyl", "eki", "kas", "ara"],
@@ -358,13 +358,18 @@ fn word_at(s: &[char], i: usize, name: &str) -> Option<usize> {
 
 /// A month name or its abbreviation (optionally with a full stop) at `i`.
 fn month(s: &[char], i: usize) -> Option<usize> {
+    month_in(s, i, &MONTH_ABBREVIATIONS)
+}
+
+/// A month name, or an abbreviation from `abbreviations`, at `i`.
+fn month_in(s: &[char], i: usize, abbreviations: &[&[&str]]) -> Option<usize> {
     if word(i.checked_sub(1).and_then(|p| s.get(p))) {
         return None;
     }
     if let Some(n) = MONTHS.iter().flatten().filter_map(|m| word_at(s, i, m)).max() {
         return Some(n);
     }
-    let n = MONTH_ABBREVIATIONS.iter().copied().flatten().find_map(|m| word_at(s, i, m))?;
+    let n = abbreviations.iter().copied().flatten().find_map(|m| word_at(s, i, m))?;
     Some(if s.get(i + n) == Some(&'.') { n + 1 } else { n })
 }
 
@@ -434,7 +439,9 @@ fn date(s: &[char], i: usize) -> Option<usize> {
         return month_and_year(s, day).map(|end| end - i);
     }
     // "January 5, 2024" / "Jan. 5 2024" / "January 5th, 2024".
-    let m = month(s, i)?;
+    // Italian dates are written day first, and its short names ("gen", "mag", "ago") are English
+    // words too, so they do not start a date here: "Intel Core i7 gen 12 2024".
+    let m = month_in(s, i, &MONTH_ABBREVIATIONS[..MONTH_ABBREVIATIONS.len() - 1])?;
     let k = i + m + spaces(s, i + m);
     let d = number(s, k, 1, 2)?;
     let mut k2 = k + d + ordinal(s, k + d);
@@ -1257,7 +1264,7 @@ mod tests {
         ] {
             assert_eq!(found(Pattern::Date, &format!("Born {date}, in Rome.")), [date]);
         }
-        let none = "5th May, 12 of 2024, 5th Avenue 2024, 05-Jan/2024, 05-Jan-202, 5than May 2024, Problem set 12 2024, 105th May 2024";
+        let none = "5th May, 12 of 2024, 5th Avenue 2024, 05-Jan/2024, 05-Jan-202, 5than May 2024, Problem set 12 2024, 105th May 2024, Intel Core i7 gen 12 2024, mag 5 2024";
         assert_eq!(found(Pattern::Date, none), Vec::<String>::new());
     }
 
