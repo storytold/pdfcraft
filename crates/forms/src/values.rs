@@ -333,7 +333,9 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
             af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
             let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
-            let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
+            // PDFKit shows the default when /V is absent. An explicit empty string
+            // keeps a cleared field blank while preserving /DV for Reset Form.
+            let shadow = t.is_empty() && (!f.default.is_empty() || crate::author::ancestor_sets(doc, f.obj, b"V"));
             doc.update_dict(f.obj, |d| {
                 if t.is_empty() && !shadow {
                     d.remove(b"V");
