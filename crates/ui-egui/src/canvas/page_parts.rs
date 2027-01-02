@@ -576,7 +576,9 @@ impl Component for PageParts<'_> {
             if self.report.context.is_none() {
                 self.report.context = press.context;
             }
-            if hovered && self.report.hovered.is_none() {
+            // A model that is only named is the page itself to the pointer.
+            let named_only = part.hover_only && matches!(part.owner, Owner::Model3d { .. });
+            if hovered && !named_only && self.report.hovered.is_none() {
                 self.report.hovered = Some((part.owner, part.page));
             }
             if press.phase.is_press() && self.report.press.is_none() {

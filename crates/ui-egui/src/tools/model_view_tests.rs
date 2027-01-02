@@ -22,15 +22,21 @@ fn pdf(subtype: &str, hex: &str, extra: &str) -> Vec<u8> {
 
 /// A page for each of `extras`, as [`pdf`] has it, all showing the same model stream.
 fn pages(subtype: &str, hex: &str, extras: &[&str]) -> Vec<u8> {
+    stacks(subtype, hex, &extras.iter().map(|extra| (*extra, 1)).collect::<Vec<_>>())
+}
+
+/// A page for each of `extras`, as [`pages`] has it, with so many of its annotation, one over another.
+fn stacks(subtype: &str, hex: &str, extras: &[(&str, usize)]) -> Vec<u8> {
     let kids: String = (0..extras.len()).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect();
     let mut objs = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         format!("<< /Type /Pages /Kids [{kids}] /Count {} /MediaBox [0 0 200 300] >>", extras.len()),
         format!("<< /Type /3D /Subtype /{subtype} /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1),
     ];
-    for (i, extra) in extras.iter().enumerate() {
-        objs.push(format!("<< /Type /Page /Parent 2 0 R /Annots [{} 0 R] >>", 5 + 2 * i));
-        objs.push(format!("<< /Type /Annot /Subtype /3D /Rect [20 20 180 180] /3DD 3 0 R {extra} >>"));
+    for (i, (extra, count)) in extras.iter().enumerate() {
+        let annot = format!("<< /Type /Annot /Subtype /3D /Rect [20 20 180 180] /3DD 3 0 R {extra} >>");
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /Annots [{} 0 R {}] >>", 5 + 2 * i, annot.repeat(count - 1)));
+        objs.push(annot);
     }
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -179,7 +185,7 @@ fn a_model_waits_for_its_click_and_the_page_keeps_its_poster_until_then() {
     assert!(matches!(models(&h).shown(MODEL), Shown::Loading), "the window goes on while it is read");
     settle(&mut h, &jobs);
     assert!(shows(&h));
-    h.get_by_label("3D model (PRC)");
+    h.get_by_label_contains("3D model (PRC): the arrow keys turn it");
 }
 
 #[test]
@@ -297,6 +303,29 @@ fn other_tools_pass_over_a_model() {
     drag(&mut h, from, to, PointerButton::Primary, Modifiers::NONE);
     settle(&mut h, &jobs);
     assert_eq!(camera(&h), home);
+    h.get_by_label("3D model (PRC)");
+}
+
+/// A model in a format that can't be shown is a Tab stop that says why; Enter on it reads nothing.
+#[test]
+fn a_u3d_model_says_why_it_does_not_show_to_the_keyboard_and_a_screen_reader() {
+    let (mut h, jobs) = open(pdf("U3D", "553344", ""));
+    settle(&mut h, &jobs);
+    h.get_by_label("3D model (U3D): PdfCraft can't show U3D models yet");
+    for _ in 0..200 {
+        if models(&h).is_focused(MODEL) {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(models(&h).is_focused(MODEL), "Tab reaches the model");
+    h.key_press(Key::Enter);
+    settle(&mut h, &jobs);
+    assert!(models(&h).models.is_empty());
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert!(!models(&h).is_focused(MODEL), "Tab leaves it");
 }
 
 #[test]
@@ -427,4 +456,73 @@ fn a_drag_follows_the_pointer_on_a_turned_page() {
     assert_eq!(frame.offset(pos2(200.0, 250.0)), [0.0, -0.0]);
     let [right, up] = frame.offset(pos2(300.0, 400.0));
     assert!((right - 0.75).abs() < 1e-6 && (up - 0.5).abs() < 1e-6);
+}
+
+/// Models that show themselves are read one after another, and no more of them once those in view hold all they may: the
+/// rest keep their poster until they are clicked.
+#[test]
+fn models_that_show_themselves_stop_at_the_room_there_is() {
+    let (mut h, jobs) = open(stacks("PRC", TRIANGLE, &[(&format!("{TOP} {AT_ONCE}"), 4)]));
+    for _ in 0..50 {
+        let loading = models(&h).models.values().filter(|m| matches!(m.state, State::Loading)).count();
+        assert!(loading <= 1, "{loading} at a time");
+        if models(&h).models.len() == 2 {
+            break;
+        }
+        jobs.run_all();
+        h.run_steps(1);
+    }
+    let views = &mut h.state_mut().views[0].session.models;
+    let first = views.models.values_mut().find_map(|m| if let State::Ready(view) = &mut m.state { Some(view) } else { None });
+    let scene = &mut first.expect("the first is read before the second is asked for").scene;
+    let Scene { bounds, reach, hash, bytes, .. } = **scene;
+    assert!(bytes > 0 && bytes < 10_000, "{bytes}");
+    *scene = Arc::new(Scene { meshes: scene.meshes.clone(), bounds, reach, hash, bytes: MAX_SCENE_BYTES });
+    settle(&mut h, &jobs);
+    assert_eq!(models(&h).models.len(), 2, "the one being read, and no more");
+    let waiting = (0..4).map(|i| (0, i)).filter(|key| matches!(models(&h).shown(*key), Shown::Poster)).count();
+    assert_eq!(waiting, 2);
+    // The one on top takes the click.
+    let middle = at(&h, 100.0, 100.0);
+    click(&mut h, middle);
+    settle(&mut h, &jobs);
+    assert!(matches!(models(&h).shown((0, 3)), Shown::Picture(_)), "the reader's click shows one all the same");
+}
+
+/// However many models lie in view and however far in the page is zoomed, their pictures keep to one limit together.
+#[test]
+fn the_pictures_in_view_share_one_limit() {
+    let (mut h, jobs) = open(stacks("PRC", TRIANGLE, &[(&format!("{TOP} {AT_ONCE}"), 20)]));
+    let sides = |h: &App| models(h).models.values().filter_map(|m| m.asked).map(|look| look.size).collect::<Vec<_>>();
+    for _ in 0..100 {
+        if sides(&h).len() == 20 {
+            break;
+        }
+        jobs.run_all();
+        h.run_steps(1);
+    }
+    assert_eq!(sides(&h), [[427, 427]; 20], "at their own size while there is room");
+    // Asked for alone: the pictures are not drawn here.
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "zoom", "1600").unwrap();
+    h.run_steps(40);
+    assert_eq!(sides(&h), [[1024, 1024]; 20]);
+}
+
+#[test]
+fn the_models_out_of_view_are_let_go_when_they_hold_too_much() {
+    let (mut h, _jobs) = showing();
+    let views = &mut h.state_mut().views[0].session.models;
+    let State::Ready(view) = &views.models[&MODEL].state else { panic!("it shows") };
+    let (meshes, bounds, reach, hash, home) = (view.scene.meshes.clone(), view.scene.bounds, view.scene.reach, view.scene.hash, view.home);
+    let scene = Arc::new(Scene { meshes, bounds, reach, hash, bytes: MAX_SCENE_BYTES });
+    for page in 1..=3_u8 {
+        let state = State::Ready(Box::new(View { scene: Arc::clone(&scene), orbit: home, home }));
+        views.models.insert((page.into(), 0), Model { state, seen: page.into(), ..Model::new(0) });
+    }
+    views.models.get_mut(&MODEL).unwrap().seen = 4.0;
+    views.forget_old(4.0);
+    let mut kept: Vec<_> = views.models.keys().copied().collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [MODEL, (3, 0)], "the last one seen, and the one in view");
 }

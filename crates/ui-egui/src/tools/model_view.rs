@@ -2,6 +2,8 @@
 //! jobs into its annotation's box, and turned, moved and zoomed there with the Select tool or the keyboard.
 //!
 //! A model shows when its file says to (`/3DA`), or once the reader clicks it; until then the page keeps its poster.
+//! Those that show themselves do so one after another and only while there is room ([`MAX_SCENE_BYTES`]), and the
+//! pictures in view share [`MAX_PICTURE_PIXELS`], so a file of a thousand models can't fill the memory.
 //! The page parts ([`parts`]) take the presses, the wheel and the keys; [`ModelViews`] moves the camera
 //! ([`Orbit`]) by them and asks for the picture; the page overlays paint it.
 
@@ -28,6 +30,11 @@ const MAX_MOVING_SIDE: f32 = 800.0;
 const SETTLE: f64 = 0.25;
 /// How many models out of view are kept, so scrolling back to one shows it as it was left.
 const KEPT_OUT_OF_VIEW: usize = 4;
+/// How much the models in view may hold, in bytes of their meshes, for another one to show itself: past it they wait
+/// for a click. Also how much is held with those out of view, but for the last one seen.
+const MAX_SCENE_BYTES: usize = 512 << 20;
+/// How many pixels the pictures in view have together, at 4 bytes each: past it all of them are drawn coarser.
+const MAX_PICTURE_PIXELS: f32 = (64 << 20) as f32;
 /// What one press of an arrow turns, in radians, and moves, in picture heights; and what `+` magnifies.
 const TURN_STEP: f64 = std::f64::consts::PI / 12.0;
 const MOVE_STEP: f64 = 0.1;
@@ -106,6 +113,8 @@ struct Scene {
     reach: f64,
     /// The hash of the stream it was read from.
     hash: u64,
+    /// What its meshes hold.
+    bytes: usize,
 }
 
 struct Model {
@@ -170,6 +179,15 @@ impl Shown<'_> {
     }
 }
 
+/// What a model of `format` is called.
+pub(crate) fn title(format: Format3d) -> &'static str {
+    match format {
+        Format3d::Prc => tl!("3D model (PRC)"),
+        Format3d::U3d => tl!("3D model (U3D)"),
+        Format3d::Unknown => tl!("3D model"),
+    }
+}
+
 /// Where a model's box is on screen: its corners as it is drawn upright, clockwise from its top left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Frame {
@@ -195,6 +213,13 @@ impl Frame {
     fn size(&self) -> Vec2 {
         let [tl, tr, _, bl] = self.corners;
         Vec2::new((tr - tl).length(), (bl - tl).length())
+    }
+
+    /// It with every side moved out by `by` points.
+    pub(crate) fn grown(self, by: f32) -> Frame {
+        let [tl, tr, br, bl] = self.corners;
+        let (right, down) = ((tr - tl).normalized() * by, (bl - tl).normalized() * by);
+        Frame { corners: [tl - right - down, tr + right - down, br + right + down, bl - right + down], ..self }
     }
 
     /// `by`, a move on screen, as picture heights right and down.
@@ -346,19 +371,18 @@ impl ModelViews {
     ) {
         let now = ctx.input(|i| i.time);
         self.check_edits(doc);
-        for (annot, _) in in_view.iter().filter(|(annot, _)| annot.format == Format3d::Prc) {
-            let key = (annot.page, annot.index);
-            if annot.activates_itself && !self.models.contains_key(&key) {
-                self.activate(key);
-            }
-            if let Some(model) = self.models.get_mut(&key) {
+        for (annot, _) in in_view {
+            if let Some(model) = self.models.get_mut(&(annot.page, annot.index)) {
                 model.seen = now;
             }
         }
         self.take_reads(&doc.info.annots_3d);
+        self.show_next(in_view, now);
         self.ask_reads(doc, jobs, wake);
         self.take_draws(ctx);
         let scale = ctx.pixels_per_point();
+        let ready = |annot: &Annot3d| matches!(self.models.get(&(annot.page, annot.index)), Some(Model { state: State::Ready(_), .. }));
+        let most = MAX_SIDE * share(in_view.iter().filter(|(annot, _)| ready(annot)).map(|(_, frame)| frame.size() * scale));
         for (annot, frame) in in_view {
             let Some(model) = self.models.get_mut(&(annot.page, annot.index)) else { continue };
             let State::Ready(view) = &model.state else { continue };
@@ -366,7 +390,7 @@ impl ModelViews {
             if now < model.moving_until {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(model.moving_until - now));
             }
-            let look = match view.look(annot, frame, scale, moving) {
+            let look = match view.look(annot, frame, scale, most, moving) {
                 Ok(look) => look,
                 Err(why) => {
                     model.state = State::Failed(why);
@@ -386,6 +410,25 @@ impl ModelViews {
         self.forget_old(now);
         if let Some(queue) = &self.draws {
             queue.reprioritize(|id, priority| self.models.values().any(|m| m.id == *id).then_some(priority));
+        }
+    }
+
+    /// Starts on the next model in view that shows itself: one at a time, and only while those in view leave room.
+    fn show_next(&mut self, in_view: &[(&Annot3d, Frame)], now: f64) {
+        let mut held = 0;
+        for model in self.models.values().filter(|m| m.seen == now) {
+            if matches!(model.state, State::Loading) {
+                return;
+            }
+            held += model.bytes();
+        }
+        if held >= MAX_SCENE_BYTES {
+            return;
+        }
+        let waiting = in_view.iter().filter(|(annot, _)| annot.format == Format3d::Prc && annot.activates_itself);
+        if let Some(key) = waiting.map(|(annot, _)| (annot.page, annot.index)).find(|key| !self.models.contains_key(key)) {
+            let model = Model { seen: now, ..Model::new(take_id(&mut self.next_id)) };
+            self.models.insert(key, model);
         }
     }
 
@@ -466,12 +509,17 @@ impl ModelViews {
         }
     }
 
-    /// Lets go of the models longest out of view, past the few kept.
+    /// Lets go of the models longest out of view, past the few kept and the room there is. The last one seen stays
+    /// whatever it holds.
     fn forget_old(&mut self, now: f64) {
         let mut away: Vec<_> = self.models.iter().filter(|(_, m)| m.seen < now).map(|(key, m)| (*key, m.seen)).collect();
         away.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (key, _) in away.into_iter().skip(KEPT_OUT_OF_VIEW) {
-            self.models.remove(&key);
+        let mut held: usize = self.models.values().filter(|m| m.seen >= now).map(Model::bytes).sum();
+        for (nth, (key, _)) in away.into_iter().enumerate() {
+            held += self.models.get(&key).map_or(0, Model::bytes);
+            if nth >= KEPT_OUT_OF_VIEW || nth > 0 && held > MAX_SCENE_BYTES {
+                self.models.remove(&key);
+            }
         }
     }
 
@@ -482,6 +530,19 @@ impl ModelViews {
         let look = model.asked?;
         Some((look.camera, model.drawn == model.asked))
     }
+}
+
+/// What share of [`MAX_SIDE`] the pictures of boxes of `sizes`, in pixels, may have for all of them to keep to
+/// [`MAX_PICTURE_PIXELS`]. It goes by halves, so that one more model seldom has the others drawn again.
+fn share(sizes: impl Iterator<Item = Vec2>) -> f32 {
+    let sizes: Vec<Vec2> = sizes.collect();
+    let pixels =
+        |most: f32| -> f32 { sizes.iter().map(|size| (*size * (most / size.max_elem()).min(1.0)).max(Vec2::splat(1.0))).map(|s| s.x * s.y).sum() };
+    let mut share = 1.0;
+    while MAX_SIDE * share > 1.0 && pixels(MAX_SIDE * share) > MAX_PICTURE_PIXELS {
+        share /= 2.0;
+    }
+    share
 }
 
 fn take_id(next: &mut u64) -> u64 {
@@ -523,6 +584,11 @@ impl Model {
             State::Loading | State::Failed(_) => None,
         }
     }
+
+    /// What its meshes hold.
+    fn bytes(&self) -> usize {
+        self.scene().map_or(0, |scene| scene.bytes)
+    }
 }
 
 impl View {
@@ -554,11 +620,12 @@ impl View {
         self.orbit.zoom_at(&self.scene.bounds, self.scene.reach, frame.aspect, factor, offset);
     }
 
-    /// The picture of the model for `frame` at `scale` pixels per point: coarser while it moves.
-    fn look(&self, annot: &Annot3d, frame: &Frame, scale: f32, moving: bool) -> Result<Look, String> {
+    /// The picture of the model for `frame` at `scale` pixels per point, its longest side at `most` pixels: coarser
+    /// while it moves.
+    fn look(&self, annot: &Annot3d, frame: &Frame, scale: f32, most: f32, moving: bool) -> Result<Look, String> {
         let camera = self.orbit.camera(&self.scene.bounds, self.scene.reach, frame.aspect).map_err(|e| e.to_string())?;
         let side = frame.size() * scale;
-        let most = if moving { MAX_MOVING_SIDE } else { MAX_SIDE };
+        let most = if moving { most.min(MAX_MOVING_SIDE) } else { most };
         let fit = (most / side.max_elem()).min(1.0);
         // At least 1 and at most `MAX_SIDE`, so the casts are exact.
         let size = [side.x, side.y].map(|v| (v * fit).round().clamp(1.0, MAX_SIDE) as u32);
@@ -587,7 +654,8 @@ impl Scene {
         let meshes = assemble(&prc).map_err(|e| Unreadable::Because(e.to_string()))?;
         let bounds = Bounds::of(&meshes).ok_or(Unreadable::Empty)?;
         let reach = reach(&meshes, &bounds);
-        Ok(Read::New(Arc::new(Scene { meshes, bounds, reach, hash })))
+        let bytes = meshes.iter().map(bytes_of).sum();
+        Ok(Read::New(Arc::new(Scene { meshes, bounds, reach, hash, bytes })))
     }
 
     fn draw(&self, look: &Look) -> Result<ColorImage, String> {
@@ -596,6 +664,20 @@ impl Scene {
         let image = render(&self.meshes, &look.camera, &options).map_err(|e| e.to_string())?;
         Ok(ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba))
     }
+}
+
+/// What `placed` holds, in bytes.
+fn bytes_of(placed: &WorldMesh) -> usize {
+    let mesh = &placed.mesh;
+    size_of::<WorldMesh>()
+        + size_of_val(mesh.positions.as_slice())
+        + size_of_val(mesh.triangles.as_slice())
+        + size_of_val(mesh.faces.as_slice())
+        + size_of_val(mesh.normals.as_slice())
+        + size_of_val(mesh.triangle_normals.as_slice())
+        + size_of_val(mesh.triangle_styles.as_slice())
+        + size_of_val(mesh.uvs.as_slice())
+        + placed.triangle_colours.as_deref().map_or(0, size_of_val)
 }
 
 /// A PDF 3D view's projection as the renderer's lens.
@@ -612,17 +694,36 @@ fn lens(p: Projection3d) -> ViewLens {
     }
 }
 
-/// The parts of the PRC models on `page`: Tab stops a click shows, and that take drags once they show. The one with
-/// the key focus takes the wheel while the `pointer` is over it; anywhere else the wheel scrolls the page.
-pub(crate) fn parts(views: &ModelViews, info: &DocInfo, page: usize, xf: &PageXform, pointer: Option<Pos2>) -> Vec<PagePart> {
-    let models = info.annots_3d.iter().filter(|m| m.page == page && m.format == Format3d::Prc);
+/// The parts of the models on `page`. With the Select tool (`select`) those of PRC models are Tab stops a click shows,
+/// and that take drags once they show; the one with the key focus takes the wheel while the `pointer` is over it, and
+/// anywhere else the wheel scrolls the page. A model in another format is a Tab stop that says why it can't be shown.
+/// Under another tool the parts only name the models to a screen reader.
+pub(crate) fn parts(views: &ModelViews, info: &DocInfo, page: usize, xf: &PageXform, pointer: Option<Pos2>, select: bool) -> Vec<PagePart> {
+    let models = info.annots_3d.iter().filter(|m| m.page == page);
     models
         .filter_map(|model| {
             let key = (page, model.index);
             let frame = Frame::of(model, info, xf)?;
             // Only the part of it on its page: a box can reach past the page's edge.
             let bounds = egui::Rect::from_points(&frame.corners).intersect(xf.rect);
-            let part = PagePart::new(Owner::Model3d { index: model.index }, page, HitShape::Rect(bounds), PageLayer::Model).focusable();
+            let part = PagePart::new(Owner::Model3d { index: model.index }, page, HitShape::Rect(bounds), PageLayer::Model);
+            let shown = views.shown(key);
+            let notice = match shown {
+                // The tip says it for the pointer alone, and goes once the model has the focus.
+                Shown::Picture(_) if select => {
+                    tl!("the arrow keys turn it, Shift+arrows move it, + and - zoom, Home goes back to the first view").to_owned()
+                }
+                _ => shown.notice(model.format),
+            };
+            let title = title(model.format);
+            let part = part.named(if notice.is_empty() { title.to_owned() } else { format!("{title}: {notice}") });
+            if !select {
+                return Some(part.hover_only());
+            }
+            let part = part.focusable();
+            if model.format != Format3d::Prc {
+                return Some(part.hover_only());
+            }
             let part = match views.models.get(&key) {
                 Some(Model { state: State::Ready(_), grabbed, .. }) => {
                     let part = part.cursor(if grabbed.is_some() { CursorIcon::Grabbing } else { CursorIcon::Grab });
@@ -635,9 +736,6 @@ pub(crate) fn parts(views: &ModelViews, info: &DocInfo, page: usize, xf: &PageXf
                 }
                 _ => part.cursor(CursorIcon::PointingHand).passes_drag(),
             };
-            let notice = views.shown(key).notice(model.format);
-            let title = tl!("3D model (PRC)");
-            let part = part.named(if notice.is_empty() { title.to_owned() } else { format!("{title}: {notice}") });
             // One not shown, loading or failed has nothing to zoom: the page scrolls.
             let ready = matches!(views.models.get(&key), Some(Model { state: State::Ready(_), .. }));
             let zooms = ready && views.is_focused(key) && pointer.is_some_and(|at| bounds.contains(at));

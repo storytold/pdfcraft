@@ -1270,7 +1270,7 @@ struct BodyOut {
     link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
 }
 
-/// The part list of a pass, in paint order: pictures, paragraphs and added items, 3D models (only under Select), links
+/// The part list of a pass, in paint order: pictures, paragraphs and added items, 3D models (only named but under Select), links
 /// and text links (only under Select and Link), comments and fields (only under Select), sign tabs (painted over their fields), then prepare fields,
 /// selected objects and the frame band. A later part outranks an earlier one of the same layer, so this order is the
 /// stacking order hit testing ranks on.
@@ -1300,11 +1300,10 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
             parts.extend(crate::content_ui::page_parts(session, cx.doc, placed.page, placed));
         }
     }
-    if cx.tool == QuickTool::Select && !cx.preparing {
-        let pointer = ui.input(|i| i.pointer.hover_pos());
-        for placed in body.pages {
-            parts.extend(model_view::parts(&session.models, cx.info, placed.page, &geo.xform_of(placed), pointer));
-        }
+    let select = cx.tool == QuickTool::Select && !cx.preparing;
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    for placed in body.pages {
+        parts.extend(model_view::parts(&session.models, cx.info, placed.page, &geo.xform_of(placed), pointer, select));
     }
     if matches!(cx.tool, QuickTool::Select | QuickTool::Link) {
         links_of(session, cx, body).parts(&mut parts);
@@ -1767,7 +1766,9 @@ fn model_input(ui: &egui::Ui, session: &mut PageSession, cx: &PageBodyCx<'_>, bo
     if cx.tool != QuickTool::Select || cx.preparing {
         session.models.let_go();
     }
-    if let Some((Owner::Model3d { index }, page)) = parts.activated {
+    if let Some((Owner::Model3d { index }, page)) = parts.activated
+        && cx.info.annots_3d.iter().any(|m| (m.page, m.index) == (page, index) && m.format == pdfcraft_render::Format3d::Prc)
+    {
         session.models.activate((page, index));
     }
     if let Some((Owner::Model3d { index }, page, step)) = parts.model_step

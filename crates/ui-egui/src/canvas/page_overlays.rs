@@ -34,6 +34,8 @@ const FLASH_SECONDS: f64 = 1.6;
 /// How much of its colour a compare mark paints with, as an opacity beside [`FLASH_SECONDS`]: the mark's colour is
 /// data, so its fade is a documented constant of the overlay, and it tints the page without hiding what it marks.
 const COMPARE_SHARE: f32 = 0.28;
+/// How far past its box a 3D model's picture reaches, in points.
+const POSTER_EDGE: f32 = 1.0;
 
 /// What a link family does with a click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -698,10 +700,12 @@ impl PageOverlays<'_> {
             let key = (model.page, model.index);
             let shown = self.models.map_or(Shown::Poster, |models| models.shown(key));
             let focused = self.models.is_some_and(|models| models.is_focused(key));
-            draw.clipped(visible, |draw| {
+            // A picture reaches over the pixels its box's edges share with the page, where a frame round the poster shows.
+            let over = if matches!(shown, Shown::Picture(_)) { POSTER_EDGE } else { 0.0 };
+            draw.clipped(rect.expand(over).intersect(self.xf.rect).intersect(self.view), |draw| {
                 let outline = PaintShape::Rect(rect, CornerRadius::same(2));
                 if let (Shown::Picture(texture), Some(frame)) = (&shown, Frame::of(model, info, &self.xf)) {
-                    draw.texture_quad(frame.corners, *texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+                    draw.texture_quad(frame.grown(over).corners, *texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
                     // The one the keys and the wheel go to.
                     if focused {
                         draw.stroke(&outline, StrokeWidth::Thick, DataColor::new(accent));
@@ -719,11 +723,6 @@ impl PageOverlays<'_> {
                 if visible.width() < 120.0 || visible.height() < 48.0 || !asked {
                     return;
                 }
-                let title = match model.format {
-                    pdfcraft_render::Format3d::Prc => tl!("3D model (PRC)"),
-                    pdfcraft_render::Format3d::U3d => tl!("3D model (U3D)"),
-                    pdfcraft_render::Format3d::Unknown => tl!("3D model"),
-                };
                 let notice = shown.notice(model.format);
                 // Two centred lines, each elided to the visible part's width rather than cut.
                 let line = visible.shrink2(Vec2::new(4.0, 0.0));
@@ -731,7 +730,9 @@ impl PageOverlays<'_> {
                 let upper = Rect::from_min_max(pos2(line.left(), mid - 24.0), pos2(line.right(), mid));
                 let lower = Rect::from_min_max(pos2(line.left(), mid), pos2(line.right(), mid + 24.0));
                 // Document text: its colours are data, following the paper.
-                let title = [DocRun::new(title.to_string(), FontRef::proportional(), 14.0, DataColor::new(accent)).bold()];
+                let title =
+                    [DocRun::new(crate::tools::model_view::title(model.format).to_owned(), FontRef::proportional(), 14.0, DataColor::new(accent))
+                        .bold()];
                 let notice = [DocRun::new(notice, FontRef::proportional(), 11.0, DataColor::new(note))];
                 let centred = |runs| DocText { align: HAlign::Center, ..DocText::new(runs).elide() };
                 draw.doc(Rect::from_min_max(pos2(upper.left(), upper.bottom() - 20.0), upper.max), &centred(&title));
