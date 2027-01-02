@@ -11072,6 +11072,30 @@ fn an_xfa_form_converts_to_a_static_form_that_keeps_its_fields() {
     assert_eq!(value(&s, id, "total"), vec!["15".to_string()]);
 }
 
+#[test]
+fn formcalc_dates_follow_the_configured_locale_unless_overridden() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<config xmlns="http://www.xfa.org/schema/xci/3.0/"><common><locale>en_GB</locale></common></config>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea w="7in" h="10in"/></pageArea></pageSet>
+ <field name="today" w="3in" h="0.3in"><ui><textEdit/></ui><calculate><script>Num2Date(45350)</script></calculate></field>
+ <field name="tomorrow" w="3in" h="0.3in"><ui><textEdit/></ui>
+  <calculate><script>Num2Date(Date2Num("29 Feb 2024") + 1, DateFmt(3))</script></calculate></field>
+ <subform name="us" locale="en_US" layout="tb">
+  <field name="inherited" w="3in" h="0.3in"><ui><textEdit/></ui><calculate><script>Num2Date(45350)</script></calculate></field>
+  <field name="explicit" w="3in" h="0.3in"><ui><textEdit/></ui>
+   <calculate><script>Num2Date(45350, DateFmt(1, "en_GB"))</script></calculate></field>
+ </subform>
+</subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("dates.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let value = |name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(value("today"), ["29 Feb 2024"]);
+    assert_eq!(value("tomorrow"), ["1 March 2024"]);
+    assert_eq!(value("inherited"), ["Feb 29, 2024"]);
+    assert_eq!(value("explicit"), ["29/02/2024"]);
+}
+
 /// A dynamic XFA form scripted in FormCalc runs as the JavaScript one does.
 #[test]
 fn dynamic_xfa_forms_run_formcalc_scripts() {

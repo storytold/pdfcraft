@@ -1822,6 +1822,11 @@ mod formcalc {
     #[test]
     fn date_pictures_render_the_weekday_letters() {
         assert_eq!(calc(r#"Num2Date(45350, DateFmt(4))"#), "Thursday, February 29, 2024");
+        for locale in ["en_GB", "en-GB", "en_gb", "EN-gB"] {
+            let picture = format!(r#"DateFmt(2, "{locale}")"#);
+            assert_eq!(calc(&format!(r#"Date2Num("29 Feb 2024", {picture})"#)), "45350");
+            assert_eq!(calc(&format!("Num2Date(45350, {picture})")), "29 Feb 2024");
+        }
         assert_eq!(calc(r#"Num2Date(45350, "EEE, YYYY-MM-DD")"#), "Thu, 2024-02-29");
         assert_eq!(calc(r#"Num2Date(45350, "EEEE")"#), "Thursday");
         assert_eq!(calc(r#"Num2Date(45350, "E")"#), "5");
