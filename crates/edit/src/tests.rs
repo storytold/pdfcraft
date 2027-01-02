@@ -431,6 +431,35 @@ fn removing_one_headers_bates_leaves_a_shared_stream_of_another_header_alone() {
 }
 
 #[test]
+fn bates_removal_refuses_when_a_bates_mark_records_settings_it_cannot_read() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut changed = 0;
+    for o in crate::place::content_list(&doc, &page) {
+        let Some(r) = o.as_ref() else { continue };
+        if !crate::apply::is_bates(&doc, &o) {
+            continue;
+        }
+        let settings = match &*doc.resolve(&o) {
+            Object::Stream(s) => s.dict.get(crate::marks::SETTINGS_KEY).cloned(),
+            _ => None,
+        }
+        .expect("a live Bates stream records its settings");
+        let mut broken = HeaderFooter::from_object(&doc, &settings).unwrap();
+        broken.text[1] = "\u{1F600}".into();
+        let broken = broken.to_object();
+        doc.update_dict(r, |d| d.set(crate::marks::SETTINGS_KEY.to_vec(), broken.clone())).unwrap();
+        changed += 1;
+    }
+    assert!(changed >= 1);
+    let before = streams(&doc, 0);
+    let err = remove_bates(&mut doc, &[0]).unwrap_err().to_string();
+    assert!(err.contains("can't read"), "{err}");
+    assert_eq!(streams(&doc, 0), before, "nothing is removed when the settings can't be read");
+}
+
+#[test]
 fn headers_without_the_bates_key_survive_remove_bates() {
     let mut doc = fixture();
     let page = pdfcraft_model::pages(&doc)[0].clone();
@@ -606,7 +635,7 @@ fn settings_a_file_makes_up_are_not_listed() {
         ("a million boxes", Box::new(|_, d| d.set(b"Text".to_vec(), Object::Array(vec![Object::Null; 1_000_000])))),
         ("a box too long", Box::new(move |_, d| d.set(b"Text".to_vec(), texts(vec![&b""[..], &long[..], &b""[..], &b""[..], &b""[..], &b""[..]])))),
         ("no text", Box::new(move |_, d| d.set(b"Text".to_vec(), texts(vec![&b""[..]; 6])))),
-        ("undrawable", Box::new(|_, d| d.set(b"Text".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::text("中")); 6])))),
+        ("undrawable", Box::new(|_, d| d.set(b"Text".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::text("\u{0007}")); 6])))),
         ("size not a number", Box::new(|_, d| d.set(b"Size".to_vec(), Object::Real(f64::NAN)))),
         ("size too big", Box::new(|_, d| d.set(b"Size".to_vec(), Object::Real(300.0)))),
         ("a negative margin", Box::new(|_, d| d.set(b"Margins".to_vec(), Object::Array(vec![Object::Real(-1.0); 4])))),
@@ -9648,6 +9677,51 @@ fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
             assert!(mapped.contains(text), "{text} in {mapped}");
         }
         shared.push(thai);
+    }
+    assert_eq!(shared[0], shared[1], "every page draws with the same fonts");
+}
+
+/// A Chinese header and footer are drawn with the same Unicode Type 3 fallback as edited text,
+/// with ToUnicode, one set of fonts shared by every page and no `?` in the content.
+#[test]
+fn chinese_headers_and_footers_use_the_unicode_type3_fallback() {
+    let blank = String::new;
+    let hf = HeaderFooter {
+        text: [blank(), "第 <<1>> 页 共 <<n>> 页".into(), blank(), blank(), "运维先锋".into(), blank()],
+        ..HeaderFooter::default()
+    };
+    if without_craft_fonts("chinese_headers_and_footers_use_the_unicode_type3_fallback") {
+        let mut doc = fixture();
+        let err = add_header_footer(&mut doc, &[0], &hf, false, &cx()).unwrap_err();
+        assert!(err.to_string().contains("U+7B2C"), "{err}");
+        assert_eq!(hf.first_undrawable(), Some('第'));
+        return;
+    }
+    assert_eq!(hf.first_undrawable(), None);
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0, 1], &hf, false, &cx()).unwrap();
+    let doc = reopen(&doc);
+    let mut shared = Vec::new();
+    for page in 0..2 {
+        let drawn = streams(&doc, page).concat();
+        assert!((drawn.contains("/PCJp") || drawn.contains("/PCLat")) && !drawn.contains("(?)"), "{drawn}");
+        let p = &pdfcraft_model::pages(&doc)[page];
+        let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+        let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+        let cjk: Vec<_> =
+            fonts.iter().filter(|(k, _)| k.starts_with(b"PCJp") || k.starts_with(b"PCLat")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        assert!(!cjk.is_empty(), "the fallback font is on the page");
+        let mut mapped = String::new();
+        for (_, f) in &cjk {
+            let f = doc.resolve(f).as_dict().unwrap().clone();
+            assert_eq!(f.name(b"Subtype"), Some(&b"Type3"[..]));
+            mapped += &String::from_utf8_lossy(&stream_bytes(&doc, f.get(b"ToUnicode").unwrap()).unwrap());
+        }
+        // 第, 页, 共, 运, 维, 先 and 锋 copy as typed.
+        for text in ["<7B2C>", "<9875>", "<5171>", "<8FD0>", "<7EF4>", "<5148>", "<950B>"] {
+            assert!(mapped.contains(text), "{text} in {mapped}");
+        }
+        shared.push(cjk);
     }
     assert_eq!(shared[0], shared[1], "every page draws with the same fonts");
 }
