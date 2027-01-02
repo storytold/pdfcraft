@@ -27,6 +27,7 @@ pub(crate) const DELETE: &str = "edit.delete";
 pub(crate) const SELECT_ALL: &str = "edit.select_all";
 pub(crate) const QUIT: &str = "app.quit";
 pub(crate) const NO_RECENT: &str = "file.no_recent";
+pub(crate) const SEND_EMAIL: &str = "file.send_email";
 /// An open document in the Window menu, `{"index": n}` in the tab strip.
 pub(crate) const DOCUMENT: &str = "window.document";
 /// A side panel, `{"panel": name}` ([`PANELS`]).
@@ -49,6 +50,7 @@ pub(crate) const EXTRA: &[(&str, &str, Option<Shortcut>)] = &[
     (DELETE, "Delete", Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "Delete" })),
     (SELECT_ALL, "Select all", Some(crate::commands::SELECT_ALL)),
     (NO_RECENT, "No recent files", None),
+    (SEND_EMAIL, "Send by Email...", None),
     (FIT_HEIGHT, "Fit to height", None),
 ];
 
@@ -118,6 +120,7 @@ const FILE: &[&str] = &[
     "file.word_count",
     SEP,
     "print.dialog",
+    SEND_EMAIL,
     QUIT,
 ];
 /// File ▸ Create in Acrobat's groups: PDFs from a source, PDFs from several files, a blank page.

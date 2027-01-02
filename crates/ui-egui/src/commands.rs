@@ -483,6 +483,10 @@ impl PdfCraftApp {
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
+        if id == crate::menus::SEND_EMAIL {
+            self.send_active_by_email();
+            return true;
+        }
         if id == crate::menus::PASTE {
             let Some(i) = self.active.filter(|&i| i < self.views.len()) else { return false };
             if self.views[i].session.forms.focus.is_some() {
@@ -512,6 +516,123 @@ impl PdfCraftApp {
             .or_else(|| self.run_form_command(ctx, id, active))
             .or_else(|| self.run_secure_command(ctx, id, active))
             .unwrap_or(false)
+    }
+    fn send_active_by_email(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.notify_error("The browser can't attach local files to an email client.".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some((i, doc_id)) = self.active_ids() else { return };
+            let Some(doc) = self.session.get(doc_id) else { return };
+            let has_path = doc.path.is_some();
+            if has_path && !self.has_unsaved_work(i) && !self.page_typing_unapplied() {
+                self.launch_email_for_doc(doc_id);
+                return;
+            }
+            let message = if has_path {
+                crate::i18n::fmt(tl!("Save changes to “{name}” before sending it by email?"), &[("name", &doc.name)])
+            } else {
+                crate::i18n::fmt(tl!("Save “{name}” before sending it by email?"), &[("name", &doc.name)])
+            };
+            let mut prompt = craft::ui::dialog::StandardPrompt::custom(message)
+                .title(tl!("Send by Email"))
+                .button(craft::ui::dialog::PromptChoice::Proceed, tl!("Save"))
+                .button(craft::ui::dialog::PromptChoice::Cancel, tl!("Cancel"))
+                .instance("send-email");
+            if has_path {
+                prompt = prompt.button(craft::ui::dialog::PromptChoice::Alternate, tl!("Send without saving"));
+            }
+            self.prompts.send_email = Some((self.dialogs.open(prompt), doc_id));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn launch_email_for_doc(&mut self, id: pdfcraft_engine::DocId) {
+        let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+
+        #[cfg(target_os = "windows")]
+        let res = {
+            let file_name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("document.pdf");
+            let ps_script = r#"
+$code = '
+using System;
+using System.Runtime.InteropServices;
+
+public class MapiHelper {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    public class MapiMessage {
+        public int reserved;
+        public string subject;
+        public string noteText;
+        public string messageType;
+        public string dateReceived;
+        public string conversationID;
+        public int flags;
+        public IntPtr originator;
+        public int recipCount;
+        public IntPtr recips;
+        public int fileCount;
+        public IntPtr files;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    public class MapiFileDesc {
+        public int reserved;
+        public int flags;
+        public int position;
+        public string path;
+        public string name;
+        public IntPtr type;
+    }
+
+    [DllImport("MAPI32.DLL", CharSet = CharSet.Ansi)]
+    public static extern int MAPISendMail(IntPtr sess, IntPtr hwnd, MapiMessage message, int flg, int rsv);
+
+    public static int Send(string filePath, string fileName) {
+        var file = new MapiFileDesc {
+            position = -1,
+            path = filePath,
+            name = fileName
+        };
+        IntPtr filePtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(MapiFileDesc)));
+        Marshal.StructureToPtr(file, filePtr, false);
+
+        var msg = new MapiMessage {
+            subject = fileName,
+            fileCount = 1,
+            files = filePtr
+        };
+
+        int result = MAPISendMail(IntPtr.Zero, IntPtr.Zero, msg, 0x00000001 | 0x00000008, 0);
+        Marshal.DestroyStructure(filePtr, typeof(MapiFileDesc));
+        Marshal.FreeHGlobal(filePtr);
+        return result;
+    }
+}
+'
+Add-Type -TypeDefinition $code
+[MapiHelper]::Send($env:PDFCRAFT_EMAIL_PATH, $env:PDFCRAFT_EMAIL_NAME)
+"#;
+            std::process::Command::new("powershell")
+                .env("PDFCRAFT_EMAIL_PATH", &path)
+                .env("PDFCRAFT_EMAIL_NAME", file_name)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script])
+                .spawn()
+        };
+
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").args(["-a", "Mail", &path]).spawn();
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let res = std::process::Command::new("xdg-email").args(["--attach", &path]).spawn();
+
+        if let Err(e) = res {
+            self.notify_error(format!("Could not open email client: {e}"));
+        }
     }
 
     fn run_file_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
