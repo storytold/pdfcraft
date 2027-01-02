@@ -740,7 +740,7 @@ impl Emitter<'_> {
         }
         let doc = &mut self.doc;
         let clusters = shaped_text::clusters(thai.values().map(Vec::as_slice));
-        match ShapedFonts::new(clusters, pdfcraft_fonts::shaped_glyph, &Dict::new(), &mut fonts, "PCTh", &mut |o| Object::Ref(doc.add(o))) {
+        match ShapedFonts::new(clusters, pdfcraft_fonts::shaped_glyph, None, &Dict::new(), &mut fonts, "PCTh", &mut |o| Object::Ref(doc.add(o))) {
             Ok(shaped) => (thai, shaped, fonts),
             Err(_) => (BTreeMap::new(), ShapedFonts::default(), Dict::new()),
         }
