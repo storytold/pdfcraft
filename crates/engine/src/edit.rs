@@ -175,6 +175,13 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Adjust the perpendicular leader-line offset (`/LL`) of a saved distance measurement
+    /// without moving its endpoints or changing its measured length.
+    SetMeasurementOffset {
+        page: usize,
+        index: usize,
+        leader_length: f64,
+    },
     /// Add, rename or delete a measurement group, or move measurements into one.
     MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).

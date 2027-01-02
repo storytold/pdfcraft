@@ -26,6 +26,7 @@ fn new(kind: Kind, points: Vec<Point>) -> NewMeasurement {
         style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
         label: "Room 1".into(),
         author: "A".into(),
+        leader_length: 0.0,
     }
 }
 #[test]
@@ -880,4 +881,134 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     assert_eq!(PAGE_LOOKUPS.with(std::cell::Cell::get), 0);
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
+}
+
+#[test]
+fn leader_offset_matches_pdf_sign_convention() {
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 45.0]), 25.0);
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 5.0]), -15.0);
+    close(leader_offset([10.0, 20.0], [10.0, 70.0], [0.0, 40.0]), 10.0);
+    close(leader_offset([10.0, 20.0], [10.0, 20.0], [30.0, 40.0]), 0.0);
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 20_000.0]), MAX_LEADER_LENGTH);
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, -20_000.0]), -MAX_LEADER_LENGTH);
+}
+
+#[test]
+fn distance_leader_length_stores_ll_and_adjusts_without_changing_length() {
+    let meta = Meta { date: None, id: "measure".into() };
+    let mut d = fixture("", "", &[]);
+    let mut m = new(Kind::Distance, vec![[10.0, 20.0], [40.0, 60.0]]);
+    m.leader_length = 24.0;
+    let idx = add(&mut d, &m, &meta).unwrap();
+    let (_, dict) = annot(&d, 0, idx).unwrap();
+    assert_eq!(dict.get(b"LL").and_then(Object::as_f64), Some(24.0));
+    assert_eq!(dict.get(b"LLE").and_then(Object::as_f64), Some(DEFAULT_LEADER_EXTENSION));
+    let listed = list(&d).measurements;
+    assert_eq!(listed.len(), 1);
+    close(listed[0].leader_length, 24.0);
+    close(listed[0].reading.value, 100.0);
+    assert_eq!(listed[0].points, vec![[10.0, 20.0], [40.0, 60.0]]);
+
+    set_leader_length(&mut d, 0, idx, -18.0).unwrap();
+    let listed = list(&d).measurements;
+    close(listed[0].leader_length, -18.0);
+    close(listed[0].reading.value, 100.0);
+    assert_eq!(listed[0].points, vec![[10.0, 20.0], [40.0, 60.0]]);
+
+    set_leader_length(&mut d, 0, idx, 0.0).unwrap();
+    let (_, dict) = annot(&d, 0, idx).unwrap();
+    assert!(dict.get(b"LL").is_none());
+    assert!(dict.get(b"LLE").is_none());
+    close(list(&d).measurements[0].leader_length, 0.0);
+    assert!(set_leader_length(&mut d, 0, idx, f64::NAN).is_err());
+
+    let area = add(&mut d, &new(Kind::Area, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]), &meta).unwrap();
+    assert!(set_leader_length(&mut d, 0, area, 12.0).is_err());
+
+    // Bounds match the renderer's MAX_LEADER_LENGTH.
+    assert!(set_leader_length(&mut d, 0, idx, MAX_LEADER_LENGTH + 1.0).is_err());
+    assert!(set_leader_length(&mut d, 0, idx, -(MAX_LEADER_LENGTH + 1.0)).is_err());
+
+    // Locked distance measurements cannot have their offset changed.
+    pdfcraft_annot::set_locked(&mut d, 0, idx, true).unwrap();
+    assert!(set_leader_length(&mut d, 0, idx, 10.0).is_err());
+    pdfcraft_annot::set_locked(&mut d, 0, idx, false).unwrap();
+}
+
+#[test]
+fn distance_offset_caption_moves_with_line_and_failed_appearance_rolls_back() {
+    let meta = Meta { date: None, id: "measure".into() };
+    let mut d = fixture("", "", &[]);
+    let mut m = new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]);
+    m.leader_length = -30.0;
+    let idx = add(&mut d, &m, &meta).unwrap();
+    let (r, dict) = annot(&d, 0, idx).unwrap();
+    let ap = dict.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
+    let normal = d.resolve(ap.get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+    // Caption is drawn once via line_layout (Tm), below the original y = 100 line.
+    assert_eq!(content.matches("200.000 m").count(), 1, "{content}");
+    let tm = content.split(" Tm ").next().unwrap();
+    let y: f64 = tm.split_whitespace().next_back().unwrap().parse().unwrap();
+    assert!(y < 80.0 && y > 65.0, "expected caption near offset line y=70, got {y} in {content}");
+
+    // If appearance generation fails, the original /LL is preserved.
+    d.update_dict(r, |target| {
+        target.set(b"LE".to_vec(), Object::Array(vec![Object::name("UnknownEnding"), Object::name("OpenArrow")]));
+    })
+    .unwrap();
+    assert!(set_leader_length(&mut d, 0, idx, 45.0).is_err());
+    let (_, after) = annot(&d, 0, idx).unwrap();
+    assert_eq!(after.get(b"LL").and_then(Object::as_f64), Some(-30.0));
+}
+
+#[test]
+fn resetting_offset_to_zero_restores_caption_rect_and_position() {
+    let meta = Meta { date: None, id: "measure".into() };
+    let mut d = fixture("", "", &[]);
+    let zero_idx = add(&mut d, &new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]), &meta).unwrap();
+    let (_, zero_dict) = annot(&d, 0, zero_idx).unwrap();
+    let zero_rect: Vec<f64> = zero_dict.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let zero_ap = zero_dict.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
+    let zero_normal = d.resolve(zero_ap.get(b"N").unwrap());
+    let Object::Stream(zero_stream) = zero_normal.as_ref() else { panic!("appearance missing") };
+    let zero_content = String::from_utf8_lossy(&zero_stream.decoded().unwrap()).into_owned();
+    let zero_y: f64 = zero_content.split(" Td ").next().unwrap().split_whitespace().next_back().unwrap().parse().unwrap();
+
+    let mut m = new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]);
+    m.leader_length = 100.0;
+    let idx = add(&mut d, &m, &meta).unwrap();
+    let (_, expanded) = annot(&d, 0, idx).unwrap();
+    let expanded_rect: Vec<f64> = expanded.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(expanded_rect[3] > 200.0, "{expanded_rect:?}");
+
+    set_leader_length(&mut d, 0, idx, 0.0).unwrap();
+    let (_, reset) = annot(&d, 0, idx).unwrap();
+    let reset_rect: Vec<f64> = reset.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(reset_rect, zero_rect, "expected reset /Rect to match fresh zero-offset measurement");
+    let ap = reset.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
+    let normal = d.resolve(ap.get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+    assert_eq!(content.matches("200.000 m").count(), 1, "{content}");
+    let td = content.split(" Td ").next().unwrap();
+    let y: f64 = td.split_whitespace().next_back().unwrap().parse().unwrap();
+    close(y, zero_y);
+
+    // Without /BS, resetting to 0.0 uses /Border's width (10.0), not the default 1.0.
+    let (r, _) = annot(&d, 0, idx).unwrap();
+    d.update_dict(r, |target| {
+        target.remove(b"BS");
+        target.set(b"Border".to_vec(), nums([0.0, 0.0, 10.0]));
+        target.set(b"LL".to_vec(), Object::Real(25_000.0));
+    })
+    .unwrap();
+    close(list(&d).measurements[idx].leader_length, MAX_LEADER_LENGTH);
+    set_leader_length(&mut d, 0, idx, 0.0).unwrap();
+    let (_, bordered) = annot(&d, 0, idx).unwrap();
+    let bordered_rect: Vec<f64> = bordered.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let expected_pad = 5.0 + pdfcraft_annot::appearance::arrow_size(10.0) + 1.0;
+    close(bordered_rect[1], 100.0 - expected_pad);
+    close(bordered_rect[3], 100.0 + expected_pad + 16.0);
 }

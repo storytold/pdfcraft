@@ -70,6 +70,7 @@ impl Automation {
             style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
             label: a.opt_str("label")?.unwrap_or("").into(),
             author: a.opt_str("author")?.unwrap_or(super::comments::DEFAULT_AUTHOR).into(),
+            leader_length: 0.0,
         });
         self.apply(a, edit)
     }
