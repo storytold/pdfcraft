@@ -117,6 +117,11 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
         .and_then(|r| src.get(r).as_dict().cloned())
         .and_then(|c| c.get(b"Outlines").map(|o| src.resolve(o)))
         .and_then(|o| o.as_dict().and_then(|d| d.reference(b"First")));
+    // With no first bookmark there is nothing to map. Split must not walk every source page
+    // once per part merely to decide which bookmarks an empty outline would keep.
+    if first.is_none() {
+        return Vec::new();
+    }
     // Alias keys name one copy by several generations: count the copies, not the keys.
     let copied = pages.values().collect::<HashSet<_>>().len();
     let whole = crate::page_count(src).is_ok_and(|n| copied >= n);
@@ -342,6 +347,19 @@ mod tests {
             vec![(b"report.pdf".to_vec(), Object::Null), (b"report.pdf".to_vec(), Object::Null), (b"report.pdf (2)".to_vec(), Object::Null)];
         set_attachments(&mut doc, entries).unwrap();
         assert_eq!(attachment_keys(&doc), ["report.pdf", "report.pdf (2)", "report.pdf (3)"]);
+    }
+
+    #[test]
+    fn a_missing_outline_entry_does_not_create_a_bookmark() {
+        for (catalog, outlines) in [
+            ("<< /Type /Catalog /Pages 2 0 R >>", "null"),
+            ("<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>", "<< /Type /Outlines /Count 0 >>"),
+            ("<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>", "<< /Type /Outlines /First (not a reference) >>"),
+        ] {
+            let src = build(&[catalog, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R >>", outlines]);
+            let page = ObjRef::new(3, 0);
+            assert!(source_outline(&src, HashMap::from([(page, page)])).is_empty());
+        }
     }
 
     #[test]
