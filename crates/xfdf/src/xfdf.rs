@@ -846,16 +846,43 @@ pub(crate) fn split_choices(cell: &str, options: &[(String, String)]) -> Vec<Str
     out
 }
 
+/// A separate radio field of the same name must already hold the state the setter would share.
+/// Do not skip the setter when another dictionary still has a different `/V` or selected widget.
+fn radio_twin_matches(doc: &Document, twin: &pdfcraft_forms::Field, choice: &str) -> bool {
+    if twin.kind != FieldKind::Radio {
+        return true;
+    }
+    let choice_name = pdfcraft_forms::name_bytes(choice);
+    let value = doc.get(twin.obj).as_dict().and_then(|d| d.get(b"V")).map(|v| doc.resolve(v));
+    if value.as_ref().and_then(|v| v.as_name()) != Some(choice_name.as_slice()) {
+        return false;
+    }
+    let mut eligible = 0;
+    let mut on = 0;
+    for w in &twin.widgets {
+        let matches = w.on_state.as_deref() == Some(choice);
+        eligible += usize::from(matches);
+        let state = doc.get(w.obj).as_dict().and_then(|d| d.get(b"AS")).map(|s| doc.resolve(s));
+        match state.as_ref().and_then(|s| s.as_name()) {
+            Some(s) if matches && s == choice_name.as_slice() => on += 1,
+            Some(b"Off") => (),
+            _ => return false,
+        }
+    }
+    on == if twin.has(pdfcraft_forms::flags::RADIOS_IN_UNISON) { eligible } else { usize::from(eligible > 0) }
+}
+
 /// Set the values of fields named in `values` (full names), counting what took.
 pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)], report: &mut Report) {
     let all = pdfcraft_forms::fields(doc);
     // The first field of a name, as the scan it replaces found it.
-    let mut by_name: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
     for (i, f) in all.iter().enumerate() {
-        by_name.entry(f.name.as_str()).or_insert(i);
+        by_name.entry(f.name.as_str()).or_default().push(i);
     }
     for (name, vals) in values {
-        let Some(f) = by_name.get(name.as_str()).and_then(|&i| all.get(i)) else { continue };
+        let Some(same) = by_name.get(name.as_str()) else { continue };
+        let Some(f) = same.first().and_then(|&i| all.get(i)) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
         // Form data names a button by its export value, its `/Opt` entry where the field has one
         // per button, as export writes it; an on-state name is read only where no export value
@@ -874,7 +901,72 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
                 Some(state) => FieldValue::Text(state),
                 None => f.check_box_value(Some(first.as_str())),
             },
-            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
+            FieldKind::Radio => {
+                // An explicit /Opt export identifies only the widgets carrying that export,
+                // even if other widgets share their appearance state. Prefer a compatible
+                // active widget, else choose a compatible one, never an unrelated state twin.
+                let pick =
+                    if !first.is_empty() && first != "Off" && !f.has(pdfcraft_forms::flags::RADIOS_IN_UNISON) && f.options.len() == f.widgets.len() {
+                        if let Some(i) = f.options.iter().position(|(e, _)| e == &first) {
+                            // Read the current AS from the document, not the initial field
+                            // snapshot: previous entries (or field actions) may have changed it.
+                            let current_v = doc.get(f.obj).as_dict().and_then(|d| d.get(b"V")).map(|v| doc.resolve(v));
+                            let value = current_v
+                                .as_ref()
+                                .and_then(|v| v.as_name().map(pdfcraft_forms::name_text))
+                                .or_else(|| if current_v.is_none() { f.value.first().cloned() } else { None });
+                            let mut missing = None;
+                            let mut compatible_active = None;
+                            let mut active_count = 0;
+                            let mut explicit_for_value = false;
+                            for (j, w) in f.widgets.iter().enumerate() {
+                                let Some(on) = w.on_state.as_deref() else { continue };
+                                let state = doc.get(w.obj).as_dict().and_then(|d| d.get(b"AS")).map(|s| doc.resolve(s));
+                                let state = state.as_ref().and_then(|s| s.as_name());
+                                if state.is_some_and(|s| s == pdfcraft_forms::name_bytes(on)) {
+                                    active_count += 1;
+                                    explicit_for_value |= value.as_deref() == Some(on);
+                                    if f.export_of(j) == Some(first.as_str()) && compatible_active.is_none() {
+                                        compatible_active = Some(j);
+                                    }
+                                }
+                                if state.is_none() && value.as_deref() == Some(on) && missing.is_none() {
+                                    missing = Some(j);
+                                }
+                            }
+                            if let Some(j) = missing.filter(|_| !explicit_for_value) {
+                                active_count += 1;
+                                if f.export_of(j) == Some(first.as_str()) && compatible_active.is_none() {
+                                    compatible_active = Some(j);
+                                }
+                            }
+                            if active_count == 1
+                                && compatible_active.is_some_and(|j| f.widgets[j].on_state == value)
+                                && value.as_deref().is_some_and(|choice| same.iter().skip(1).all(|&i| radio_twin_matches(doc, &all[i], choice)))
+                            {
+                                // Reimport of the current selection is a successful no-op, including
+                                // a selected read-only widget. This is only true if the other field
+                                // dictionaries of the same name already hold the synchronized choice.
+                                report.fields += 1;
+                                continue;
+                            }
+                            let matching = compatible_active.or_else(|| (i..f.widgets.len()).find(|&j| f.export_of(j) == Some(first.as_str())));
+                            if matching.is_none() {
+                                report.rejected.push(name.clone());
+                                continue;
+                            }
+                            matching
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                match pick {
+                    Some(i) => FieldValue::Widget(i),
+                    None => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
+                }
+            }
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
             // (as export_data writes them); split it into the field's options unless the whole
             // cell is one option.

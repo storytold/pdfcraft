@@ -3377,3 +3377,519 @@ fn a_check_box_group_value_selects_its_own_box_on_import() {
         assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
     }
 }
+
+#[test]
+fn shared_radio_state_round_trips_selected_export_in_all_formats() {
+    let mut doc = blank();
+    add_field(&mut doc, 0, [80.0, 650.0, 94.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "S".into() }, None).unwrap();
+    add_field(&mut doc, 0, [100.0, 650.0, 114.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "L".into() }, None).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+    doc.update_dict(f.obj, |d| {
+        d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text("Small")), Object::String(PdfString::text("Large"))]))
+    })
+    .unwrap();
+    for selected in [0, 1] {
+        let expected = ["Small", "Large"][selected];
+        set_value(&mut doc, "Size", &FieldValue::Widget(selected)).unwrap();
+        let data = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&data).into_iter().find(|f| f.name == "Size").unwrap();
+        assert_eq!(f.widgets[0].on_state, f.widgets[1].on_state);
+        assert!(f.widget_on(selected) && !f.widget_on(1 - selected));
+        let mut exports = vec![export_xfdf(&data, false, true, "").into_bytes(), export_fdf(&data, false, true, "").unwrap()];
+        exports.extend([Format::Xml, Format::Csv, Format::Txt].map(|format| export_data(&data, format).into_bytes()));
+        for (index, bytes) in exports.into_iter().enumerate() {
+            if index < 2 {
+                let v = data_values(&bytes).unwrap();
+                assert_eq!(v.iter().find(|(n, _)| n == "Size").unwrap().1, vec![expected]);
+            } else {
+                assert!(std::str::from_utf8(&bytes).unwrap().contains(expected));
+            }
+            let mut target = Document::open(Arc::new(write_full(&data, &SaveOptions::default()).unwrap())).unwrap();
+            set_value(&mut target, "Size", &FieldValue::Widget(1 - selected)).unwrap();
+            import(&mut target, &bytes).unwrap();
+            let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+            assert!(f.widget_on(selected) && !f.widget_on(1 - selected), "format {index}");
+            assert_eq!(f.export_values(), vec![expected]);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_radio_export_preserves_active_widget_in_every_format() {
+    let mut doc = blank();
+    add_field(&mut doc, 0, [80.0, 650.0, 94.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "S".into() }, None).unwrap();
+    add_field(&mut doc, 0, [100.0, 650.0, 114.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "L".into() }, None).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+    doc.update_dict(f.obj, |d| {
+        d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text("X")), Object::String(PdfString::text("X"))]))
+    })
+    .unwrap();
+    for selected in [1, 0] {
+        set_value(&mut doc, "Size", &FieldValue::Widget(selected)).unwrap();
+        let data = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let mut exports = vec![export_xfdf(&data, false, true, "").into_bytes(), export_fdf(&data, false, true, "").unwrap()];
+        exports.extend([Format::Xml, Format::Csv, Format::Txt].map(|format| export_data(&data, format).into_bytes()));
+        for (index, bytes) in exports.into_iter().enumerate() {
+            for locked in [false, true] {
+                let mut target = Document::open(Arc::new(write_full(&data, &SaveOptions::default()).unwrap())).unwrap();
+                let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+                // Indirect AS is still the actual selection. A read-only selected button
+                // must not be changed or spuriously rejected by an ambiguous imported value.
+                let on = target.add(Object::name(f.widgets[selected].on_state.as_deref().unwrap()));
+                target
+                    .update_dict(f.widgets[selected].obj, |d| {
+                        d.set(b"AS".to_vec(), Object::Ref(on));
+                        if locked {
+                            d.set(b"Ff".to_vec(), Object::Int(1));
+                        }
+                    })
+                    .unwrap();
+                let check = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+                assert!(check.widget_on(selected) && !check.widget_on(1 - selected));
+                assert_eq!(check.widgets[selected].read_only, locked);
+                let report = import(&mut target, &bytes).unwrap();
+                assert!(report.rejected.is_empty(), "format {index}, locked={locked}: {report:?}");
+                let target = Document::open(Arc::new(write_full(&target, &SaveOptions::default()).unwrap())).unwrap();
+                let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+                assert!(f.widget_on(selected) && !f.widget_on(1 - selected), "format {index}, locked={locked}, selected={selected}");
+                assert_eq!(f.export_values(), vec!["X"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_radio_export_never_selects_incompatible_button() {
+    let mut doc = blank();
+    for (i, state) in ["Y", "X1", "X2"].into_iter().enumerate() {
+        let x = 80.0 + 20.0 * i as f64;
+        add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: state.into() }, None).unwrap();
+    }
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    for w in &f.widgets[1..] {
+        doc.update_dict(w.obj, |d| d.set(b"AP".to_vec(), appearance.clone())).unwrap();
+    }
+    doc.update_dict(f.obj, |d| {
+        d.set(b"Opt".to_vec(), Object::Array(["Y", "X", "X"].map(|s| Object::String(PdfString::text(s))).to_vec()));
+        d.set(b"Ff".to_vec(), Object::Int(pdfcraft_forms::flags::RADIO as i64));
+    })
+    .unwrap();
+    set_value(&mut doc, "Size", &FieldValue::Widget(2)).unwrap();
+    let src = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let exports = |d: &Document| {
+        let mut data = vec![export_xfdf(d, false, true, "").into_bytes(), export_fdf(d, false, true, "").unwrap()];
+        data.extend([Format::Xml, Format::Csv, Format::Txt].map(|format| export_data(d, format).into_bytes()));
+        data
+    };
+    for (format, bytes) in exports(&src).into_iter().enumerate() {
+        for initial in [None, Some(0), Some(1), Some(2)] {
+            let mut target = Document::open(Arc::new(write_full(&src, &SaveOptions::default()).unwrap())).unwrap();
+            let value = initial.map(FieldValue::Widget).unwrap_or(FieldValue::Radio(None));
+            set_value(&mut target, "Size", &value).unwrap();
+            let report = import(&mut target, &bytes).unwrap();
+            assert!(report.rejected.is_empty(), "format {format}, initial={initial:?}: {report:?}");
+            let target = Document::open(Arc::new(write_full(&target, &SaveOptions::default()).unwrap())).unwrap();
+            let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+            assert!(!f.widget_on(0), "format {format}, initial={initial:?}");
+            assert_eq!(f.export_values(), vec!["X"], "format {format}, initial={initial:?}");
+            assert_ne!(f.widget_on(1), f.widget_on(2));
+            if let Some(i @ (1 | 2)) = initial {
+                assert!(f.widget_on(i));
+            }
+        }
+        // Already-selected unique read-only export is a successful no-op; trying to
+        // change from its locked selection to X cannot change its state.
+        let mut target = Document::open(Arc::new(write_full(&src, &SaveOptions::default()).unwrap())).unwrap();
+        set_value(&mut target, "Size", &FieldValue::Widget(0)).unwrap();
+        let unique = exports(&target).remove(format);
+        let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+        target.update_dict(f.widgets[0].obj, |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
+        let locked = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+        assert!(locked.widgets[0].read_only && locked.widget_on(0));
+        assert!(import(&mut target, &unique).unwrap().rejected.is_empty(), "same read-only selection, format {format}");
+        assert!(import(&mut target, &bytes).unwrap().rejected.contains(&"Size".to_string()), "changing the locked selection, format {format}");
+        let target = Document::open(Arc::new(write_full(&target, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&target).into_iter().find(|f| f.name == "Size").unwrap();
+        assert!(f.widgets[0].read_only && f.widget_on(0) && !f.widget_on(1) && !f.widget_on(2));
+        assert_eq!(f.export_values(), vec!["Y"]);
+    }
+}
+
+#[test]
+fn repeated_radio_import_entries_use_live_selection_not_initial_snapshot() {
+    let mut doc = blank();
+    add_field(&mut doc, 0, [80.0, 650.0, 94.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "S".into() }, None).unwrap();
+    add_field(&mut doc, 0, [100.0, 650.0, 114.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: "L".into() }, None).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+    doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+    doc.update_dict(f.obj, |d| d.set(b"Opt".to_vec(), Object::Array(["Y", "X"].map(|s| Object::String(PdfString::text(s))).to_vec()))).unwrap();
+    set_value(&mut doc, "Size", &FieldValue::Widget(1)).unwrap();
+    let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>Y</value></field><field name="Size"><value>X</value></field></fields></xfdf>"#;
+    let report = import(&mut doc, xml).unwrap();
+    assert!(report.rejected.is_empty());
+    assert_eq!(report.fields, 2);
+    let doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+    assert!(!f.widget_on(0) && f.widget_on(1), "last entry wins");
+    assert_eq!(f.export_values(), vec!["X"]);
+}
+
+#[test]
+fn importing_an_exclusive_radio_selection_normalizes_multiple_active_widgets() {
+    for (locked, indirect) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut doc = blank();
+        for (i, state) in ["S", "L"].into_iter().enumerate() {
+            let x = 80.0 + 20.0 * i as f64;
+            add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some("Size".into()), export: state.into() }, None).unwrap();
+        }
+        let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+        let state = f.widgets[0].on_state.as_ref().unwrap().clone();
+        let appearance = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap().clone();
+        doc.update_dict(f.widgets[1].obj, |d| d.set(b"AP".to_vec(), appearance)).unwrap();
+        doc.update_dict(f.obj, |d| d.set(b"Opt".to_vec(), Object::Array(["X", "Y"].map(|s| Object::String(PdfString::text(s))).to_vec()))).unwrap();
+        set_value(&mut doc, "Size", &FieldValue::Widget(0)).unwrap();
+        let selected = if indirect { Object::Ref(doc.add(Object::name(&state))) } else { Object::name(&state) };
+        doc.update_dict(f.widgets[1].obj, |d| {
+            d.set(b"AS".to_vec(), selected);
+            if locked {
+                d.set(b"Ff".to_vec(), Object::Int(1));
+            }
+        })
+        .unwrap();
+        let mut doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&doc).into_iter().find(|f| f.name == "Size").unwrap();
+        let raw_state = |d: &Document, widget: ObjRef| {
+            let object = d.get(widget);
+            let a = object.as_dict().unwrap().get(b"AS").unwrap();
+            (a.as_ref().is_some(), pdfcraft_forms::name_text(d.resolve(a).as_name().unwrap()))
+        };
+        let parent_value = |d: &Document, parent: ObjRef| {
+            let object = d.get(parent);
+            let value = object.as_dict().unwrap().get(b"V").unwrap();
+            pdfcraft_forms::name_text(d.resolve(value).as_name().unwrap())
+        };
+        assert_eq!(raw_state(&doc, f.widgets[0].obj), (false, state.clone()));
+        assert_eq!(raw_state(&doc, f.widgets[1].obj), (indirect, state.clone()));
+        assert_eq!(parent_value(&doc, f.obj), state);
+        assert_eq!(f.widgets[1].read_only, locked);
+        let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>X</value></field></fields></xfdf>"#;
+        let report = import(&mut doc, xml).unwrap();
+        let back = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let f = fields(&back).into_iter().find(|f| f.name == "Size").unwrap();
+        assert_eq!(raw_state(&back, f.widgets[0].obj), (false, state.clone()));
+        assert_eq!(raw_state(&back, f.widgets[1].obj), (locked && indirect, if locked { state.clone() } else { "Off".into() }));
+        assert_eq!(parent_value(&back, f.obj), state);
+        assert_eq!(f.widgets[1].read_only, locked);
+        assert_eq!(report.rejected.contains(&"Size".to_string()), locked, "locked={locked}, indirect={indirect}");
+        assert_eq!(report.fields, usize::from(!locked));
+        assert!(f.widget_on(0));
+        assert_eq!(f.widget_on(1), locked);
+    }
+}
+
+#[test]
+fn importing_selected_radio_synchronizes_separate_same_name_fields() {
+    for (locked, synced) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut doc = blank();
+        for (i, (name, state)) in [("G1", "S"), ("G2", "T")].into_iter().enumerate() {
+            let x = 80.0 + 20.0 * i as f64;
+            add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some(name.into()), export: state.into() }, None).unwrap();
+            set_value(&mut doc, name, &FieldValue::Widget(0)).unwrap();
+        }
+        let separate: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "G1" || f.name == "G2").collect();
+        assert_eq!(separate.len(), 2);
+        for f in &separate {
+            doc.update_dict(f.obj, |d| d.set(b"T".to_vec(), Object::String(PdfString::text("Size")))).unwrap();
+        }
+        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+        assert_eq!(groups.len(), 2);
+        let chosen = groups[0].value[0].clone();
+        for (i, f) in groups.iter().enumerate() {
+            assert_eq!(f.widgets.len(), 1);
+            let export = if i == 0 { "X" } else { "Y" };
+            doc.update_dict(f.obj, |d| {
+                d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text(export))]));
+                if i == 1 && locked {
+                    d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                }
+                if i == 1 && synced {
+                    d.set(b"V".to_vec(), Object::name(&chosen));
+                }
+            })
+            .unwrap();
+            if i == 1 && synced {
+                doc.update_dict(f.widgets[0].obj, |d| d.set(b"AS".to_vec(), Object::name("Off"))).unwrap();
+            }
+        }
+        let mut doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+        assert_eq!(groups.len(), 2);
+        assert!(groups[0].widget_on(0));
+        assert_eq!(groups[1].widget_on(0), !synced);
+        assert_eq!(groups[0].export_values(), ["X"]);
+        let chosen = groups[0].value.clone();
+        let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>X</value></field></fields></xfdf>"#;
+        let report = import(&mut doc, xml).unwrap();
+        let back = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let groups: Vec<_> = fields(&back).into_iter().filter(|f| f.name == "Size").collect();
+        assert_eq!(groups.len(), 2);
+        assert!(groups[0].widget_on(0));
+        let rejected = locked && !synced;
+        assert_eq!(groups[1].widget_on(0), rejected);
+        if !rejected {
+            // Some readers expose no selected value for a group without an active widget.
+            let object = back.get(groups[1].obj);
+            assert_eq!(back.resolve(object.as_dict().unwrap().get(b"V").unwrap()).as_name(), Some(pdfcraft_forms::name_bytes(&chosen[0]).as_slice()));
+        }
+        assert_eq!(report.fields, usize::from(!rejected));
+        assert_eq!(report.rejected.contains(&"Size".to_string()), rejected);
+    }
+}
+
+#[test]
+fn same_name_locked_child_blocks_radio_import_before_write() {
+    for (locked, indirect, second_on) in
+        [(false, false, true), (true, false, true), (false, true, true), (true, true, true), (true, false, false), (true, true, false)]
+    {
+        let mut doc = blank();
+        for (i, (name, state)) in [("G1", "S"), ("G2", "T")].into_iter().enumerate() {
+            let x = 80.0 + 20.0 * i as f64;
+            add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some(name.into()), export: state.into() }, None).unwrap();
+            set_value(&mut doc, name, &FieldValue::Widget(0)).unwrap();
+        }
+        let separate: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "G1" || f.name == "G2").collect();
+        assert_eq!(separate.len(), 2);
+        for f in &separate {
+            doc.update_dict(f.obj, |d| d.set(b"T".to_vec(), Object::String(PdfString::text("Size")))).unwrap();
+        }
+        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+        assert_eq!(groups.len(), 2);
+        for (i, f) in groups.iter().enumerate() {
+            assert_eq!(f.widgets.len(), 1);
+            assert_ne!(f.obj, f.widgets[0].obj, "the widget is a child, not the field itself");
+            let export = if i == 0 { "X" } else { "Y" };
+            doc.update_dict(f.obj, |d| {
+                d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text(export))]));
+                if i == 1 && !second_on {
+                    d.set(b"V".to_vec(), Object::name("Off"));
+                }
+            })
+            .unwrap();
+            let state = Object::name(if i == 1 && !second_on { "Off" } else { f.widgets[0].on_state.as_deref().unwrap() });
+            let state = if i == 0 || indirect { Object::Ref(doc.add(state)) } else { state };
+            doc.update_dict(f.widgets[0].obj, |d| {
+                d.set(b"AS".to_vec(), state);
+                if i == 1 && locked {
+                    d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                }
+            })
+            .unwrap();
+        }
+        let mut doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().all(|f| !f.read_only()));
+        assert!(groups[0].widget_on(0));
+        assert_eq!(groups[1].widget_on(0), second_on);
+        assert!(!groups[0].widgets[0].read_only);
+        assert_eq!(groups[1].widgets[0].read_only, locked);
+        assert_eq!(groups[0].export_values(), ["X"]);
+        let raw = |d: &Document, obj: ObjRef, key: &[u8]| {
+            let value = d.get(obj).as_dict().unwrap().get(key).unwrap().clone();
+            (value.as_ref().is_some(), pdfcraft_forms::name_text(d.resolve(&value).as_name().unwrap()))
+        };
+        let before_v: Vec<_> = groups.iter().map(|f| raw(&doc, f.obj, b"V")).collect();
+        let before_as: Vec<_> = groups.iter().map(|f| raw(&doc, f.widgets[0].obj, b"AS")).collect();
+        assert!(before_as[0].0);
+        assert_eq!(before_as[1].0, indirect);
+        assert_ne!(before_v[0].1, before_v[1].1);
+        let objects_before: Vec<_> = groups.iter().flat_map(|f| [f.obj, f.widgets[0].obj]).map(|r| (r, doc.get(r))).collect();
+        let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>X</value></field></fields></xfdf>"#;
+        let report = import(&mut doc, xml).unwrap();
+        let rejected = locked && second_on;
+        if rejected {
+            for (r, object) in &objects_before {
+                assert_eq!(doc.get(*r), *object, "no field or widget dictionary may change on refusal ({indirect})");
+            }
+        }
+        if locked {
+            let widget = groups[1].widgets[0].obj;
+            assert_eq!(
+                doc.get(widget),
+                objects_before.iter().find(|(r, _)| *r == widget).unwrap().1,
+                "the individually locked widget remains byte-for-byte unchanged"
+            );
+        }
+        let back = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let groups: Vec<_> = fields(&back).into_iter().filter(|f| f.name == "Size").collect();
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().all(|f| !f.read_only()));
+        assert!(groups[0].widget_on(0));
+        assert_eq!(groups[1].widget_on(0), rejected);
+        assert_eq!(groups[1].widgets[0].read_only, locked);
+        assert_eq!(report.fields, usize::from(!rejected));
+        assert_eq!(report.rejected.contains(&"Size".to_string()), rejected);
+        if rejected {
+            assert_eq!(groups.iter().map(|f| raw(&back, f.obj, b"V")).collect::<Vec<_>>(), before_v);
+            assert_eq!(groups.iter().map(|f| raw(&back, f.widgets[0].obj, b"AS")).collect::<Vec<_>>(), before_as);
+        } else {
+            assert_eq!(raw(&back, groups[1].obj, b"V").1, before_v[0].1);
+            assert_eq!(raw(&back, groups[1].widgets[0].obj, b"AS").1, "Off");
+            if locked {
+                assert_eq!(raw(&back, groups[1].widgets[0].obj, b"AS").0, indirect);
+            }
+        }
+    }
+}
+
+#[test]
+fn same_name_radio_explicit_and_declared_state_matrix() {
+    // The second field can draw the first field's choice or have a different on-state.
+    // Independently vary its declared value, drawn appearance, and location of the lock.
+    for shared in [true, false] {
+        for declared_case in 0..3 {
+            for (appearance, indirect) in [(2, false), (2, true), (1, false), (1, true), (0, false)] {
+                for lock in [1, 2, 0] {
+                    {
+                        let mut doc = blank();
+                        for (i, (name, state)) in [("G1", "S"), ("G2", if shared { "S" } else { "T" })].into_iter().enumerate() {
+                            let x = 80.0 + 20.0 * i as f64;
+                            add_field(
+                                &mut doc,
+                                0,
+                                [x, 650.0, x + 14.0, 664.0],
+                                &NewField::Radio { group: Some(name.into()), export: state.into() },
+                                None,
+                            )
+                            .unwrap();
+                            set_value(&mut doc, name, &FieldValue::Widget(0)).unwrap();
+                        }
+                        let separate: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "G1" || f.name == "G2").collect();
+                        assert_eq!(separate.len(), 2);
+                        for f in &separate {
+                            doc.update_dict(f.obj, |d| d.set(b"T".to_vec(), Object::String(PdfString::text("Size")))).unwrap();
+                        }
+                        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+                        assert_eq!(groups.len(), 2);
+                        assert!(groups.iter().all(|f| f.widgets.len() == 1 && f.obj != f.widgets[0].obj));
+                        let first = groups[0].widgets[0].on_state.clone().unwrap();
+                        let twin = groups[1].widgets[0].on_state.clone().unwrap();
+                        assert_eq!(first == twin, shared);
+                        let declared = match declared_case {
+                            0 => first.as_str(),
+                            1 => {
+                                if shared {
+                                    "Other"
+                                } else {
+                                    twin.as_str()
+                                }
+                            }
+                            _ => "Off",
+                        };
+                        let shown = match appearance {
+                            0 => None,
+                            1 => Some(twin.as_str()),
+                            _ => Some("Off"),
+                        };
+                        let case = format!("shared={shared}, V={declared}, AS={shown:?}, indirect={indirect}, lock={lock}");
+                        let first_as = Object::Ref(doc.add(Object::name(&first)));
+                        doc.update_dict(groups[0].widgets[0].obj, |d| d.set(b"AS".to_vec(), first_as)).unwrap();
+                        let second_v = Object::name(declared);
+                        let second_v = if indirect { Object::Ref(doc.add(second_v)) } else { second_v };
+                        for (i, f) in groups.iter().enumerate() {
+                            let export = if i == 0 { "X" } else { "Y" };
+                            doc.update_dict(f.obj, |d| {
+                                d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text(export))]));
+                                if i == 1 {
+                                    d.set(b"V".to_vec(), second_v.clone());
+                                    if lock == 2 {
+                                        d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                                    }
+                                }
+                            })
+                            .unwrap();
+                        }
+                        let second_as = shown.map(Object::name).map(|o| if indirect { Object::Ref(doc.add(o)) } else { o });
+                        doc.update_dict(groups[1].widgets[0].obj, |d| {
+                            if let Some(state) = second_as {
+                                d.set(b"AS".to_vec(), state);
+                            } else {
+                                d.remove(b"AS");
+                            }
+                            if lock == 1 {
+                                d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                            }
+                        })
+                        .unwrap();
+                        let mut doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+                        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+                        assert_eq!(groups.len(), 2, "{case}");
+                        assert!(groups[0].widget_on(0) && !groups[0].read_only(), "{case}");
+                        assert_eq!(groups[1].read_only(), lock == 2, "{case}");
+                        assert_eq!(groups[1].widgets[0].read_only, lock != 0, "{case}");
+                        let raw = |d: &Document, obj: ObjRef, key: &[u8]| {
+                            let value = d.get(obj).as_dict().unwrap().get(key).cloned()?;
+                            Some((value.as_ref().is_some(), pdfcraft_forms::name_text(d.resolve(&value).as_name().unwrap())))
+                        };
+                        assert_eq!(raw(&doc, groups[1].obj, b"V"), Some((indirect, declared.into())), "{case}");
+                        assert_eq!(raw(&doc, groups[1].widgets[0].obj, b"AS"), shown.map(|s| (indirect, s.into())), "{case}");
+                        let before_v: Vec<_> = groups.iter().map(|f| raw(&doc, f.obj, b"V")).collect();
+                        let before_as: Vec<_> = groups.iter().map(|f| raw(&doc, f.widgets[0].obj, b"AS")).collect();
+                        let objects_before: Vec<_> = groups.iter().flat_map(|f| [f.obj, f.widgets[0].obj]).map(|r| (r, doc.get(r))).collect();
+                        let target_on = shared;
+                        // For this one-widget group, a valid explicit on-state and an on-state named
+                        // by V are each protected by the lock, even when they contradict one another.
+                        let explicit_unchanged = shown.is_none_or(|s| (s == twin.as_str()) == target_on);
+                        let possibly_selected = shown == Some(twin.as_str()) || declared == twin.as_str();
+                        let declared_unchanged = possibly_selected == target_on;
+                        let xml = br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="Size"><value>X</value></field></fields></xfdf>"#;
+                        let report = import(&mut doc, xml).unwrap();
+                        let rejected = report.rejected.contains(&"Size".to_string());
+                        let already_synchronized = declared == first && shown == Some(if target_on { twin.as_str() } else { "Off" });
+                        let expected_rejected = !already_synchronized && (lock == 2 || (lock == 1 && (!explicit_unchanged || !declared_unchanged)));
+                        assert_eq!(rejected, expected_rejected, "{case}");
+                        assert_eq!(report.fields, usize::from(!expected_rejected), "{case}");
+                        if already_synchronized {
+                            for (r, object) in &objects_before {
+                                assert_eq!(doc.get(*r), *object, "no-op import changed a dictionary: {case}");
+                            }
+                        }
+                        if rejected {
+                            for (r, object) in &objects_before {
+                                assert_eq!(doc.get(*r), *object, "refusal changed a dictionary: {case}");
+                            }
+                        } else if lock != 0 {
+                            let widget = groups[1].widgets[0].obj;
+                            assert_eq!(
+                                doc.get(widget),
+                                objects_before.iter().find(|(r, _)| *r == widget).unwrap().1,
+                                "locked widget changed: {case}"
+                            );
+                        }
+                        let back = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+                        let groups: Vec<_> = fields(&back).into_iter().filter(|f| f.name == "Size").collect();
+                        assert_eq!(groups.len(), 2, "{case}");
+                        assert_eq!(groups[1].read_only(), lock == 2, "{case}");
+                        assert_eq!(groups[1].widgets[0].read_only, lock != 0, "{case}");
+                        if rejected {
+                            assert_eq!(groups.iter().map(|f| raw(&back, f.obj, b"V")).collect::<Vec<_>>(), before_v, "{case}");
+                            assert_eq!(groups.iter().map(|f| raw(&back, f.widgets[0].obj, b"AS")).collect::<Vec<_>>(), before_as, "{case}");
+                        } else {
+                            assert_eq!(raw(&back, groups[1].obj, b"V").unwrap().1, first, "{case}");
+                            assert_eq!(groups[1].widget_on(0), target_on, "{case}");
+                            if lock != 0 {
+                                assert_eq!(raw(&back, groups[1].widgets[0].obj, b"AS"), before_as[1], "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

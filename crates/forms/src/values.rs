@@ -108,12 +108,21 @@ fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &
     if f.read_only() || first.read_only() || radio_locked {
         return Err(FormError::ReadOnly(name.into()));
     }
+    let twins: Vec<&Field> = named.iter().filter_map(|&i| all.get(i)).filter(|t| t.obj != f.obj && t.kind == f.kind).collect();
+    // The setter will synchronize the other radio dictionaries as well. Check each one's
+    // individually read-only widgets against the state it would receive before writing the
+    // chosen field: discovering a refusal during share_value would leave a partial edit.
+    if f.kind == FieldKind::Radio && !twins.is_empty() {
+        let (choice, _) = radio_write_target(f, value)?;
+        if twins.iter().any(|twin| radio_change_blocked(twin, twin_radio_choice(twin, choice), None)) {
+            return Err(FormError::ReadOnly(name.into()));
+        }
+    }
     write_value(doc, f, value, scripts)?;
     author::form_fonts_as_objects(doc, all)?;
     // Fields with the same fully qualified name are one field (§12.7.3.1). Writers that repeat a
     // name as separate field dictionaries, instead of widgets under one parent, get the value
     // the first one took after its scripts, without running them again.
-    let twins: Vec<&Field> = named.iter().filter_map(|&i| all.get(i)).filter(|t| t.obj != f.obj && t.kind == f.kind).collect();
     if !twins.is_empty() {
         let taken = fields(doc).into_iter().find(|x| x.obj == f.obj).map(|x| x.value).unwrap_or_default();
         for t in twins {
@@ -148,8 +157,8 @@ fn share_value(
             set_states(doc, twin, (!value.is_empty()).then_some(state.as_str()), None)
         }
         FieldKind::Radio => {
-            let choice = value.first().filter(|c| twin.widgets.iter().any(|w| w.on_state.as_deref() == Some(c.as_str())));
-            set_states(doc, twin, choice.map(String::as_str), None)?;
+            let choice = twin_radio_choice(twin, value.first().map(String::as_str));
+            set_states(doc, twin, choice, None)?;
             // The same value (§12.7.4.2), even when none of the twin's buttons draws it: they all
             // stay off, and only the field that draws the choice shows it.
             match value.first() {
@@ -348,7 +357,7 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             let current = refresh_field.then(|| fields(doc).into_iter().find(|current| current.obj == f.obj)).flatten();
             redraw(doc, current.as_ref().unwrap_or(f), std::slice::from_ref(&t), scripts)
         }
-        (FieldKind::CheckBox | FieldKind::Radio, FieldValue::Widget(i)) => {
+        (FieldKind::CheckBox, FieldValue::Widget(i)) => {
             // A button can be read-only on its own (its own `/Ff`), though the field isn't.
             if f.widgets.get(*i).is_some_and(|w| w.read_only) {
                 return Err(FormError::ReadOnly(f.name.clone()));
@@ -356,9 +365,6 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             let Some(state) = f.widgets.get(*i).and_then(|w| w.on_state.clone()) else {
                 return invalid(format!("{:?} has no button {} with an on state", f.name, i.saturating_add(1)));
             };
-            if f.kind == FieldKind::Radio && radio_change_blocked(f, Some(&state), Some(*i)) {
-                return Err(FormError::ReadOnly(f.name.clone()));
-            }
             set_states(doc, f, Some(&state), Some(*i))
         }
         (FieldKind::CheckBox, v) => {
@@ -391,28 +397,11 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             set_states(doc, f, state.as_deref(), None)
         }
         (FieldKind::Radio, v) => {
-            let choice = match v {
-                FieldValue::Radio(c) => c.clone(),
-                FieldValue::Text(t) if t.is_empty() => None,
-                FieldValue::Text(t) => Some(t.clone()),
-                FieldValue::Check(false) => None,
-                _ => return invalid(format!("{:?} is a radio group: choose one of its options", f.name)),
-            };
-            // An export value from /Opt selects its widget's on state.
-            let choice = choice.map(|c| f.state_for(&c).map(str::to_owned).unwrap_or(c));
-            if let Some(c) = &choice
-                && !f.widgets.iter().any(|w| w.on_state.as_deref() == Some(c.as_str()))
-            {
-                let opts: Vec<&str> = (0..f.widgets.len()).filter_map(|i| f.export_of(i)).collect();
-                return invalid(format!("{:?} has no option {c:?} (options: {})", f.name, opts.join(", ")));
-            }
-            if choice.is_none() && f.has(flags::NO_TOGGLE_TO_OFF) && !f.value.is_empty() {
-                return invalid(format!("{:?} must keep one option selected", f.name));
-            }
-            if radio_change_blocked(f, choice.as_deref(), None) {
+            let (choice, pick) = radio_write_target(f, v)?;
+            if radio_change_blocked(f, choice, pick) {
                 return Err(FormError::ReadOnly(f.name.clone()));
             }
-            set_states(doc, f, choice.as_deref(), None)
+            set_states(doc, f, choice, pick)
         }
         (FieldKind::Combo | FieldKind::List, FieldValue::Choice(_) | FieldValue::Text(_) | FieldValue::ChoiceIndices(_)) => {
             let count = match value {
@@ -552,6 +541,43 @@ pub(crate) fn scroll_widgets(doc: &mut Document, f: &Field, picked: &[usize], co
     Ok(())
 }
 
+/// Decode and validate the user's radio choice, shared by the preflight and the writer.
+fn radio_write_target<'a>(f: &'a Field, value: &'a FieldValue) -> Result<(Option<&'a str>, Option<usize>), FormError> {
+    if let FieldValue::Widget(i) = value {
+        if f.widgets.get(*i).is_some_and(|w| w.read_only) {
+            return Err(FormError::ReadOnly(f.name.clone()));
+        }
+        let Some(state) = f.widgets.get(*i).and_then(|w| w.on_state.as_deref()) else {
+            return invalid(format!("{:?} has no button {} with an on state", f.name, i.saturating_add(1)));
+        };
+        return Ok((Some(state), Some(*i)));
+    }
+    let choice = match value {
+        FieldValue::Radio(c) => c.as_deref(),
+        FieldValue::Text(t) if t.is_empty() => None,
+        FieldValue::Text(t) => Some(t.as_str()),
+        FieldValue::Check(false) => None,
+        _ => return invalid(format!("{:?} is a radio group: choose one of its options", f.name)),
+    };
+    // An export value from /Opt selects its widget's on state.
+    let choice = choice.map(|c| f.state_for(c).unwrap_or(c));
+    if let Some(c) = choice
+        && !f.widgets.iter().any(|w| w.on_state.as_deref() == Some(c))
+    {
+        let opts: Vec<&str> = (0..f.widgets.len()).filter_map(|i| f.export_of(i)).collect();
+        return invalid(format!("{:?} has no option {c:?} (options: {})", f.name, opts.join(", ")));
+    }
+    if choice.is_none() && f.has(flags::NO_TOGGLE_TO_OFF) && !f.value.is_empty() {
+        return invalid(format!("{:?} must keep one option selected", f.name));
+    }
+    Ok((choice, None))
+}
+
+/// The chosen state of the name is drawn only by a twin that has a widget for it.
+fn twin_radio_choice<'a>(twin: &Field, choice: Option<&'a str>) -> Option<&'a str> {
+    choice.filter(|c| twin.widgets.iter().any(|w| w.on_state.as_deref() == Some(*c)))
+}
+
 /// The one widget of an exclusive radio group that turns on when `on` is chosen (`pick` when it has
 /// that state, else the one already on, else the first); `None` when `on` is `None` or the group
 /// turns every widget with that state on together.
@@ -568,7 +594,9 @@ fn chosen_widget(f: &Field, on: Option<&str>, pick: Option<usize>) -> Option<usi
 /// would turn a read-only button on or off: such a button can't be picked, and a selected one can't
 /// be switched off by picking another. Judged per widget, by the state `set_states` would give it,
 /// so buttons sharing an on-state name are told apart by their `/AS`; the group's `/V` stands for
-/// the selection only when no button's `/AS` says which is on.
+/// the selection only when no button's `/AS` says which is on. A read-only widget must also keep
+/// its explicit appearance state: neither side of a disagreement between `/AS` and `/V` permits
+/// changing the other.
 fn radio_change_blocked(f: &Field, on: Option<&str>, pick: Option<usize>) -> bool {
     let chosen = chosen_widget(f, on, pick);
     let before = |i: usize, w: &Widget| {
@@ -584,8 +612,12 @@ fn radio_change_blocked(f: &Field, on: Option<&str>, pick: Option<usize>) -> boo
             && f.widgets.iter().position(sharing) == Some(i)
     };
     f.widgets.iter().enumerate().any(|(i, w)| {
+        if !w.read_only {
+            return false;
+        }
         let after = on.is_some() && w.on_state.as_deref() == on && chosen.is_none_or(|k| k == i);
-        w.read_only && before(i, w) != after
+        let after_state = if after { on.unwrap_or("Off") } else { "Off" };
+        before(i, w) != after || w.state.as_deref().is_some_and(|state| state != after_state)
     })
 }
 
@@ -604,6 +636,12 @@ fn set_states(doc: &mut Document, f: &Field, on: Option<&str>, pick: Option<usiz
             (Some(c), Some(s)) if c == s && chosen.is_none_or(|k| k == i) => s,
             _ => "Off",
         };
+        // A radio widget's lock was checked before any field was written. Do not write to that
+        // widget even if its state already agrees: retain an explicit direct/indirect /AS, or its
+        // absence when the selection follows /V, and leave the rest of the dictionary untouched.
+        if f.kind == FieldKind::Radio && w.read_only {
+            continue;
+        }
         // A widget without appearances for its states gets PdfCraft's own.
         let has_ap = doc.get(w.obj).as_dict().and_then(|d| d.get(b"AP").cloned()).is_some();
         if !has_ap {

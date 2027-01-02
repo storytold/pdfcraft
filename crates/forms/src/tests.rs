@@ -9088,3 +9088,194 @@ fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
     }
     assert_eq!(cache.hits(), 1, "the second round came from the cache");
 }
+
+#[test]
+fn same_name_locked_child_blocks_radio_choice_before_write() {
+    for indirect in [false, true] {
+        for by_widget in [false, true] {
+            let mut doc = one_page();
+            for (i, (name, state)) in [("G1", "S"), ("G2", "T")].into_iter().enumerate() {
+                let x = 80.0 + 20.0 * i as f64;
+                add_field(&mut doc, 0, [x, 650.0, x + 14.0, 664.0], &NewField::Radio { group: Some(name.into()), export: state.into() }, None)
+                    .unwrap();
+                set_value(&mut doc, name, &FieldValue::Widget(0)).unwrap();
+            }
+            let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "G1" || f.name == "G2").collect();
+            assert_eq!(groups.len(), 2);
+            for f in &groups {
+                doc.update_dict(f.obj, |d| d.set(b"T".to_vec(), Object::String(PdfString::text("Size")))).unwrap();
+            }
+            let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+            assert_eq!(groups.len(), 2);
+            for (i, f) in groups.iter().enumerate() {
+                assert_ne!(f.obj, f.widgets[0].obj);
+                let raw = Object::name(f.widgets[0].on_state.as_ref().unwrap());
+                let raw = if i == 0 || indirect { Object::Ref(doc.add(raw)) } else { raw };
+                doc.update_dict(f.widgets[0].obj, |d| {
+                    d.set(b"AS".to_vec(), raw);
+                    if i == 1 {
+                        d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                    }
+                })
+                .unwrap();
+            }
+            let mut doc = reopen(&doc);
+            let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+            assert_eq!(groups.len(), 2);
+            assert!(groups.iter().all(|f| !f.read_only() && f.widget_on(0)));
+            assert!(groups[1].widgets[0].read_only);
+            let objects: Vec<_> = groups.iter().flat_map(|f| [f.obj, f.widgets[0].obj]).map(|r| (r, doc.get(r))).collect();
+            let choice = if by_widget { FieldValue::Widget(0) } else { FieldValue::Radio(Some(groups[0].value[0].clone())) };
+            assert!(matches!(set_value(&mut doc, "Size", &choice), Err(FormError::ReadOnly(_))));
+            for (r, original) in objects {
+                assert_eq!(doc.get(r), original, "refusal must precede all field and widget writes");
+            }
+            let back = reopen(&doc);
+            let groups: Vec<_> = fields(&back).into_iter().filter(|f| f.name == "Size").collect();
+            assert!(groups.iter().all(|f| !f.read_only() && f.widget_on(0)));
+            assert!(groups[1].widgets[0].read_only);
+            let raw = back.get(groups[1].widgets[0].obj);
+            assert_eq!(raw.as_dict().unwrap().get(b"AS").unwrap().as_ref().is_some(), indirect);
+        }
+    }
+}
+
+#[test]
+fn same_name_radio_explicit_and_declared_state_matrix() {
+    // The second field can draw the first field's choice or have a different on-state.
+    // Independently vary its declared value, drawn appearance, and location of the lock.
+    for shared in [true, false] {
+        for declared_case in 0..3 {
+            for (appearance, indirect) in [(2, false), (2, true), (1, false), (1, true), (0, false)] {
+                for lock in [1, 2, 0] {
+                    for by_widget in [false, true] {
+                        let mut doc = one_page();
+                        for (i, (name, state)) in [("G1", "S"), ("G2", if shared { "S" } else { "T" })].into_iter().enumerate() {
+                            let x = 80.0 + 20.0 * i as f64;
+                            add_field(
+                                &mut doc,
+                                0,
+                                [x, 650.0, x + 14.0, 664.0],
+                                &NewField::Radio { group: Some(name.into()), export: state.into() },
+                                None,
+                            )
+                            .unwrap();
+                            set_value(&mut doc, name, &FieldValue::Widget(0)).unwrap();
+                        }
+                        let separate: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "G1" || f.name == "G2").collect();
+                        assert_eq!(separate.len(), 2);
+                        for f in &separate {
+                            doc.update_dict(f.obj, |d| d.set(b"T".to_vec(), Object::String(PdfString::text("Size")))).unwrap();
+                        }
+                        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+                        assert_eq!(groups.len(), 2);
+                        assert!(groups.iter().all(|f| f.widgets.len() == 1 && f.obj != f.widgets[0].obj));
+                        let first = groups[0].widgets[0].on_state.clone().unwrap();
+                        let twin = groups[1].widgets[0].on_state.clone().unwrap();
+                        assert_eq!(first == twin, shared);
+                        let declared = match declared_case {
+                            0 => first.as_str(),
+                            1 => {
+                                if shared {
+                                    "Other"
+                                } else {
+                                    twin.as_str()
+                                }
+                            }
+                            _ => "Off",
+                        };
+                        let shown = match appearance {
+                            0 => None,
+                            1 => Some(twin.as_str()),
+                            _ => Some("Off"),
+                        };
+                        let case = format!("shared={shared}, V={declared}, AS={shown:?}, indirect={indirect}, lock={lock}");
+                        let first_as = Object::Ref(doc.add(Object::name(&first)));
+                        doc.update_dict(groups[0].widgets[0].obj, |d| d.set(b"AS".to_vec(), first_as)).unwrap();
+                        let second_v = Object::name(declared);
+                        let second_v = if indirect { Object::Ref(doc.add(second_v)) } else { second_v };
+                        for (i, f) in groups.iter().enumerate() {
+                            let export = if i == 0 { "X" } else { "Y" };
+                            doc.update_dict(f.obj, |d| {
+                                d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text(export))]));
+                                if i == 1 {
+                                    d.set(b"V".to_vec(), second_v.clone());
+                                    if lock == 2 {
+                                        d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                                    }
+                                }
+                            })
+                            .unwrap();
+                        }
+                        let second_as = shown.map(Object::name).map(|o| if indirect { Object::Ref(doc.add(o)) } else { o });
+                        doc.update_dict(groups[1].widgets[0].obj, |d| {
+                            if let Some(state) = second_as {
+                                d.set(b"AS".to_vec(), state);
+                            } else {
+                                d.remove(b"AS");
+                            }
+                            if lock == 1 {
+                                d.set(b"Ff".to_vec(), Object::Int(d.int(b"Ff").unwrap_or(0) | 1));
+                            }
+                        })
+                        .unwrap();
+                        let mut doc = reopen(&doc);
+                        let groups: Vec<_> = fields(&doc).into_iter().filter(|f| f.name == "Size").collect();
+                        assert_eq!(groups.len(), 2, "{case}");
+                        assert!(groups[0].widget_on(0) && !groups[0].read_only(), "{case}");
+                        assert_eq!(groups[1].read_only(), lock == 2, "{case}");
+                        assert_eq!(groups[1].widgets[0].read_only, lock != 0, "{case}");
+                        let raw = |d: &Document, obj: ObjRef, key: &[u8]| {
+                            let value = d.get(obj).as_dict().unwrap().get(key).cloned()?;
+                            Some((value.as_ref().is_some(), name_text(d.resolve(&value).as_name().unwrap())))
+                        };
+                        assert_eq!(raw(&doc, groups[1].obj, b"V"), Some((indirect, declared.into())), "{case}");
+                        assert_eq!(raw(&doc, groups[1].widgets[0].obj, b"AS"), shown.map(|s| (indirect, s.into())), "{case}");
+                        let before_v: Vec<_> = groups.iter().map(|f| raw(&doc, f.obj, b"V")).collect();
+                        let before_as: Vec<_> = groups.iter().map(|f| raw(&doc, f.widgets[0].obj, b"AS")).collect();
+                        let objects_before: Vec<_> = groups.iter().flat_map(|f| [f.obj, f.widgets[0].obj]).map(|r| (r, doc.get(r))).collect();
+                        let target_on = shared;
+                        // For this one-widget group, a valid explicit on-state and an on-state named
+                        // by V are each protected by the lock, even when they contradict one another.
+                        let explicit_unchanged = shown.is_none_or(|s| (s == twin.as_str()) == target_on);
+                        let possibly_selected = shown == Some(twin.as_str()) || declared == twin.as_str();
+                        let declared_unchanged = possibly_selected == target_on;
+                        let choice = if by_widget { FieldValue::Widget(0) } else { FieldValue::Radio(Some(first.clone())) };
+                        let result = set_value(&mut doc, "Size", &choice);
+                        let rejected = matches!(result, Err(FormError::ReadOnly(_)));
+                        assert!(result.is_ok() || rejected, "unexpected setter result: {result:?}, {case}");
+                        let expected_rejected = lock == 2 || (lock == 1 && (!explicit_unchanged || !declared_unchanged));
+                        assert_eq!(rejected, expected_rejected, "{case}");
+                        if rejected {
+                            for (r, object) in &objects_before {
+                                assert_eq!(doc.get(*r), *object, "refusal changed a dictionary: {case}");
+                            }
+                        } else if lock != 0 {
+                            let widget = groups[1].widgets[0].obj;
+                            assert_eq!(
+                                doc.get(widget),
+                                objects_before.iter().find(|(r, _)| *r == widget).unwrap().1,
+                                "locked widget changed: {case}"
+                            );
+                        }
+                        let back = reopen(&doc);
+                        let groups: Vec<_> = fields(&back).into_iter().filter(|f| f.name == "Size").collect();
+                        assert_eq!(groups.len(), 2, "{case}");
+                        assert_eq!(groups[1].read_only(), lock == 2, "{case}");
+                        assert_eq!(groups[1].widgets[0].read_only, lock != 0, "{case}");
+                        if rejected {
+                            assert_eq!(groups.iter().map(|f| raw(&back, f.obj, b"V")).collect::<Vec<_>>(), before_v, "{case}");
+                            assert_eq!(groups.iter().map(|f| raw(&back, f.widgets[0].obj, b"AS")).collect::<Vec<_>>(), before_as, "{case}");
+                        } else {
+                            assert_eq!(raw(&back, groups[1].obj, b"V").unwrap().1, first, "{case}");
+                            assert_eq!(groups[1].widget_on(0), target_on, "{case}");
+                            if lock != 0 {
+                                assert_eq!(raw(&back, groups[1].widgets[0].obj, b"AS"), before_as[1], "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
