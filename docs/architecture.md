@@ -112,6 +112,11 @@ sweep over the pinned pdf.js corpus), `xtask text-oracle` (word F1 and reading o
 `xtask demo-pdf`, `xtask screenshots`, `xtask models` (OCR models), `xtask version`. Releases are
 built by `.github/workflows/release.yml` ([releasing.md](releasing.md)).
 
+`xtask test` gives its test and doctest subprocesses a private directory in the system
+temporary folder so Unix socket paths stay short even in deep checkouts. It removes the
+directory when the run finishes, including on test failure. A direct
+`cargo test` run uses its usual temporary directory.
+
 ## Revision history
 
 | Date | Change | Summary |
