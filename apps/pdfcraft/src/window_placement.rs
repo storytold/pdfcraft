@@ -39,32 +39,45 @@ pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn efram
     }
     let previous = storage.and_then(|s| eframe::get_value::<NormalPlacement>(s, RESTORE_KEY));
     with_hwnd(window, |hwnd| {
-        if let Some(([left, top, right, bottom], maximized)) = previous
-            && right > left
-            && bottom > top
-        {
-            let mut p = WINDOWPLACEMENT::default();
-            hwnd.GetWindowPlacement(&mut p)?;
-            p.rcNormalPosition = RECT { left, top, right, bottom };
-            p.showCmd = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
-            hwnd.SetWindowPlacement(&p)?;
-        } else if storage.is_some_and(|s| s.get_string("window").is_some()) && !hwnd.IsIconic() && !hwnd.IsZoomed() {
-            // Releases before this guard can reopen at egui's 64-point floor. At 100% Windows
-            // also imposes a 160px minimum width, so testing for 64 in both axes misses it.
-            let scale = window.scale_factor() * f64::from(zoom);
-            let inner = window.inner_size().to_logical::<f64>(scale);
-            if is_minimized_floor(inner.width, inner.height) {
-                let monitor = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?;
-                let work = monitor.rcWork;
-                let width = (1440.0 * scale).min(0.9 * f64::from(work.right - work.left)).round() as u32;
-                let height = (920.0 * scale).min(0.9 * f64::from(work.bottom - work.top)).round() as u32;
-                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        let visible = hwnd.IsWindowVisible();
+        let restore_maximized = should_restore_maximized(visible, window.is_maximized(), previous);
+        let result = (|| -> winsafe::SysResult<()> {
+            if let Some(([left, top, right, bottom], maximized)) = previous
+                && right > left
+                && bottom > top
+            {
+                let mut p = WINDOWPLACEMENT::default();
+                hwnd.GetWindowPlacement(&mut p)?;
+                p.rcNormalPosition = RECT { left, top, right, bottom };
+                let desired = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
+                p.showCmd = placement_show_cmd(visible, desired);
+                hwnd.SetWindowPlacement(&p)?;
+            } else if storage.is_some_and(|s| s.get_string("window").is_some()) && !hwnd.IsIconic() && !hwnd.IsZoomed() {
+                // Releases before this guard can reopen at egui's 64-point floor. At 100% Windows
+                // also imposes a 160px minimum width, so testing for 64 in both axes misses it.
+                let scale = window.scale_factor() * f64::from(zoom);
+                let inner = window.inner_size().to_logical::<f64>(scale);
+                if is_minimized_floor(inner.width, inner.height) {
+                    let monitor = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?;
+                    let work = monitor.rcWork;
+                    let width = (1440.0 * scale).min(0.9 * f64::from(work.right - work.left)).round() as u32;
+                    let height = (920.0 * scale).min(0.9 * f64::from(work.bottom - work.top)).round() as u32;
+                    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                }
             }
+            if (hwnd.IsZoomed() || restore_maximized) && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
+                repair_maximized_floor(hwnd, window.scale_factor() * f64::from(zoom))?;
+            }
+            fit_restore_bounds(hwnd)
+        })();
+        if restore_maximized {
+            // Apply deferred maximization after every hidden `SetWindowPlacement(SW_HIDE)` call
+            // (including error paths): resizing a hidden non-maximized HWND dispatches
+            // `WM_SIZE(SIZE_RESTORED)`, which clears winit's cached `MAXIMIZED` flag. winit defers
+            // `SW_MAXIMIZE` until eframe calls `set_visible(true)` after frame 1 paints.
+            window.set_maximized(true);
         }
-        if hwnd.IsZoomed() && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
-            repair_maximized_floor(hwnd, window.scale_factor() * f64::from(zoom))?;
-        }
-        fit_restore_bounds(hwnd)
+        result
     });
 }
 
@@ -92,7 +105,8 @@ fn repair_maximized_floor(hwnd: &HWND, scale: f64) -> winsafe::SysResult<()> {
     let work = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?.rcWork;
     if let Some(normal) = repaired_normal_floor(placement.rcNormalPosition, frame, work, scale) {
         placement.rcNormalPosition = normal;
-        // Preserve the native show state; only the bounds used by Restore change.
+        // Preserve the native show state when visible; keep a hidden startup window hidden.
+        placement.showCmd = placement_show_cmd(hwnd.IsWindowVisible(), placement.showCmd);
         hwnd.SetWindowPlacement(&placement)?;
     }
     Ok(())
@@ -167,7 +181,8 @@ fn fit_restore_bounds(hwnd: &HWND) -> winsafe::SysResult<()> {
             return Ok(());
         }
         placement.rcNormalPosition = RECT { left: bounds.left - dx, right: bounds.right - dx, top: bounds.top - dy, bottom: bounds.bottom - dy };
-        // Keep showCmd: maximized windows stay maximized, but Restore gets usable bounds.
+        // Keep showCmd when visible, and keep a hidden startup window hidden until eframe's first paint.
+        placement.showCmd = placement_show_cmd(hwnd.IsWindowVisible(), placement.showCmd);
         hwnd.SetWindowPlacement(&placement)?;
     }
     Ok(())
@@ -191,6 +206,28 @@ fn fitted(rect: RECT, work: RECT) -> Option<RECT> {
     let left = rect.left.clamp(work.left, work.right - width);
     let top = rect.top.clamp(work.top, work.bottom - height);
     Some(RECT { left, top, right: left + width, bottom: top + height })
+}
+
+/// Keeps a hidden startup window hidden when applying placement before eframe's first paint.
+/// `GetWindowPlacement` returns `SW_SHOWNORMAL`/`SW_SHOWMAXIMIZED` even without `WS_VISIBLE`,
+/// and passing those values to `SetWindowPlacement` immediately shows the unpainted white HWND.
+/// Passing `SW_HIDE` moves/resizes `rcNormalPosition` while keeping the window hidden until
+/// eframe shows it after frame 1 paints.
+fn placement_show_cmd(visible: bool, desired: co::SW) -> co::SW {
+    if visible { desired } else { co::SW::HIDE }
+}
+
+/// Whether a hidden startup window should have deferred maximization reapplied after all
+/// `SetWindowPlacement(SW_HIDE)` calls finish. A valid `previous` snapshot owns the maximized
+/// choice; otherwise preserve whatever `eframe` already requested before `restore` ran.
+fn should_restore_maximized(visible: bool, was_maximized: bool, previous: Option<NormalPlacement>) -> bool {
+    if visible {
+        return false;
+    }
+    match previous {
+        Some(([left, top, right, bottom], maximized)) if right > left && bottom > top => maximized,
+        _ => was_maximized,
+    }
 }
 
 #[cfg(test)]
@@ -245,5 +282,26 @@ mod tests {
         let expected = RECT { left: -1200, top: 200, right: 0, bottom: 900 };
         assert!(fitted(old, work) == Some(expected));
         assert!(fitted(expected, work).is_none());
+    }
+
+    #[test]
+    fn hidden_startup_placement_keeps_window_hidden_until_first_paint() {
+        assert_eq!(placement_show_cmd(false, co::SW::SHOWNORMAL), co::SW::HIDE);
+        assert_eq!(placement_show_cmd(false, co::SW::SHOWMAXIMIZED), co::SW::HIDE);
+        assert_eq!(placement_show_cmd(true, co::SW::SHOWNORMAL), co::SW::SHOWNORMAL);
+        assert_eq!(placement_show_cmd(true, co::SW::SHOWMAXIMIZED), co::SW::SHOWMAXIMIZED);
+    }
+
+    #[test]
+    fn deferred_maximization_survives_hidden_placement_updates() {
+        let valid = ([80, 90, 880, 690], true);
+        let valid_normal = ([80, 90, 880, 690], false);
+        let invalid = ([880, 90, 80, 690], true);
+        assert!(should_restore_maximized(false, false, Some(valid)));
+        assert!(!should_restore_maximized(false, true, Some(valid_normal)));
+        assert!(should_restore_maximized(false, true, None));
+        assert!(should_restore_maximized(false, true, Some(invalid)));
+        assert!(!should_restore_maximized(false, false, None));
+        assert!(!should_restore_maximized(true, true, Some(valid)));
     }
 }
