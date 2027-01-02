@@ -1,4 +1,4 @@
-//! Picture clauses that list alternatives (`date{YYYYMMDD}|date{YYMMDD}`): a date may be typed
+//! Reading decimal input and picture clauses that list alternatives (`date{YYYYMMDD}|date{YYMMDD}`): a date may be typed
 //! by any of them, and is shown, and kept in the field, by the first.
 
 use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
@@ -26,6 +26,42 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
     out
 }
 
+/// The replacement for a typed value when its edit picture calls for a conversion.
+/// Leave other input to the normal field editor, including numbers with a separate
+/// data picture whose spelling may differ from the canonical value.
+pub fn typed_value(tpl: &Template, som: &str, text: &str) -> Option<String> {
+    let f = template_field(tpl, som)?;
+    let picture = f.picture.as_deref()?;
+    match f.ui {
+        Ui::DateTimeEdit => date_from_alternatives(picture, text),
+        Ui::NumericEdit if f.data_picture.is_none() => french_decimal(picture, text),
+        _ => None,
+    }
+}
+
+// One explicit French fixed-point picture. Check the slots before removing the
+// comma so a grouping separator or a partial edit cannot silently change magnitude.
+fn french_decimal(picture: &str, text: &str) -> Option<String> {
+    let pattern = picture.trim().strip_prefix("num(fr_FR){")?.strip_suffix('}')?;
+    let (leading, decimal) = pattern.split_once('.')?;
+    let required = leading.trim_start_matches('z');
+    if required.is_empty() || decimal.is_empty() || !required.bytes().chain(decimal.bytes()).all(|b| b == b'9') {
+        return None;
+    }
+    let (whole, fraction) = text.split_once(',')?;
+    if !(required.len()..=leading.len()).contains(&whole.len())
+        || fraction.len() != decimal.len()
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    // Preserve precision even when the value is too large for a floating point number.
+    let whole = whole.trim_start_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let fraction = fraction.trim_end_matches('0');
+    Some(if fraction.is_empty() { whole.to_owned() } else { format!("{whole}.{fraction}") })
+}
+
 /// `text` typed into the date field at `som` by one of its edit picture's alternatives after the
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the
@@ -37,7 +73,10 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     if f.ui != Ui::DateTimeEdit {
         return None;
     }
-    let picture = f.picture.as_deref()?;
+    date_from_alternatives(f.picture.as_deref()?, text)
+}
+
+fn date_from_alternatives(picture: &str, text: &str) -> Option<String> {
     let reads = |pattern: &str| pattern_to_iso(text, pattern).filter(|iso| iso_to_pattern(iso, pattern).eq_ignore_ascii_case(text.trim()));
     let mut alts = alternatives(picture).into_iter();
     let first = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some()).map(|a| date_pattern(Some(a)))?;
@@ -78,6 +117,20 @@ fn is_date_clause(clause: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_edits_require_the_right_locale_and_complete_digit_slots() {
+        let pic = "num(fr_FR){zz9.99}";
+        assert_eq!(french_decimal(pic, "000,00").as_deref(), Some("0"));
+        assert_eq!(french_decimal(pic, "0,05").as_deref(), Some("0.05"));
+        assert_eq!(french_decimal("num(fr_FR){9999999999999999.99}", "9007199254740993,01").as_deref(), Some("9007199254740993.01"));
+        for text in ["1,2", ",50", "1234,56", "1.2,30", "1,23,45", "5a,20", "12,345", "1.20"] {
+            assert_eq!(french_decimal(pic, text), None, "{text}");
+        }
+        for other in ["num(en_US){zz9.99}", "num{zz9.99}", "num(fr_FR){9z.99}", "num(fr_FR){9.99%}", "num(fr_FR){9.99}|num{9.99}"] {
+            assert_eq!(french_decimal(other, "1,20"), None, "{other}");
+        }
+    }
 
     fn tpl_with_pictures(fields: &[(&str, &str)]) -> Template {
         let mut body = String::new();
