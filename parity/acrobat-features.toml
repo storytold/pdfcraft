@@ -2628,11 +2628,11 @@ title = "Saved header/footer and watermark settings"
 area = "C"
 tier = "P2"
 milestone = "M7"
-status = "planned"
-commands = []
+status = "partial"
+commands = ["edit.watermark", "edit.watermark.update"]
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/ui-egui/tests/it/marks.rs::watermark_presets_survive_restart_with_source_and_appearance"]
+notes = "Named watermark presets save and recall text or a bounded copy of a picture/PDF source page, and the exposed appearance settings. The target page range remains a choice for each application. Header/footer presets are planned."
 
 [[feature]]
 id = "edit.bates-numbering"
