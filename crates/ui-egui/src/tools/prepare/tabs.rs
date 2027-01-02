@@ -255,11 +255,15 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
         &mut |row, _| {
             let Some((tr, act)) = actions.get(*row) else { return ListRow::new("") };
             let more = chained.iter().find(|(x, _)| x == tr).map_or(0, |(_, n)| *n);
+            let described = match act {
+                pdfcraft_engine::FieldAction::ScriptNotRead => tl!("Run a JavaScript that wasn't read (kept as it is)").to_string(),
+                _ => act.describe(),
+            };
             let summary = if more == 0 {
-                act.describe()
+                described
             } else {
                 let then = crate::i18n::trn(crate::i18n::current(), more as u64, "then {n} more action", "then {n} more actions");
-                format!("{}, {then}", act.describe())
+                format!("{described}, {then}")
             };
             let delete = Label::from(crate::i18n::fmt(tl!("Delete {o}"), &[("o", tl!(tr.label()))]));
             let mut item =

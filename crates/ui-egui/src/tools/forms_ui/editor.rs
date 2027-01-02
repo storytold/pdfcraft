@@ -494,6 +494,7 @@ mod tests {
             }],
             actions: Default::default(),
             button: None,
+            unread: Default::default(),
         }
     }
 

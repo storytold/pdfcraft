@@ -350,6 +350,47 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
     Ok(())
 }
 
+/// Whether widget `w` has a normal appearance (`/AP /N`) for its state that display and flattening
+/// can place on the page: a stream ([`crate::appearances::shows_stream`]) whose `/BBox` has an area
+/// once its `/Matrix` is applied. A stream without one shows nothing, and flattening would take
+/// the widget away with nothing drawn for its value.
+fn has_normal_appearance(doc: &Document, w: &Widget) -> bool {
+    let widget = doc.get(w.obj);
+    let normal =
+        widget.as_dict().and_then(|d| d.get(b"AP")).and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
+    let state = w.state.as_deref();
+    if !crate::appearances::shows_stream(doc, normal.as_deref(), state) {
+        return false;
+    }
+    match normal.as_deref() {
+        Some(Object::Dict(states)) => {
+            state.and_then(|s| states.get(&crate::name_bytes(s))).is_some_and(|a| doc.resolve(a).as_dict().is_some_and(|form| has_area(doc, form)))
+        }
+        form => form.and_then(Object::as_dict).is_some_and(|form| has_area(doc, form)),
+    }
+}
+
+/// Whether the box of the form XObject `form` covers an area of the annotation's space (ISO
+/// 32000-2 §12.5.5, Algorithm 8.1, which scales that box to the annotation's rectangle). Its
+/// corners are placed as flattening places them, so a box that rounds away far from the origin has
+/// none, and neither has one its matrix turns into a line.
+fn has_area(doc: &Document, form: &Dict) -> bool {
+    // An array of another length isn't read: every widget may name the same long one.
+    fn nums<const N: usize>(doc: &Document, form: &Dict, key: &[u8]) -> Option<[f64; N]> {
+        let o = doc.resolve(form.get(key)?);
+        let a = o.as_array().filter(|a| a.len() == N)?;
+        a.iter().map(|x| doc.resolve(x).as_f64()).collect::<Option<Vec<f64>>>()?.try_into().ok()
+    }
+    let Some([x0, y0, x1, y1]) = nums::<4>(doc, form, b"BBox") else { return false };
+    let [a, b, c, d, e, f] = nums::<6>(doc, form, b"Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    if x0 == x1 || y0 == y1 || a * d == b * c {
+        return false;
+    }
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let extent = |v: [f64; 4]| v.into_iter().fold(f64::MIN, f64::max) - v.into_iter().fold(f64::MAX, f64::min);
+    extent(corners.map(|p| p.0)) >= 1e-9 && extent(corners.map(|p| p.1)) >= 1e-9
+}
+
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
 fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
     let mut undrawn = false;
@@ -359,6 +400,17 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
         }
         let mut missing = None;
         let ap = match f.kind {
+            // A value the reading didn't reach would be drawn as none: the widget keeps what the
+            // file gives it, its appearance or none, which other viewers then draw from `/V`. A
+            // Format or Keystroke script it didn't reach would show the value unformatted: a widget
+            // with an appearance keeps it, and one with none, or none that can be placed, is drawn
+            // from the value read, so it shows something. A password field is always drawn, with no
+            // value when that wasn't read: the appearance it has may show the value in the clear.
+            FieldKind::Text | FieldKind::Combo | FieldKind::List
+                if !f.has(crate::flags::PASSWORD) && (f.unread.value || (f.unread.format && has_normal_appearance(doc, w))) =>
+            {
+                continue;
+            }
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {
                 let (mut s, m) = appearance::field_appearance_drawn(doc, f, w, &f.value, true);
                 missing = m;
