@@ -25,6 +25,9 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The confirmation question before deleting pages.
     pub(crate) delete_pages: Option<DialogId>,
+    /// Edit's question whether to recognize a scan again over another program's earlier
+    /// recognition, and the page it is about.
+    pub(crate) recognize_again: Option<(DialogId, crate::workflows::ocr_ui::ScanToRead)>,
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and
@@ -62,6 +65,23 @@ impl PdfCraftApp {
         .instance("full-screen");
         let dialog = self.dialogs.open(prompt);
         self.prompts.full_screen = Some((dialog, id));
+    }
+
+    /// Edit on a scan whose only text is an earlier recognition by another program (Edit's own
+    /// reading finds it, [`Self::auto_ocr_scanned_page`]): recognize the page again and replace that
+    /// text, or keep it and edit the old words. Asked once per page per window, as Edit's own
+    /// recognition runs.
+    pub(crate) fn ask_recognize_again(&mut self, scan: crate::workflows::ocr_ui::ScanToRead) {
+        let prompt = StandardPrompt::custom(tl!(
+            "This page already has text from an earlier recognition, invisible over the scan. Recognize the page again and replace that text? Otherwise the earlier text opens for editing as it is."
+        ))
+        .title(tl!("Recognize text again?"))
+        .icon(IconId::new("scan-text"))
+        .button(PromptChoice::Proceed, tl!("Recognize again"))
+        .button(PromptChoice::Cancel, tl!("Keep the text"))
+        .default_choice(PromptChoice::Proceed)
+        .instance("recognize-again");
+        self.prompts.recognize_again = Some((self.dialogs.open(prompt), scan));
     }
 
     /// "Revert" over the active document: Proceed runs `revert_active`.
@@ -161,6 +181,24 @@ impl PdfCraftApp {
                 // The document was closed before an answer: nothing to ask any more.
                 self.dialogs.cancel_by_id(ctx, dialog);
                 self.prompts.full_screen = None;
+            }
+        }
+        if let Some((dialog, scan)) = self.prompts.recognize_again {
+            if let Some(again) = proceeded(self.dialogs.take_by_id::<StandardPrompt>(dialog)) {
+                self.prompts.recognize_again = None;
+                if again {
+                    self.recognize_again(ctx, scan);
+                } else if self.session.get(scan.doc).map(|d| d.edit_generation()) != Some(scan.generation)
+                    && let Some(view) = self.views.iter_mut().find(|v| v.id == scan.doc)
+                {
+                    // Kept after the document changed: the page at that place may be another one
+                    // now, so it is judged again, as Recognize again does.
+                    view.auto_ocr_tried.remove(&scan.page);
+                }
+            } else if self.session.get(scan.doc).is_none() {
+                // The document was closed before an answer: nothing to read any more.
+                self.dialogs.cancel_by_id(ctx, dialog);
+                self.prompts.recognize_again = None;
             }
         }
         if let Some(dialog) = self.prompts.revert
