@@ -15,11 +15,13 @@ use crate::{RedactError, Report, annots_of, listed_annotations, page_streams, pa
 pub enum Hidden {
     /// Document information (`/Info`) and XMP metadata streams.
     Metadata,
-    /// Embedded files, associated files (`/AF`) and file attachment annotations.
+    /// Embedded files, associated and related files (`/AF`, `/RF`) and file attachment annotations.
     Attachments,
     /// Comments and markup annotations (with their pop-ups).
     Comments,
-    /// Interactive form fields (flattened: their appearance stays as page content).
+    /// Interactive form fields (flattened: their appearance stays as page content), and the
+    /// template pages a form's script spawns pages from (`/Names /Templates`), which are kept out
+    /// of the page tree but still hold content.
     FormFields,
     /// Text drawn invisibly (render modes 3 and 7) or wholly off the page.
     HiddenText,
@@ -106,6 +108,9 @@ fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
 
 /// The most name-tree nodes one count reads.
 const NAME_TREE_NODE_BUDGET: usize = 100_000;
+/// How deep a name tree is followed; a node below it counts as holding entries (see
+/// [`name_tree_len_seen`]).
+const NAME_TREE_MAX_DEPTH: usize = 32;
 
 /// Entries of a name tree (`/Names` leaves, `/Kids` recursion). Each indirect node is read once,
 /// however many `/Kids` arrays list it, so shared or cyclic kids cost one step per node rather
@@ -117,21 +122,68 @@ fn name_tree_len(doc: &Document, node: &Dict) -> usize {
     name_tree_len_seen(doc, node, 0, &mut seen, &mut visited)
 }
 
+/// Entries of a catalog's name tree `key` (`/EmbeddedFiles` or `/JavaScript`, under `/Names`), for a
+/// count. Absent counts nothing; a `/Names`, or a tree in it, that is present but malformed counts as
+/// one unknown entry, never as absent (see [`name_tree_len_seen`]).
+fn names_tree_count(doc: &Document, cat: &Dict, key: &[u8]) -> usize {
+    match dict_entry(doc, cat, b"Names") {
+        Ok(None) => 0,
+        Err(()) => 1,
+        Ok(Some(names)) => match dict_entry(doc, &names, key) {
+            Ok(None) => 0,
+            Ok(Some(tree)) => name_tree_len(doc, &tree),
+            Err(()) => 1,
+        },
+    }
+}
+
+/// The dictionary `key` of `d` holds: `Ok(None)` only when the entry is absent, `Err(())` when it is
+/// present but isn't a dictionary. A present entry that resolves to null (a broken indirect carrier
+/// included) is not absent: it is malformed.
+fn dict_entry(doc: &Document, d: &Dict, key: &[u8]) -> Result<Option<Dict>, ()> {
+    let Some(o) = d.get(key) else { return Ok(None) };
+    let held = doc.resolve(o);
+    held.as_dict().cloned().map(Some).ok_or(())
+}
+
+/// Whether the catalog's `/Names`, or the `key` tree in it (`/EmbeddedFiles` or `/JavaScript`), is
+/// present but isn't a dictionary: the name trees it holds can't be read, so removing what they hold is
+/// refused.
+fn names_tree_malformed(doc: &Document, cat: &Dict, key: &[u8]) -> bool {
+    match dict_entry(doc, cat, b"Names") {
+        Err(()) => true,
+        Ok(None) => false,
+        Ok(Some(names)) => dict_entry(doc, &names, key).is_err(),
+    }
+}
+
 fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, visited: &mut usize) -> usize {
     *visited = visited.saturating_add(1);
-    if depth > 32 || *visited > NAME_TREE_NODE_BUDGET {
-        return 0;
+    // A `/Names` or `/Kids` that is present but isn't an array is a malformed node, counted as one
+    // unknown entry (an odd-length `/Names` has a key without its value, and counts it too).
+    // A present `/Names` that resolves to null is malformed too, as one that isn't an array is.
+    let leaves = node.get(b"Names").map_or(0, |n| doc.resolve(n).as_array().map_or(1, |a| a.len().div_ceil(2)));
+    let kids_held = node.get(b"Kids").map(|k| doc.resolve(k));
+    let malformed_kids = kids_held.as_deref().is_some_and(|k| k.as_array().is_none());
+    let kids = kids_held.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
+    // Past a limit, the node's own entries are counted and what lies below it is not read: it may
+    // hold entries, so it counts as one more (a tree that is too deep is never taken for an empty
+    // one). Only a node with nothing below it, as a genuinely empty tree is, counts nothing more.
+    if depth > NAME_TREE_MAX_DEPTH || *visited > NAME_TREE_NODE_BUDGET {
+        return leaves.saturating_add(usize::from(!kids.is_empty() || malformed_kids));
     }
-    let leaves = node.get(b"Names").and_then(|n| doc.resolve(n).as_array().map(|a| a.len() / 2)).unwrap_or(0);
-    let mut n = leaves;
-    let kids = node.get(b"Kids").map(|k| doc.resolve(k));
-    for k in kids.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice) {
+    let mut n = leaves.saturating_add(usize::from(malformed_kids));
+    for k in kids {
         if *visited > NAME_TREE_NODE_BUDGET {
-            break;
+            return n.saturating_add(1);
         }
         let held;
         let kid = match k {
-            Object::Ref(r) if !seen.insert(*r) => None,
+            // A kid listed again costs one step and is not counted again: each node is read once.
+            Object::Ref(r) if !seen.insert(*r) => {
+                *visited = visited.saturating_add(1);
+                continue;
+            }
             Object::Ref(r) => {
                 held = doc.get(*r);
                 held.as_dict()
@@ -140,10 +192,255 @@ fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std:
         };
         match kid {
             Some(kid) => n = n.saturating_add(name_tree_len_seen(doc, kid, depth + 1, seen, visited)),
-            None => *visited = visited.saturating_add(1),
+            // A kid that isn't a dictionary (or names nothing) is a malformed node: one unknown entry.
+            None => {
+                *visited = visited.saturating_add(1);
+                n = n.saturating_add(1);
+            }
         }
     }
     n
+}
+
+/// Why a template name tree or the page tree could not be read in full.
+#[derive(Debug, Clone, Copy)]
+enum TreeGap {
+    /// Nested deeper than [`NAME_TREE_MAX_DEPTH`].
+    Deep,
+    /// More nodes and entries than [`TREE_STEPS`].
+    Big,
+    /// A node that isn't a dictionary, or a `/Names` or `/Kids` that isn't the array it must be, or
+    /// an entry of the tree that isn't a reference or a page written in its node.
+    Malformed,
+    /// The catalog's `/Names` or the `/Templates` in it is present but isn't a dictionary.
+    Entry,
+    /// A page written in place in a node that the file may share (the node, or the array holding the
+    /// page, is an indirect object): another part of the file may keep the page, so removing the tree
+    /// would not remove it. The owner's sole use can't be proven cheaply, so removal refuses.
+    Shared,
+}
+
+impl TreeGap {
+    fn why(self) -> &'static str {
+        match self {
+            TreeGap::Deep => "it is nested too deeply",
+            TreeGap::Big => "it is too large",
+            TreeGap::Malformed => "a node in it is malformed",
+            TreeGap::Entry => "its /Names or /Templates entry is not a dictionary",
+            TreeGap::Shared => "a page written in place is in an object the file may share",
+        }
+    }
+}
+
+/// The steps one tree walk may take in all, counting every node and every entry read, shared or
+/// not. A walk past it is refused rather than cut short.
+const TREE_STEPS: usize = 1_000_000;
+
+fn tree_step(steps: &mut usize) -> Result<(), TreeGap> {
+    *steps += 1;
+    if *steps > TREE_STEPS { Err(TreeGap::Big) } else { Ok(()) }
+}
+
+/// The template entries a template name tree (`/Templates`) holds, read in full: every node and
+/// entry, inline ones included, within [`TREE_STEPS`] and [`NAME_TREE_MAX_DEPTH`]. A node that two
+/// lists name is read once. One item per entry: its page's reference, or `None` for a page written
+/// in its node. Such a page is not an object another part of the file can name, so it leaves with
+/// the node. Any other inline value (a number, a name, a null, a dictionary that is not a page) is
+/// an error, as is anything the walk cannot read: removing the tree must not report entries it
+/// didn't reach, nor pass over a value it can't account for.
+///
+/// `shared` says the tree's root is reached through an indirect object: a page written in place in
+/// such a node (or in an array that is itself indirect) is refused as [`TreeGap::Shared`].
+fn template_tree_pages(doc: &Document, node: &Dict, shared: bool) -> Result<Vec<Option<ObjRef>>, TreeGap> {
+    let (mut out, mut seen, mut steps) = (Vec::new(), std::collections::HashSet::new(), 0);
+    template_node_pages(doc, node, 0, shared, &mut seen, &mut out, &mut steps)?;
+    Ok(out)
+}
+
+fn template_node_pages(
+    doc: &Document,
+    node: &Dict,
+    depth: usize,
+    shared: bool,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    out: &mut Vec<Option<ObjRef>>,
+    steps: &mut usize,
+) -> Result<(), TreeGap> {
+    if depth > NAME_TREE_MAX_DEPTH {
+        return Err(TreeGap::Deep);
+    }
+    if let Some(names) = node.get(b"Names") {
+        let names_shared = shared || matches!(names, Object::Ref(_));
+        let names = doc.resolve(names);
+        let leaves = names.as_array().ok_or(TreeGap::Malformed)?;
+        // A key without its value names nothing, but it is not a well-formed name tree.
+        if leaves.len() % 2 != 0 {
+            return Err(TreeGap::Malformed);
+        }
+        for value in leaves.chunks(2).filter_map(|pair| pair.get(1)) {
+            tree_step(steps)?;
+            match value {
+                Object::Ref(_) => out.push(value.as_ref()),
+                // A page written in its node leaves with the tree, unless the node is shared.
+                Object::Dict(d) if d.name(b"Type") == Some(b"Page") => {
+                    if names_shared {
+                        return Err(TreeGap::Shared);
+                    }
+                    out.push(None);
+                }
+                // Anything else written in place (a scalar, a null, a dictionary that is no page)
+                // names no page the removal can account for: refused rather than passed over.
+                _ => return Err(TreeGap::Malformed),
+            }
+        }
+    }
+    if let Some(kids) = node.get(b"Kids") {
+        let kids_shared = shared || matches!(kids, Object::Ref(_));
+        let kids = doc.resolve(kids);
+        for kid in kids.as_array().ok_or(TreeGap::Malformed)? {
+            tree_step(steps)?;
+            match kid {
+                Object::Ref(r) => {
+                    if !seen.insert(*r) {
+                        continue;
+                    }
+                    let held = doc.get(*r);
+                    let child = held.as_dict().ok_or(TreeGap::Malformed)?;
+                    template_node_pages(doc, child, depth + 1, true, seen, out, steps)?;
+                }
+                direct => {
+                    let child = direct.as_dict().ok_or(TreeGap::Malformed)?;
+                    template_node_pages(doc, child, depth + 1, kids_shared, seen, out, steps)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The page objects of the visible page tree (the catalog's `/Pages`, through `/Kids`), read in
+/// full under the same limits as [`template_tree_pages`]. A leaf without a reference is a page
+/// written in place; it is never named by a template entry, so it needs no entry here. A reference
+/// that leads through other references to a page names that page ([`last_ref`]), as a template
+/// entry's reference does.
+fn visible_pages(doc: &Document, pages_root: &Object) -> Result<std::collections::HashSet<ObjRef>, TreeGap> {
+    let (mut out, mut seen, mut steps) = (std::collections::HashSet::new(), std::collections::HashSet::new(), 0);
+    visible_node(doc, pages_root, 0, &mut seen, &mut out, &mut steps)?;
+    Ok(out)
+}
+
+fn visible_node(
+    doc: &Document,
+    o: &Object,
+    depth: usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    out: &mut std::collections::HashSet<ObjRef>,
+    steps: &mut usize,
+) -> Result<(), TreeGap> {
+    tree_step(steps)?;
+    if depth > NAME_TREE_MAX_DEPTH {
+        return Err(TreeGap::Deep);
+    }
+    let r = o.as_ref().map(|r| last_ref(doc, r));
+    if let Some(r) = r
+        && !seen.insert(r)
+    {
+        return Ok(());
+    }
+    let held = doc.resolve(o);
+    let node = held.as_dict().ok_or(TreeGap::Malformed)?;
+    // A `/Type /Page` is a leaf even with a `/Kids`, as the page model reads it (`pdfcraft_model`).
+    match node.get(b"Kids").filter(|_| node.name(b"Type") != Some(b"Page")) {
+        Some(kids) => {
+            let kids = doc.resolve(kids);
+            for kid in kids.as_array().ok_or(TreeGap::Malformed)? {
+                visible_node(doc, kid, depth + 1, seen, out, steps)?;
+            }
+        }
+        None => out.extend(r),
+    }
+    Ok(())
+}
+
+/// The form's template tree (`/Names /Templates`) and whether the file reaches it through an
+/// indirect object (`/Names` or `/Templates` is a reference): `None` when the catalog has none. A
+/// `/Names` or `/Templates` that is present but isn't a dictionary is an error, never an empty tree.
+fn template_tree(doc: &Document, root_dict: &Dict) -> Result<Option<(Dict, bool)>, TreeGap> {
+    let Some(names_obj) = root_dict.get(b"Names") else { return Ok(None) };
+    let names_shared = matches!(names_obj, Object::Ref(_));
+    let names = doc.resolve(names_obj).as_dict().cloned().ok_or(TreeGap::Entry)?;
+    let Some(templates) = names.get(b"Templates") else { return Ok(None) };
+    let templates_shared = matches!(templates, Object::Ref(_));
+    let tree = doc.resolve(templates).as_dict().cloned().ok_or(TreeGap::Entry)?;
+    Ok(Some((tree, names_shared || templates_shared)))
+}
+
+/// How many template entries the form's template tree holds, for the counts. A tree that can't be
+/// read in full counts as one: it may hold pages, and removal refuses it.
+fn template_count(doc: &Document, root_dict: &Dict) -> usize {
+    match template_tree(doc, root_dict) {
+        Ok(None) => 0,
+        Ok(Some((templates, shared))) => template_tree_pages(doc, &templates, shared).map_or(1, |entries| entries.len()),
+        Err(_) => 1,
+    }
+}
+
+fn unreadable_templates(gap: TreeGap) -> RedactError {
+    RedactError::Refused(format!(
+        "the form's template pages can't be read in full ({}), so they can't be removed safely; nothing was changed",
+        gap.why()
+    ))
+}
+
+/// The template pages that removing the template tree blanks, read before anything in the document
+/// changes. Each is a page object (`/Type /Page`, or `/Type /Template` as the app writes a hidden
+/// template page) that the visible page tree doesn't list: blanking
+/// it leaves a bare page, so the content, annotations and resources it held are unreachable from it
+/// while a reference to it (a named destination, say) still resolves to a page. A visible page the
+/// tree also names is left alone. A template entry that names anything else, or a tree or page
+/// tree that can't be read in full, refuses the removal: the document is not changed.
+fn template_pages_to_blank(doc: &Document, root_dict: &Dict) -> Result<Vec<ObjRef>, RedactError> {
+    let Some((templates, shared)) = template_tree(doc, root_dict).map_err(unreadable_templates)? else { return Ok(Vec::new()) };
+    let entries = template_tree_pages(doc, &templates, shared).map_err(unreadable_templates)?;
+    let refs: Vec<ObjRef> = entries.into_iter().flatten().collect();
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pages_root =
+        root_dict.get(b"Pages").ok_or_else(|| RedactError::Refused("the page tree has no root, so the template pages can't be checked".into()))?;
+    let visible = visible_pages(doc, pages_root).map_err(|gap| {
+        RedactError::Refused(format!(
+            "the page tree can't be read in full ({}), so the template pages can't be checked; nothing was changed",
+            gap.why()
+        ))
+    })?;
+    let mut blank = Vec::new();
+    for r in refs {
+        // A reference through other references names the page it ends at, as the visible tree's
+        // kids do; a chain that doesn't end at a page fails the check below.
+        let r = last_ref(doc, r);
+        if visible.contains(&r) {
+            continue;
+        }
+        let held = doc.get(r);
+        match held.as_dict() {
+            Some(d) if matches!(d.name(b"Type"), Some(b"Page" | b"Template")) => blank.push(r),
+            _ => {
+                return Err(RedactError::Refused(
+                    "a form's template entry names an object that is not a page, so the template pages can't be removed safely; nothing was changed"
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(blank)
+}
+
+/// The bare page a template page is blanked to.
+fn bare_page() -> Object {
+    let mut bare = Dict::new();
+    bare.set(b"Type".to_vec(), Object::Name(b"Page".to_vec()));
+    Object::Dict(bare)
 }
 
 /// The most distinct outline items one count reads, over all levels together.
@@ -272,12 +569,14 @@ fn outline_action_count(doc: &Document, cat: &Dict) -> usize {
 /// XMP on images, fonts and Forms, private data on Forms, associated files on pages and
 /// annotations, additional actions on fields. Images and Forms also carry prepress data: an OPI
 /// proxy's link to the original file, and alternate images, which can be the unedited original.
-const OWNED: [(Hidden, &[u8]); 6] = [
+/// A file specification's related files (`/RF`) are embedded data, held wherever the specification is.
+const OWNED: [(Hidden, &[u8]); 7] = [
     (Hidden::Metadata, b"Metadata"),
     (Hidden::PrivateData, b"PieceInfo"),
     (Hidden::PrivateData, b"OPI"),
     (Hidden::PrivateData, b"Alternates"),
     (Hidden::Attachments, b"AF"),
+    (Hidden::Attachments, b"RF"),
     (Hidden::LinksActionsScripts, b"AA"),
 ];
 
@@ -420,6 +719,100 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
     }
 }
 
+/// Annotations that embed media or a 3D model. Their embedded data is an attachment's, so Attachments
+/// removes it.
+const MEDIA_SUBTYPES: [&[u8]; 4] = [b"Movie", b"RichMedia", b"3D", b"Screen"];
+
+/// What holds the embedded data of a multimedia annotation: a file specification's embedded file
+/// stream (`/EF`, where a movie, a media clip, a rich media asset or a 3D model is filed), and a 3D
+/// annotation's model (`/3DD`, a stream or a file specification).
+const MEDIA_DATA: [&[u8]; 2] = [b"EF", b"3DD"];
+
+/// Whether `o`, a reference or an annotation written in place, is one of [`MEDIA_SUBTYPES`]. The
+/// `/Subtype` may be indirect, as the other annotation readers take it ([`crate::subtype`]).
+fn media_annotation(doc: &Document, o: &Object) -> bool {
+    doc.resolve(o).as_dict().is_some_and(|d| crate::subtype(doc, d).is_some_and(|s| MEDIA_SUBTYPES.contains(&s.as_slice())))
+}
+
+/// The holders of [`MEDIA_DATA`] within the multimedia annotations on the pages, as [`owners`] finds
+/// them for the whole document, and how many dictionaries hold each key. Only those annotations and
+/// what they hold or name are read, not every object of the file, so a document without multimedia
+/// costs one walk of its page annotations.
+///
+/// The walk never enters a page: an annotation's `/P` names its page, whose `/Annots` list holds
+/// the annotation again, so following it would count the annotations written in that list twice.
+/// Every page is marked seen before the walk, so `/P` (and any other reference to a page) is
+/// skipped, and only the branches the multimedia annotations own are read.
+fn media_owners(doc: &Document) -> Result<(Vec<usize>, Holders), RedactError> {
+    let mut held = vec![0; MEDIA_DATA.len()];
+    let mut holders = Vec::new();
+    let mut next: Vec<(ObjRef, Held)> = Vec::new();
+    let pages = pdfcraft_model::pages(doc);
+    let mut seen: std::collections::HashSet<(ObjRef, Held)> = pages.iter().map(|p| (p.obj, Held::Owner)).collect();
+    for page in pages {
+        for a in crate::annots_of(doc, &page.dict) {
+            if !media_annotation(doc, &a) {
+                continue;
+            }
+            match a.as_ref() {
+                Some(r) => {
+                    if seen.insert((r, Held::Owner)) && find_owned(&doc.get(r), Held::Owner, &MEDIA_DATA, &mut held, &mut next, 0)? {
+                        holders.push((r, Held::Owner));
+                    }
+                }
+                // Written in place in the page's list: its entries are edited there (strip_media_data).
+                None => {
+                    find_owned(&a, Held::Owner, &MEDIA_DATA, &mut held, &mut next, 0)?;
+                }
+            }
+        }
+    }
+    while let Some((r, role)) = next.pop() {
+        if seen.insert((r, role)) && find_owned(&doc.get(r), role, &MEDIA_DATA, &mut held, &mut next, 0)? {
+            holders.push((r, role));
+        }
+    }
+    Ok((held, holders))
+}
+
+/// Removes [`MEDIA_DATA`] from the multimedia annotations and what they name ([`media_owners`]): the
+/// objects they name are stripped where they are, and annotations written in a page's list are
+/// stripped in that list. The embedded streams left unreferenced go with the next full save.
+fn strip_media_data(doc: &mut Document) -> Result<(), RedactError> {
+    let (_, holders) = media_owners(doc)?;
+    for (r, role) in holders {
+        let mut o = (*doc.get(r)).clone();
+        strip_owned(&mut o, role, &MEDIA_DATA, 0);
+        doc.set(r, o);
+    }
+    for page in pdfcraft_model::pages(doc) {
+        let Some(annots) = page.dict.get(b"Annots").cloned() else { continue };
+        let (list_ref, mut list) = match annots {
+            Object::Ref(r) => (Some(r), (*doc.get(r)).clone()),
+            other => (None, other),
+        };
+        let Object::Array(items) = &mut list else { continue };
+        let mut changed = false;
+        for item in items.iter_mut() {
+            if item.as_ref().is_none() && media_annotation(doc, item) {
+                strip_owned(item, Held::Owner, &MEDIA_DATA, 0);
+                changed = true;
+            }
+        }
+        if changed {
+            match list_ref {
+                Some(r) => doc.set(r, list),
+                None => {
+                    doc.update_dict(page.obj, |d| {
+                        d.set(b"Annots".to_vec(), list);
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The pages that hold a thumbnail (`/Thumb`), a picture of the page as it was whatever was removed
 /// from it since (#6749). Only a page's own entry is one: elsewhere `/Thumb` can be a name a
 /// producer chose (a collection item's field), so it is not swept like an [`OWNED`] key.
@@ -509,6 +902,133 @@ fn collect_owned(o: &Object, role: Held, key: &[u8], depth: usize, found: &mut d
             collect_owned(v, role.child(k), key, depth + 1, found);
         }
     }
+}
+
+/// Adds to `counts` each indirect reference that `o` holds in its own structure (a reference is not
+/// followed, and a stream's dictionary is read). `None` when the structure is nested past
+/// [`MAX_DIRECT_DEPTH`], which can't be read in full.
+fn count_refs(o: &Object, depth: usize, counts: &mut std::collections::HashMap<ObjRef, usize>) -> Option<()> {
+    if depth > MAX_DIRECT_DEPTH {
+        return None;
+    }
+    match o {
+        Object::Ref(r) => *counts.entry(*r).or_default() += 1,
+        Object::Array(a) => {
+            for v in a {
+                count_refs(v, depth + 1, counts)?;
+            }
+        }
+        Object::Dict(d) => {
+            for (_, v) in d.iter() {
+                count_refs(v, depth + 1, counts)?;
+            }
+        }
+        Object::Stream(s) => {
+            for (_, v) in s.dict.iter() {
+                count_refs(v, depth + 1, counts)?;
+            }
+        }
+        _ => {}
+    }
+    Some(())
+}
+
+/// Counts the references `o` holds (see [`count_refs`]) into `removed`, and queues each indirect object
+/// they name that isn't queued yet (`read`), so the closure of what the removed values reach is read once.
+/// Fails when `o` is nested too deeply to read, or once the walk's `steps` budget (shared with the `/RF`
+/// reading, [`crate::elsewhere::MAX_RF_STEPS`]) is spent.
+fn hold_refs(
+    o: &Object,
+    removed: &mut std::collections::HashMap<ObjRef, usize>,
+    read: &mut std::collections::HashSet<ObjRef>,
+    todo: &mut Vec<ObjRef>,
+    steps: &mut usize,
+) -> bool {
+    let mut held = std::collections::HashMap::new();
+    if count_refs(o, 0, &mut held).is_none() {
+        return false;
+    }
+    for (r, n) in held {
+        *steps = steps.saturating_add(1);
+        if *steps > crate::elsewhere::MAX_RF_STEPS {
+            return false;
+        }
+        *removed.entry(r).or_default() += n;
+        if read.insert(r) {
+            todo.push(r);
+        }
+    }
+    true
+}
+
+/// Whether removing the related files (`/RF`) in `related` (their [`owned_values`]) takes every stream
+/// they name out of the saved file. The proof reaches through indirect carriers: each indirect object the
+/// removed values hold is read, and so is each one those name, down to the streams at the end of an
+/// indirect related-file array, so a stream there is held to the same test as a dictionary written inside
+/// the `/RF` value. Every object reached must be named by the removed values alone: each reference the file
+/// holds to it, wherever it is written (the catalog, a retained action, another stream's dictionary, the
+/// trailer), is counted, so a payload kept elsewhere is not taken for removed. An object that names itself
+/// (a cycle) is read once and counted as it is named, so a cycle the removed values alone hold is removable,
+/// and one something else also names is not. The reading shares the `/RF` step budget (`steps`): past it, or
+/// past a structure nested too deeply, the file is not sole-owned. A file that can't be walked in full is
+/// not sole-owned either. A holder of one of those values (a specification, or a stream or dictionary that
+/// holds a related file) that the removed values reach as well is not sole-owned: its dictionary is read as
+/// removed structure, and it holds the same references the value does, so they would be counted twice. That
+/// overlap refuses, rather than being counted, because each occurrence would need tracking by its path.
+fn related_files_sole_owned(doc: &Document, related: &[(ObjRef, bool, Object)], steps: &mut usize) -> bool {
+    if related.is_empty() {
+        return true;
+    }
+    // What the removed values hold, each object's references counted once: an indirect related-file
+    // dictionary is read as the removed structure, however many entries name it, and each direct value as
+    // written in its holder. `entries` counts the holders' own references to the dictionaries.
+    let mut removed: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    let mut entries: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    let mut read: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = Vec::new();
+    for (_, _, v) in related {
+        match v {
+            Object::Ref(d) => {
+                *entries.entry(*d).or_default() += 1;
+                if read.insert(*d) {
+                    todo.push(*d);
+                }
+            }
+            direct => {
+                if !hold_refs(direct, &mut removed, &mut read, &mut todo, steps) {
+                    return false;
+                }
+            }
+        }
+    }
+    while let Some(r) = todo.pop() {
+        if !hold_refs(&doc.get(r), &mut removed, &mut read, &mut todo, steps) {
+            return false;
+        }
+    }
+    // A holder that the removed structure reaches is read in full, its own related-file value included, so
+    // that value's references were counted by the seed and again by the reading. Refused before the count.
+    if related.iter().any(|(holder, _, _)| read.contains(holder)) {
+        return false;
+    }
+    // Every reference the file holds: each object once, and the trailer.
+    let mut total: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    for num in doc.object_numbers() {
+        let r = ObjRef::new(num, doc.generation(num));
+        if count_refs(&doc.get(r), 0, &mut total).is_none() {
+            return false;
+        }
+    }
+    for (_, v) in doc.trailer().iter() {
+        if count_refs(v, 0, &mut total).is_none() {
+            return false;
+        }
+    }
+    // Every object the removed values reach (and each related-file dictionary they are named by) is held
+    // by the removed values alone: the file's references to it are exactly theirs.
+    let held = |r: &ObjRef| total.get(r).copied().unwrap_or(0);
+    let theirs = |r: &ObjRef| removed.get(r).copied().unwrap_or(0) + entries.get(r).copied().unwrap_or(0);
+    removed.keys().chain(entries.keys()).all(|r| held(r) == theirs(r))
 }
 
 /// The form-field dictionaries under `/AcroForm /Fields` (through `/Kids`), each once. A field's
@@ -977,8 +1497,6 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
         })
     };
     let count_sub = |s: &[u8]| annots().iter().filter(|a| a.name(b"Subtype") == Some(s)).count();
-    let names_read = std::cell::OnceCell::<Dict>::new();
-    let names = || names_read.get_or_init(|| sub(doc, &cat, b"Names").unwrap_or_default());
     let held = std::cell::OnceCell::<Vec<usize>>::new();
     let owned = |h: Hidden| {
         let held = held.get_or_init(|| {
@@ -1002,20 +1520,24 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                     info + owned(Hidden::Metadata)
                 }
                 Hidden::Attachments => {
-                    sub(doc, names(), b"EmbeddedFiles").map_or(0, |t| name_tree_len(doc, &t))
+                    names_tree_count(doc, &cat, b"EmbeddedFiles")
                         + count_sub(b"FileAttachment")
                         + owned(Hidden::Attachments)
+                        // a movie's, rich media's, 3D model's or screen's embedded data (one that can't be read counts)
+                        + media_owners(doc).map_or(1, |(held, _)| held.iter().sum::<usize>())
                 }
                 Hidden::Comments => annots().iter().filter(|a| is_comment(a.name(b"Subtype").unwrap_or(b""))).count(),
                 Hidden::FormFields => {
                     let n = pdfcraft_forms::fields(doc).len();
-                    if n > 0 {
+                    let fields = if n > 0 {
                         n
                     } else if cat.contains(b"AcroForm") {
                         1
                     } else {
                         0
-                    }
+                    };
+                    // the template pages a form's script spawns pages from
+                    fields + template_count(doc, &cat)
                 }
                 Hidden::HiddenText => content_pass(&mut doc2, true, false, false).map(|(n, _)| n).unwrap_or(0),
                 Hidden::HiddenLayers => {
@@ -1038,8 +1560,10 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                         + unreached_actions(doc).map_or(0, |found| {
                             found.into_iter().filter(|r| doc.get(*r).as_dict().is_some_and(|d| !d.contains(b"AA"))).count()
                         })
-                        + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
+                        + names_tree_count(doc, &cat, b"JavaScript")
                         + outline_action_count(doc, &cat)
+                        // an XFA form's scripts (and datasets) are in its XFA packets: one item, the packets
+                        + usize::from(pdfcraft_xfa::xfa_shape(doc).is_some())
                 }
                 Hidden::PrivateData => owned(Hidden::PrivateData) + page_thumbnails(doc).len(),
             };
@@ -1212,6 +1736,71 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
     Ok(())
 }
 
+/// The refusals that come before anything changes, in the order they are checked: a malformed name
+/// tree that holds attachments or scripts, and the related files (`/RF`) that removing attachments
+/// can't take apart. Each returns the refusal and leaves the document as it was.
+fn refuse_before_changes(doc: &Document, which: &[Hidden], root_dict: &Dict) -> Result<(), RedactError> {
+    // A `/Names`, or the `/EmbeddedFiles` or `/JavaScript` tree in it, that is present but isn't a
+    // dictionary (a null included) may hold the embedded files and scripts these categories remove,
+    // and can't be taken apart: refused before anything changes.
+    if (which.contains(&Hidden::Attachments) && names_tree_malformed(doc, root_dict, b"EmbeddedFiles"))
+        || (which.contains(&Hidden::LinksActionsScripts) && names_tree_malformed(doc, root_dict, b"JavaScript"))
+    {
+        return Err(RedactError::Refused(
+            "the catalog's /Names, or a name tree in it, isn't a dictionary, so its embedded files and scripts can't be removed safely; nothing was changed".into(),
+        ));
+    }
+    // A malformed `/RF` (see `crate::elsewhere::rf_items`) names related files that can't be read or
+    // taken apart, so, as with a malformed name tree, removing attachments is refused before anything
+    // changes. So is one past the `/RF` budget, which is shared by every value. Removing the `/RF` keys
+    // leaves a related file's stream in the saved file when something else still names it, so that is
+    // refused too, before anything changes (see `related_files_sole_owned`).
+    if which.contains(&Hidden::Attachments) {
+        let related = owned_values(doc, b"RF")?;
+        let mut rf_steps = 0;
+        if related.iter().any(|(_, _, rf)| crate::elsewhere::rf_items(doc, rf, &mut rf_steps).is_none()) {
+            return Err(RedactError::Refused(
+                "a file specification's related files (/RF) are malformed or too many to read in full, so they can't be removed safely; nothing was changed".into(),
+            ));
+        }
+        if !related_files_sole_owned(doc, &related, &mut rf_steps) {
+            return Err(RedactError::Refused(
+                "a related file's stream (/RF) is also named elsewhere in the file, so removing the related files would leave it in the saved file; nothing was changed".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Takes the off layers (`off`) out of the optional-content configuration in the catalog `cat`: from
+/// the layer list and from every configuration that names them. A layer whose content is kept
+/// (`retained`) stays listed.
+fn remove_off_layers(doc: &mut Document, cat: &mut Dict, off: &[ObjRef], retained: &std::collections::HashSet<ObjRef>) -> Result<(), RedactError> {
+    // The off layers leave the configuration (their content is gone already).
+    if let Some(mut oc) = sub(doc, cat, b"OCProperties") {
+        let keep = |o: &Object| !o.as_ref().is_some_and(|r| off.contains(&r) && !retained.contains(&r));
+        if let Some(Object::Array(a)) = oc.get(b"OCGs").map(|g| (*doc.resolve(g)).clone()) {
+            oc.set(b"OCGs".to_vec(), Object::Array(a.into_iter().filter(keep).collect()));
+        }
+        let mut cleaned = Cleaned::new();
+        if let Some(d) = sub(doc, &oc, b"D") {
+            oc.set(b"D".to_vec(), Object::Dict(config_without(doc, d, &keep, &mut cleaned)?));
+        }
+        if let Some(Object::Array(configs)) = oc.get(b"Configs").map(|c| (*doc.resolve(c)).clone()) {
+            let mut kept = Vec::with_capacity(configs.len());
+            for config in configs {
+                kept.extend(once(doc, &config, &mut cleaned, |doc, config, cleaned| match config.as_dict() {
+                    Some(c) => Ok(Some(Object::Dict(config_without(doc, c.clone(), &keep, cleaned)?))),
+                    None => Ok(None),
+                })?);
+            }
+            oc.set(b"Configs".to_vec(), Object::Array(kept));
+        }
+        cat.set(b"OCProperties".to_vec(), Object::Dict(oc));
+    }
+    Ok(())
+}
+
 /// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With
 /// `every_page`, every page's annotation list is rewritten even when no chosen category changes
 /// it, as removal did before it skipped that work; tests compare the two.
@@ -1222,13 +1811,20 @@ pub(crate) fn remove_counted(
     every_page: bool,
 ) -> Result<Vec<(Hidden, usize)>, RedactError> {
     let count = |h: Hidden| counts.iter().find(|c| c.0 == h).map_or(0, |c| c.1);
-    let (root, _) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+    let (root, root_dict) = catalog(doc).ok_or(RedactError::NothingToApply)?;
+    refuse_before_changes(doc, which, &root_dict)?;
+    // The template pages are read in full before anything changes, so a tree that can't be read
+    // refuses the removal with the document as it was.
+    let template_plan = if which.contains(&Hidden::FormFields) { template_pages_to_blank(doc, &root_dict)? } else { Vec::new() };
     let mut done = Vec::new();
     // What a full save keeps before anything is removed: an image that leaves, by whatever route
     // below, takes a shared JBIG2 dictionary with it (`unshare_unmarked`, last).
     let kept_before = crate::globals::kept(doc)?;
-    let has_acroform = doc.get(root).as_dict().is_some_and(|d| d.contains(b"AcroForm"));
-    let fields = which.contains(&Hidden::FormFields) && (count(Hidden::FormFields) > 0 || has_acroform);
+    let has_acroform = root_dict.contains(b"AcroForm");
+    // The FormFields count includes the template pages, which are not fields: only a count above
+    // them means there are fields to flatten.
+    let template_pages = template_count(doc, &root_dict);
+    let fields = which.contains(&Hidden::FormFields) && (count(Hidden::FormFields) > template_pages || has_acroform);
     // Pages' annotation lists change only for these; otherwise every page is left as it is.
     let annotations = every_page || fields || which.iter().any(|h| matches!(h, Hidden::Comments | Hidden::Attachments | Hidden::LinksActionsScripts));
     // Every annotation the pages list now: whatever is no longer listed at the end (flattened
@@ -1251,6 +1847,13 @@ pub(crate) fn remove_counted(
     } else {
         std::collections::HashSet::new()
     };
+    // The embedded data of multimedia annotations (a movie's file, a 3D model, a rendition's clip) is
+    // an attachment too. It is stripped before the annotations' actions go: a rendition that is
+    // also named elsewhere (`/Names /Renditions`) is reached only through the action, so once the
+    // action is removed the walk could no longer find its file.
+    if which.contains(&Hidden::Attachments) {
+        strip_media_data(doc)?;
+    }
     if annotations {
         drop_page_annotations(doc, which, fields)?;
         // A tagged PDF's structure tree still points at the removed links, comments and flattened
@@ -1260,9 +1863,16 @@ pub(crate) fn remove_counted(
         let gone: std::collections::HashSet<ObjRef> = listed_before.difference(&still).copied().collect();
         crate::tags::drop_object_refs(doc, &gone)?;
     }
+    // An XFA form's scripts and datasets are in its XFA packets, which a relayout runs and reads
+    // again. They go with the links, actions and scripts, as Apply Redactions takes them out. This
+    // comes before the catalog is read below, since that copy is written back whole.
+    if which.contains(&Hidden::LinksActionsScripts) && pdfcraft_xfa::xfa_shape(doc).is_some() {
+        pdfcraft_xfa::strip(doc).map_err(|e| RedactError::Refused(format!("the XFA form could not be taken apart: {e}")))?;
+    }
     let off = hidden_layers(doc);
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
+    let mut templates_removed = false;
     for &h in which {
         match h {
             Hidden::Metadata => {
@@ -1292,32 +1902,20 @@ pub(crate) fn remove_counted(
                     strip_outline_actions(doc, &mut cat)?;
                 }
             }
-            Hidden::HiddenLayers if !off.is_empty() => {
-                // The off layers leave the configuration (their content is gone already).
-                if let Some(mut oc) = sub(doc, &cat, b"OCProperties") {
-                    let keep = |o: &Object| !o.as_ref().is_some_and(|r| off.contains(&r) && !retained_off_layers.contains(&r));
-                    if let Some(Object::Array(a)) = oc.get(b"OCGs").map(|g| (*doc.resolve(g)).clone()) {
-                        oc.set(b"OCGs".to_vec(), Object::Array(a.into_iter().filter(keep).collect()));
-                    }
-                    let mut cleaned = Cleaned::new();
-                    if let Some(d) = sub(doc, &oc, b"D") {
-                        oc.set(b"D".to_vec(), Object::Dict(config_without(doc, d, &keep, &mut cleaned)?));
-                    }
-                    if let Some(Object::Array(configs)) = oc.get(b"Configs").map(|c| (*doc.resolve(c)).clone()) {
-                        let mut kept = Vec::with_capacity(configs.len());
-                        for config in configs {
-                            kept.extend(once(doc, &config, &mut cleaned, |doc, config, cleaned| match config.as_dict() {
-                                Some(c) => Ok(Some(Object::Dict(config_without(doc, c.clone(), &keep, cleaned)?))),
-                                None => Ok(None),
-                            })?);
-                        }
-                        oc.set(b"Configs".to_vec(), Object::Array(kept));
-                    }
-                    cat.set(b"OCProperties".to_vec(), Object::Dict(oc));
-                }
-            }
+            Hidden::HiddenLayers if !off.is_empty() => remove_off_layers(doc, &mut cat, &off, &retained_off_layers)?,
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
+                // The template pages go with the form that spawns pages from them: the ones read
+                // before anything changed are blanked, and the tree is removed.
+                if let Some(n) = names.as_mut()
+                    && n.contains(b"Templates")
+                {
+                    for r in &template_plan {
+                        doc.set(*r, bare_page());
+                    }
+                    n.remove(b"Templates");
+                    templates_removed = true;
+                }
             }
             Hidden::PrivateData => {
                 for page in page_thumbnails(doc) {
@@ -1360,7 +1958,7 @@ pub(crate) fn remove_counted(
     // Images taken off their page (Delete Image, Replace Image) are still listed in its
     // resources: the full rewrite would keep them. Unlinking them is a removal of its own.
     let unlinked = crate::interp::unlink_undrawn(doc)?;
-    if done.is_empty() && unlinked == 0 {
+    if done.is_empty() && unlinked == 0 && !templates_removed {
         return Err(RedactError::NothingToApply);
     }
     // Images stored again without a dictionary, and the dictionaries read to know copies, are
