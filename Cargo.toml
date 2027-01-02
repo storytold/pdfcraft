@@ -32,6 +32,8 @@ craft-i18n = { git = "https://github.com/storytold/craft-libs", version = "0.1.0
 craft-print = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 # ICC transforms for app-managed print colour; at craft-print's commit, so one craft-libs checkout.
 craft-cms = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+# Per-ink plates and their composite, for overprint preview.
+craft-prepress = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-zip = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 # Whether a path stored in a document may be opened (GoToR link targets).
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }

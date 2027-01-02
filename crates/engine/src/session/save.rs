@@ -1,7 +1,6 @@
 use super::{
     Arc, DocId, Document, EditError, Keys, OpenError, RecoverySnapshot, RenderPool, SaveOptions, Session, SignOptions, StatusCaptions, TrustStore,
-    check_reopens, display_bytes, display_config, editor_signatures, guard, render_threads, writable, write_full, write_incremental,
-    xfa_sync_datasets,
+    check_reopens, display_bytes, editor_signatures, guard, render_threads, writable, write_full, write_incremental, xfa_sync_datasets,
 };
 
 impl Session {
@@ -207,14 +206,18 @@ impl Session {
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
         let mut doc = self.docs.remove(at);
         doc.id = id;
-        // How the document is shown is the reader's, not the file's: reading colours and hidden
-        // comments stay as they were (#3443). `open` built the renderer with the defaults.
+        // How the document is shown is the reader's, not the file's: reading colours, hidden
+        // comments and overprint preview stay as they were (#3443). `open` built the renderer
+        // with the defaults.
         if let Some(old) = self.docs.get(old)
-            && (doc.config.reading_colors != old.config.reading_colors || doc.config.hide_comments != old.config.hide_comments)
+            && (doc.config.reading_colors != old.config.reading_colors
+                || doc.config.hide_comments != old.config.hide_comments
+                || doc.overprint_preview != old.overprint_preview)
         {
             doc.config.reading_colors = old.config.reading_colors;
             doc.config.hide_comments = old.config.hide_comments;
-            doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+            doc.overprint_preview = old.overprint_preview;
+            doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::view_config(&doc));
         }
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
@@ -328,7 +331,7 @@ impl Session {
         let mut signatures = editor_signatures(editor, &doc.bytes, &doc.trust, &doc.sig_cache);
         doc.display = display_bytes(Some(editor), &doc.bytes, &mut signatures, &doc.captions);
         doc.signatures = Arc::new(signatures);
-        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::view_config(doc));
     }
 
     /// The words the caption of a named-layer signature appearance is drawn with
@@ -358,7 +361,7 @@ impl Session {
         let Some(editor) = doc.editor.as_mut() else { return };
         let signatures = Arc::make_mut(&mut doc.signatures);
         doc.display = display_bytes(Some(editor), &doc.bytes, signatures, &doc.captions);
-        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::view_config(doc));
     }
 
     /// The signing time as a PDF date in local time with its offset (`D:…+02'00'`).
