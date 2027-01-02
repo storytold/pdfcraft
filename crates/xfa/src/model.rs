@@ -722,7 +722,8 @@ impl Field {
 
     /// Whether new data at this field's path changes what the page draws, so the form is laid
     /// out again: the field's data is drawn as text, or it is a bound non-interactive check
-    /// button, whose template default is left out once its value is cleared.
+    /// button, which the page draws from its data (nothing for an off or cleared value, the
+    /// data's text for an on one) and from its template default only without data.
     pub(crate) fn redraws_on_data(&self) -> bool {
         self.draws_data_as_text() || (self.access == Access::NonInteractive && self.binds_data() && self.ui == Ui::CheckButton)
     }
