@@ -1097,7 +1097,9 @@ fn scope_of_import(edit: &Edit, is_xfa: bool, before: &pdfcraft_cos::Document, a
 /// Whether the objects of `after`, a copy of `before` that was edited, differ from it in comments
 /// alone. Each object that differs is one of these:
 /// - a new object, which counts where a page that changed lists it, and is no annotation other
-///   than a comment or a pop-up (a page that did not change may list its number too);
+///   than a comment or a pop-up (a page that did not change may list its number too), and no
+///   reference to another object: the comment list does not read a comment or a pop-up behind one
+///   as the inspection does;
 /// - a comment or a pop-up that is another comment or pop-up now, with the annotations it had if
 ///   it had any;
 /// - a page of which nothing changed but the comments and pop-ups among its annotations
@@ -1135,7 +1137,9 @@ fn changed_comments_alone(before: &pdfcraft_cos::Document, after: &pdfcraft_cos:
             // A page that did not change may list a new object's number, as an entry that led
             // nowhere, and that page is not read here. A link or a form field there is in lists
             // that the comment refresh does not read. (A comment there is on two pages: not told.)
-            (_, now) if matches!(*was, Object::Null) => !matches!(now, Listed::Other) || is.as_dict().is_none_or(|d| !d.contains(b"Subtype")),
+            (_, now) if matches!(*was, Object::Null) => {
+                !matches!(*is, Object::Ref(_)) && (!matches!(now, Listed::Other) || is.as_dict().is_none_or(|d| !d.contains(b"Subtype")))
+            }
             (Listed::Comment, _) => false,
             (Listed::Unsure | Listed::Other, _) => differ_in_comments(before, &was, after, &is, &mut comments),
         };
@@ -1200,10 +1204,10 @@ fn listed(cos: &pdfcraft_cos::Document, object: &pdfcraft_cos::Object) -> Listed
 /// moves what follows, and a link is told by its place.
 ///
 /// Each comment and pop-up that `is` lists was on this page or is a new object, and is on no other
-/// page that changed (`comments` takes them): a comment of a PDF may name a comment of another page
-/// as its pop-up, and then the comment list of a comment edit has it on both pages where the
-/// inspection has it once. Neither list has a comment that attaches a file, or one the two readers
-/// of comments differ on.
+/// page that changed (`comments` takes them, by the reference that the list has): a comment of a PDF
+/// may name a comment of another page as its pop-up, and then the comment list of a comment edit has
+/// it on both pages where the inspection has it once. Neither list has a comment that attaches a
+/// file, or one the two readers of comments differ on.
 fn differ_in_comments(
     before: &pdfcraft_cos::Document,
     was: &pdfcraft_cos::Object,

@@ -308,9 +308,9 @@ fn an_import_that_replaces_a_comment_shows_what_moved_on_the_page() {
     }
 }
 
-/// A comment of a PDF may name a comment of another page as its pop-up, which lists that comment
-/// on both pages: a new one, or the document's own of that name. It is shown once, as a whole
-/// inspection has it, also after Undo and Redo.
+/// A comment of a PDF may name a comment of another page as its pop-up, directly or by a reference
+/// to a reference, which lists that comment on both pages: a new one, or the document's own of that
+/// name. It is shown once, as a whole inspection has it, also after Undo and Redo.
 #[test]
 fn an_import_shows_a_comment_listed_on_two_pages_once() {
     let two_pages = |first: &str, second: &str| {
@@ -321,17 +321,19 @@ fn an_import_shows_a_comment_listed_on_two_pages_once() {
             "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
             first,
             second,
+            "6 0 R",
         ])
     };
     let doc = two_pages(
         "<< /Type /Annot /Subtype /Text /NM (own1) /Rect [150 250 170 270] /Contents (already here) /P 3 0 R >>",
         "<< /Type /Annot /Subtype /Text /NM (own2) /Rect [150 250 170 270] /Contents (here too) /P 4 0 R >>",
     );
-    for (second, after) in
-        [("n2", vec!["already here", "and its pop-up", "brought in", "here too"]), ("own2", vec!["already here", "and its pop-up", "brought in"])]
-    {
+    let new = ["already here", "and its pop-up", "brought in", "here too"].as_slice();
+    let replaced = ["already here", "and its pop-up", "brought in"].as_slice();
+    // Object 7 is a reference to the second page's comment.
+    for (second, popup, after) in [("n2", 6, new), ("own2", 6, replaced), ("n2", 7, new), ("own2", 7, replaced)] {
         let file = two_pages(
-            "<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /Popup 6 0 R /P 3 0 R >>",
+            &format!("<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /Popup {popup} 0 R /P 3 0 R >>"),
             &format!("<< /Type /Annot /Subtype /Text /NM ({second}) /Rect [10 10 30 30] /Contents (and its pop-up) /P 4 0 R >>"),
         );
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -340,17 +342,42 @@ fn an_import_shows_a_comment_listed_on_two_pages_once() {
         // In whatever order: the pop-up's comment is on two pages.
         let mut all = contents(&s, id);
         all.sort();
-        assert_eq!(all, after, "{second}");
+        assert_eq!(all, after, "{second}, pop-up {popup}");
         let (shown, read) = shown_and_read(&s, id);
-        assert_eq!(shown, read, "{second}: after the import");
+        assert_eq!(shown, read, "{second}, pop-up {popup}: after the import");
         s.undo(id).unwrap();
-        assert_eq!(contents(&s, id), ["already here", "here too"], "{second}");
+        assert_eq!(contents(&s, id), ["already here", "here too"], "{second}, pop-up {popup}");
         let (shown, read) = shown_and_read(&s, id);
-        assert_eq!(shown, read, "{second}: after Undo");
+        assert_eq!(shown, read, "{second}, pop-up {popup}: after Undo");
         s.redo(id).unwrap();
         let (shown, read) = shown_and_read(&s, id);
-        assert_eq!(shown, read, "{second}: after Redo");
+        assert_eq!(shown, read, "{second}, pop-up {popup}: after Redo");
     }
+}
+
+/// A comment of a PDF may name its pop-up by a reference to a reference. The pop-up is shown as a
+/// whole inspection has it, also after Undo and Redo.
+#[test]
+fn an_import_shows_a_pop_up_behind_a_second_reference() {
+    let file = source(
+        "<< /Type /Annot /Subtype /Text /NM (n1) /Rect [10 10 30 30] /Contents (brought in) /Popup 5 0 R /P 3 0 R >>",
+        "",
+        &["6 0 R", "<< /Type /Annot /Subtype /Popup /Rect [40 40 140 100] /Open true /Parent 4 0 R >>"],
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("doc.pdf", None, Arc::new(reviewed()), None).unwrap();
+    import(&mut s, id, "review.pdf", &file);
+    let popup = |s: &Session| s.get(id).unwrap().info.annotations.iter().any(|a| a.popup.as_ref().is_some_and(|p| p.open));
+    assert!(popup(&s), "after the import");
+    let (shown, read) = shown_and_read(&s, id);
+    assert_eq!(shown, read, "after the import");
+    s.undo(id).unwrap();
+    let (shown, read) = shown_and_read(&s, id);
+    assert_eq!(shown, read, "after Undo");
+    s.redo(id).unwrap();
+    assert!(popup(&s), "after Redo");
+    let (shown, read) = shown_and_read(&s, id);
+    assert_eq!(shown, read, "after Redo");
 }
 
 /// A page may list an annotation that is not in the file. An object that an import adds can take
