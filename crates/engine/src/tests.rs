@@ -13386,6 +13386,42 @@ fn print_as_image_keeps_sizes_in_monochrome_at_low_resolution() {
     assert_picture_sizes(pictures, &sizes);
 }
 
+/// Label cuts each page to its own area when the pages go as pictures too, whichever pages print
+/// and in whatever order. Each page has one square in its own corner; cut to the wrong area, or
+/// not cut, the middle of the sheet is white.
+#[test]
+fn label_cuts_each_page_to_its_own_area_when_printed_as_image() {
+    let corners = [(0.0, 0.0), (240.0, 0.0), (0.0, 240.0)];
+    let colours = ["1 0 0", "0 1 0", "0 0 1"];
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>");
+    for (i, ((x, y), colour)) in corners.iter().zip(colours).enumerate() {
+        pdf = pdf
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R >>", 4 + 2 * i))
+            .stream("", format!("{colour} rg {x} {y} 60 60 re f"));
+    }
+    let mut s = Session::new();
+    let id = s.open("labels.pdf", None, Arc::new(pdf.build()), None).unwrap();
+    let crops = corners.iter().map(|&(x, y)| Some(print::Crop { rect: [x, y, x + 60.0, y + 60.0], text_up: false })).collect();
+    let mut settings = print::Settings { paper: (288.0, 432.0), layout: print::Layout::Label { flip: false }, crops, ..Default::default() };
+    for pages in [vec![1, 2], vec![2, 1, 2]] {
+        for raster in [None, Some(print::Raster { dpi: 72.0, ..Default::default() })] {
+            settings.pages = pages.clone();
+            settings.raster = raster;
+            let mut out = Session::new();
+            let printed = out.open("print.pdf", None, Arc::new(s.print_pdf(id, &settings).unwrap()), None).unwrap();
+            let mut exporter = crate::export::Exporter::new(out.get(printed).unwrap());
+            for (sheet, &page) in pages.iter().enumerate() {
+                let img = image::load_from_memory(&exporter.png(sheet, 72.0).unwrap()).unwrap().to_rgba8();
+                let middle = img.get_pixel(img.width() / 2, img.height() / 2).0;
+                let mut own = [0, 0, 0, 255];
+                own[page] = 255;
+                let near = middle.iter().zip(own).all(|(&got, want): (&u8, u8)| got.abs_diff(want) < 40);
+                assert!(near, "pages {pages:?}, as image {}, sheet {sheet}: {middle:?}", settings.raster.is_some());
+            }
+        }
+    }
+}
+
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey
 /// print solid black, near-white paper noise prints white, and nothing in between is left for a
 /// printer to screen.
