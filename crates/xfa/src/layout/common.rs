@@ -24,8 +24,15 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             None
         };
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
-        let mut src =
-            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture, labelled: RefCell::new(None) };
+        let mut src = EmbedSource {
+            field: f,
+            labels,
+            path,
+            default: f.value.plain().unwrap_or_default(),
+            value: String::new(),
+            picture,
+            labelled: RefCell::new(None),
+        };
         src.value = src.shown(src.data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -34,6 +41,7 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
 
 /// What an embedded field shows: see [`collect_values`].
 pub(crate) struct EmbedSource<'t> {
+    field: &'t crate::model::Field,
     pub(super) labels: Option<ChoiceLabels<'t>>,
     pub(super) path: DataPath,
     pub(super) default: String,
@@ -163,13 +171,13 @@ impl EmbedSource<'_> {
         Some(out)
     }
 
-    /// The value the data holds at `path` for this field, unless it is blank: a list's saved
+    /// A cleared date or time stays blank. A list's saved
     /// values keep their spaces (they may be part of a saved value; [`ChoiceLabels`] tries them
     /// as written first), only the blank lines around them and the line ending after the last
     /// go; any other value is trimmed.
     pub(super) fn data_value(&self, data: Option<&DataNode>, path: &DataPath) -> Option<String> {
         if self.labels.is_none() {
-            return data_value(data, path);
+            return data?.field_value_at(path, self.field);
         }
         let all = data.and_then(|d| d.value_at(path))?;
         let (mut start, mut end, mut at) = (None, 0, 0);
@@ -249,11 +257,6 @@ pub(super) fn instance_path(path: &DataPath, scope: &DataPath) -> DataPath {
         seg.1 = *index;
     }
     at
-}
-
-/// The value a field shows from `data` at `path`: unless it is blank, the data's wins.
-pub(super) fn data_value(data: Option<&DataNode>, path: &DataPath) -> Option<String> {
-    data.and_then(|d| d.value_at(path)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
 pub(super) fn clamp_opt(v: f64, min: Option<f64>, max: Option<f64>) -> f64 {

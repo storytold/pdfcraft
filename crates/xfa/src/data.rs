@@ -124,6 +124,17 @@ impl DataNode {
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
     }
 
+    /// Field values are trimmed for display and scripts. For a bound date or time, an
+    /// empty leaf is a cleared value (XFA 3.3 pp. 138–140). Only missing data or a group
+    /// lets the template date or time show through.
+    pub(crate) fn field_value_at(&self, path: &DataPath, f: &Field) -> Option<String> {
+        if f.ui == Ui::DateTimeEdit && f.binds_data() {
+            let node = self.get(path)?;
+            return (!node.group && node.children.is_empty()).then(|| node.text.trim().to_string());
+        }
+        self.value_at(path).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.
     pub(crate) fn holds_picks(&self) -> bool {
         !self.children.is_empty() && self.children.iter().all(|c| c.name == "value")
