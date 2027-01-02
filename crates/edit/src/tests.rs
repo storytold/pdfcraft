@@ -20860,3 +20860,47 @@ fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
         assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
     }
 }
+
+#[test]
+fn page_background_tracks_blend_and_mask_resets_independently() {
+    // Synthetic opaque red page fill after separate graphics-state changes.
+    let mut cases = vec![
+        ("/Mul gs /Normal gs", true),
+        ("/Mul gs /Mask gs /Normal gs", false),
+        ("/Mul gs /Mask gs /NoMask gs", false),
+        ("/Mul gs /Mask gs /Normal gs /NoMask gs", true),
+        ("/Mask gs /NoMask gs", true),
+        ("q /Mul gs Q", true),
+        ("/Mul gs q /Normal gs Q", false),
+    ];
+    let boundary = [63, 64].map(|depth| "q ".repeat(depth));
+    let overflow_cases: Vec<_> =
+        boundary.iter().flat_map(|q| [format!("{q}/Mul gs q /Normal gs Q"), format!("{q}/Mask gs q /NoMask gs Q")]).collect();
+    cases.extend(overflow_cases.iter().map(|s| (s.as_str(), false)));
+    for (prefix, expected) in cases {
+        let mut d = fixture_with_content(&format!("{prefix} 1 0 0 rg 0 0 600 800 re f"));
+        let mut group = Dict::new();
+        group.set(b"S".to_vec(), Object::name("Transparency"));
+        group.set(b"CS".to_vec(), Object::name("DeviceGray"));
+        let mut form = Dict::new();
+        form.set(b"Type".to_vec(), Object::name("XObject"));
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array([0, 0, 600, 800].into_iter().map(Object::Int).collect()));
+        form.set(b"Group".to_vec(), Object::Dict(group));
+        let form = d.add(Object::Stream(pdfcraft_cos::Stream::from_raw(form, b"1 g 0 0 600 800 re f".to_vec())));
+        let mut mask = Dict::new();
+        mask.set(b"S".to_vec(), Object::name("Luminosity"));
+        mask.set(b"G".to_vec(), Object::Ref(form));
+        let normal = d.add(Object::name("Normal"));
+        let gs = |k: &[u8], v: Object| Object::Dict(Dict::from_iter([(k.to_vec(), v)]));
+        let states = Dict::from_iter([
+            (b"Mul".to_vec(), gs(b"BM", Object::name("Multiply"))),
+            (b"Normal".to_vec(), gs(b"BM", Object::Ref(normal))),
+            (b"Mask".to_vec(), gs(b"SMask", Object::Dict(mask))),
+            (b"NoMask".to_vec(), gs(b"SMask", Object::name("None"))),
+        ]);
+        d.update_dict(ObjRef::new(6, 0), |r| r.set(b"ExtGState".to_vec(), Object::Dict(states))).unwrap();
+        let d = reopen(&d);
+        assert_eq!(page_background(&d, 0).unwrap(), expected.then_some([1.0, 0.0, 0.0]), "{prefix}");
+    }
+}
