@@ -113,6 +113,7 @@ struct Block {
     first: Line,
     last: Line,
     title: String,
+    capped: bool,
     lines: usize,
     chars: usize,
     letters: bool,
@@ -122,7 +123,7 @@ struct Block {
 
 impl Block {
     fn new(line: Line, inline: bool) -> Block {
-        let mut b = Block { first: line.clone(), last: line, title: String::new(), lines: 0, chars: 0, letters: false, inline };
+        let mut b = Block { first: line.clone(), last: line, title: String::new(), capped: false, lines: 0, chars: 0, letters: false, inline };
         b.count(&b.first.text.clone(), false);
         b
     }
@@ -138,7 +139,7 @@ impl Block {
         self.lines = self.lines.saturating_add(1);
         self.chars = self.chars.saturating_add(text.chars().filter(|c| !c.is_whitespace()).count());
         self.letters |= text.chars().any(char::is_alphabetic);
-        append_wrapped_line(&mut self.title, text, MAX_TITLE_CHARS, force_space);
+        append_wrapped_line(&mut self.title, &mut self.capped, text, MAX_TITLE_CHARS, force_space);
     }
 
     /// What the heading rules see. A block set inside a sentence still counts toward the body
