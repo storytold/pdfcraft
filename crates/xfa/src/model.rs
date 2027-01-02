@@ -923,8 +923,25 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
+/// One group of the default data description: its child names mapped to their
+/// positions, in document order, and whether those positions sequence the
+/// children. An unordered or ambiguous group keeps its children in the order
+/// they arrive, but its children are still listed so their own groups can be
+/// reached.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DataGroup {
+    pub(crate) unordered: bool,
+    pub(crate) children: std::collections::BTreeMap<String, usize>,
+}
+
+/// The groups of the default data description. A position also indexes the
+/// next level. Empty for forms without a description.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DataOrder(pub(crate) Vec<DataGroup>);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
+    pub data_order: DataOrder,
     pub root: Subform,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.

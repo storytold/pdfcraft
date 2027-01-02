@@ -1408,6 +1408,53 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// The default data description has the root subform's name. Only an ordered
+/// group (the default) imposes a sequence on its children (XFA 3.3, p. 997).
+fn data_order(root: XmlNode, name: Option<&str>, warnings: &mut Vec<String>) -> crate::model::DataOrder {
+    const DD: &str = "http://ns.adobe.com/data-description/";
+    fn visit(node: XmlNode, order: &mut crate::model::DataOrder, depth: usize) -> Option<usize> {
+        if depth > MAX_DEPTH || order.0.len() >= 16_384 {
+            return None;
+        }
+        let index = order.0.len();
+        order.0.push(Default::default());
+        // The model sequences this group's own children only: the groups below
+        // are listed either way, each with a model of its own.
+        order.0.get_mut(index)?.unordered = node.attribute((DD, "model")).is_some_and(|m| m != "ordered");
+        for c in node.children().filter(|n| n.is_element()) {
+            // A namespace or a structural group needs more than a local-name match.
+            if c.tag_name().namespace().is_some() {
+                let group = order.0.get_mut(index)?;
+                group.children.clear();
+                group.unordered = true;
+                break;
+            }
+            let pos = visit(c, order, depth + 1)?;
+            let group = order.0.get_mut(index)?;
+            if group.children.insert(c.tag_name().name().into(), pos).is_some() {
+                group.children.clear();
+                group.unordered = true;
+                break;
+            }
+        }
+        Some(index)
+    }
+    let mut order = crate::model::DataOrder::default();
+    let Some(name) = name.filter(|_| root.tag_name().name() == "xdp") else { return order };
+    let Some(datasets) = children(root, "datasets").find(|n| n.tag_name().namespace() == Some("http://www.xfa.org/schema/xfa-data/1.0/")) else {
+        return order;
+    };
+    let Some(description) = children(datasets, "dataDescription").find(|n| n.tag_name().namespace() == Some(DD) && n.attribute("name") == Some(name))
+    else {
+        return order;
+    };
+    if visit(description, &mut order, 0).is_none() {
+        warnings.push("The XFA data description is too large or deeply nested to order new elements".into());
+        return Default::default();
+    }
+    order
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1478,6 +1525,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
+        data_order: data_order(root, root_sf.common.name.as_deref(), &mut warnings),
         root: root_sf,
         page_roles,
         embedded,

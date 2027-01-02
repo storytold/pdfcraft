@@ -236,6 +236,51 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         };
         out.push(Want { som, path, text, ensure: false });
     }
+    // Build creates siblings in encounter order. Rank only fields declared
+    // under ordered parents, with each instance's children kept together.
+    // Unknown siblings keep their relative order after the declared ones. The
+    // children of an unordered group keep the order their first field arrived
+    // in, and the ordered groups below them are still ranked inside.
+    if let Some(order) = tpl.map(|t| &t.data_order.0).filter(|o| !o.is_empty()) {
+        let mut first: std::collections::HashMap<&[(String, usize)], usize> = std::collections::HashMap::new();
+        if order.iter().any(|g| g.unordered) {
+            for (i, w) in out.iter().enumerate() {
+                for end in 1..=w.path.len().min(super::MAX_DEPTH) {
+                    first.entry(&w.path[..end]).or_insert(i);
+                }
+            }
+        }
+        let mut keyed: Vec<(Vec<(usize, usize)>, usize)> = out
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let mut parent = 0;
+                let mut key = Vec::new();
+                for (level, (name, instance)) in w.path.iter().take(super::MAX_DEPTH).enumerate() {
+                    let group = order.get(parent);
+                    if group.is_some_and(|g| g.unordered) {
+                        key.push((first.get(&w.path[..=level]).copied().unwrap_or(usize::MAX), 0));
+                        match group.and_then(|g| g.children.get(name)) {
+                            Some(&pos) => parent = pos,
+                            None => break,
+                        }
+                        continue;
+                    }
+                    let Some(&pos) = group.and_then(|g| g.children.get(name)) else {
+                        key.push((usize::MAX, 0));
+                        break;
+                    };
+                    key.push((pos, *instance));
+                    parent = pos;
+                }
+                (key, i)
+            })
+            .collect();
+        // Equal keys keep their arrival order: the sort is stable.
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut slots: Vec<Option<Want>> = out.into_iter().map(Some).collect();
+        out = keyed.into_iter().filter_map(|(_, i)| slots.get_mut(i)?.take()).collect();
+    }
     out
 }
 

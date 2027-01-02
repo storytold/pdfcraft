@@ -2470,6 +2470,45 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn fresh_field_data_follows_the_default_description_within_each_row() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="order">
+<subform name="line"><occur max="-1"/><field name="cost"/><field name="item"/></subform>
+<field name="code"/><subform name="extra"><field name="b"/><field name="a"/><subform name="addr"><field name="city"/><field name="street"/></subform></subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xmlns:dd="http://ns.adobe.com/data-description/">
+<dd:dataDescription name="other"><order><line/><extra/><code/></order></dd:dataDescription>
+<dd:dataDescription name="order"><order dd:model="ordered"><code/><line dd:maxOccur="-1"><item/><cost/></line>
+<extra dd:model="unordered"><a/><b/><addr><street/><city/></addr></extra></order></dd:dataDescription><xfa:data/>
+</xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    let field = |name: &str, value: &str| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: format!("order.{name}"),
+        data: FieldData::Text(value.into()),
+    };
+    let fields = [
+        field("extra.b", "B"),
+        field("extra.addr.city", "C"),
+        field("line[1].cost", "4"),
+        field("line[0].cost", "3"),
+        field("extra.a", "A"),
+        field("extra.addr.street", "S"),
+        field("line[0].item", "pen"),
+        field("line[1].item", "pad"),
+        field("code", "Z"),
+    ];
+    let expected = "<order><code>Z</code><line><item>pen</item><cost>3</cost></line><line><item>pad</item><cost>4</cost></line><extra><b>B</b><addr><street>S</street><city>C</city></addr><a>A</a></extra></order>";
+    let export = build_data(&doc, &fields);
+    assert!(export.contains(expected), "{export}");
+    let w = write_datasets(&mut doc, &fields).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let saved = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(saved.contains(expected), "{saved}");
+    assert!(!write_datasets(&mut doc, &fields).unwrap().written);
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
