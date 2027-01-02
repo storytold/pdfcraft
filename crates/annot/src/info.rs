@@ -238,10 +238,15 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 color,
                 // A reply that gives only `/StateModel` has the model's default state (ISO 32000-2
                 // Table 175), as `last_state_reply` and the inspector read it.
-                state: text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
-                    Some("Marked") => Some("Unmarked".into()),
-                    Some("Review") => Some("None".into()),
-                    _ => None,
+                state: text_value(doc, d, b"State").or_else(|| {
+                    d.get(b"IRT")
+                        .is_some_and(|o| !matches!(&*doc.resolve(o), Object::Null))
+                        .then(|| match text_value(doc, d, b"StateModel").as_deref() {
+                            Some("Marked") => Some("Unmarked".into()),
+                            Some("Review") => Some("None".into()),
+                            _ => None,
+                        })
+                        .flatten()
                 }),
                 quads,
                 locked: annotation_flags(doc, d) & FLAG_LOCKED != 0,
