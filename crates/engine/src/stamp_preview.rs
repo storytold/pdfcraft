@@ -22,13 +22,13 @@ pub struct StampPreview {
 impl StampPreview {
     /// One worker for the page beneath the stamp.
     pub fn background_renderer(&self) -> RenderPool {
-        RenderPool::new(self.background.clone(), 1, self.config.clone())
+        RenderPool::for_preview(self.background.clone(), self.config.clone())
     }
 
     /// One worker for the stamp alone: its page has no content, no other annotations and no
     /// background, so only the stamp's own pixels are drawn.
     pub fn stamp_renderer(&self) -> RenderPool {
-        RenderPool::new(self.stamp.clone(), 1, self.stamp_config())
+        RenderPool::for_preview(self.stamp.clone(), self.stamp_config())
     }
 
     /// The page beneath the stamp, rendered synchronously with the renderer's normal pixel limits.
@@ -96,7 +96,7 @@ pub struct CommentLayer {
 impl CommentLayer {
     /// One worker for the comments alone: their page has no content and no other annotations.
     pub fn renderer(&self) -> RenderPool {
-        RenderPool::new(self.bytes.clone(), 1, self.transparent())
+        RenderPool::for_preview(self.bytes.clone(), self.transparent())
     }
 
     /// The comments alone, rendered synchronously with the renderer's normal pixel limits.

@@ -54,6 +54,7 @@ mod launch_profile;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
+mod renderer_ladder;
 mod reopen;
 mod single_instance;
 mod start_failure;
@@ -476,41 +477,33 @@ fn main() -> eframe::Result {
     let apple_events = apple_events::AppleEvents::install();
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
+    let hardware_first = renderer_ladder::hardware_first(choice, cfg!(target_os = "windows"), std::env::var_os("WGPU_POWER_PREF").is_some());
+    if choice == RendererChoice::Auto && cfg!(target_os = "windows") && !hardware_first {
+        log::info!("WGPU_POWER_PREF is set: wgpu ranks the adapters itself, so a software adapter is not tried after native OpenGL");
+    }
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
-    let result = eframe::run_native(
-        app_title(),
-        native_options(launch.integrated(), first),
-        app_creator(
-            launch.clone(),
-            Rc::clone(&started),
-            instance.as_ref(),
-            #[cfg(target_os = "macos")]
-            &apple_events,
-        ),
-    );
-    let final_result = match result {
-        // Only a renderer that couldn't start: without a window or display at all, OpenGL can't
-        // help either, and winit's own error says more.
-        Err(e @ eframe::Error::Wgpu(_)) if retry_with_gl(choice, started.get()) => {
-            // Old or unusual GPUs and drivers (#461, #435, #392) can't give wgpu a device; OpenGL
-            // usually still works there, so that's better than quitting.
-            log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
-            (launch.frame, launch.requires_native_frame) = frame_for(eframe::Renderer::Glow);
-            startup_stage(startup_time, "retrying with OpenGL");
+    let final_result = renderer_ladder::run_ladder(
+        choice,
+        hardware_first,
+        || started.get(),
+        |renderer, adapters| {
+            (launch.frame, launch.requires_native_frame) = frame_for(renderer);
+            if renderer != first || adapters != renderer_ladder::first_adapters(hardware_first) {
+                startup_stage(startup_time, if renderer == eframe::Renderer::Glow { "retrying with OpenGL" } else { "retrying with wgpu" });
+            }
             eframe::run_native(
                 app_title(),
-                native_options(launch.integrated(), eframe::Renderer::Glow),
+                native_options(launch.integrated(), renderer, adapters),
                 app_creator(
-                    launch,
+                    launch.clone(),
                     Rc::clone(&started),
                     instance.as_ref(),
                     #[cfg(target_os = "macos")]
                     &apple_events,
                 ),
             )
-        }
-        other => other,
-    };
+        },
+    );
     nightly_session::finish_once(&nightly_watch, started.get());
     // Say why instead of exiting silently (`start_failure`).
     if let Err(e) = &final_result {
@@ -594,8 +587,9 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
     choice == RendererChoice::Auto && !app_started
 }
 
-/// The window and renderer settings for one run.
-fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
+/// The window and renderer settings for one run. `allowed` are the adapters wgpu may
+/// choose from (`renderer_ladder`).
+fn native_options(integrated: bool, renderer: eframe::Renderer, allowed: renderer_ladder::Adapters) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(app_title())
         .with_inner_size([1440.0, 920.0])
@@ -632,7 +626,7 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
     // provider would read every installed face, including proprietary ones, into every UI pass.
     native.system_font_fallback = false;
     if renderer == eframe::Renderer::Wgpu {
-        configure_gpu(&mut native);
+        configure_gpu(&mut native, allowed);
     }
     native
 }
@@ -955,7 +949,7 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
 ///   is being resized, Windows stretched the window's swap chain, still at the old size, to the
 ///   new one, so the text shimmered and the left panel's width bounced for as long as the drag
 ///   lasted (issue #2738). A visual's last frame is shown at its own size instead.
-fn configure_gpu(native: &mut eframe::NativeOptions) {
+fn configure_gpu(native: &mut eframe::NativeOptions, allowed: renderer_ladder::Adapters) {
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else { return };
     // Nothing draws or dispatches indirectly, so wgpu's check of indirect arguments only costs a
     // compute shader when the device is created, one that Metal can't compile on an Intel Iris
@@ -984,7 +978,10 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
         if !displays.is_empty() || compositor.is_some() || cfg!(target_os = "windows") {
             let backend_chosen = explicit_renderer || std::env::var_os("WGPU_BACKEND").is_some();
             setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters, surface| {
-                let usable: Vec<&eframe::wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
+                let mut usable: Vec<&eframe::wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
+                let software = |a: &eframe::wgpu::Adapter| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu;
+                let any_software = usable.iter().any(|a| software(a));
+                usable.retain(|a| allowed.allows(software(a), any_software));
                 let infos: Vec<(u32, u32, eframe::wgpu::DeviceType, eframe::wgpu::Backend)> = usable
                     .iter()
                     .map(|a| {

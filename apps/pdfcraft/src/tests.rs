@@ -1,3 +1,5 @@
+use super::renderer_ladder::Adapters;
+
 /// Tests that open a real GPU device take this first, so only one of them is inside the
 /// graphics libraries at a time. The test threads otherwise run them together, and on
 /// FreeBSD's CI machine the test process then died with SIGSEGV, in about half the runs:
@@ -88,6 +90,17 @@ fn pick_adapter_takes_a_gpus_opengl_adapter_last_and_an_opengl_only_gpu_over_sof
     assert_eq!(super::pick_adapter(&ivy_bridge, &[panel(HD_4000)], None), Some(1));
     assert_eq!(super::pick_adapter(&ivy_bridge, &[], None), Some(1));
     assert!(!super::wgpu_draws_with(Backend::Gl, true, false));
+    // When OpenGL didn't start either, the last attempt draws in software instead of declining the
+    // same GPU again.
+    let chosen = |allowed: Adapters, adapters: &[(u32, u32, DeviceType, Backend)]| {
+        let any_software = adapters.iter().any(|a| a.2 == DeviceType::Cpu);
+        let usable: Vec<_> = adapters.iter().copied().filter(|a| allowed.allows(a.2 == DeviceType::Cpu, any_software)).collect();
+        super::pick_adapter(&usable, &[panel(HD_4000)], None).map(|i| (usable[i].2, usable[i].3))
+    };
+    assert_eq!(chosen(Adapters::Software, &ivy_bridge), Some((DeviceType::Cpu, Backend::Dx12)));
+    assert_eq!(chosen(Adapters::Hardware, &ivy_bridge), Some((DeviceType::IntegratedGpu, Backend::Gl)));
+    assert_eq!(chosen(Adapters::Hardware, &ivy_bridge[..1]), None);
+    assert_eq!(chosen(Adapters::Software, &ivy_bridge[1..]), Some((DeviceType::IntegratedGpu, Backend::Gl)), "no software adapter: any");
     // Only OpenGL, or only software: that adapter.
     assert_eq!(super::pick_adapter(&ivy_bridge[1..], &[], None), Some(0));
     assert_eq!(super::pick_adapter(&ivy_bridge[..1], &[], None), Some(0));
@@ -110,8 +123,8 @@ fn opengl_is_the_fallback_unless_a_renderer_was_chosen() {
     assert!(!retry_with_gl(RendererChoice::Wgpu, false));
     assert!(!retry_with_gl(RendererChoice::Gl, false));
     // Each run states its renderer rather than relying on eframe's default.
-    assert_eq!(native_options(false, eframe::Renderer::Wgpu).renderer, eframe::Renderer::Wgpu);
-    assert_eq!(native_options(false, eframe::Renderer::Glow).renderer, eframe::Renderer::Glow);
+    assert_eq!(native_options(false, eframe::Renderer::Wgpu, Adapters::All).renderer, eframe::Renderer::Wgpu);
+    assert_eq!(native_options(false, eframe::Renderer::Glow, Adapters::All).renderer, eframe::Renderer::Glow);
 }
 
 #[test]
@@ -120,13 +133,13 @@ fn the_window_and_windows_taskbar_icons_load_from_the_bundled_png() {
     assert!(icon.width > 0 && icon.height > 0);
     assert_eq!(icon.rgba.len(), (icon.width as usize) * (icon.height as usize) * 4);
     #[cfg(not(target_os = "windows"))]
-    assert_eq!(super::native_options(false, eframe::Renderer::Glow).viewport.icon.as_deref(), Some(&icon));
+    assert_eq!(super::native_options(false, eframe::Renderer::Glow, Adapters::All).viewport.icon.as_deref(), Some(&icon));
     #[cfg(target_os = "windows")]
     {
         // None would load eframe's default icon; only the explicit empty sentinel prevents
         // its first-frame setter from overwriting our full-resolution ICON_BIG.
         for renderer in [eframe::Renderer::Glow, eframe::Renderer::Wgpu] {
-            let viewport = super::native_options(false, renderer).viewport;
+            let viewport = super::native_options(false, renderer, Adapters::All).viewport;
             assert_eq!(viewport.icon.as_deref(), Some(&egui::IconData::default()));
         }
         assert_eq!((icon.width, icon.height), (256, 256));
@@ -219,7 +232,7 @@ fn a_failed_update_says_why_at_the_next_start() {
 #[test]
 fn gpu_setup_avoids_vulkan_and_stretched_resizes_on_windows_and_prefers_low_power() {
     let mut native = eframe::NativeOptions::default();
-    super::configure_gpu(&mut native);
+    super::configure_gpu(&mut native, Adapters::All);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &native.wgpu_options.wgpu_setup else { panic!("default setup creates its own instance") };
     if std::env::var_os("WGPU_POWER_PREF").is_none() {
         assert_eq!(setup.power_preference, eframe::wgpu::PowerPreference::LowPower);
@@ -364,7 +377,7 @@ fn a_gpu_error_while_a_window_is_set_up_is_returned_not_a_panic() {
     // than the device allows.
     use eframe::wgpu;
     let _gpu = gpu();
-    let native = super::native_options(false, eframe::Renderer::Wgpu);
+    let native = super::native_options(false, eframe::Renderer::Wgpu, Adapters::All);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &native.wgpu_options.wgpu_setup else { panic!("default setup creates its own instance") };
     let instance = pollster::block_on(native.wgpu_options.wgpu_setup.new_instance());
     let options = wgpu::RequestAdapterOptions { power_preference: setup.power_preference, ..Default::default() };
@@ -409,7 +422,7 @@ fn a_gpu_error_while_a_window_is_set_up_is_returned_not_a_panic() {
 fn pipeline_creation_error_is_returned_and_device_remains_usable() {
     use eframe::{egui_wgpu, wgpu};
     let _gpu = gpu();
-    let mut native = super::native_options(false, eframe::Renderer::Wgpu);
+    let mut native = super::native_options(false, eframe::Renderer::Wgpu, Adapters::All);
     let egui_wgpu::WgpuSetup::CreateNew(setup) = &native.wgpu_options.wgpu_setup else { panic!("default setup creates its own instance") };
     let instance = pollster::block_on(native.wgpu_options.wgpu_setup.new_instance());
     let options = wgpu::RequestAdapterOptions { power_preference: setup.power_preference, ..Default::default() };

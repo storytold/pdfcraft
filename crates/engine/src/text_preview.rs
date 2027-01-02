@@ -15,7 +15,7 @@ pub struct TextEditPreview {
 
 impl TextEditPreview {
     pub fn renderer(&self) -> RenderPool {
-        RenderPool::new(self.bytes.clone(), 1, self.config.clone())
+        RenderPool::for_preview(self.bytes.clone(), self.config.clone())
     }
 
     pub fn render_background(&self, scale: f32) -> Result<RenderedPage, String> {
@@ -37,7 +37,7 @@ pub struct UnmarkedPages {
 
 impl UnmarkedPages {
     pub fn renderer(&self) -> RenderPool {
-        RenderPool::new(self.bytes.clone(), 1, self.config.clone())
+        RenderPool::for_preview(self.bytes.clone(), self.config.clone())
     }
 
     /// `page` at `scale`, on this thread.

@@ -222,6 +222,21 @@ reach this retry instead of the uncaptured-error panic handler. This does not fi
 driver's shader compilation, and explicit `PDFCRAFT_RENDERER=wgpu` still disables the retry.
 `PDFCRAFT_RENDERER` skips it or chooses OpenGL from the start.
 
+On Windows with no `PDFCRAFT_RENDERER`, the order is: wgpu on a hardware adapter only, then
+eframe's OpenGL renderer, then wgpu on a software adapter (Windows' WARP), or on any
+adapter when there is none. WARP starts
+fine but draws and presents every frame on the processor, so a machine whose GPU has only an
+OpenGL driver is faster on OpenGL; a machine with no GPU at all still ends on WARP. eframe panics
+rather than returns an error when it finds no OpenGL configuration to use (`expect` in
+eframe's `glow_integration.rs`, expected when only Windows' generic OpenGL 1.1 exists); the panic is caught around that step and counts as OpenGL not starting.
+In the Windows order only, it is logged as an `internal error` line first, followed by a `warn` line that says the next step.
+`WGPU_POWER_PREF` hands the adapter choice to wgpu, so software adapters are not left out of
+the first step then, and OpenGL is tried only if wgpu fails. `WGPU_BACKEND` doesn't change the order:
+with `dx12` and no hardware adapter, OpenGL still comes before WARP.
+
+`PDFCRAFT_RENDER_THREADS` (1 to 7) sets how many page renders run at once. Unset, it is 1 on a machine
+with up to four logical processors, else all but one, at most 7.
+
 ## Back up or recover preferences on Windows
 
 Close PdfCraft before copying its settings. For an installed copy, paste `%APPDATA%\PdfCraft` into File Explorer and back up `config.toml`. For a portable copy, back up `PdfCraftData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen PdfCraft. Settings may contain recent paths, comment authors and other personal information.
@@ -265,7 +280,8 @@ reports the persistent choice even with no document open.
 | `WGPU_BACKEND` | Graphics backend; by default Windows uses Direct3D 12, falling back to OpenGL |
 | `WGPU_DX12_PRESENTATION_SYSTEM` | Windows, Direct3D 12: `hwnd` presents through a swap chain on the window itself, which Windows stretches while the window is resized (#2738); unset or `visual`, PdfCraft presents through a DirectComposition visual |
 | `WGPU_VALIDATION_INDIRECT_CALL` | `1` turns wgpu's check of indirect draw arguments back on. PdfCraft draws nothing indirectly and turns it off, since the compute shader the check needs fails to compile on some drivers (Metal on an Intel Iris Pro), which lost the device at start-up |
-| `PDFCRAFT_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start (see [Renderer fallback](#renderer-fallback)) |
+| `PDFCRAFT_RENDER_THREADS` | page render workers, 1 to 7 (default 1 on up to four logical processors, else all but one, at most 7) |
+| `PDFCRAFT_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start, and on Windows software adapters are left to the last step (see [Renderer fallback](#renderer-fallback)) |
 | `PDFCRAFT_TITLEBAR` | Linux: `app` draws PdfCraft's own title bar (window buttons in the tab strip, in the order of GNOME's `button-layout`, and resize edges); `system` keeps the frame winit or the desktop draws; unset, PdfCraft draws its own when the Wayland compositor draws no frames (GNOME), and leaves it to the desktop otherwise (KDE, Sway, Hyprland, X11). Where PdfCraft draws it, Preferences ▸ Use system title bar switches back to winit's frame without a restart; `system` also hides that option |
 | `PDFCRAFT_BUILD_LABEL` | Build time: a label for a local or patched build (letters, digits, inner dots), shown after the version in `--version`, About and the log (`0.7.1 (titlebar)`). `packaging/linux/package.sh` also puts it in the file names and the .rpm/.deb release (`1.titlebar`), which upgrades over the release of the same version |
 | `PDFCRAFT_BUILD_SHA` | Build time: the commit the build was made from. The app crates read it (`option_env!`, so the engine isn't rebuilt per commit); it is shown, cut to 8 characters, in About ▸ Copy version info. The macOS Info.plist records it as `PdfCraftBuildCommit`: `packaging/macos/package.sh` writes it (`unknown` when the variable is empty, for example in a source tarball where `git rev-parse` fails), and nightly bundles get it from `packaging/macos/nightly.sh` through `nightly_plist.py`. Session health and the nightly source checks use it for nightly builds only. Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows) |

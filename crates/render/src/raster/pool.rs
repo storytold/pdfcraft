@@ -232,10 +232,10 @@ impl PoolParser {
 /// timeout is reported as an error for that page and the page is not attempted again. Threads
 /// cannot be killed: the stuck worker is told to stop at its next content operator, exits when
 /// its render returns, and its late result is dropped; a single long operator, such as decoding
-/// a huge image, still runs to its end. At most `threads` replacements are started per pool, so
-/// a document full of pathological pages cannot spawn threads without bound. If every worker is
-/// retired after that budget is spent, pending and future requests fail explicitly instead of
-/// waiting forever.
+/// a huge image, still runs to its end. At most `threads` replacements are started per pool,
+/// three for a pool of one worker (one for [`Self::for_preview`]), so a document full of
+/// pathological pages cannot spawn threads without bound. If every worker is retired after that
+/// budget is spent, pending and future requests fail explicitly instead of waiting forever.
 pub struct RenderPool {
     pub(super) shared: Arc<Shared>,
     wake: Mutex<Vec<SyncSender<()>>>,
@@ -245,7 +245,7 @@ pub struct RenderPool {
     pub(super) config: RenderConfig,
     pub(super) _workers: Mutex<Vec<JoinHandle<()>>>,
     stuck_after: std::time::Duration,
-    replacements_left: Mutex<usize>,
+    pub(super) replacements_left: Mutex<usize>,
     pub(super) retired_workers: Mutex<usize>,
     /// Used when threads are unavailable (wasm32 without atomics, or spawn failure): requests are
     /// rendered on the calling thread inside `try_recv`, one per call.
@@ -255,6 +255,15 @@ pub struct RenderPool {
 impl RenderPool {
     pub fn new(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig) -> Self {
         Self::with_mode(bytes, threads, config, false)
+    }
+
+    /// One worker for a short-lived picture of one page, such as the page under a stamp being
+    /// placed. It gets one replacement, not the three of [`Self::new`] with one worker: a preview
+    /// shows one page, so more would only leave more stuck threads running.
+    pub fn for_preview(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
+        let pool = Self::new(bytes, 1, config);
+        *lock(&pool.replacements_left) = 1;
+        pool
     }
 
     fn with_mode(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig, inline: bool) -> Self {
@@ -271,7 +280,8 @@ impl RenderPool {
             config: config.clone(),
             _workers: Mutex::new(Vec::new()),
             stuck_after: STUCK_AFTER,
-            replacements_left: Mutex::new(threads),
+            // Three for one worker, so it survives as many pages that are too slow as two do.
+            replacements_left: Mutex::new(if threads == 1 { 3 } else { threads }),
             retired_workers: Mutex::new(0),
             inline: None,
         };

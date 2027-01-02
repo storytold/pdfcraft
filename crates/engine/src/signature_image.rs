@@ -23,7 +23,7 @@ pub struct ImageSignaturePreview {
 impl ImageSignaturePreview {
     /// One background worker; the UI reuses its page texture throughout a gesture.
     pub fn renderer(&self) -> pdfcraft_render::RenderPool {
-        pdfcraft_render::RenderPool::new(self.bytes.clone(), 1, self.config.clone())
+        pdfcraft_render::RenderPool::for_preview(self.bytes.clone(), self.config.clone())
     }
 
     /// Synchronous counterpart for automation, with the renderer's normal pixel limits.
