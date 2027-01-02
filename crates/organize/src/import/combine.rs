@@ -1,22 +1,29 @@
 use super::carry::{Mark, add_outline, collect_attachments, kept_bookmarks, set_attachments, source_outline, write_outline_level};
 use super::tags::Tags;
-use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
+use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, SourcePages, import_pages_mapped, rebuild};
 
 /// A new document containing copies of `pages` from `src` (Extract Pages / Split).
 /// Document information (title, author…) is carried over, and so is the print standard the
 /// source declares (PDF/X: its output intents and identification, #263), and the bookmarks that
 /// go to the copied pages.
 pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, OrganizeError> {
+    extract_pages_from(src, &SourcePages::new(src)?, pages)
+}
+
+/// [`extract_pages`] with the source's page list already walked, for taking many parts of one
+/// source (Split, Extract as separate files, size estimates) with one traversal of its page tree.
+/// `source` must be [`SourcePages::new`] of `src`.
+pub fn extract_pages_from(src: &Document, source: &SourcePages, pages: &[usize]) -> Result<Document, OrganizeError> {
     let mut out = Document::new_empty();
     let mut labels = Vec::new();
     let mut has_labels = false;
     crate::labels::collect_page_labels(src, pages, 0, &mut labels, &mut has_labels)?;
     // One source: nothing to deduplicate. Its fields keep their names (a source with two
     // same-named field roots stays one field, as it was), so Extract and Split never rename.
-    let imported = import_pages_mapped(&mut out, src, pages, 0, FieldConflicts::Merge)?;
+    let imported = import_pages_mapped(&mut out, src, source, pages, 0, FieldConflicts::Merge)?;
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     // The bookmarks of these pages come along, mapped to the copies (#4020).
-    let outline = kept_bookmarks(source_outline(src, imported.page_map));
+    let outline = kept_bookmarks(source_outline(src, Some(source.len()), imported.page_map));
     if !outline.is_empty() {
         let root = crate::outline::container(&mut out, &[])?;
         if let Some((first, last, _)) = write_outline_level(&mut out, root, &outline)? {
@@ -71,8 +78,8 @@ pub fn split_ranges(page_count: usize, by: &SplitBy) -> Vec<std::ops::Range<usiz
 
 /// Split a document into several new documents.
 pub fn split(src: &Document, by: &SplitBy) -> Result<Vec<Document>, OrganizeError> {
-    let n = crate::page_count(src)?;
-    split_ranges(n, by).into_iter().map(|r| extract_pages(src, &r.collect::<Vec<_>>())).collect()
+    let source = SourcePages::new(src)?;
+    split_ranges(source.len(), by).into_iter().map(|r| extract_pages_from(src, &source, &r.collect::<Vec<_>>())).collect()
 }
 
 /// What combining produced, beyond the document: the fields renamed to keep colliding names
@@ -186,7 +193,8 @@ impl Combiner {
     /// After an error the builder may hold part of `src` (its pages can be copied before the
     /// error is found), so a builder whose `add` failed must be discarded, not added to or finished.
     pub fn add(&mut self, title: &str, src: &Document, pages: Option<&[usize]>) -> Result<(), OrganizeError> {
-        let n = crate::page_count(src)?;
+        let source = SourcePages::new(src)?;
+        let n = source.len();
         let pages: Vec<usize> = match pages {
             Some(p) => {
                 if let Some(bad) = p.iter().find(|i| **i >= n) {
@@ -200,7 +208,7 @@ impl Combiner {
         let mut labels = self.labels.clone();
         let mut has_labels = self.has_labels;
         crate::labels::collect_page_labels(src, &pages, at, &mut labels, &mut has_labels)?;
-        let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts)?;
+        let imported = import_pages_mapped(&mut self.out, src, &source, &pages, at, self.field_conflicts)?;
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
@@ -212,7 +220,7 @@ impl Combiner {
             self.tags.drop_claim();
         }
         if let Some(first) = imported.pages.first() {
-            let outline = source_outline(src, imported.page_map);
+            let outline = source_outline(src, Some(n), imported.page_map);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
         }
         // Attachments belong to the whole file: they come along with all of its pages, not with a
@@ -320,10 +328,11 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut tags = Tags::default();
     for (_, file) in &files {
         let at = crate::page_count(&out)?;
-        let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
+        let source = SourcePages::new(file.src)?;
+        let imported = import_pages_mapped(&mut out, file.src, &source, &file.pages, at, conflicts)?;
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
-        let n = crate::page_count(file.src)?;
+        let n = source.len();
         let whole = file.pages.iter().collect::<HashSet<_>>().len() == n;
         tags.add(&mut out, file.src, &imported.page_map, &imported.objects, whole)?;
         if !file.pages.iter().copied().eq(0..n) {
@@ -332,7 +341,11 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
             tags.drop_claim();
         }
         if let Some(first) = imported.pages.first() {
-            marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
+            marks.push(Mark {
+                title: file.title.to_string(),
+                page: *first,
+                outline: source_outline(file.src, Some(source.len()), imported.page_map),
+            });
         }
         // Attachments come along with all of a file's pages, not with a selection of them.
         if whole {

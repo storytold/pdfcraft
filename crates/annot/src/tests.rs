@@ -3629,6 +3629,29 @@ fn many_links_extend_a_page_annotation_list_once() {
     assert!(copied <= 4 * n, "{copied} annotation entries copied for {n} links");
 }
 
+/// Adding many comments together lists them as adding each alone would, copying the page's
+/// `/Annots` once rather than once per comment.
+#[test]
+fn many_comments_added_together_copy_the_annotation_list_once() {
+    let q = [10.0, 10.0, 50.0, 10.0, 10.0, 20.0, 50.0, 20.0];
+    let shape = || Shape::Redact { quads: vec![q], overlay: String::new(), look: Default::default() };
+    let n = 300;
+    let news: Vec<NewAnnotation> = (0..n).map(|i| new(i % 2, shape())).collect();
+    let metas: Vec<Meta> = (0..n).map(|i| meta(&format!("m{i}"))).collect();
+    let mut alone = fixture();
+    let one_by_one: Vec<usize> = news.iter().zip(&metas).map(|(a, m)| add_annotation(&mut alone, a, m).unwrap()).collect();
+    let mut together = fixture();
+    ANNOTS_ENTRIES_COPIED.with(|c| c.set(0));
+    let indices = add_annotations(&mut together, &news, &metas).unwrap();
+    let copied = ANNOTS_ENTRIES_COPIED.with(std::cell::Cell::get);
+    assert_eq!(indices, one_by_one);
+    for page in 0..2 {
+        let (a, b) = (page_refs(&alone).unwrap()[page], page_refs(&together).unwrap()[page]);
+        assert_eq!(annots(&alone, a).len(), annots(&together, b).len());
+    }
+    assert!(copied <= 4 * n, "{copied} annotation entries copied for {n} comments");
+}
+
 /// A batch with one bad entry adds nothing: no link objects are left behind unattached.
 #[test]
 fn a_link_batch_with_a_bad_entry_creates_no_objects() {
@@ -6758,4 +6781,19 @@ fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_
         let mut doc = if indirect { reopen(&doc) } else { doc };
         if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
     }
+}
+
+#[test]
+fn batched_comments_append_to_one_shared_array() {
+    let mut doc = fixture();
+    let pages = page_refs(&doc).unwrap();
+    let shared = doc.add(Object::Array(Vec::new()));
+    for &page in &pages[..2] {
+        doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Ref(shared))).unwrap();
+    }
+    let shape = || Shape::Redact { quads: vec![[10.0, 10.0, 50.0, 10.0, 10.0, 20.0, 50.0, 20.0]], overlay: String::new(), look: Default::default() };
+    let indices = add_annotations(&mut doc, &[new(0, shape()), new(1, shape())], &[meta("a"), meta("b")]).unwrap();
+    assert_eq!(indices, [0, 1]);
+    assert_eq!(annots(&doc, pages[0]).len(), 2);
+    assert_eq!(annots(&doc, pages[0]), annots(&doc, pages[1]));
 }

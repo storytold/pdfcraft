@@ -5,6 +5,7 @@ mod support {
     pub mod fixture;
 }
 
+mod batch;
 mod malformed;
 mod properties;
 mod round_trip;

@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-use crate::{INHERITABLE, OrganizeError, pages_root, rebuild, walk};
+use crate::{INHERITABLE, OrganizeError, SourcePages, pages_root, rebuild, walk};
 
 mod carry;
 mod combine;
@@ -38,7 +38,7 @@ use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
     CombineOutcome, Combiner, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with, combine_with,
-    extract_pages, split, split_ranges,
+    extract_pages, extract_pages_from, split, split_ranges,
 };
 pub(crate) use copy::{Copier, copy_object};
 use copy::{MAX_COPY_DEPTH, SKIP_ON_PAGE};
@@ -111,7 +111,7 @@ fn import_pages_registering(
     into_itself: bool,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = match import_pages_copied(dst, src, src_pages, at, fields, into_itself) {
+    let imported = match import_pages_copied(dst, src, &walk(src)?, src_pages, at, fields, into_itself) {
         Ok(imported) => imported,
         Err(e) => {
             // A refusal while copying (a source too deep to follow) has only added objects:
@@ -153,9 +153,10 @@ pub fn insert_file_pages(
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
+    let source = SourcePages::new(src)?;
+    let imported = import_pages_mapped(dst, src, &source, src_pages, at, conflicts)?;
     crate::dedupe::dedupe_resources_rewriting(dst, &added_objects(dst, &before), &imported.font_owners, true);
-    let outline = source_outline(src, imported.page_map);
+    let outline = source_outline(src, Some(source.len()), imported.page_map);
     if let Some(first) = imported.pages.first()
         && !outline.is_empty()
     {
@@ -253,11 +254,12 @@ fn fields_on(src: &Document, pages: impl IntoIterator<Item = ObjRef>) -> HashSet
 fn import_pages_mapped(
     dst: &mut Document,
     src: &Document,
+    source: &SourcePages,
     src_pages: &[usize],
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<Imported, OrganizeError> {
-    import_pages_copied(dst, src, src_pages, at, Some(conflicts), false)
+    import_pages_copied(dst, src, &source.0, src_pages, at, Some(conflicts), false)
 }
 
 /// [`import_pages_mapped`], leaving the copied fields out of `dst`'s form when `fields` is `None`.
@@ -266,12 +268,12 @@ fn import_pages_mapped(
 fn import_pages_copied(
     dst: &mut Document,
     src: &Document,
+    source: &[(ObjRef, Dict)],
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
     into_itself: bool,
 ) -> Result<Imported, OrganizeError> {
-    let source = walk(src)?;
     if let Some(bad) = src_pages.iter().find(|i| **i >= source.len()) {
         return Err(OrganizeError::NoSuchPage(*bad));
     }
