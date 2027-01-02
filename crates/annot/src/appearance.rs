@@ -483,7 +483,7 @@ const MAX_DASH: usize = 64;
 
 /// A dash array (§8.4.3.6) as drawn: every element finite and non-negative, not all zero (that
 /// pattern is invalid) and at most [`MAX_DASH`] long. `None` for anything else, which is drawn solid.
-fn dash_array(o: &Object) -> Option<Vec<f64>> {
+pub(crate) fn dash_array(o: &Object) -> Option<Vec<f64>> {
     let a = o.as_array().filter(|a| !a.is_empty() && a.len() <= MAX_DASH)?;
     let v: Vec<f64> = a.iter().map(Object::as_f64).collect::<Option<_>>()?;
     (v.iter().all(|x| x.is_finite() && *x >= 0.0) && v.iter().any(|x| *x > 0.0)).then_some(v)

@@ -187,20 +187,27 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
 }
 
 fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
-    let bs = d.get(b"BS").and_then(|b| doc.resolve(b).as_dict().cloned());
-    let width = match &bs {
-        Some(b) => b.get(b"W").and_then(Object::as_f64).unwrap_or(1.0),
-        None => nums(doc, d.get(b"Border")).get(2).copied().unwrap_or(1.0),
+    // Follow references only in the appearance, never through a destination into its page.
+    let mut appearance = Dict::new();
+    for key in [b"BS".as_slice(), b"Border", b"C", b"H"] {
+        if let Some(value) = d.get(key) {
+            appearance.set(key.to_vec(), value.clone());
+        }
+    }
+    let direct = crate::draw::with_direct_values(doc, &appearance);
+    let width = crate::appearance::border_width(&direct);
+    let bs = direct.get(b"BS").and_then(Object::as_dict);
+    let dashed = match bs {
+        Some(bs) => bs.name(b"S") == Some(b"D"),
+        None => direct.get(b"Border").and_then(Object::as_array).and_then(|a| a.get(3)).and_then(crate::appearance::dash_array).is_some(),
     };
-    let s = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
-    let c = nums(doc, d.get(b"C"));
     LinkStyle {
         visible: width > 0.0,
-        color: if c.len() == 3 { [c[0], c[1], c[2]] } else { [0.0, 0.0, 1.0] },
+        color: crate::appearance::color(&direct, b"C").flatten().unwrap_or(LinkStyle::default().color),
         width: if width > 0.0 { width } else { 1.0 },
-        dashed: s == b"D",
-        underline: s == b"U",
-        highlight: match d.name(b"H") {
+        dashed,
+        underline: bs.and_then(|b| b.name(b"S")) == Some(b"U"),
+        highlight: match direct.name(b"H") {
             Some(b"N") => Highlight::None,
             Some(b"O") => Highlight::Outline,
             Some(b"P") => Highlight::Inset,
@@ -244,26 +251,73 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
     out
 }
 
-fn write_style(d: &mut Dict, s: &LinkStyle) {
-    let mut bs = Dict::new();
-    bs.set(b"W".to_vec(), Object::Real(if s.visible { s.width.clamp(0.5, 12.0) } else { 0.0 }));
-    bs.set(
-        b"S".to_vec(),
-        Object::name(if s.dashed {
-            "D"
-        } else if s.underline {
-            "U"
-        } else {
-            "S"
-        }),
-    );
-    if s.dashed {
-        bs.set(b"D".to_vec(), Object::Array(vec![Object::Int(3)]));
+/// A new link gets the complete style. On edit the dialog also sends a complete style,
+/// but the displayed values cannot represent every PDF colour, border or highlight.
+fn write_style(doc: &Document, d: &mut Dict, s: &LinkStyle, old: Option<LinkStyle>) {
+    if old.is_none_or(|o| o.color != s.color) {
+        d.set(b"C".to_vec(), Object::Array(s.color.iter().map(|v| Object::Real(v.clamp(0.0, 1.0))).collect()));
     }
-    d.set(b"BS".to_vec(), Object::Dict(bs));
-    d.remove(b"Border");
-    d.set(b"C".to_vec(), Object::Array(s.color.iter().map(|v| Object::Real(v.clamp(0.0, 1.0))).collect()));
-    d.set(b"H".to_vec(), Object::name(s.highlight.code()));
+    if old.is_none_or(|o| o.highlight != s.highlight) {
+        d.set(b"H".to_vec(), Object::name(s.highlight.code()));
+    }
+    let resize = old.is_none_or(|o| o.visible != s.visible || o.width != s.width);
+    let restyle = old.is_none_or(|o| o.dashed != s.dashed || o.underline != s.underline);
+    if !resize && !restyle {
+        return;
+    }
+
+    // Edit a private copy. Either object may be shared by more than one annotation.
+    let bs = d.get(b"BS").map(|v| doc.resolve(v));
+    let bs = bs.as_deref().and_then(Object::as_dict);
+    let width = Object::Real(if s.visible { s.width.clamp(0.5, 12.0) } else { 0.0 });
+    let dash = || Object::Array(vec![Object::Int(3)]);
+    let mut border = bs.cloned().unwrap_or_default();
+    if bs.is_none() && old.is_some() {
+        let legacy = d.get(b"Border").map(|v| doc.resolve(v));
+        let values = legacy.as_deref().and_then(Object::as_array).map(Vec::as_slice).unwrap_or_default();
+        if !s.underline {
+            let mut a = match values {
+                [hr, vr, w, ..] => vec![hr.clone(), vr.clone(), if resize { width } else { w.clone() }],
+                _ => vec![Object::Int(0), Object::Int(0), width],
+            };
+            if !restyle {
+                a.extend(values.iter().skip(3).cloned());
+            } else if s.dashed {
+                a.push(dash());
+            }
+            d.set(b"Border".to_vec(), Object::Array(a));
+            return;
+        }
+        // Underlining requires /BS. It takes precedence over /Border (including the
+        // radii), but the original dash pattern can still be used if switched back.
+        if let Some(pattern) = values.get(3)
+            && crate::draw::usable_dash(doc, pattern)
+        {
+            border.set(b"D".to_vec(), pattern.clone());
+        }
+        if !resize && let Some(w) = values.get(2) {
+            border.set(b"W".to_vec(), w.clone());
+        }
+    }
+    if resize {
+        border.set(b"W".to_vec(), width);
+    }
+    if restyle {
+        border.set(
+            b"S".to_vec(),
+            Object::name(if s.dashed {
+                "D"
+            } else if s.underline {
+                "U"
+            } else {
+                "S"
+            }),
+        );
+        if s.dashed && !border.get(b"D").is_some_and(|pattern| crate::draw::usable_dash(doc, pattern)) {
+            border.set(b"D".to_vec(), dash());
+        }
+    }
+    d.set(b"BS".to_vec(), Object::Dict(border));
 }
 
 /// Bytes of `u` as a 7-bit ASCII URI string (§12.6.4.8).
@@ -380,7 +434,7 @@ fn new_link(doc: &mut Document, p: ObjRef, rect: [f64; 4], action: &LinkAction, 
     d.set(b"Rect".to_vec(), Object::Array(r.iter().map(|v| Object::Real(*v)).collect()));
     d.set(b"P".to_vec(), Object::Ref(p));
     d.set(b"F".to_vec(), Object::Int(4));
-    write_style(&mut d, style);
+    write_style(doc, &mut d, style, None);
     write_action(doc, &mut d, action)?;
     Ok(doc.add(Object::Dict(d)))
 }
@@ -411,7 +465,8 @@ pub fn set(
         d.set(b"Rect".to_vec(), Object::Array(rr.iter().map(|v| Object::Real(*v)).collect()));
     }
     if let Some(s) = style {
-        write_style(&mut d, s);
+        let old = style_of(doc, &d);
+        write_style(doc, &mut d, s, Some(old));
     }
     if let Some(a) = action {
         write_action(doc, &mut d, a)?;

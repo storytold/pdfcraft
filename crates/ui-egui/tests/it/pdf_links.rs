@@ -225,20 +225,57 @@ const POSITIONED: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-#[test]
-fn an_appearance_edit_keeps_the_destination_as_written() {
-    use pdfcraft_render::{DestView, LinkTarget};
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+fn positioned_link(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "positioned.pdf", None, POSITIONED.to_vec()).unwrap();
+            app.open_bytes(&egui::Context::default(), "positioned.pdf", None, bytes).unwrap();
             app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
             app
         }
     });
     h.run_steps(6);
+    h
+}
+
+#[test]
+fn changing_only_the_link_target_keeps_its_border_and_colour() {
+    let bytes = std::str::from_utf8(POSITIONED).unwrap().replace("/Border [0 0 0]", "/Border [2 4 3 [9 5]] /C [0.25] /H /O");
+    let mut h = positioned_link(bytes.into_bytes());
+    let appearance = |h: &Harness<'static, PdfCraftApp>| {
+        let app = h.state();
+        let doc = pdfcraft_cos::Document::open(app.session.save_bytes(app.views[0].id).unwrap()).unwrap();
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let annots = doc.resolve(page.dict.get(b"Annots").unwrap());
+        let link = doc.resolve(&annots.as_array().unwrap()[0]);
+        let dict = link.as_dict().unwrap();
+        [b"BS".as_slice(), b"Border", b"C", b"H"].map(|key| dict.get(key).cloned())
+    };
+    let before = appearance(&h);
+    let old_target = links(&h)[0].action.clone();
+    assert!(h.execute("edit.link"));
+    h.run_steps(2);
+    let c = at(&h, 100.0, 350.0);
+    double_click(&mut h, c);
+    h.get_by_label("Open a web page").click();
+    h.run_steps(3);
+    type_url(&mut h);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(links(&h)[0].action, LinkAction::Uri("https://example.org".into()));
+    assert_eq!(appearance(&h), before);
+    h.undo();
+    h.run_steps(3);
+    assert_eq!(links(&h)[0].action, old_target);
+    assert_eq!(appearance(&h), before);
+}
+
+#[test]
+fn an_appearance_edit_keeps_the_destination_as_written() {
+    use pdfcraft_render::{DestView, LinkTarget};
+    let mut h = positioned_link(POSITIONED.to_vec());
     let positioned = LinkTarget::Page(0, DestView::Xyz { left: Some(100.0), top: Some(300.0), zoom: Some(2.0) });
     let target = |h: &Harness<'static, PdfCraftApp>| {
         let s = h.state();
