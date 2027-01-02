@@ -2551,6 +2551,7 @@ fn words_and_lines_around_a_glyph() {
         truncated: false,
     };
     assert_eq!(t.word_at(1), Some((0, 1)));
+    assert_eq!(t.word_at(2), None);
     assert_eq!(t.word_at(3), Some((3, 4)));
     assert_eq!(t.word_at(4), Some((3, 4)));
     assert_eq!(t.word_at(5), Some((5, 5)));
@@ -2560,6 +2561,38 @@ fn words_and_lines_around_a_glyph() {
     assert_eq!(t.word_at(8), None);
     assert_eq!(t.line_at(8), None);
     assert_eq!(PageText::default().line_at(0), None);
+}
+
+/// Issue #12091: double-clicking an explicit space glyph between two words must not bridge them
+/// into one word. Triple-clicking it still selects the line.
+#[test]
+fn word_at_on_a_space_glyph_does_not_bridge_words() {
+    let extracted = page_glyphs("BT /F1 12 Tf 20 200 Td (ab cd) Tj ET");
+    assert_eq!(extracted.glyphs.iter().map(|g| g.text.as_str()).collect::<Vec<_>>(), ["a", "b", " ", "c", "d"]);
+    assert_eq!(extracted.word_at(0), Some((0, 1)));
+    assert_eq!(extracted.word_at(1), Some((0, 1)));
+    assert_eq!(extracted.word_at(2), None);
+    assert_eq!(extracted.word_at(3), Some((3, 4)));
+    assert_eq!(extracted.word_at(4), Some((3, 4)));
+    assert_eq!(extracted.line_at(2), Some((0, 4)));
+
+    let blanks = PageText {
+        glyphs: Vec::from(["a", " ", "\u{00A0}", "\t", "", "b"].map(|s| TextGlyph {
+            text: s.into(),
+            rect: [0.0; 4],
+            quad: [[0.0; 2]; 4],
+            direction: [1.0, 0.0],
+        })),
+        line_of: vec![0; 6],
+        space_before: vec![false; 6],
+        truncated: false,
+    };
+    assert_eq!(blanks.word_at(0), Some((0, 0)));
+    for i in 1..5 {
+        assert_eq!(blanks.word_at(i), None, "blank glyph {i}");
+        assert_eq!(blanks.line_at(i), Some((0, 5)), "line at blank glyph {i}");
+    }
+    assert_eq!(blanks.word_at(5), Some((5, 5)));
 }
 
 /// A 400 × 400 page drawing `ops` with Helvetica as /F1 and Courier as /F2.

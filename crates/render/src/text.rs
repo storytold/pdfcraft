@@ -307,10 +307,13 @@ impl PageText {
     }
 
     /// The word around glyph `i` as its first and last glyph (double-click): it stops at word
-    /// gaps, blank glyphs and line ends.
+    /// gaps, blank glyphs and line ends, and returns `None` when `i` is out of range or a blank
+    /// glyph itself.
     pub fn word_at(&self, i: usize) -> Option<(usize, usize)> {
-        self.glyphs.get(i)?;
         let blank = |k: usize| self.glyphs.get(k).is_none_or(|g| g.text.trim().is_empty());
+        if blank(i) {
+            return None;
+        }
         // Glyph `k` (≥ 1) follows glyph `k - 1` with no word gap or line break between them.
         let joined = |k: usize| !self.space_before.get(k).copied().unwrap_or(true) && self.line_of.get(k - 1) == self.line_of.get(k);
         let mut first = i;
