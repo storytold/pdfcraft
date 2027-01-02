@@ -742,16 +742,38 @@ fn editable_word(w: &PlacedWord, info: &PageInfo) -> PlacedWord {
 }
 
 /// Whether `images` cover enough of the page's `crop` box to be a scan of it: a quarter, so that one
-/// with wide margins, or cut into strips, counts as well. Measured at points spread over the page, so
-/// pictures on top of each other count once.
+/// with wide margins, or cut into strips, counts as well. The visible parts are measured exactly (the
+/// area of their union inside the box), so pictures on top of each other count once and thin strips
+/// are not missed.
 fn are_a_scan(images: &[pdfcraft_edit::PageImage], crop: [f32; 4]) -> bool {
-    const SIDE: u32 = 32;
-    let [left, bottom, right, top] = crop.map(f64::from);
-    let along = |from: f64, to: f64, step: u32| from + (to - from) * (f64::from(step) + 0.5) / f64::from(SIDE);
-    let covered = |x: f64, y: f64| images.iter().filter_map(|i| i.visible_rect).any(|r| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3]);
-    let points = (0..SIDE).flat_map(|row| (0..SIDE).map(move |column| (column, row)));
-    let hit = points.filter(|&(column, row)| covered(along(left, right, column), along(bottom, top, row))).count();
-    hit.saturating_mul(4) >= (SIDE * SIDE) as usize
+    let [c0, c1, c2, c3] = crop.map(f64::from);
+    let (left, right, bottom, top) = (c0.min(c2), c0.max(c2), c1.min(c3), c1.max(c3));
+    let page = (right - left) * (top - bottom);
+    if page.is_nan() || page <= 0.0 {
+        return false;
+    }
+    let rects: Vec<[f64; 4]> = images
+        .iter()
+        .filter_map(|i| i.visible_rect)
+        .map(|r| [r[0].min(r[2]).max(left), r[1].min(r[3]).max(bottom), r[0].max(r[2]).min(right), r[1].max(r[3]).min(top)])
+        .filter(|r| r[0] < r[2] && r[1] < r[3])
+        .collect();
+    let mut xs: Vec<f64> = rects.iter().flat_map(|r| [r[0], r[2]]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut covered = 0.0;
+    for slab in xs.windows(2) {
+        let mut spans: Vec<[f64; 2]> = rects.iter().filter(|r| r[0] <= slab[0] && slab[1] <= r[2]).map(|r| [r[1], r[3]]).collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut height = 0.0;
+        let mut reached = f64::NEG_INFINITY;
+        for [from, to] in spans {
+            height += (to - from.max(reached)).max(0.0);
+            reached = reached.max(to);
+        }
+        covered += height * (slab[1] - slab[0]);
+    }
+    covered * 4.0 >= page
 }
 
 impl OcrJob {
@@ -2501,6 +2523,9 @@ mod tests {
         ] {
             assert!(scale(&content) < alone, "{what}");
         }
+        // Strips that sit between any evenly spread measuring points still cover 40% of the page.
+        let strips: String = (0..16).map(|i| format!("q 600 0 0 20 0 {} cm /Im Do Q ", 15 + 50 * i)).collect();
+        assert!(scale(&strips) < alone, "strips with gaps between them");
     }
 
     /// Scans whose page box is their pixel size (one point per pixel, #1848) are read with
