@@ -1019,6 +1019,8 @@ fn a_signed_repaired_file_keeps_its_bytes_when_saved_without_edits() {
     assert!(doc.repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")), "{:?}", doc.repair_log());
     assert!(doc.is_signed());
     assert_eq!(&t.save_bytes(tid).unwrap()[..], &damaged[..], "a signed file is not rewritten without edits");
+    let out = t.run_javascript(tid, "this.requiresFullSave;", None).unwrap();
+    assert_eq!(out.result.as_deref(), Some("false"));
 }
 
 #[test]
