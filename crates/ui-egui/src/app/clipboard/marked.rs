@@ -146,14 +146,13 @@ impl PdfCraftApp {
     /// page whose text is not read yet is read off the UI thread. Nothing to copy says why and
     /// leaves the clipboard alone.
     pub(crate) fn copy_comment_text(&mut self, i: usize, page: usize, index: usize) {
-        self.cancel_text_copies();
         let Some(view) = self.views.get(i) else { return };
         let id = view.id;
         let Some(doc) = self.session.get(id) else { return };
         let Some(a) = doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)) else { return };
         if has_note(a) {
             let note = a.contents.clone().unwrap_or_default();
-            self.put_text(&note);
+            self.put_text_superseding(&note);
             return;
         }
         let (kind, quads, info) = (markup(a), a.quads.clone(), doc.info.pages.get(page).cloned());
@@ -177,8 +176,9 @@ impl PdfCraftApp {
     }
 
     fn submit_marked(&mut self, i: usize, id: DocId, mark: Mark) {
-        let job = self.views.get(i).and_then(|v| Some(DocumentCopyJob::of_mark(v, self.session.get(id)?, mark)));
+        let job = self.views.get(i).and_then(|v| Some(DocumentCopyJob::of_mark(v, self.session.get(id)?, mark, self.session.render_config(id)?)));
         if let Some(job) = job {
+            self.cancel_text_copies();
             self.submit_text_copy(id, job);
         }
     }
@@ -188,10 +188,11 @@ impl PdfCraftApp {
     pub(crate) fn put_marked(&mut self, read: Result<&str, CopyText>) {
         match read {
             Ok(text) if !text.trim().is_empty() => {
-                if let Some(clip) = &mut self.page_clipboard {
+                if self.put_text_superseding(text)
+                    && let Some(clip) = &mut self.page_clipboard
+                {
                     clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.to_owned()));
                 }
-                self.put_text(text);
             }
             Ok(_) => self.say_no_copy(CopyText::NoText),
             Err(why) => self.say_no_copy(why),

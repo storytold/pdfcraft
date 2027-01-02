@@ -107,14 +107,28 @@ impl PdfCraftApp {
     /// Writes `text` to the clipboard; says why when it can't. Silent when automation's input is
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
+        self.write_text(text).is_some()
+    }
+
+    fn write_text(&mut self, text: &str) -> Option<Written> {
         match self.clipboard.write_text(text) {
-            Ok(_) => true,
+            Ok(written) => Some(written),
             Err(e) => {
                 if let Some(t) = e.text() {
                     self.notify(crate::i18n::platform_text(t));
                 }
-                false
+                None
             }
+        }
+    }
+
+    /// A note or marked-text write supersedes pending text only when it actually lands.
+    fn put_text_superseding(&mut self, text: &str) -> bool {
+        if matches!(self.write_text(text), Some(Written::Written)) {
+            self.cancel_text_copies();
+            true
+        } else {
+            false
         }
     }
 

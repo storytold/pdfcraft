@@ -192,7 +192,7 @@ pub(crate) struct DocumentCopyJob {
     refused: Option<crate::app::CopyText>,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
-    password: Option<std::sync::Arc<str>>,
+    config: pdfcraft_render::RenderConfig,
     /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
     /// text taken so far, and the renderer the pages so far were read with.
     next: usize,
@@ -225,7 +225,7 @@ impl DocumentCopyJob {
             refused: None,
             bottoms,
             bytes: doc.bytes.clone(),
-            password: doc.password.as_deref().map(std::sync::Arc::from),
+            config: pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() },
             next: 0,
             out: String::new(),
             renderer: None,
@@ -253,8 +253,16 @@ impl DocumentCopyJob {
     }
 
     /// A copy of the text under `mark`: the mark's page as [`Self::of`] takes it, every other skipped.
-    pub(crate) fn of_mark(v: &DocView, doc: &pdfcraft_engine::Document, mark: crate::app::Mark) -> DocumentCopyJob {
+    pub(crate) fn of_mark(
+        v: &DocView,
+        doc: &pdfcraft_engine::Document,
+        mark: crate::app::Mark,
+        config: pdfcraft_render::RenderConfig,
+    ) -> DocumentCopyJob {
         let mut job = DocumentCopyJob::of(v, doc);
+        // Read an uncached mark through the same displayed document and settings as its page text layer.
+        job.bytes = doc.display.clone();
+        job.config = config;
         for (page, p) in job.pages.iter_mut().enumerate() {
             if page != mark.page {
                 *p = CopyPage::Skip;
@@ -284,11 +292,8 @@ impl DocumentCopyJob {
                 CopyPage::Read(t) => self.part(page, &t),
                 CopyPage::ToRead => {
                     read += 1;
-                    let (bytes, password) = (&self.bytes, &self.password);
-                    let r = self.renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(bytes.clone(), config)
-                    });
+                    let (bytes, config) = (&self.bytes, &self.config);
+                    let r = self.renderer.get_or_insert_with(|| pdfcraft_render::PageRenderer::new(bytes.clone(), config.clone()));
                     let req = pdfcraft_render::RenderRequest {
                         page,
                         kind: pdfcraft_render::RequestKind::Text,
