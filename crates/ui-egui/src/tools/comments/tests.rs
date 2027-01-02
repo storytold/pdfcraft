@@ -569,8 +569,9 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     assert_eq!(pick_at(&annotations, at, tolerance, side, &markers), Some(bridge::id_of(0, 0)), "the highlight a press there selects");
     // PLAN: the outline shape itself is the overlay's `HoverOutline` (pdf-comments-w8); a request to w8 for an `overlay` helper
     // the test can compare against the part's annotation. The part registered at the pointer is asserted here.
-    let parts =
-        |view: &DocView, pointer| bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, tolerance, side, false);
+    let parts = |view: &DocView, pointer| {
+        bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, tolerance, tolerance, side, false)
+    };
     assert_eq!(parts(&view, Some(over)).len(), 1, "one part for the comment under the pointer");
     assert!(parts(&view, None).is_empty(), "no pointer, no part");
     assert!(parts(&view, Some(Point::new(5.0, 5.0))).is_empty(), "nor where nothing would take the press");
@@ -651,4 +652,32 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
     for (got, want) in [(outer.x0, dragged.x0), (outer.y0, dragged.y0), (outer.x1, dragged.x1), (outer.y1, dragged.y1)] {
         assert!((got - want).abs() < 0.01, "the stroke's outer edge is the dragged box: {outer:?}, {dragged:?}");
     }
+}
+
+/// Two points of a polygon closer together than the press slop: a press within the reach of the second, beyond the
+/// slop, is not handed to the second's point, where the annotation tool would take the first. It is left to the tool,
+/// and the cursor says what the tool does there.
+#[test]
+fn a_press_is_handed_to_a_handle_only_where_the_tool_takes_that_handle() {
+    use super::tool::{Reached, reached_handle};
+    let polygon = craft::review::Annotation {
+        id: bridge::id_of(0, 0),
+        page: 0,
+        kind: AnnotationKind::Polygon,
+        rect: craft::behavior::kurbo::Rect::new(10.0, 10.0, 100.0, 100.0),
+        points: vec![Point::new(10.0, 10.0), Point::new(11.0, 10.0), Point::new(100.0, 100.0)],
+        strokes: Vec::new(),
+        color: [255, 0, 0],
+        opacity: 1.0,
+        stroke_width: 1.0,
+        text: String::new(),
+        locked: false,
+        aspect: None,
+        handle_rule: Default::default(),
+    };
+    let selected = [polygon.id];
+    let (reach, slop, icon_side) = (8.0, 3.0, 4.0);
+    // Within the reach of the second point only.
+    let at = Point::new(18.5, 10.0);
+    assert_eq!(reached_handle(std::slice::from_ref(&polygon), &selected, at, reach, slop, icon_side), Reached::Refused);
 }
