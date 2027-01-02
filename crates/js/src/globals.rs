@@ -258,6 +258,40 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// Set the page's tab order as one of the script's document edits.
+fn set_page_tab_order(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use crate::PageTabOrder;
+    {
+        let mut h = host(ctx)?.borrow_mut();
+        if !h.allow_tab_order || h.calculate_depth != 0 {
+            h.print("setPageTabOrder is available only to a button or the console".into());
+            return Ok(JsValue::undefined());
+        }
+    }
+    let page = arg(args, 0);
+    let (page, order) = match page.as_object() {
+        Some(o) => (o.get(js_string!("nPage"), ctx)?, o.get(js_string!("cOrder"), ctx)?),
+        None => (page, arg(args, 1)),
+    };
+    let invalid = || error("setPageTabOrder needs an integer page index in the document");
+    if !page.is_number() {
+        return Err(invalid());
+    }
+    let page = page.to_number(ctx)?;
+    if page.fract() != 0.0 || page < 0.0 || page >= host(ctx)?.borrow().doc.num_pages as f64 {
+        return Err(invalid());
+    }
+    let order = match order.as_string().filter(|s| s.len() <= 9).map(|s| s.to_std_string_escaped()).as_deref() {
+        Some("rows") => PageTabOrder::Rows,
+        Some("columns") => PageTabOrder::Columns,
+        Some("structure") => PageTabOrder::Structure,
+        _ => return Err(error("setPageTabOrder expects rows, columns or structure")),
+    };
+    let mut h = host(ctx)?.borrow_mut();
+    h.tab_orders.insert(page as usize, order);
+    Ok(JsValue::undefined())
+}
+
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = arg(args, 0);
@@ -581,7 +615,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -590,6 +624,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
+        ("setPageTabOrder", 2, NativeFunction::from_fn_ptr(set_page_tab_order)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),

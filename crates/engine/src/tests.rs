@@ -14921,6 +14921,44 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("show a side panel")), "{:?}", out.console);
 }
 
+#[test]
+fn script_page_tab_order_is_undoable_with_field_changes_and_rejects_automatic_edits() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let order = |s: &Session| s.get(id).unwrap().tab_orders()[0];
+    let price = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value.clone();
+    let before = (order(&s), price(&s));
+    let out = s
+        .run_javascript(id, "setPageTabOrder(0,'rows'); getField('price').value = 7; this.setPageTabOrder({nPage:0,cOrder:'columns'});", Some("go"))
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(order(&s), crate::TabOrder::Column);
+    assert_ne!(price(&s), before.1);
+    s.undo(id).unwrap();
+    assert_eq!((order(&s), price(&s)), before);
+    let out = s.run_javascript(id, "setPageTabOrder(0,'structure');", None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(order(&s), crate::TabOrder::Structure);
+    for args in ["1,'rows'", "0.5,'columns'", "0,'bad'"] {
+        let out = s.run_javascript(id, &format!("setPageTabOrder({args})"), None).unwrap();
+        assert!(out.error.is_some(), "{args}");
+        assert_eq!(order(&s), crate::TabOrder::Structure);
+    }
+    s.apply(
+        id,
+        Edit::SetFieldScript {
+            name: "qty".into(),
+            event: "validate".into(),
+            script: Some("event.name='Mouse Up'; setPageTabOrder(0,'rows');".into()),
+        },
+    )
+    .unwrap();
+    s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("2".into()) }).unwrap();
+    assert!(s.take_js_output(id).console.iter().any(|line| line.contains("setPageTabOrder")));
+    assert_eq!(order(&s), crate::TabOrder::Structure);
+}
+
 /// A validate script that asks for Save As and a side panel gets neither, with a console note
 /// for each; a button's script may still open Save As.
 #[test]
