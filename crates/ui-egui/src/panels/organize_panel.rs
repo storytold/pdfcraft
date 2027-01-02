@@ -136,11 +136,13 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let (w, h) = ((crop[2] - crop[0]).abs().max(1.0) as f64, (crop[3] - crop[1]).abs().max(1.0) as f64);
     // Each label is a literal `tl!` call, so the translation report finds it (#10956).
     let row = |icon, label, act, enabled, later, space| Line::Row { icon, label, menu: false, act, enabled, later, space };
+    let can_reverse = editable && n >= 2;
     let mut lines = vec![
         // Production's Insert is one row that opens a menu of the three ways to insert.
         Line::Row { icon: "file-plus-2", label: tl!("Insert"), menu: true, act: None, enabled: editable, later: false, space: false },
         row("replace", tl!("Replace"), Some(Act::View(ViewAction::ReplacePages)), editable, false, true),
         row("scissors", tl!("Split"), Some(Act::View(ViewAction::Split)), editable, false, false),
+        row("swap_vertical", tl!("Reverse pages"), Some(Act::Command("page.reverse")), can_reverse, false, false),
         row("hash", tl!("Bates numbering"), Some(Act::Command("edit.bates")), true, false, false),
         row("square-dashed-mouse-pointer", tl!("Set page boxes"), Some(Act::Command("page.boxes")), true, false, true),
         row("crop", tl!("Crop pages"), Some(Act::Command("page.crop")), true, false, false),
