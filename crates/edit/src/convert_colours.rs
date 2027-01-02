@@ -286,12 +286,40 @@ fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
     resources.and_then(|r| r.get(b"ColorSpace")).map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default()
 }
 
+/// Canonical bytes of a `/ColorSpace` dictionary, used to key conversions of forms that inherit it.
+fn cs_key(cs: &Dict) -> Vec<u8> {
+    let mut key = Vec::new();
+    pdfcraft_cos::serialize(&Object::Dict(cs.clone()), &mut key);
+    key
+}
+
+fn replace_stream_bytes(mut form: Stream, bytes: &[u8]) -> Stream {
+    for k in [&b"Length"[..], b"Filter", b"DecodeParms"] {
+        form.dict.remove(k);
+    }
+    Stream::flate(form.dict, bytes)
+}
+
 /// What a run keeps across pages: each XObject already handled, and the object that now
 /// stands for it (itself, or the converted copy made because a page not being converted draws
-/// it too); and the XObjects those other pages draw.
+/// it too); the XObjects those other pages draw; and, for forms without `/Resources` of their
+/// own, each `(form, inherited /ColorSpace)` conversion, its original stream, and whether the
+/// form's original object is already claimed by another caller.
 struct Run {
     done: HashMap<ObjRef, ObjRef>,
+    done_inherited: HashMap<(ObjRef, Vec<u8>), ObjRef>,
+    /// `true` when `r` was rewritten in place; `false` when a caller kept `r` unmodified.
+    used_inherited: HashMap<ObjRef, bool>,
+    original: HashMap<ObjRef, Stream>,
     shared: HashSet<ObjRef>,
+}
+
+/// State threaded through one [`convert_colours`] call.
+struct ConvertCtx<'a, 'b> {
+    settings: &'a ConvertColours,
+    recolour: &'a mut ImageRecolour<'b>,
+    run: Run,
+    result: Converted,
 }
 
 /// The XObjects (forms and images, and those the forms draw), and appearance streams, that
@@ -352,82 +380,141 @@ fn put(doc: &mut Document, run: &mut Run, r: ObjRef, obj: Object) -> ObjRef {
     to
 }
 
-/// Convert the XObjects of `resources`: forms rewritten (and their own XObjects after them),
-/// images through `recolour`. Each object is converted once; one that a page not being
-/// converted draws is converted as a copy, and the returned `/XObject` dictionary, when there
-/// is one, points at the copies (the caller puts it in `resources`' place). When `may_copy` is
-/// false the caller cannot do that, so such objects are left alone.
-fn convert_xobjects(
+/// Convert a Form XObject that omits `/Resources` using the enclosing parent's `/ColorSpace`
+/// dictionary `inherited.0` (ISO 32000-1 §7.8.3, §8.10.2). Returns the object that now stands
+/// for `r`.
+fn convert_inherited_form(
     doc: &mut Document,
-    resources: Option<&Dict>,
-    settings: &ConvertColours,
-    recolour: &mut ImageRecolour<'_>,
-    run: &mut Run,
-    result: &mut Converted,
+    r: ObjRef,
+    s: Stream,
+    inherited: (&Dict, &[u8]),
+    ctx: &mut ConvertCtx<'_, '_>,
     may_copy: bool,
-) -> Option<Dict> {
+) -> ObjRef {
+    let key = (r, inherited.1.to_vec());
+    if let Some(&to) = ctx.run.done_inherited.get(&key) {
+        return to;
+    }
+    if !may_copy && (ctx.run.shared.contains(&r) || ctx.run.used_inherited.contains_key(&r)) {
+        return r;
+    }
+    ctx.run.original.entry(r).or_insert_with(|| s.clone());
+    // Marked before converting so any cycle terminates.
+    ctx.run.done_inherited.insert(key.clone(), r);
+    let (new, n) = match s.decoded() {
+        Ok(data) => rewrite(&data, &mut State::default(), doc, inherited.0, ctx.settings),
+        Err(_) => (None, 0),
+    };
+    let to = match new {
+        None => {
+            if ctx.run.used_inherited.get(&r) == Some(&true) {
+                doc.add(Object::Stream(s))
+            } else {
+                ctx.run.used_inherited.entry(r).or_insert(false);
+                r
+            }
+        }
+        Some(bytes) => {
+            ctx.result.colours += n;
+            let form = replace_stream_bytes(s, &bytes);
+            if ctx.run.shared.contains(&r) || ctx.run.used_inherited.contains_key(&r) {
+                doc.add(Object::Stream(form))
+            } else {
+                doc.set(r, Object::Stream(form));
+                ctx.run.used_inherited.insert(r, true);
+                r
+            }
+        }
+    };
+    ctx.run.done_inherited.insert(key, to);
+    to
+}
+
+/// Convert a Form XObject that carries its own `/Resources` dictionary `res`. Returns the
+/// object that now stands for `r`.
+fn convert_owned_form(doc: &mut Document, r: ObjRef, s: Stream, mut res: Dict, ctx: &mut ConvertCtx<'_, '_>) -> ObjRef {
+    let cs = cs_resources(doc, Some(&res));
+    let (new, n) = match s.decoded() {
+        Ok(data) => rewrite(&data, &mut State::default(), doc, &cs, ctx.settings),
+        Err(_) => (None, 0),
+    };
+    let inner = convert_xobjects(doc, Some(&res), ctx, true);
+    if new.is_none() && inner.is_none() {
+        return r;
+    }
+    let mut form = s;
+    if let Some(xo) = inner {
+        res.set(b"XObject".to_vec(), Object::Dict(xo));
+        form.dict.set(b"Resources".to_vec(), Object::Dict(res));
+    }
+    if let Some(bytes) = new {
+        form = replace_stream_bytes(form, &bytes);
+        ctx.result.colours += n;
+    }
+    put(doc, &mut ctx.run, r, Object::Stream(form))
+}
+
+/// Convert one XObject referenced as `r`, returning the object that now stands for `r`.
+fn convert_one_xobject(doc: &mut Document, r: ObjRef, inherited: (&Dict, &[u8]), ctx: &mut ConvertCtx<'_, '_>, may_copy: bool) -> ObjRef {
+    if let Some(&to) = ctx.run.done.get(&r) {
+        return to;
+    }
+    let s = match ctx.run.original.get(&r) {
+        Some(s) => s.clone(),
+        None => match stream_of(doc, r) {
+            Some(s) => s,
+            None => {
+                ctx.run.done.insert(r, r);
+                return r;
+            }
+        },
+    };
+    if s.dict.name(b"Subtype") == Some(b"Form") {
+        let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
+        if let Some(res) = res {
+            if !may_copy && ctx.run.shared.contains(&r) {
+                return r;
+            }
+            // Marked before converting, so a form that draws itself ends.
+            ctx.run.done.insert(r, r);
+            return convert_owned_form(doc, r, s, res, ctx);
+        }
+        return convert_inherited_form(doc, r, s, inherited, ctx, may_copy);
+    }
+    if !may_copy && ctx.run.shared.contains(&r) {
+        return r;
+    }
+    ctx.run.done.insert(r, r);
+    if s.dict.name(b"Subtype") == Some(b"Image") && ctx.settings.images {
+        match (ctx.recolour)(doc, &s, ctx.settings.target) {
+            Some(new) => {
+                ctx.result.images += 1;
+                return put(doc, &mut ctx.run, r, Object::Stream(new));
+            }
+            None => {
+                ctx.result.images_left += usize::from(needs_converting(doc, &s, ctx.settings.target));
+            }
+        }
+    }
+    r
+}
+
+/// Convert the XObjects of `resources`: forms rewritten (and their own XObjects after them),
+/// images through `recolour`. Each object is converted once (forms without `/Resources` once
+/// per inherited `/ColorSpace`); one that a page not being converted draws is converted as a
+/// copy, and the returned `/XObject` dictionary, when there is one, points at the copies (the
+/// caller puts it in `resources`' place). When `may_copy` is false the caller cannot do that,
+/// so such objects are left alone.
+fn convert_xobjects(doc: &mut Document, resources: Option<&Dict>, ctx: &mut ConvertCtx<'_, '_>, may_copy: bool) -> Option<Dict> {
     let xo = resources.and_then(|r| r.get(b"XObject")).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())?;
+    let inherited_cs = cs_resources(doc, resources);
+    let inherited_key = cs_key(&inherited_cs);
     let mut repointed = xo.clone();
     let mut changed = false;
     for (name, o) in xo.iter() {
         let Some(r) = o.as_ref() else { continue };
-        if let Some(&to) = run.done.get(&r) {
-            if to != r {
-                repointed.set(name.clone(), Object::Ref(to));
-                changed = true;
-            }
-            continue;
-        }
-        if !may_copy && run.shared.contains(&r) {
-            continue;
-        }
-        // Marked before converting, so a form that draws itself ends.
-        run.done.insert(r, r);
-        let Some(s) = stream_of(doc, r) else { continue };
-        let stored = match s.dict.name(b"Subtype") {
-            Some(b"Form") => {
-                let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
-                let cs = cs_resources(doc, res.as_ref());
-                let (new, n) = match s.decoded() {
-                    Ok(data) => rewrite(&data, &mut State::default(), doc, &cs, settings),
-                    Err(_) => (None, 0),
-                };
-                let inner = convert_xobjects(doc, res.as_ref(), settings, recolour, run, result, true);
-                if new.is_none() && inner.is_none() {
-                    None
-                } else {
-                    let mut form = s.clone();
-                    if let Some(xo) = inner {
-                        let mut res = res.unwrap_or_default();
-                        res.set(b"XObject".to_vec(), Object::Dict(xo));
-                        form.dict.set(b"Resources".to_vec(), Object::Dict(res));
-                    }
-                    if let Some(bytes) = new {
-                        let mut dict = form.dict;
-                        for k in [&b"Length"[..], b"Filter", b"DecodeParms"] {
-                            dict.remove(k);
-                        }
-                        form = Stream::flate(dict, &bytes);
-                        result.colours += n;
-                    }
-                    Some(put(doc, run, r, Object::Stream(form)))
-                }
-            }
-            Some(b"Image") if settings.images => match recolour(doc, &s, settings.target) {
-                Some(new) => {
-                    result.images += 1;
-                    Some(put(doc, run, r, Object::Stream(new)))
-                }
-                None => {
-                    result.images_left += usize::from(needs_converting(doc, &s, settings.target));
-                    None
-                }
-            },
-            _ => None,
-        };
-        if let Some(to) = stored
-            && to != r
-        {
+        let to = convert_one_xobject(doc, r, (&inherited_cs, &inherited_key), ctx, may_copy);
+        if to != r {
             repointed.set(name.clone(), Object::Ref(to));
             changed = true;
         }
@@ -445,33 +532,43 @@ pub fn convert_colours(
 ) -> Result<Converted, EditError> {
     let all = page_list(doc);
     check(pages, all.len())?;
-    let mut result = Converted::default();
-    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages) };
+    let mut ctx = ConvertCtx {
+        settings,
+        recolour,
+        run: Run {
+            done: HashMap::new(),
+            done_inherited: HashMap::new(),
+            used_inherited: HashMap::new(),
+            original: HashMap::new(),
+            shared: drawn_elsewhere(doc, pages),
+        },
+        result: Converted::default(),
+    };
     for &i in pages {
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
         let cs = cs_resources(doc, resources.as_ref());
-        let before = (result.colours, result.images);
+        let before = (ctx.result.colours, ctx.result.images);
         // Each content stream on its own (state carries across them); a page with a stream
         // that cannot be read keeps its content as it is.
         if let Some(streams) = PageStreams::read(doc, &page.dict) {
             let mut state = State::default();
             let mut new: Vec<Option<Vec<u8>>> = Vec::with_capacity(streams.data.len());
             for data in &streams.data {
-                let (bytes, n) = rewrite(data, &mut state, doc, &cs, settings);
-                result.colours += n;
+                let (bytes, n) = rewrite(data, &mut state, doc, &cs, ctx.settings);
+                ctx.result.colours += n;
                 new.push(bytes);
             }
             streams.write(doc, page.obj, new)?;
         }
-        if let Some(xo) = convert_xobjects(doc, resources.as_ref(), settings, recolour, &mut run, &mut result, true) {
+        if let Some(xo) = convert_xobjects(doc, resources.as_ref(), &mut ctx, true) {
             // This page's own resources point at the copies; a resource dictionary other pages
             // share is not changed.
             let mut res = resources.clone().unwrap_or_default();
             res.set(b"XObject".to_vec(), Object::Dict(xo));
             doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
-        if settings.annotations {
+        if ctx.settings.annotations {
             let annots: Vec<ObjRef> = page
                 .dict
                 .get(b"Annots")
@@ -504,14 +601,14 @@ pub fn convert_colours(
                 fake.set(b"XObject".to_vec(), Object::Dict(xo));
                 // An appearance stream other pages draw is left alone (there is no resource
                 // dictionary here to point at a copy).
-                convert_xobjects(doc, Some(&fake), settings, recolour, &mut run, &mut result, false);
+                convert_xobjects(doc, Some(&fake), &mut ctx, false);
             }
         }
-        if (result.colours, result.images) != before {
-            result.pages += 1;
+        if (ctx.result.colours, ctx.result.images) != before {
+            ctx.result.pages += 1;
         }
     }
-    Ok(result)
+    Ok(ctx.result)
 }
 
 #[cfg(test)]
