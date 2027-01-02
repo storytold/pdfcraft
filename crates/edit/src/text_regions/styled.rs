@@ -279,6 +279,11 @@ impl CharacterPreparation<'_> {
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
                 } else if needs_type3(&text) {
+                    if style.family.is_some_and(|(_, _, italic)| italic)
+                        && overrides.get(&index).is_none_or(|range| range.family.is_none() && range.resource.is_none() && range.italic.is_none())
+                    {
+                        super::super::fallback::check_paragraph_italic(&text, source)?;
+                    }
                     // The text's own font, before a range changed it, could draw the character: the
                     // font of any run the line was joined from (a later subset may be the one that
                     // encodes it), not only the first run's.
