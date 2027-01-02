@@ -18,6 +18,8 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+        } else if can_show_dollars(f) {
+            f.display_picture.as_deref().and_then(dollar_width).map(EmbedPicture::Dollars)
         } else if f.ui == Ui::DateTimeEdit {
             f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
         } else {
@@ -50,6 +52,7 @@ enum EmbedPicture {
     /// Display pattern and optional data pattern.
     Date(String, Option<String>),
     Time(String),
+    Dollars(usize),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -188,6 +191,10 @@ impl EmbedSource<'_> {
         match (data, &self.picture) {
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
             (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+            (v, Some(EmbedPicture::Dollars(width))) => {
+                let raw = v.as_deref().unwrap_or(&self.default);
+                dollar_amount(*width, raw).unwrap_or_else(|| raw.to_string())
+            }
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
@@ -454,9 +461,54 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// A field's `formattedValue` for scripts: show a canonical date or time through its first
+pub(crate) fn can_show_dollars(f: &crate::model::Field) -> bool {
+    f.ui == Ui::NumericEdit && f.data_picture.is_none()
+}
+
+/// Integer slots in a grouped US dollar picture with two required decimal places
+/// (XFA 3.3, numeric pictures). Require an explicit locale before choosing the currency.
+pub(crate) fn dollar_width(picture: &str) -> Option<usize> {
+    let groups = picture.trim().strip_prefix("num(en_US){$")?.strip_suffix(",zz9.99}")?;
+    let mut parts = groups.split(',');
+    let lead = parts.next()?;
+    if !(1..=3).contains(&lead.len()) || !lead.bytes().all(|b| b == b'z') || !parts.all(|g| g == "zzz") {
+        return None;
+    }
+    Some(groups.bytes().filter(|b| *b == b'z').count() + 3)
+}
+
+/// Only exact, nonnegative amounts that fit the picture. Keep the digits as text
+/// so a large amount never changes by a cent when displayed.
+pub(super) fn dollar_amount(width: usize, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
+    if whole.is_empty() || raw.ends_with('.') || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole = whole.trim_start_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let fraction = fraction.trim_end_matches('0');
+    if whole.len() > width || fraction.len() > 2 {
+        return None;
+    }
+    let mut out = String::from("$");
+    for (i, digit) in whole.char_indices() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out.push('.');
+    out.push_str(&format!("{fraction:0<2}"));
+    Some(out)
+}
+
+/// A field's `formattedValue` for scripts: show a canonical date, time or amount through its first
 /// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if let Some(width) = dollar_width(picture) {
+        return dollar_amount(width, raw);
+    }
     if picture.trim_start().starts_with("time") {
         let pattern = crate::data::time_letters(picture)?;
         let shown = crate::data::canonical_to_pattern(raw, &pattern);

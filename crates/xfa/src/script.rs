@@ -943,6 +943,8 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
 fn script_display_picture(f: &Field) -> Option<String> {
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
+    } else if !crate::layout::common::can_show_dollars(f) && f.display_picture.as_deref().and_then(crate::layout::common::dollar_width).is_some() {
+        None
     } else {
         f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
     }
