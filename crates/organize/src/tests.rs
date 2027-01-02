@@ -273,7 +273,7 @@ fn destination_pruning_visits_shared_and_cyclic_nodes_once() {
             let names = if inline_names { Object::Dict(names) } else { Object::Ref(doc.add(names)) };
             doc.update_dict(doc.root().unwrap(), |d| d.set(b"Names".to_vec(), names)).unwrap();
 
-            assert_eq!(drop_named_destinations(&mut doc, &[gone]).unwrap(), [b"gone".to_vec()]);
+            assert_eq!(drop_named_destinations(&mut doc, &std::collections::HashSet::from([gone])).unwrap(), [b"gone".to_vec()]);
             let leaf = doc.get(leaf);
             assert_eq!(leaf.as_dict().unwrap().get(b"Names").and_then(Object::as_array).unwrap().len(), 0);
             assert_eq!(leaf.as_dict().unwrap().int(b"Unknown"), Some(42));
@@ -5570,6 +5570,49 @@ fn a_shared_kids_array_lists_a_direct_childs_names_once() {
     crate::import::name_tree_entries(&doc, &Object::Dict(root), 0, &mut crate::import::Seen::new(), &mut out);
     out.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(out, vec![(b"below".to_vec(), Object::Int(2)), (b"child".to_vec(), Object::Int(1))]);
+}
+
+/// A tree of exactly the entry limit, with a further (empty) node after the last entry, is read
+/// whole: nothing is left unread.
+#[test]
+fn a_name_tree_of_exactly_the_entry_limit_is_read_whole() {
+    let names: Vec<Object> = (0..crate::import::MAX_NAME_TREE_ENTRIES)
+        .flat_map(|i| [Object::String(pdfcraft_cos::PdfString::literal(format!("{i:06}").into_bytes())), Object::Null])
+        .collect();
+    let mut full = Dict::new();
+    full.set(b"Names".to_vec(), Object::Array(names));
+    let mut root = Dict::new();
+    root.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(full), Object::Dict(Dict::new())]));
+    let doc = Document::new_empty();
+    let mut out = Vec::new();
+    assert!(crate::import::name_tree_entries(&doc, &Object::Dict(root), 0, &mut crate::import::Seen::new(), &mut out));
+    assert_eq!(out.len(), crate::import::MAX_NAME_TREE_ENTRIES);
+}
+
+/// A leaf below the depth limit that no shallower path reaches is part of the tree left unread:
+/// the read is not whole, so a rewrite from it is refused.
+#[test]
+fn a_name_tree_leaf_below_the_depth_limit_makes_the_read_partial() {
+    let mut node = Dict::new();
+    node.set(b"Names".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::literal(b"deep".to_vec())), Object::Int(7)]));
+    for _ in 0..33 {
+        let mut up = Dict::new();
+        up.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(node)]));
+        node = up;
+    }
+    let doc = Document::new_empty();
+    let mut out = Vec::new();
+    assert!(!crate::import::name_tree_entries(&doc, &Object::Dict(node), 0, &mut crate::import::Seen::new(), &mut out));
+}
+
+/// A bookmark title longer than the listing's cut is copied whole with the outline.
+#[test]
+fn a_long_bookmark_title_is_copied_whole() {
+    let mut d = doc_a();
+    let long = "t".repeat(5_000);
+    crate::add_bookmark(&mut d, &[], 0, &long, 0).unwrap();
+    let tree = crate::outline_tree(&d, &[]).unwrap();
+    assert_eq!(tree.nodes.first().map(|n| n.title.len()), Some(5_000));
 }
 
 /// A `/Kids` entry naming an array (no node) doesn't keep that array from being read as another

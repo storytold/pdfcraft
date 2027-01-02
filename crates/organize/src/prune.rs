@@ -302,11 +302,11 @@ fn resolve_resources(doc: &Document, resources: &Object, page: ObjRef) -> Option
 
 /// Drop the entries `names` never draws. Returns how many were removed.
 fn drop_unused(xobjects: &mut Dict, names: &HashSet<Vec<u8>>) -> usize {
-    // In one pass: removing entries one at a time shifts the rest each time.
-    let kept: Dict = xobjects.iter().filter(|(k, _)| names.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let removed = xobjects.len().saturating_sub(kept.len());
+    // Count first, so a fully used dictionary is not cloned. The rebuild is one pass: removing
+    // entries one at a time shifts the rest each time.
+    let removed = xobjects.iter().filter(|(k, _)| !names.contains(*k)).count();
     if removed > 0 {
-        *xobjects = kept;
+        *xobjects = xobjects.iter().filter(|(k, _)| names.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     }
     removed
 }

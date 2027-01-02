@@ -205,12 +205,14 @@ struct Targets {
     names: Option<HashMap<Vec<u8>, Object>>,
     /// Each indirect title decoded so far: one long title shared by many bookmarks is decoded once.
     titles: HashMap<ObjRef, String>,
+    /// Most characters of a title kept (see [`MAX_TITLE_CHARS`]).
+    title_chars: usize,
 }
 
 impl Targets {
-    fn new(doc: &Document) -> Self {
+    fn new(doc: &Document, title_chars: usize) -> Self {
         let pages = walk(doc).unwrap_or_default().into_iter().enumerate().map(|(i, (r, _))| (r, i)).collect();
-        Self { pages, names: None, titles: HashMap::new() }
+        Self { pages, names: None, titles: HashMap::new(), title_chars }
     }
 
     /// The named destination `key`: its name-tree entry, else its entry in the `/Dests` dictionary.
@@ -340,7 +342,7 @@ fn explicit_dest(doc: &Document, targets: &mut Targets, dest: &Object, depth: u8
 /// tree, then the catalog `/Dests`. `None` when a name names nothing.
 pub(crate) fn resolve_dest(doc: &Document, dest: &Object) -> Option<Vec<Object>> {
     // Names only: the page map is not needed to look one up.
-    let mut targets = Targets { pages: HashMap::new(), names: None, titles: HashMap::new() };
+    let mut targets = Targets { pages: HashMap::new(), names: None, titles: HashMap::new(), title_chars: MAX_TITLE_CHARS };
     explicit_dest(doc, &mut targets, dest, 0)
 }
 
@@ -406,20 +408,21 @@ fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Obje
     explicit_dest(doc, targets, action.get(b"D")?, 0)
 }
 
-/// Longest bookmark title listed, in characters: one long string named as the title of many
-/// items would otherwise be copied once per item.
+/// Longest bookmark title listed for display, in characters: one long string named as the title of
+/// many items would otherwise be copied once per item. [`bookmarks_whole`] keeps titles whole,
+/// for a copy that must not shorten them.
 const MAX_TITLE_CHARS: usize = 4_096;
 
 /// A bookmark's title as viewers show it: the decoded text, without NULs or surrounding space,
-/// cut to [`MAX_TITLE_CHARS`]. An indirect title is decoded once per listing (`titles`).
-fn title_of(doc: &Document, titles: &mut HashMap<ObjRef, String>, d: &Dict) -> String {
+/// cut to `chars` characters. An indirect title is decoded once per listing (`titles`).
+fn title_of(doc: &Document, titles: &mut HashMap<ObjRef, String>, d: &Dict, chars: usize) -> String {
     let Some(t) = d.get(b"Title") else { return String::new() };
-    let Some(r) = t.as_ref() else { return title_text(doc, t) };
-    titles.entry(r).or_insert_with(|| title_text(doc, t)).clone()
+    let Some(r) = t.as_ref() else { return title_text(doc, t, chars) };
+    titles.entry(r).or_insert_with(|| title_text(doc, t, chars)).clone()
 }
 
 /// [`title_of`] for the title object `t`, decoded.
-fn title_text(doc: &Document, t: &Object) -> String {
+fn title_text(doc: &Document, t: &Object, chars: usize) -> String {
     #[cfg(test)]
     crate::work(1);
     let text = match &*doc.resolve(t) {
@@ -428,7 +431,7 @@ fn title_text(doc: &Document, t: &Object) -> String {
         _ => return String::new(),
     };
     let text = text.trim_matches('\0').trim();
-    match text.char_indices().nth(MAX_TITLE_CHARS) {
+    match text.char_indices().nth(chars) {
         Some((at, _)) => text.get(..at).unwrap_or_default().to_string(),
         None => text.to_string(),
     }
@@ -437,7 +440,7 @@ fn title_text(doc: &Document, t: &Object) -> String {
 fn describe(doc: &Document, targets: &mut Targets, obj: ObjRef, path: Vec<usize>) -> Bookmark {
     let item = doc.get(obj);
     let (title, open, dest) = match item.as_dict() {
-        Some(d) => (title_of(doc, &mut targets.titles, d), d.int(b"Count").is_some_and(|c| c > 0), item_dest(doc, targets, d)),
+        Some(d) => (title_of(doc, &mut targets.titles, d, targets.title_chars), d.int(b"Count").is_some_and(|c| c > 0), item_dest(doc, targets, d)),
         None => (String::new(), false, None),
     };
     let page = dest.as_deref().and_then(|d| page_of_explicit(targets, d));
@@ -458,7 +461,7 @@ fn title_color(doc: &Document, c: &Object) -> Option<[f32; 3]> {
 }
 
 /// Lists up to `limit` bookmarks from position `offset`, entering no level deeper than `max_depth`.
-fn list(doc: &Document, max_depth: usize, offset: usize, limit: usize) -> BookmarkPage {
+fn list(doc: &Document, max_depth: usize, offset: usize, limit: usize, title_chars: usize) -> BookmarkPage {
     let mut bookmarks = Vec::new();
     let Some(mut visit) = Visit::new(doc, max_depth) else { return BookmarkPage { bookmarks, next: None } };
     for _ in 0..offset {
@@ -466,7 +469,7 @@ fn list(doc: &Document, max_depth: usize, offset: usize, limit: usize) -> Bookma
             return BookmarkPage { bookmarks, next: None };
         }
     }
-    let mut targets = Targets::new(doc);
+    let mut targets = Targets::new(doc, title_chars);
     while bookmarks.len() < limit {
         let Some(obj) = visit.step() else { break };
         bookmarks.push(describe(doc, &mut targets, obj, visit.path()));
@@ -477,12 +480,17 @@ fn list(doc: &Document, max_depth: usize, offset: usize, limit: usize) -> Bookma
 
 /// Every bookmark, in listing order (bookmarks deeper than the listing depth are left out).
 pub fn bookmarks(doc: &Document) -> Vec<Bookmark> {
-    list(doc, LIST_DEPTH, 0, usize::MAX).bookmarks
+    list(doc, LIST_DEPTH, 0, usize::MAX, MAX_TITLE_CHARS).bookmarks
+}
+
+/// [`bookmarks`] with every title whole, for copying bookmarks into another document.
+pub(crate) fn bookmarks_whole(doc: &Document) -> Vec<Bookmark> {
+    list(doc, LIST_DEPTH, 0, usize::MAX, usize::MAX).bookmarks
 }
 
 /// The top-level bookmarks, in order.
 pub fn top_level_bookmarks(doc: &Document) -> Vec<Bookmark> {
-    list(doc, 0, 0, usize::MAX).bookmarks
+    list(doc, 0, 0, usize::MAX, MAX_TITLE_CHARS).bookmarks
 }
 
 /// One page of the bookmarks in listing order: up to `limit` from position `offset`, and the offset
@@ -490,7 +498,7 @@ pub fn top_level_bookmarks(doc: &Document) -> Vec<Bookmark> {
 /// Only the bookmarks up to the end of the page are visited, so the first page does not depend on
 /// how many bookmarks come after it.
 pub fn bookmark_page(doc: &Document, offset: usize, limit: usize) -> BookmarkPage {
-    list(doc, LIST_DEPTH, offset, limit)
+    list(doc, LIST_DEPTH, offset, limit, MAX_TITLE_CHARS)
 }
 
 /// The object of the bookmark at `path`, and its parent object (the outline root for top-level).

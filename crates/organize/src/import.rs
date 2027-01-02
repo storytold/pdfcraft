@@ -583,18 +583,36 @@ pub(crate) const MAX_NAME_TREE_KEY_BYTES: usize = 64 << 20;
 /// All (key, value) pairs of a name tree, in order, each node read once, up to
 /// [`MAX_NAME_TREE_ENTRIES`] entries and [`MAX_NAME_TREE_KEY_BYTES`] of keys (one key string
 /// named by many entries is copied once per entry), [`MAX_NAME_TREE_NODES`] nodes and
-/// [`MAX_NAME_TREE_PAIRS`] examined pairs. Returns false when one of those limits left part of
-/// the tree unread: a caller that rewrites the tree from `out` must not, or it would drop the rest.
+/// [`MAX_NAME_TREE_PAIRS`] examined pairs, and [`MAX_NAME_TREE_DEPTH`] levels of `/Kids` (a node
+/// below that is read only when a shallower path reaches it). Returns false when one of those limits
+/// left part of the tree unread: a caller that rewrites the tree from `out` must not, or it would drop the rest.
 pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut Seen, out: &mut Vec<(Vec<u8>, Object)>) -> bool {
     let key_bytes = out.iter().map(|(k, _)| k.len()).fold(0usize, usize::saturating_add);
-    let mut walk = EntriesWalk { key_bytes, pairs: 0, emitted: std::collections::HashSet::new(), cut: false };
+    let mut walk =
+        EntriesWalk { key_bytes, pairs: 0, emitted: std::collections::HashSet::new(), too_deep: std::collections::HashSet::new(), cut: false };
     name_tree_entries_within(src, node, depth, seen, out, &mut walk, (None, Vec::new()));
+    // A node met below the depth limit was read after all when a shallower path reached the
+    // object it sits under (`first_at` lets it): the depth it then has is that object's shallowest
+    // depth plus its path of `/Kids` indices. Any other is part of the tree left unread.
+    if !walk.cut {
+        let unread = walk.too_deep.iter().any(|(base, below)| {
+            let at = match base {
+                Some(r) => seen.get(r).map(|d| usize::from(*d)),
+                None => Some(usize::from(depth)),
+            };
+            at.is_none_or(|at| at + below > MAX_NAME_TREE_DEPTH)
+        });
+        walk.cut = unread;
+    }
     !walk.cut
 }
 
 /// Most distinct name-tree nodes one tree read looks at, though they hold no names: a tree of empty
 /// nodes would otherwise grow the visited sets with every node it names.
 const MAX_NAME_TREE_NODES: usize = 200_000;
+
+/// Deepest `/Kids` level of a name tree that is read (the root is level 0).
+const MAX_NAME_TREE_DEPTH: usize = 32;
 
 /// Where a name-tree node sits: the indirect object it is (or is under), then its path of `/Kids` indices from there.
 type NodeId = (Option<ObjRef>, Vec<usize>);
@@ -606,16 +624,16 @@ struct EntriesWalk {
     pairs: usize,
     /// The nodes whose `/Names` were listed.
     emitted: std::collections::HashSet<NodeId>,
+    /// The nodes met below the depth limit, each as the indirect object it sits under (if any) and
+    /// the length of its path of `/Kids` indices from there.
+    too_deep: std::collections::HashSet<(Option<ObjRef>, usize)>,
     /// Whether a limit stopped the read with part of the tree unread.
     cut: bool,
 }
 
 impl EntriesWalk {
-    fn spent(&self, out: &[(Vec<u8>, Object)]) -> bool {
-        out.len() >= MAX_NAME_TREE_ENTRIES
-            || self.key_bytes > MAX_NAME_TREE_KEY_BYTES
-            || self.emitted.len() >= MAX_NAME_TREE_NODES
-            || self.pairs >= MAX_NAME_TREE_PAIRS
+    fn spent(&self) -> bool {
+        self.key_bytes > MAX_NAME_TREE_KEY_BYTES || self.emitted.len() >= MAX_NAME_TREE_NODES || self.pairs >= MAX_NAME_TREE_PAIRS
     }
 }
 
@@ -628,12 +646,25 @@ fn name_tree_entries_within(
     walk: &mut EntriesWalk,
     place: NodeId,
 ) {
-    if depth > 32 || walk.cut {
+    if walk.cut {
         return;
     }
-    // Once the output limits are reached (by this node or a sibling's subtree), or this many distinct
-    // nodes or pairs have been read whatever they held, no node is read any more.
-    if walk.spent(out) {
+    if usize::from(depth) > MAX_NAME_TREE_DEPTH {
+        // Not read here; noted so the read is not reported whole unless a shallower path reads it.
+        if src.resolve(node).as_dict().is_some() {
+            let place = node.as_ref().map_or(place, |r| (Some(r), Vec::new()));
+            walk.too_deep.insert((place.0, place.1.len()));
+            if walk.too_deep.len() > MAX_NAME_TREE_NODES {
+                walk.cut = true;
+            }
+        }
+        return;
+    }
+    // Once the key-byte limit is reached (by this node or a sibling's subtree), or this many distinct
+    // nodes or pairs have been read whatever they held, no node is read any more. Reaching the
+    // entry limit does not stop the read: only a further entry (below) does, so a tree of exactly
+    // that many entries is read whole.
+    if walk.spent() {
         walk.cut = true;
         return;
     }

@@ -28,9 +28,10 @@ pub(crate) struct PrintStandard {
     intents: Option<Object>,
     /// Each output intent's type (`/S`), printing condition and decoded profile, to compare.
     conditions: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
-    /// More than [`MAX_INTENTS`] distinct intents: `conditions` holds only the first ones, so
-    /// they can't show that two documents declare the same.
-    truncated: bool,
+    /// A digest of the distinct intents past [`MAX_INTENTS`] (their type, printing condition and
+    /// profile bytes as stored, not decoded), with their count: `conditions` holds only the first
+    /// ones, and this stands for the rest when comparing.
+    rest: Option<u64>,
     /// `GTS_PDFXVersion` ("PDF/X-4"), from the document information or else the XMP metadata.
     version: Option<String>,
     /// `GTS_PDFXConformance` ("PDF/X-1a:2001"), which PDF/X-1a and PDF/X-3 add.
@@ -66,7 +67,7 @@ impl PrintStandard {
                 (kind, id.unwrap_or_default(), profile.unwrap_or_default())
             })
             .collect();
-        let truncated = distinct.next().is_some();
+        let rest = rest_digest(doc, distinct);
         let xmp = metadata(doc, &catalog);
         let declared = |info_key: &str, xmp_key: &str| {
             crate::info(doc, info_key)
@@ -78,7 +79,7 @@ impl PrintStandard {
         Self {
             intents,
             conditions,
-            truncated,
+            rest,
             version: declared("GTS_PDFXVersion", "pdfxid:GTS_PDFXVersion"),
             conformance: declared("GTS_PDFXConformance", "pdfxid:GTS_PDFXConformance"),
             trapped,
@@ -93,15 +94,38 @@ impl PrintStandard {
 
     /// Whether `other` declares the same standard: the same version and trapping, and the same
     /// output intents (type, printing condition and profile).
-    /// Past [`MAX_INTENTS`] the lists aren't fully read: they are never taken for the same.
+    /// Past [`MAX_INTENTS`] the intents are compared by a digest of their stored bytes.
     pub(crate) fn same_as(&self, other: &Self) -> bool {
-        !self.truncated
-            && !other.truncated
-            && self.conditions == other.conditions
+        self.conditions == other.conditions
+            && self.rest == other.rest
             && self.version == other.version
             && self.conformance == other.conformance
             && self.trapped == other.trapped
     }
+}
+
+/// A digest of the output intents `rest` still lists past [`MAX_INTENTS`], or none when there are
+/// none. Each profile's stored bytes are hashed without decoding, so the work is bounded by the
+/// file's size.
+fn rest_digest<'a>(doc: &Document, rest: impl Iterator<Item = &'a Object>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut count = 0usize;
+    for oi in rest {
+        count += 1;
+        let oi = doc.resolve(oi);
+        let d = oi.as_dict();
+        d.and_then(|d| d.name(b"S")).unwrap_or_default().hash(&mut hasher);
+        d.and_then(|d| d.get(b"OutputConditionIdentifier")).and_then(|v| doc.resolve(v).as_string().map(|s| s.bytes.clone())).hash(&mut hasher);
+        match d.and_then(|d| d.get(b"DestOutputProfile")).map(|p| doc.resolve(p)).as_deref() {
+            Some(Object::Stream(s)) => s.raw.to_vec().hash(&mut hasher),
+            _ => Vec::<u8>::new().hash(&mut hasher),
+        }
+    }
+    (count > 0).then(|| {
+        count.hash(&mut hasher);
+        hasher.finish()
+    })
 }
 
 /// Give `dst` the print standard `src` declares: its output intents, copied with their profiles
@@ -347,7 +371,7 @@ mod tests {
     }
 
     /// Two documents agreeing on the first MAX_INTENTS output intents but not on the next one
-    /// don't declare the same standard; ones within the bound still compare.
+    /// don't declare the same standard; ones within the bound still compare, and identical ones past it do too.
     #[test]
     fn intents_past_the_bound_are_never_taken_for_the_same() {
         let first: Vec<String> = (0..MAX_INTENTS).map(|i| format!("cond{i}")).collect();
@@ -357,6 +381,7 @@ mod tests {
         b_ids.push("B");
         let (a, b) = (PrintStandard::of(&with_intents(&a_ids)), PrintStandard::of(&with_intents(&b_ids)));
         assert!(!a.same_as(&b));
+        assert!(a.same_as(&PrintStandard::of(&with_intents(&a_ids))));
         let within: Vec<&str> = first.iter().map(String::as_str).collect();
         assert!(PrintStandard::of(&with_intents(&within)).same_as(&PrintStandard::of(&with_intents(&within))));
     }

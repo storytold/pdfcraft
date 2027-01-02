@@ -200,11 +200,6 @@ impl<'a> Copier<'a> {
         Ok(out)
     }
 
-    /// Whether `o` is a reset or submit action that names only fields left behind (see `kept`).
-    /// Its copy would list none, and readers (ours too) may take an empty list for every field,
-    /// which is what an omitted one means (ISO 32000-2 §12.7.6). So it is not copied, nor are the
-    /// actions after it, as with a link to a page left behind. A list of fields to leave out
-    /// (Include/Exclude flag set) loses nothing.
     /// Whether `o` is a redaction mark that [`Copier::skip_redactions`] leaves out.
     fn skipped_redaction(&self, o: &Object) -> bool {
         if !self.skip_redactions {
@@ -223,6 +218,11 @@ impl<'a> Copier<'a> {
         dict.and_then(|d| d.get(b"Subtype")).is_some_and(|s| self.src.resolve(s).as_name() == Some(b"Redact".as_slice()))
     }
 
+    /// Whether `o` is a reset or submit action that names only fields left behind (see `kept`).
+    /// Its copy would list none, and readers (ours too) may take an empty list for every field,
+    /// which is what an omitted one means (ISO 32000-2 §12.7.6). So it is not copied, nor are the
+    /// actions after it, as with a link to a page left behind. A list of fields to leave out
+    /// (Include/Exclude flag set) loses nothing.
     fn acts_on_none(&self, o: &Object) -> bool {
         let Some(kept) = &self.kept else { return false };
         let held;

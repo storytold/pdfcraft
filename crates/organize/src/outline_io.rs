@@ -54,7 +54,7 @@ pub fn outline_tree(doc: &Document, path: &[usize]) -> Result<OutlineTree, Outli
     // The open nodes, outermost first, each with its depth.
     let mut open: Vec<(usize, OutlineNode)> = Vec::new();
     let mut roots = Vec::new();
-    for b in crate::bookmarks(doc).into_iter().filter(|b| b.path.starts_with(path) && !b.path.is_empty()) {
+    for b in crate::outline::bookmarks_whole(doc).into_iter().filter(|b| b.path.starts_with(path) && !b.path.is_empty()) {
         let depth = b.path.len().saturating_sub(base);
         if b.path.len() > LIST_DEPTH && has_children(doc, b.obj) {
             truncated = true;
