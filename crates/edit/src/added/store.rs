@@ -255,6 +255,10 @@ fn validate(c: &Content) -> Result<(), EditError> {
                     first_undrawable(t)
                 };
                 if let Some(c) = undrawable {
+                    if super::cjk::is_cjk(c) {
+                        // Keep the font-input or outline-budget error instead of a WinAnsi warning.
+                        super::cjk::CjkText::new(t).map_err(|(error, _)| error)?;
+                    }
                     return Err(crate::undrawable(c));
                 }
             }
@@ -306,13 +310,23 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         }
     };
     // The page gets its own copy of its resources with the item's fonts and images added, and
-    // without the Arabic fonts of the version it replaces.
+    // without the private fonts created by the version it replaces.
     let mut pres = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     if let Some(r) = obj {
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    // A selected page font can have our usual prefix too. Only newly allocated names belong
+    // to this item; shared standard and full-face fonts keep their existing lifetime.
+    let mut owned = Dict::new();
+    if let Some(fonts) = drawn.resources.get(b"Font").and_then(Object::as_dict) {
+        for (name, font) in fonts.iter() {
+            if (name.starts_with(b"PCAr") || name.starts_with(b"PCCjk")) && !taken.contains(name) {
+                owned.set(name.to_vec(), font.clone());
+            }
+        }
+    }
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
@@ -327,6 +341,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     let mut sd = Dict::new();
     sd.set(b"PCMark".to_vec(), Object::name(TAG));
     let mut added = params(c);
+    added.set(b"OwnedFonts".to_vec(), Object::Dict(owned));
     if let Some(rect) = drawn.custom_rect {
         let arr = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
         added.set(b"Rect".to_vec(), arr(&rect));
@@ -423,28 +438,26 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
     Ok(())
 }
 
-/// The Type 3 fonts an Arabic item's stream shows text with. Each item has its own (`draw_shaped`
-/// names them so), so they go when the item is replaced or deleted.
-fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
-    let Object::Stream(s) = &*doc.get(obj) else { return Vec::new() };
-    // The stream is one this writer put there, so its decode is bounded by the stream itself: the
-    // page limit alone would refuse an item larger than a page's content, and its fonts would stay
-    // on the page's /Font, which `write` and `delete_content` are supposed to take them off.
-    let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
-    let Ok(data) = s.decoded_within(limit) else { return Vec::new() };
-    // Each name once: a stream that repeats a name is not copied out once per use.
-    let names: std::collections::BTreeSet<&[u8]> =
-        data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).collect();
-    names.into_iter().map(<[u8]>::to_vec).collect()
+/// Fonts this item created, with their objects so cleanup cannot remove a replacement resource.
+/// Older items have no ownership record: keep their fonts rather than infer ownership from `Tf`.
+fn own_fonts(doc: &Document, obj: ObjRef) -> Dict {
+    doc.get(obj)
+        .as_dict()
+        .and_then(|d| d.get(b"PCAdded"))
+        .and_then(|o| doc.dict(o))
+        .and_then(|d| d.get(b"OwnedFonts").and_then(|o| doc.dict(o)))
+        .unwrap_or_default()
 }
 
-fn drop_fonts(doc: &Document, res: &mut Dict, names: &[Vec<u8>]) {
-    if names.is_empty() {
+fn drop_fonts(doc: &Document, res: &mut Dict, owned: &Dict) {
+    if owned.is_empty() {
         return;
     }
     let Some(mut fonts) = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()) else { return };
-    for name in names {
-        fonts.remove(name);
+    for (name, font) in owned.iter() {
+        if fonts.get(name) == Some(font) {
+            fonts.remove(name);
+        }
     }
     res.set(b"Font".to_vec(), Object::Dict(fonts));
 }

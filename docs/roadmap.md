@@ -5,6 +5,8 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap: milestones and what's next
 
+> **2026-11-13 (M7, local candidate):** English/Simplified Chinese Add Text and existing-paragraph fallback reuse the pinned native Hans face and existing Type 3 writer. Regression coverage includes rejection without mutation, repeated edits, resource cleanup, undo/redo and incremental/full save/reopen. General CJK/RTL, emoji and native IME qualification remain partial; estimates unchanged.
+
 > **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged)
 
 > **Last reviewed:** 2026-11-25 | **Last updated:** 2026-11-25 | **Change:** patch (M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged)

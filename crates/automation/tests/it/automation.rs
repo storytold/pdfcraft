@@ -7,6 +7,9 @@ use pdfcraft_automation::mcp::McpServer;
 use pdfcraft_automation::{Automation, Content, ToolError, tools};
 use serde_json::{Value, json};
 
+#[path = "mixed_text.rs"]
+mod mixed_text;
+
 fn encode_png(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
     let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
@@ -6915,6 +6918,26 @@ fn creating_from_text_refuses_what_the_font_cannot_draw() {
     // #959: page_add_text refuses it too.
     let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
     refused(a.call("page_add_text", &json!({ "doc": doc, "page": 1, "text": "ABC 제안서 시험", "at": [20, 20] })));
+}
+
+/// #7185: Add Text refuses Hangul (outside supported scope): names the code point, adds nothing,
+/// and leaves the open document unchanged. No Hangul font support is required.
+#[test]
+fn hangul_in_page_add_text_is_refused_without_changing_the_document() {
+    let dir = workdir("hangul-add-text-refused");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    let on_disk_before = std::fs::read(dir.join("a.pdf")).unwrap();
+    let pages_before = page_text(&mut a, doc);
+    assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
+    let hangul = "안녕";
+    let err = a.call("page_add_text", &json!({"doc": doc, "page": 1, "text": hangul, "at": [20, 20], "size": 12})).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("U+C548") && msg.contains("can't draw"), "clear refusal for the first Hangul syllable: {msg}");
+    assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
+    assert_eq!(page_text(&mut a, doc), pages_before);
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc": doc}))["document"]["dirty"], false);
+    assert_eq!(std::fs::read(dir.join("a.pdf")).unwrap(), on_disk_before);
 }
 
 #[test]
