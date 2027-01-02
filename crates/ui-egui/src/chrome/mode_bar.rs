@@ -112,8 +112,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// What the palette searches: the menus' commands, each ready tool group, and the catalogue items
-/// that are not commands of their own.
+/// What the palette searches: every command in `COMMANDS`, the menus' commands, each ready tool
+/// group, and the catalogue items that are not commands of their own.
 fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
     for group in TOOL_GROUPS {
@@ -129,5 +129,39 @@ fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
             }
         }
     }
+    // The menus and tool groups above do not list every command: one with no menu (comment.callout)
+    // or whose catalogue item is not ready (comment.cloud, the edit group) was lost from the palette
+    // since 0.23.0. Add every command in COMMANDS that is not already listed, as the pre-0.23.0 palette
+    // did, so each one can be found.
+    let listed: std::collections::HashSet<String> = entries.iter().map(|entry| entry.command().id.clone()).collect();
+    for spec in pdfcraft_engine::commands::COMMANDS {
+        if listed.contains(spec.id) {
+            continue;
+        }
+        let mut entry = HelpEntry::new(spec.id, tl!(spec.label));
+        if let Some(menu) = spec.menu {
+            entry = entry.with_path([tl!(menu)]);
+        }
+        entries.push(entry);
+    }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Since 0.23.0 the palette listed only the menus' commands and the ready tool groups, so a command
+    /// with no menu, or whose catalogue item is not ready, was not found by the search. Every command in
+    /// `COMMANDS` must be findable again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn every_command_in_commands_is_findable_in_the_palette() {
+        let app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let entries = palette_entries(&app, &ctx);
+        let listed: std::collections::HashSet<String> = entries.iter().map(|entry| entry.command().id.clone()).collect();
+        let missing: Vec<&str> = pdfcraft_engine::commands::COMMANDS.iter().map(|spec| spec.id).filter(|id| !listed.contains(*id)).collect();
+        assert!(missing.is_empty(), "commands not findable in the palette: {missing:?}");
+    }
 }
