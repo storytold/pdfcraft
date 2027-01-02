@@ -27,7 +27,7 @@ use proptest::prelude::*;
 const ID: &[u8] = b"\x01\x23\x45\x67\x89\xab\xcd\xef\x0f\xed\xcb\xa9\x87\x65\x43\x21";
 
 fn algorithms() -> impl Strategy<Value = Algorithm> {
-    prop::sample::select(vec![Algorithm::Rc4_40, Algorithm::Rc4_128, Algorithm::Aes128, Algorithm::Aes256])
+    prop::sample::select(vec![Algorithm::Rc4_40, Algorithm::Rc4_128, Algorithm::Rc4_128CryptFilter, Algorithm::Aes128, Algorithm::Aes256])
 }
 
 /// Content at the lengths where CBC padding goes wrong, plus anything in between.
@@ -146,7 +146,7 @@ proptest! {
         for cut in 0..=enc.len() {
             let broken = &enc[..cut];
             let out = h.decrypt_string(7, 3, broken);
-            if alg == Algorithm::Rc4_40 || alg == Algorithm::Rc4_128 {
+            if matches!(alg, Algorithm::Rc4_40 | Algorithm::Rc4_128 | Algorithm::Rc4_128CryptFilter) {
                 prop_assert_eq!(out.len(), cut, "RC4 must be length-preserving ({:?})", alg);
             } else {
                 let blocks = cut.saturating_sub(16) / 16;
