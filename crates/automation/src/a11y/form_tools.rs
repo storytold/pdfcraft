@@ -250,9 +250,17 @@ impl Automation {
             n => ToolError::InvalidArgs(format!("widget must be 1 to {n} for {name:?}")),
         })?;
         let (id, object) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj));
+        let modifier = a.opt_bool("modifier")?;
+        let shift = a.opt_bool("shift")?;
+        if matches!(trigger, pdfcraft_engine::FieldTrigger::OnFocus | pdfcraft_engine::FieldTrigger::OnBlur)
+            && (modifier.is_some() || shift.is_some())
+        {
+            return Err(ToolError::InvalidArgs("modifier and shift apply only to mouse events".into()));
+        }
+        let keys = pdfcraft_engine::js::MouseModifiers { modifier: modifier.unwrap_or(false), shift: shift.unwrap_or(false) };
         // Only this event's output: what opening or an earlier tool left waiting stays.
         let (changed, out) =
-            self.session.with_own_js_output(id, |s| s.field_trigger_target(id, name, Some(object), widget, trigger)).map_err(failed)?;
+            self.session.with_own_js_output(id, |s| s.field_trigger_with_modifiers(id, name, Some(object), widget, trigger, keys)).map_err(failed)?;
         let mut result = js_output_json(&out);
         result["changed"] = json!(changed);
         Ok(result)
