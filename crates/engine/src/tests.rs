@@ -8248,6 +8248,40 @@ fn form_calculations_cannot_print_but_buttons_and_console_can() {
 }
 
 #[test]
+fn remove_script_changes_the_next_run_and_undo_restores_the_helper() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(id, Edit::SetDocumentScript { name: "extra".into(), script: Some("function extra() { return 7; }".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("2".into()) }).unwrap();
+    let run = |s: &mut Session, js: &str| s.run_javascript(id, js, None).unwrap();
+    assert_eq!(run(&mut s, "extra()").result.as_deref(), Some("7"));
+    let out = s.run_javascript(id, "getField('qty').value = 4; this.removeScript({cName:'extra'});", Some("go")).unwrap();
+    assert_eq!(out.error, None);
+    assert!(out.requests.is_empty());
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value, ["4"]);
+    assert_eq!(run(&mut s, "typeof extra").result.as_deref(), Some("undefined"));
+    assert_eq!(run(&mut s, "times(3,4)").result.as_deref(), Some("12"));
+    let missing = run(&mut s, "try { removeScript('extra'); false } catch (e) { true }");
+    assert_eq!(missing.result.as_deref(), Some("true"));
+    let saved = s.save_bytes(id).unwrap();
+    let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(s.get(reopened).unwrap().document_scripts().iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["helpers"]);
+    s.undo(id).unwrap();
+    assert_eq!(run(&mut s, "extra()").result.as_deref(), Some("7"));
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value, ["2"]);
+}
+
+#[test]
+fn remove_script_is_refused_during_initialization_and_non_button_actions() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form_with("this.removeScript\\('helpers'\\);")), None).unwrap();
+    assert!(s.take_js_output(id).errors.iter().any(|e| e.contains("removeScript")));
+    let out = s.run_javascript(id, "removeScript('helpers')", Some("qty")).unwrap();
+    assert!(out.error.is_some() || out.console.iter().any(|line| line.contains("removeScript")));
+    assert!(!s.get(id).unwrap().document_scripts().is_empty());
+}
+
+#[test]
 fn edit_history_does_not_replay_field_script_side_effects() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -16458,6 +16492,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "removeScript('helpers')", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

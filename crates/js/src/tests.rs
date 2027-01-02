@@ -471,6 +471,16 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn remove_script_keeps_an_exact_name_and_limits_tree_rewrites() {
+    let mut doc = doc();
+    doc.script_names = vec!["alpha".into(), "βήτα".into()].into();
+    let script = "try { removeScript('ALPHA'); } catch (e) {} removeScript('βήτα'); removeScript('alpha')";
+    let out = run(script, &Event::doc("Console"), &doc, &[], &[], Limits::default());
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("one removal")));
+    assert_eq!(out.requests, [Request::RemoveScript("βήτα".into())]);
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

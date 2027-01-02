@@ -180,6 +180,7 @@ impl JsOutput {
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),
+                Request::RemoveScript(_) => notes.push("An automatic field script cannot use removeScript".into()),
                 Request::OpenAttachment { name, .. } => {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
                 }
@@ -574,8 +575,9 @@ impl JsRunner {
         let pages = pdfcraft_model::pages(cos);
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
-        let doc = pdfcraft_js::DocInfo {
+        let mut doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
+            script_names: Default::default(),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
@@ -594,7 +596,9 @@ impl JsRunner {
         // AcroForm context with them: a viewer-compatibility alert would be misleading.
         // Packets alone are not enough: static XFA and an unlaid-out shell keep their scripts.
         let xfa_active = xfa && pdfcraft_xfa::existing_layout(cos).is_some();
-        let doc_scripts = if xfa_active { Vec::new() } else { pdfcraft_forms::document_scripts(cos) };
+        let named = if xfa_active { Vec::new() } else { pdfcraft_forms::document_scripts_named(cos) };
+        let (names, doc_scripts): (Vec<_>, Vec<_>) = named.into_iter().unzip();
+        doc.script_names = names.into();
         JsRunner {
             doc,
             doc_scripts,
@@ -1355,10 +1359,15 @@ impl Session {
         // push button may change the pages, as for field scripts (`JsOutput`); a target that
         // names another field is refused that (CodeRabbit on #5332, [`may_change_pages`]).
         let button = may_change_pages;
+        let mut remove_script = None;
         let mut pages = Vec::new();
         let (mut over, mut overlaid, mut not_button) = (false, None, false);
         for r in std::mem::take(&mut o.requests) {
             match r {
+                Request::RemoveScript(_) if opening || !button => {
+                    o.console.push("An automatic script or a non-button field cannot use removeScript".into());
+                }
+                Request::RemoveScript(name) => remove_script = Some(Edit::SetDocumentScript { name, script: None }),
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if !button => not_button = true,
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if pages.len() >= MAX_TEMPLATE_PAGES => over = true,
                 Request::SpawnTemplate { overlay: true, name, .. } => overlaid = overlaid.or(Some(name)),
@@ -1410,6 +1419,7 @@ impl Session {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
         edits.extend(pages);
+        edits.extend(remove_script);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
         }
