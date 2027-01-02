@@ -1,6 +1,6 @@
 use super::{
     Arc, BookmarkPage, BookmarkRow, DocId, Document, EditError, LayerOp, OpenError, ReadingColors, RenderConfig, RenderPool, Session, SummarySort,
-    apply_layer_state, comment_summary, display_config, local_utc_offset, outline_rows, parse_ymd, render_threads, use_layer_choices,
+    apply_layer_state, comment_summary, local_utc_offset, outline_rows, parse_ymd, render_threads, use_layer_choices,
 };
 
 impl Session {
@@ -312,7 +312,7 @@ impl Session {
             return false;
         }
         doc.config.hide_comments = hide;
-        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::view_config(doc));
         doc.generation += 1;
         true
     }
@@ -325,7 +325,7 @@ impl Session {
             return false;
         }
         doc.config.reading_colors = colors;
-        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::view_config(doc));
         doc.generation += 1;
         true
     }
@@ -337,7 +337,9 @@ impl Session {
 
     /// How the document's pages are drawn for viewing: its password and view settings (layer
     /// visibility, hidden comments, reading colours), and the fields as its page actions and
-    /// timers show them (#169). `None` when no such document is open.
+    /// timers show them (#169). Without overprint preview, which only the main view draws (see
+    /// [`Self::overprint_preview`]); page pictures such as thumbnails use this. `None` when no
+    /// such document is open.
     pub fn render_config(&self, id: DocId) -> Option<RenderConfig> {
         let doc = self.get(id)?;
         Some(crate::live_scripts::with_live_view(doc, doc.config.clone()))

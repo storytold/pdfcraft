@@ -195,6 +195,11 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         edit_panel(app, ui, g);
         return;
     }
+    // Overprint preview works today: it comes before the "coming soon" banner, which is about the list below.
+    if g.id == "print_production" {
+        caption_row(ui, tl!("Preview"), true);
+        super::overprint::switch(app, ui);
+    }
     if let Availability::Planned(_) = g.availability {
         // The sentence names the chip rows show, from the chip's own translation, so the two
         // cannot drift apart in a language that translates one but not the other (#9961).

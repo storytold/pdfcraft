@@ -99,6 +99,11 @@ impl DocView {
         }
     }
 
+    /// The reader's dismissal of the render-warning bar no longer covers any page.
+    pub fn forget_warn_dismissals(&mut self) {
+        self.warn_notice_dismissed.clear();
+    }
+
     /// Only `page` changed (a comment was added, edited or removed): re-render that page and
     /// re-read its text, keep everything else.
     pub fn page_changed(&mut self, page: usize) {

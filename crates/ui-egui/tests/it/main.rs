@@ -72,6 +72,7 @@ mod open_action;
 mod optimize;
 mod optimize_unembed;
 mod organize_drag;
+mod overprint_preview;
 mod page_scale;
 mod page_scale_shared;
 mod page_view;

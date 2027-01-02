@@ -463,6 +463,9 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
                     "warning: page {page}: a Type 3 font has no /Widths; its glyphs were spaced by the widths their glyph procedures give"
                 );
             }
+            pdfcraft_render::RenderWarning::OverprintPreviewOff(_) => {
+                let _ = writeln!(std::io::stderr().lock(), "warning: page {page}: drawn without overprint preview");
+            }
         }
     }
     Ok(())
