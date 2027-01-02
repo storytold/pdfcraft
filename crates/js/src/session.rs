@@ -97,7 +97,7 @@ impl ScriptSession {
     /// Attach icon versions to the snapshot and record when history must invalidate all handles because tracking filled up.
     fn stamp_icons(&mut self, job: &mut Job) {
         const MAX_TRACKED_ICONS: usize = 16_384;
-        for id in job.fields.iter().filter_map(|field| field.icon) {
+        for id in job.fields.iter().flat_map(|field| std::iter::once(field.icon).chain(field.alternate_icons).flatten()) {
             if self.icon_versions.contains_key(&id) {
                 continue;
             }
@@ -1091,6 +1091,23 @@ mod tests {
         assert_eq!(session.run(capture.clone(), &[]).error, None);
         session.retire_changed_icons(|_| false);
         assert!(session.run(capture, &[]).error.is_some());
+    }
+
+    #[test]
+    fn history_retires_alternate_icons_only_when_their_references_change() {
+        let mut session = ScriptSession::default();
+        let mut capture = job("var down = getField('go').buttonGetIcon(1), rollover = getField('go').buttonGetIcon(2);");
+        Arc::make_mut(&mut capture.fields)[0].alternate_icons = [Some(18), Some(19)];
+        assert_eq!(session.run(capture.clone(), &[]).error, None);
+        session.retire_changed_icons(|id| id == 18);
+        capture.script = "getField('go').buttonSetIcon(rollover);".into();
+        let copy = session.run(capture.clone(), &[]);
+        assert_eq!(copy.error, None);
+        assert_eq!(copy.changed[0].icon, Some(19));
+        capture.script = "getField('go').buttonSetIcon(down);".into();
+        let stale = session.run(capture, &[]);
+        assert!(stale.error.is_some());
+        assert!(stale.changed.is_empty());
     }
 
     #[test]
