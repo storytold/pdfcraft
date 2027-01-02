@@ -315,8 +315,19 @@ impl Interp<'_> {
                 _ => Ok(Val::Null),
             },
             Val::Layout => {
-                // No layout method reads its arguments, but each is evaluated once, for what it
-                // does (a message box in an argument still shows), as the other objects' are.
+                if matches!(m.as_str(), "w" | "h") {
+                    // Retain the node itself. arg() would replace it with its value.
+                    let Some(target) = args.first() else { return Ok(Val::Num(0.0)) };
+                    let target = self.eval(target)?;
+                    let unit = self.arg_str(args, 1)?;
+                    let index = self.arg_num(args, 2)?;
+                    for i in 3..args.len() {
+                        self.arg(args, i)?;
+                    }
+                    let Some(&node) = self.nodes_of(&target).first() else { return Ok(Val::Num(0.0)) };
+                    return Ok(Val::Num(self.h.widget_extent(node, m == "h", &unit, index)));
+                }
+                // Evaluate the other layout methods' arguments once for their effects.
                 for i in 0..args.len() {
                     self.arg(args, i)?;
                 }

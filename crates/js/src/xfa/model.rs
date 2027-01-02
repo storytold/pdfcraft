@@ -87,6 +87,8 @@ pub struct XfaDoc {
     /// The current page, 0-based.
     pub page: usize,
     pub page_count: usize,
+    /// Generated widget widths and heights in points, by indexed SOM path.
+    pub widget_sizes: std::sync::Arc<std::collections::HashMap<String, [f64; 2]>>,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
 }

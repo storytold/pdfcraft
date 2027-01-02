@@ -169,7 +169,20 @@ fn layout_page_count(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::from(host(ctx)?.borrow().doc.page_count as f64))
 }
 
-/// The `xfa.layout` measures `h`, `w`, `x`, `y` and `pageSpan`: always 0.
+fn extent<const HEIGHT: bool>(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let target = arg(args, 0);
+    if target.is_null_or_undefined() {
+        return Ok(JsValue::from(0.0));
+    }
+    let node = node_index(&target, ctx)?;
+    let units = arg(args, 1);
+    let unit = if units.is_null_or_undefined() { String::new() } else { text(&units, ctx)? };
+    let area = arg(args, 2);
+    let index = if area.is_null_or_undefined() { 0.0 } else { area.to_number(ctx)? };
+    Ok(JsValue::from(host(ctx)?.borrow().widget_extent(node, HEIGHT, &unit, index)))
+}
+
+/// The `xfa.layout` measures `x`, `y` and `pageSpan`: always 0.
 fn zero(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(0.0))
 }
@@ -252,8 +265,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(layout_page_count), js_string!("sheetCount"), 0)
         .function(NativeFunction::from_fn_ptr(relayout), js_string!("relayout"), 0)
         .function(NativeFunction::from_fn_ptr(relayout), js_string!("relayoutPageArea"), 0)
-        .function(NativeFunction::from_fn_ptr(zero), js_string!("h"), 2)
-        .function(NativeFunction::from_fn_ptr(zero), js_string!("w"), 2)
+        .function(NativeFunction::from_fn_ptr(extent::<true>), js_string!("h"), 2)
+        .function(NativeFunction::from_fn_ptr(extent::<false>), js_string!("w"), 2)
         .function(NativeFunction::from_fn_ptr(zero), js_string!("x"), 2)
         .function(NativeFunction::from_fn_ptr(zero), js_string!("y"), 2)
         .function(NativeFunction::from_fn_ptr(zero), js_string!("pageSpan"), 1)
