@@ -4,6 +4,7 @@ use super::{
     Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement, Rect, SomIndices,
     Subform, Ui, Value, data_path, text,
 };
+use crate::model::Caption;
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
 /// its place in the packed container's box.
@@ -208,7 +209,10 @@ impl Layouter<'_> {
             return check;
         };
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
-        let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
+        let text = || {
+            self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para))
+                .map_or(0.0, |t| (t + 2.0 + cap.margin.horizontal()).max(0.0))
+        };
         match cap.placement {
             Placement::Top | Placement::Bottom => check.max(text()),
             _ => check + cap.reserve.unwrap_or_else(text),
@@ -260,18 +264,28 @@ impl Layouter<'_> {
         }
         let placement = if cap.placement == Placement::Inline { Placement::Left } else { cap.placement };
         let font = ctx.font.apply(&cap.font);
-        let para = outer_para.apply(&cap.para);
         let reserve = cap.reserve.unwrap_or_else(|| match placement {
-            Placement::Top | Placement::Bottom => {
-                let rich = match &cap.value {
-                    Value::Rich(r) => r.clone(),
-                    other => text::plain(&other.plain().unwrap_or_default()),
-                };
-                text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed(id, max))
-            }
-            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * 0.6),
+            Placement::Top | Placement::Bottom => self.caption_height(cap, inner_w, ctx, outer_para),
+            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0 + cap.margin.horizontal()).max(0.0).min(inner_w.max(0.0) * 0.6),
         });
         Some((placement, reserve))
+    }
+
+    /// The height of the text wrapped inside the caption margins, plus their vertical insets.
+    fn caption_height(&self, cap: &Caption, w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
+        let width = w - cap.margin.horizontal();
+        let height = if width > 0.0 || cap.margin == Default::default() {
+            let rich = match &cap.value {
+                Value::Rich(r) => r.clone(),
+                other => text::plain(&other.plain().unwrap_or_default()),
+            };
+            text::measure_height(&rich, width.max(1.0), &outer_para.apply(&cap.para), &Face::of(&ctx.font.apply(&cap.font)), &|id, max| {
+                self.embed(id, max)
+            })
+        } else {
+            0.0
+        };
+        (height + cap.margin.vertical()).max(0.0)
     }
 
     /// The height of field `f`'s content within `inner_w` (inside its margins): its widget (a check
@@ -310,15 +324,7 @@ impl Layouter<'_> {
                     Some(auto) => auto,
                     None => r.min(inner_w),
                 };
-                let cap = f.caption.as_ref().map(|c| {
-                    let rich = match &c.value {
-                        Value::Rich(r) => r.clone(),
-                        other => text::plain(&other.plain().unwrap_or_default()),
-                    };
-                    text::measure_height(&rich, w.max(1.0), &outer_para.apply(&c.para), &Face::of(&ctx.font.apply(&c.font)), &|id, max| {
-                        self.embed(id, max)
-                    })
-                });
+                let cap = f.caption.as_ref().map(|c| self.caption_height(c, w, ctx, outer_para));
                 ui.max(cap.unwrap_or(0.0))
             }
             None => ui,

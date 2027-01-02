@@ -57,7 +57,12 @@ impl Layouter<'_> {
         {
             let font = fctx.font.apply(&cap.font);
             let para = ctx.para.apply(&cap.para);
-            self.draw_value_text(&cap.value, cr, &font, &para, &ctx.som)?;
+            let text_rect = cr.inset(&cap.margin);
+            if cap.margin == Margin::default() || text_rect.w > 0.0 && text_rect.h > 0.0 {
+                self.draw_value_text(&cap.value, text_rect, &font, &para, &ctx.som)?;
+            } else if !cap.value.is_empty() {
+                self.warn_once("a caption's margin leaves no room for its text");
+            }
         }
         let som_path = || {
             if fctx.som.is_empty() {
