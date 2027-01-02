@@ -542,6 +542,25 @@ Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename u
 | App, Apple silicon or Intel | `pdfcraft-<ver>-macos-<arch>.dmg` | Signed and notarized; `PdfCraft.app/Contents/MacOS/pdfcraft-cli` is the command-line tool |
 | Command-line tool, Apple silicon or Intel | `pdfcraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
 
+**If an update says `couldn't move the old copy aside (Permission denied (os error 13))`**
+
+macOS refused to move the installed `PdfCraft.app` to a backup location before the new copy
+could take its place. Full Disk Access does not give an account permission to replace an app
+installed by another user. On a managed Mac, ask your administrator to install the update.
+
+1. With PdfCraft open, Control-click its Dock icon and choose **Options → Show in Finder**.
+   Note the folder, save your documents and quit PdfCraft.
+2. Download the `.dmg` for your Mac’s processor from the
+   [latest stable release](https://github.com/storytold/pdfcraft/releases/latest).
+   If you were updating to a release candidate, choose that version from
+   [all releases](https://github.com/storytold/pdfcraft/releases).
+   Open it and drag `PdfCraft.app` into the folder you found. If you were running from a
+   mounted disk image, copy the app to **Applications** instead.
+3. Choose **Replace** if Finder asks. If Finder requires an administrator’s password you don’t
+   have, keep the old copy and ask the administrator to install the update.
+4. Eject the disk image, open PdfCraft from the installation folder and check the version
+   in **About PdfCraft**.
+
 ### Linux
 
 | Format | x86_64 | aarch64 (ARM64) | Notes |
