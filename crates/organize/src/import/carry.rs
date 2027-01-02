@@ -12,7 +12,8 @@ pub(super) fn collect_attachments(dst: &mut Document, src: &Document, out: &mut 
         return Ok(());
     };
     let mut entries = Vec::new();
-    name_tree_entries(src, &tree, 0, &mut HashSet::new(), &mut entries);
+    // A source tree past the reader's limits brings the part that was read: the source isn't rewritten.
+    let _whole = name_tree_entries(src, &tree, 0, &mut crate::import::Seen::new(), &mut entries);
     let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
     for (k, v) in entries {
         let v = copier.copy_value(dst, &v, None)?;
@@ -43,15 +44,18 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
     if uniquify {
         let reserved: std::collections::HashSet<String> = entries.iter().map(|(k, _)| key_text(k)).collect();
         let mut seen = std::collections::HashSet::new();
+        // `seen` only grows, so every number below the last one handed out for a name is still
+        // taken: the next duplicate resumes there instead of trying them all again.
+        let mut next: HashMap<String, u32> = HashMap::new();
         for (k, _) in entries.iter_mut() {
             let base = key_text(k);
             if seen.insert(base.clone()) {
                 continue;
             }
-            let mut n = 2;
+            let n = next.entry(base.clone()).or_insert(2);
             let suffix = loop {
                 let suffix = format!(" ({n})");
-                n += 1;
+                *n = n.saturating_add(1);
                 let text = format!("{base}{suffix}");
                 if !reserved.contains(&text) && seen.insert(text) {
                     break suffix;

@@ -74,14 +74,16 @@ pub fn spawn_template(doc: &mut Document, name: &str, at: usize, rename: bool) -
 pub fn set_template_hidden(doc: &mut Document, name: &str, hidden: bool) -> Result<(), OrganizeError> {
     let (from, to): (&[u8], &[u8]) = if hidden { (b"Pages", b"Templates") } else { (b"Templates", b"Pages") };
     // Rewritten from every entry, not the listing's first [`MAX_NAMES`], so no name is lost.
-    let mut source = all_entries(doc, from);
+    let mut source = all_entries(doc, from)?;
     let Some(k) = source.iter().position(|(key, _)| text(key) == name) else {
-        return if all_entries(doc, to).iter().any(|(key, _)| text(key) == name) {
+        return if read_entries(doc, to).0.iter().any(|(key, _)| text(key) == name) {
             Ok(())
         } else {
             Err(OrganizeError::Invalid(format!("the document has no template named {name}")))
         };
     };
+    // Both trees are read whole before anything changes, or nothing is changed.
+    let mut target = all_entries(doc, to)?;
     let (key, value) = source.remove(k);
     let page = value.as_ref().ok_or_else(|| OrganizeError::Invalid(format!("template {name} is not a page")))?;
     let mut order = walk(doc)?;
@@ -114,7 +116,6 @@ pub fn set_template_hidden(doc: &mut Document, name: &str, hidden: bool) -> Resu
         order.push((page, attributes));
     }
     rebuild(doc, &order)?;
-    let mut target = all_entries(doc, to);
     target.push((key, value));
     write_tree(doc, from, source)?;
     write_tree(doc, to, target)
@@ -193,18 +194,26 @@ fn top_field(doc: &Document, widget: ObjRef) -> Option<ObjRef> {
 
 /// The (key, value) pairs of the name dictionary's tree `key`, at most [`MAX_NAMES`] (for listing).
 fn entries(doc: &Document, key: &[u8]) -> Vec<(Vec<u8>, Object)> {
-    let mut out = all_entries(doc, key);
+    let mut out = read_entries(doc, key).0;
     out.truncate(MAX_NAMES);
     out
 }
 
-/// Every (key, value) pair of the name dictionary's tree `key`, for rewriting it. The walk is
-/// bounded by the tree reader's depth limit and seen-set; the entries are already in memory.
-fn all_entries(doc: &Document, key: &[u8]) -> Vec<(Vec<u8>, Object)> {
-    let Some(tree) = names(doc).and_then(|n| n.get(key).cloned()) else { return Vec::new() };
+/// Every (key, value) pair of the name dictionary's tree `key`, for rewriting it: an error when
+/// the tree reader's limits left part of it unread, since writing back the rest would drop it.
+fn all_entries(doc: &Document, key: &[u8]) -> Result<Vec<(Vec<u8>, Object)>, OrganizeError> {
+    match read_entries(doc, key) {
+        (all, true) => Ok(all),
+        (_, false) => Err(OrganizeError::Invalid("the document names too many templates to change them safely".into())),
+    }
+}
+
+/// The (key, value) pairs of the name dictionary's tree `key`, and whether it was read whole.
+fn read_entries(doc: &Document, key: &[u8]) -> (Vec<(Vec<u8>, Object)>, bool) {
+    let Some(tree) = names(doc).and_then(|n| n.get(key).cloned()) else { return (Vec::new(), true) };
     let mut out = Vec::new();
-    crate::import::name_tree_entries(doc, &tree, 0, &mut HashSet::new(), &mut out);
-    out
+    let whole = crate::import::name_tree_entries(doc, &tree, 0, &mut crate::import::Seen::new(), &mut out);
+    (out, whole)
 }
 
 /// The catalog's name dictionary.

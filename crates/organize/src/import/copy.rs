@@ -64,6 +64,9 @@ pub(crate) struct Copier<'a> {
     /// only kids a copied field keeps (see `fields_on`). `None` keeps every kid. Shared, so the
     /// copiers made for a repeated page or an action don't each copy it.
     pub(super) kept: Option<Rc<HashSet<ObjRef>>>,
+    /// Whether a redaction mark (`/Subtype /Redact`) is copied as `null` wherever it is reached:
+    /// an import that leaves the marks out must not bring one in through another object's link.
+    pub(crate) skip_redactions: bool,
     /// Pages a destination may keep pointing at when it targets a page that was not copied: the
     /// pages of a document copying its own pages into itself (Duplicate Pages, #7276), which are
     /// still there. Empty when copying into another document, where such a link is dropped.
@@ -72,7 +75,18 @@ pub(crate) struct Copier<'a> {
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, staying: HashSet::new() }
+        Copier {
+            src,
+            depth: 0,
+            map,
+            pages,
+            annots: Vec::new(),
+            fields: Vec::new(),
+            ocgs: Vec::new(),
+            kept: None,
+            skip_redactions: false,
+            staying: HashSet::new(),
+        }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -105,7 +119,7 @@ impl<'a> Copier<'a> {
         if !matches!(o, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_)) {
             return Ok(o.clone());
         }
-        if self.acts_on_none(o) {
+        if self.acts_on_none(o) || self.skipped_redaction(o) {
             return Ok(Object::Null);
         }
         self.descend()?;
@@ -184,6 +198,24 @@ impl<'a> Copier<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Whether `o` is a redaction mark that [`Copier::skip_redactions`] leaves out.
+    fn skipped_redaction(&self, o: &Object) -> bool {
+        if !self.skip_redactions {
+            return false;
+        }
+        let held;
+        let dict = match o {
+            // One copied already is no mark, and needn't be fetched again.
+            Object::Ref(r) if !self.map.contains_key(r) => {
+                held = self.src.resolve(o);
+                held.as_dict()
+            }
+            Object::Dict(d) => Some(d),
+            _ => None,
+        };
+        dict.and_then(|d| d.get(b"Subtype")).is_some_and(|s| self.src.resolve(s).as_name() == Some(b"Redact".as_slice()))
     }
 
     /// Whether `o` is a reset or submit action that names only fields left behind (see `kept`).
@@ -280,7 +312,11 @@ impl<'a> Copier<'a> {
                         // Other actions (URI, Launch, JavaScript…) carry no page references. The
                         // copier lends its map out and takes it back with the new copies in it,
                         // so actions sharing an object share its one copy.
-                        let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), HashMap::new()) };
+                        let mut c = Copier {
+                            kept: self.kept.clone(),
+                            skip_redactions: self.skip_redactions,
+                            ..Copier::new(self.src, std::mem::take(&mut self.map), HashMap::new())
+                        };
                         let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
                         self.map = c.map;
                         d.set(b"A".to_vec(), copied?);
