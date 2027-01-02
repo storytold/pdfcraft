@@ -317,6 +317,7 @@ impl Session {
         }
         cx.xfa_time_scale = xfa_time_scale;
         cx.xfa_answers = xfa_answers;
+        cx.xfa_calculations = xfa::Calculations { set: false, tried: false, began_owed: doc.xfa_calculations.owed, ..doc.xfa_calculations };
         cx.pages = doc.info.pages.len();
         cx.highlight = highlight;
         cx.today = today;
@@ -374,11 +375,15 @@ impl Session {
         }
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
-        checked?;
+        if let Err(e) = checked {
+            doc.xfa_calculations = cx.xfa_calculations.failed(doc.xfa_calculations);
+            return Err(e);
+        }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
         if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
+            doc.xfa_calculations = cx.xfa_calculations.over(doc.xfa_calculations);
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }
@@ -501,6 +506,7 @@ impl Session {
                     datasets: cx.xfa_datasets,
                     ran_away: false,
                     highlight,
+                    calculations: cx.xfa_calculations,
                     time_scale: cx.xfa_time_scale,
                     answers: Default::default(),
                     relaid: false,
@@ -514,6 +520,7 @@ impl Session {
                     .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
+                cx.xfa_calculations = run.calculations;
                 cx.xfa_relaid |= run.relaid;
                 // A relayout here replaced field objects after sharing ran, so earlier object refs
                 // in `xfa_skipped` no longer apply; an earlier relayout in the batch (such as an
@@ -658,6 +665,7 @@ impl Session {
             doc.js_output.append(js.output);
         }
         doc.record_xfa_removals(cx.xfa_instances_removed);
+        doc.xfa_calculations = cx.xfa_calculations.over(doc.xfa_calculations);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
     }
@@ -1094,6 +1102,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         datasets: cx.xfa_datasets,
         ran_away: false,
         highlight,
+        calculations: cx.xfa_calculations,
         time_scale: cx.xfa_time_scale,
         answers: Default::default(),
         relaid: false,
@@ -1102,6 +1111,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;
     cx.xfa_ran_away |= run.ran_away;
+    cx.xfa_calculations = run.calculations;
     cx.xfa_relaid |= run.relaid;
     cx.pages = run.page_count;
     let on = run.highlight;

@@ -481,6 +481,11 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            Val::Host if prop.eq_ignore_ascii_case("calculationsEnabled") => {
+                let on = self.truthy(&v);
+                self.h.set_calculations(on);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
