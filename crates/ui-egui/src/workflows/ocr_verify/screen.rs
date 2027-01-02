@@ -147,9 +147,9 @@ fn centre(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
         });
 }
 
-/// The language dropdown's text: its name and its code ("English (en)").
+/// The language dropdown's text: its name in the interface language and its code ("English (en)").
 fn language_name(code: &str, name: &str) -> String {
-    format!("{name} ({code})")
+    format!("{} ({code})", tl!(name))
 }
 
 /// The Engine dropdown's entries. An engine that cannot run is disabled and says why; the others
