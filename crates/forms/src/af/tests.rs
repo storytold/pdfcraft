@@ -510,6 +510,20 @@ fn a_blank_option_of_a_single_space_is_a_value_worth_0() {
     assert_eq!(simple(CalcOp::Product, &["qty", "none"]), Some("0".into()), "a blank quantity on a row without a price");
 }
 
+/// A calculation without a result leaves the field as it is, so a price per piece stayed when the
+/// number of pieces was cleared.
+#[test]
+fn a_division_by_an_empty_field_is_0() {
+    let price = Calculate::Notation("total / pieces".into());
+    let of = |total: &'static str, pieces: &'static str| {
+        calculate(&price, &|name| [if name == "total" { total } else { pieces }].into_iter().filter(|v| !v.is_empty()).map(Into::into).collect())
+    };
+    assert_eq!(of("100", "4"), Some("25".into()));
+    for (total, pieces) in [("100", ""), ("100", "0"), ("-100", "0"), ("", "")] {
+        assert_eq!(of(total, pieces), Some("0".into()), "{total:?} / {pieces:?}");
+    }
+}
+
 #[test]
 fn validation_and_calculation() {
     let r = Validate::Range { min: Some(0.0), max: Some(100.0) };

@@ -18461,6 +18461,24 @@ fn calculate_now_simple_calculation_reads_formatted_values_and_groups_as_the_nat
     assert_eq!(total(&s), ["3244.75"]);
 }
 
+/// `calculateNow()` gives a division by 0 the result the recalculation after an edit does.
+#[test]
+fn calculate_now_gives_0_for_a_division_by_0() {
+    for (notation, price) in [("100 / 4", "25"), ("100 / 0", "0"), ("0 / 0", "0")] {
+        let mut s = Session::new();
+        let blank = s.create_blank(600.0, 800.0, 1).unwrap();
+        let id = s.open("division.pdf", None, blank, None).unwrap();
+        let kind = NewField::Text { multiline: false };
+        s.apply(id, Edit::AddField { page: 0, rect: [20.0, 20.0, 100.0, 40.0], kind, name: Some("price".into()) }).unwrap();
+        let calculate = Some(pdfcraft_forms::af::Calculate::Notation(notation.into()));
+        let props = Box::new(pdfcraft_forms::FieldProps { calculate, ..Default::default() });
+        s.apply(id, Edit::SetFieldProps { name: "price".into(), props }).unwrap();
+        let script = "getField('price').value = 'old'; calculateNow(); console.println(getField('price').value);";
+        let out = s.run_javascript(id, script, None).unwrap();
+        assert_eq!(out.console, [price], "{notation}: {out:?}");
+    }
+}
+
 /// A Word document converts through LibreOffice when it is installed; without it, the error
 /// says what is missing rather than calling the file a broken PDF.
 #[test]

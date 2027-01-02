@@ -633,6 +633,8 @@ pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]
                 let source = pdfcraft_forms::af::calculate_js(&field.actions.calculate)?;
                 Some(match &field.actions.calculate {
                     pdfcraft_forms::af::Calculate::Simple { .. } => format!("event.value = {source}"),
+                    // A division by 0 gives 0, as `pdfcraft_forms::af::calculate` has it.
+                    pdfcraft_forms::af::Calculate::Notation(_) => format!("{source}\nif (!isFinite(event.value)) event.value = 0;"),
                     _ => source,
                 })
             })?;
