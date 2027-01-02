@@ -185,7 +185,7 @@ pub enum FieldFont {
 impl FieldFont {
     pub const ALL: [FieldFont; 3] = [FieldFont::Helvetica, FieldFont::Times, FieldFont::Courier];
 
-    fn resource(self) -> &'static str {
+    pub(crate) fn resource(self) -> &'static str {
         match self {
             FieldFont::Helvetica => "Helv",
             FieldFont::Times => "TiRo",

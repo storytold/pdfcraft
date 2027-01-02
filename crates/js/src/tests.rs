@@ -230,6 +230,14 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn format_rejects_text_font_assignments() {
+    let fields = [FieldState::new("text", FieldType::Text, vec![])];
+    let out = run("getField('text').textFont = 'Courier';", &Event::field("Format", "text", ""), &doc(), &fields, &[], Limits::default());
+    assert!(out.error.is_some_and(|e| e.contains("textFont")));
+    assert!(out.changed.is_empty());
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);

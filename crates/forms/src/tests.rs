@@ -343,6 +343,81 @@ fn document(objs: &[String]) -> Document {
     Document::open(Arc::new(out)).expect("opens")
 }
 
+#[test]
+fn validating_a_font_change_formats_only_the_accepted_value() {
+    struct Recorder(Vec<String>);
+    impl Scripts for Recorder {
+        fn run(&mut self, event: FieldEvent, _: &str, target: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let mut changes = Vec::new();
+            if event == FieldEvent::Validate {
+                changes.push(FieldChange { name: target.name.clone(), text_font: Some("Courier".into()), ..Default::default() });
+            } else if event == FieldEvent::Format {
+                self.0.push(value.into());
+            }
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes, message: None }
+        }
+    }
+    let mut doc = one_page();
+    add_field(&mut doc, 0, [40.0, 700.0, 200.0, 730.0], &NewField::Text { multiline: false }, Some("name")).unwrap();
+    set_value(&mut doc, "name", &FieldValue::Text("old".into())).unwrap();
+    for event in ["validate", "format"] {
+        set_field_script(&mut doc, "name", event, Some("event.value = event.value;")).unwrap();
+    }
+    let mut scripts = Recorder(Vec::new());
+    set_value_with(&mut doc, "name", &FieldValue::Text("accepted".into()), &mut scripts).unwrap();
+    assert_eq!(scripts.0, ["accepted"]);
+    assert_eq!(appearance::field_fonts(&doc, &fields(&doc)[0]).0.as_deref(), Some("Courier"));
+    let change = FieldChange { name: "name".into(), text_font: Some("Helvetica".into()), ..Default::default() };
+    apply_script_changes(&mut doc, &[change], &mut scripts).unwrap();
+    assert_eq!(scripts.0, ["accepted", "accepted"]);
+}
+
+#[test]
+fn reset_formats_each_queued_field_once_after_calculated_font_changes() {
+    struct Recorder(Vec<(String, String)>);
+    impl Scripts for Recorder {
+        fn run(&mut self, event: FieldEvent, _: &str, target: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let mut changes = Vec::new();
+            if event == FieldEvent::Calculate {
+                for name in ["a", "b"] {
+                    changes.push(FieldChange { name: name.into(), text_font: Some("Courier".into()), ..Default::default() });
+                }
+            } else if event == FieldEvent::Format {
+                self.0.push((target.name.clone(), value.into()));
+            }
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes, message: None }
+        }
+    }
+    let mut doc = one_page();
+    for (name, y) in [("a", 700.0), ("b", 650.0)] {
+        add_field(&mut doc, 0, [40.0, y, 200.0, y + 30.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+        set_props(&mut doc, name, &FieldProps { default_value: Some(Some("Default".into())), ..Default::default() }).unwrap();
+        set_value(&mut doc, name, &FieldValue::Text("Before".into())).unwrap();
+        set_field_script(&mut doc, name, "format", Some("event.value = event.value;")).unwrap();
+    }
+    set_field_script(&mut doc, "a", "calculate", Some("event.target.textFont = 'Courier';")).unwrap();
+    let mut scripts = Recorder(Vec::new());
+    reset_with_scripts(&mut doc, None, &mut scripts).unwrap();
+    scripts.0.sort();
+    assert_eq!(scripts.0, [("a".into(), "Default".into()), ("b".into(), "Default".into())]);
+    for field in fields(&doc) {
+        assert_eq!(appearance::field_fonts(&doc, &field).0.as_deref(), Some("Courier"));
+    }
+}
+
+#[test]
+fn script_fonts_read_the_widget_and_reject_a_broken_resource() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /AcroForm << /Fields [2 0 R] /DA (/Helv 12 Tf) /DR << /Font << /Helv << /BaseFont /Helvetica >> /Alt << /BaseFont /Courier >> /Cour << >> >> >> >> >>".into(),
+        "<< /FT /Tx /T (name) /Kids [3 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 2 0 R /Rect [0 0 100 20] /DA (/Alt 12 Tf) >>".into(),
+    ]);
+    let field = &fields(&doc)[0];
+    assert_eq!(appearance::field_fonts(&doc, field), (Some("Courier".into()), true));
+    let change = FieldChange { name: field.name.clone(), text_font: Some("Courier".into()), ..Default::default() };
+    assert!(matches!(apply_script_changes(&mut doc, &[change], &mut NoScripts), Err(FormError::Invalid(message)) if message.contains("textFont")));
+}
+
 fn reopen(doc: &Document) -> Document {
     let bytes = write_incremental(doc, &SaveOptions::default()).expect("writes");
     hayro_syntax::Pdf::new(bytes.clone()).expect("hayro-syntax parses the output");

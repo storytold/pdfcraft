@@ -54,6 +54,7 @@ pub struct FieldChange {
     pub rect: Option<[f64; 4]>,
     pub stroke_color: Option<Vec<String>>,
     pub text_size: Option<f64>,
+    pub text_font: Option<String>,
     pub line_width: Option<f64>,
     pub border_style: Option<String>,
     pub user_name: Option<String>,
@@ -133,7 +134,7 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         let all = fields(doc);
         let r = scripts.run(event, js, f, &v, &all, doc);
         refresh_field |= r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
-        apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+        apply_changes(doc, &r.changes, Some(f.obj), &|obj| obj == f.obj && r.rc, scripts)?;
         if !r.rc {
             let message = r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name));
             // A keystroke refusal is about the typing; a validate refusal is about the value.
@@ -294,10 +295,10 @@ fn apply_one_change(
     all: &[Field],
     mk_owners: &std::collections::HashMap<ObjRef, Vec<ObjRef>>,
     c: &FieldChange,
-    except: (&str, Option<ObjRef>),
+    target: Option<ObjRef>,
+    redraw_pending: &dyn Fn(ObjRef) -> bool,
     scripts: &mut dyn Scripts,
 ) -> Result<(), FormError> {
-    let (except_name, except_object) = except;
     let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else {
         return Ok(());
     };
@@ -314,8 +315,10 @@ fn apply_one_change(
     for (trigger, script) in &c.actions {
         set_action(doc, f, trigger, script)?;
     }
+    let own = target == Some(f.obj);
+    let format_after_style = c.text_font.is_some() && (f.actions.scripts.format.is_some() || !c.actions.is_empty());
     if let Some(v) = &c.value
-        && !except_object.map_or(c.name == except_name, |obj| f.obj == obj)
+        && !own
         && *v != f.value
     {
         let value = match f.kind {
@@ -327,7 +330,7 @@ fn apply_one_change(
         };
         if let Some(value) = value {
             write_changed_value(doc, f, c, &value)?;
-            if c.formatted {
+            if c.formatted && !format_after_style {
                 crate::redraw_calculated_value(doc, f, v, scripts)?;
             }
         }
@@ -362,7 +365,23 @@ fn apply_one_change(
     if c.fill_color.is_some() || c.stroke_color.is_some() {
         protect_other_mk_owners(doc, f, mk_owners)?;
     }
+    let font = match c.text_font.as_deref() {
+        None => None,
+        Some(name) => {
+            let face = match name {
+                "Helvetica" => crate::FieldFont::Helvetica,
+                "Times-Roman" => crate::FieldFont::Times,
+                "Courier" => crate::FieldFont::Courier,
+                _ => return Err(FormError::Invalid("unsupported textFont".into())),
+            };
+            if f.kind != FieldKind::Text || crate::appearance::resource_font_name(doc, face.resource().as_bytes())?.is_some_and(|base| base != name) {
+                return Err(FormError::Invalid("textFont cannot be applied to this field".into()));
+            }
+            Some(face)
+        }
+    };
     let appearance = crate::LookPatch {
+        font,
         text: c.text_color.as_deref().map(js_color).transpose()?.flatten(),
         fill: c.fill_color.as_deref().map(js_color).transpose()?,
         border: c.stroke_color.as_deref().map(js_color).transpose()?,
@@ -379,7 +398,6 @@ fn apply_one_change(
                 _ => Err(FormError::Invalid("unsupported borderStyle".into())),
             })
             .transpose()?,
-        ..Default::default()
     };
     if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
         crate::author::set_props_object(
@@ -401,6 +419,15 @@ fn apply_one_change(
         let widget = f.widgets.first().ok_or_else(|| FormError::Invalid("field has no widget rectangle".into()))?;
         doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
         crate::author::redraw_field_object(doc, &c.name, f.obj)?;
+    }
+    // Both the property patch and the rectangle can redraw the raw value. Run
+    // Format once, after those writes, with the current value and widget geometry.
+    // A pending write redraws its target after committing the accepted value.
+    if format_after_style
+        && !redraw_pending(f.obj)
+        && let Some(current) = fields(doc).into_iter().find(|field| field.obj == f.obj)
+    {
+        crate::redraw_calculated_value(doc, &current, &current.value, scripts)?;
     }
     if let Some(icon) = c.icon {
         if f.kind != FieldKind::PushButton {
@@ -471,13 +498,13 @@ fn mark_touched(all: &[Field], touched_objs: &mut HashSet<ObjRef>, touched_names
 }
 
 /// Apply script changes to other fields (values written without re-running their scripts;
-/// read-only, required and visibility as flags; button captions). `except` is the event's own
-/// field, whose value the event sets.
+/// read-only, required and visibility as flags; button captions). The event sets
+/// its own target's value. Reset may also have redraws pending for other fields.
 pub(crate) fn apply_changes(
     doc: &mut Document,
     changes: &[FieldChange],
-    except: &str,
-    except_object: Option<ObjRef>,
+    target: Option<ObjRef>,
+    redraw_pending: &dyn Fn(ObjRef) -> bool,
     scripts: &mut dyn Scripts,
 ) -> Result<(), FormError> {
     if changes.is_empty() {
@@ -496,7 +523,7 @@ pub(crate) fn apply_changes(
 
     for c in changes {
         refresh_if_touched(doc, &mut all, &mut touched_objs, &mut touched_names, c);
-        apply_one_change(doc, &all, &mk_owners, c, (except, except_object), scripts)?;
+        apply_one_change(doc, &all, &mk_owners, c, target, redraw_pending, scripts)?;
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
     }
     Ok(())
@@ -531,7 +558,7 @@ fn js_color(values: &[String]) -> Result<Option<[f64; 3]>, FormError> {
 /// Apply what a button or console script changed (values, read-only, required, visibility),
 /// then recalculate.
 pub fn apply_script_changes(doc: &mut Document, changes: &[FieldChange], scripts: &mut dyn Scripts) -> Result<(), FormError> {
-    apply_changes(doc, changes, "", None, scripts)?;
+    apply_changes(doc, changes, None, &|_| false, scripts)?;
     // Acrobat's automatic calculation is driven by value changes. A keypad caption,
     // position or visibility update must not execute every calculated field again.
     if changes.iter().any(|change| change.value.is_some()) {
@@ -562,7 +589,7 @@ pub fn apply_script_changes_each(
             for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
                 js_color(color)?;
             }
-            apply_one_change(doc, &all, &mk_owners, c, ("", None), scripts)
+            apply_one_change(doc, &all, &mk_owners, c, None, &|_| false, scripts)
         })();
         mark_touched(&all, &mut touched_objs, &mut touched_names, c);
         value_changed |= c.value.is_some() && res.is_ok();

@@ -241,17 +241,19 @@ fn recalculate_values(
                 .find(|c| c.name == f.name && c.object.is_none_or(|obj| obj == f.obj))
                 .and_then(|c| c.value.as_ref())
                 .map(|v| v.first().cloned().unwrap_or_default());
-            scripting::apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+            let calculated = if r.value_set { r.value } else { own.unwrap_or(r.value) };
+            let redraw_pending = |field| {
+                deferred.as_deref().is_some_and(|pending| pending.contains(&field))
+                    || (field == f.obj && r.rc && f.kind == FieldKind::Text && current != calculated)
+            };
+            scripting::apply_changes(doc, &r.changes, Some(f.obj), &redraw_pending, scripts)?;
             if !r.changes.is_empty() {
                 all = fields(doc);
             }
             if !r.rc {
                 continue;
             }
-            match own {
-                Some(v) if !r.value_set => v,
-                _ => r.value,
-            }
+            calculated
         } else {
             let Some(v) = af::calculate(&f.actions.calculate, &lookup) else { continue };
             v

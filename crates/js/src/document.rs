@@ -135,6 +135,27 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let text_font_get = getter!(ctx, n, |f, _c| f.text_font.as_deref().map_or_else(JsValue::undefined, s));
+    let text_font_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if host(c)?.borrow().event_name == "Format" {
+                return Err(error("textFont is not writable in a Format event"));
+            }
+            if kind_of(c, name)? != FieldType::Text {
+                return Err(error("textFont requires a text field"));
+            }
+            let font = text(&arg(args, 0), c)?;
+            if !matches!(font.as_str(), "Helvetica" | "Courier" | "Times-Roman") {
+                return Err(error("unsupported textFont"));
+            }
+            write(c, name, |f| {
+                f.text_font = Some(font);
+                f.text_font_written = true;
+            })?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let text_size_get = getter!(ctx, n, |f, c| JsValue::from(f.text_size));
     let text_size_set = {
         /// Validate a finite text size in 0..=300 points before staging the field appearance change.
@@ -390,6 +411,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("currentValueIndices"), Some(indices), None, rw)
         .accessor(js_string!("textColor"), Some(text_color_get), Some(text_color_set), rw)
         .accessor(js_string!("fillColor"), Some(fill_color_get), Some(fill_color_set), rw)
+        .accessor(js_string!("textFont"), Some(text_font_get), Some(text_font_set), rw)
         .accessor(js_string!("textSize"), Some(text_size_get), Some(text_size_set), rw)
         .accessor(js_string!("lineWidth"), Some(line_width_get), Some(line_width_set), rw)
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)

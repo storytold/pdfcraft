@@ -351,6 +351,9 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         .and_then(|d| d.get(b"TU").map(|v| doc.resolve(v)))
         .and_then(|v| v.as_string().map(|v| v.to_text()))
         .unwrap_or_default();
+    if f.kind == FieldKind::Text {
+        (s.text_font, s.text_font_mixed) = pdfcraft_forms::appearance::field_fonts(doc, f);
+    }
     s.text_size =
         f.da.split_whitespace()
             .collect::<Vec<_>>()
@@ -418,6 +421,8 @@ fn changes(
                 display: (a.display != b.display).then_some(a.display),
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
+                // A widget can have a local DA even when the field already names this font.
+                text_font: a.text_font.clone().filter(|_| a.text_font_written && (a.text_font != b.text_font || b.text_font_mixed)),
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
@@ -439,6 +444,7 @@ fn changes(
                 || c.fill_color.is_some()
                 || c.rect.is_some()
                 || c.stroke_color.is_some()
+                || c.text_font.is_some()
                 || c.text_size.is_some()
                 || c.line_width.is_some()
                 || c.border_style.is_some()
@@ -1264,6 +1270,7 @@ impl Session {
                 display,
                 rect,
                 stroke_color,
+                text_font,
                 text_size,
                 line_width,
                 border_style,
@@ -1280,6 +1287,7 @@ impl Session {
                 || display.is_some()
                 || rect.is_some()
                 || stroke_color.is_some()
+                || text_font.is_some()
                 || text_size.is_some()
                 || line_width.is_some()
                 || border_style.is_some()
