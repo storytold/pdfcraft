@@ -1914,6 +1914,264 @@ fn the_fields_panel_lists_a_field_on_a_missing_page_as_unplaced() {
     assert_eq!(h.query_all_by_label("orphan").count(), 1);
 }
 
+/// The Fields panel over a form of groups: `color`, radio buttons whose `/Opt` repeats a value and leaves one blank;
+/// `days`, a check box of two widgets, the second on page 2; `pair`, two check box fields of one name, the second on; `only`, a radio
+/// group of one button; `twins`, radio buttons of one on state, the second on; and `agree` and `who`, which are no groups.
+fn groups_harness(prepare: bool) -> Harness<'static, PdfCraftApp> {
+    let button = |parent: u32, page: u32, x: u32, on: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent {parent} 0 R /AS /Off /Rect [{x} 200 {} 214] /P {page} 0 R /F 4 \
+             /AP << /N << /{on} 20 0 R /Off 20 0 R >> >> >>",
+            x + 14
+        )
+    };
+    let check_box = |name: &str, on: &str, x: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T ({name}) /AS /Off /Rect [{x} 100 {} 114] /P 3 0 R /F 4 \
+             /AP << /N << /{on} 20 0 R /Off 20 0 R >> >> >>",
+            x + 14
+        )
+    };
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 10 0 R 13 0 R 14 0 R 15 0 R 21 0 R 17 0 R 18 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R 11 0 R 13 0 R 14 0 R 16 0 R 22 0 R 23 0 R 17 0 R 18 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [12 0 R] >>".into(),
+        "<< /FT /Btn /Ff 32768 /T (color) /V /1 /Opt [(Red) (Green) (Red) ( )] /Kids [6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        button(5, 3, 10, "0"),
+        button(5, 3, 40, "1"),
+        button(5, 3, 70, "2"),
+        button(5, 3, 100, "3"),
+        "<< /FT /Btn /T (days) /Kids [11 0 R 12 0 R] >>".into(),
+        button(10, 3, 130, "Mon"),
+        button(10, 4, 10, "Tue"),
+        check_box("pair", "Left", 10),
+        check_box("pair", "Right", 40).replace("/AS /Off", "/V /Right /AS /Right"),
+        "<< /FT /Btn /Ff 32768 /T (only) /Kids [16 0 R] >>".into(),
+        button(15, 3, 160, "Sole"),
+        check_box("agree", "Yes", 70),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (who) /V (Ada) /Rect [10 20 200 40] /P 3 0 R /F 4 >>".into(),
+        "<< >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>\nstream\n\nendstream".into(),
+        "<< /FT /Btn /Ff 32768 /T (twins) /V /Yes /Opt [(North) (South)] /Kids [22 0 R 23 0 R] >>".into(),
+        button(21, 3, 190, "Yes"),
+        button(21, 3, 220, "Yes").replace("/AS /Off", "/AS /Yes"),
+    ];
+    let bytes = pdf_from_objects(&objects.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "groups.pdf", None, bytes).unwrap();
+            if prepare {
+                app.execute(&egui::Context::default(), "form.prepare");
+            }
+            app.set_option(&egui::Context::default(), "panel", "fields").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    h
+}
+
+/// The rows of the Fields panel, top to bottom: each one's name, and whether it is open when it is a group.
+fn field_list(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<bool>)> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    // A group's collapse arrow tells its state.
+    let open = |name: &str| {
+        let arrows = [format!("Expand: {name}"), format!("Collapse: {name}")];
+        h.query_by(|n| n.role() == Role::Button && n.label().is_some_and(|label| arrows.contains(&label)))
+            .and_then(|n| n.accesskit_node().data().is_expanded())
+    };
+    let mut rows: Vec<(f32, String, Option<bool>)> = h
+        .query_all_by(|n| n.role() == Role::TreeItem)
+        .map(|n| (n.rect().top(), n.accesskit_node().label().unwrap_or_default()))
+        .map(|(top, name)| (top, name.clone(), open(&name)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, name, open)| (name, open)).collect()
+}
+
+/// Selects the group `name` in the Fields panel and opens it with the Right arrow.
+fn open_group(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, name).click();
+    h.run_steps(4);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(4);
+}
+
+#[test]
+fn the_fields_panel_opens_a_group_to_its_export_values() {
+    let mut h = groups_harness(false);
+    let closed: Vec<(String, Option<bool>)> =
+        [("color", true), ("days", true), ("pair", true), ("only", true), ("twins", true), ("agree", false), ("who", false)]
+            .map(|(name, group)| (name.to_string(), group.then_some(false)))
+            .into();
+    assert_eq!(field_list(&h), closed, "a group is one closed row, and a lone check box is no group");
+    let painted = |text: &str| h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text));
+    assert!(painted("Green"), "the group's value shows as an export value, not as the state /1");
+    assert!(painted("South") && !painted("North"), "of buttons sharing an on state, the value is the one that is on");
+    assert!(painted("Right"), "the value shows when only a later field of the name has one");
+
+    let items = |h: &mut Harness<'static, PdfCraftApp>, group: &str| -> Vec<String> {
+        open_group(h, group);
+        let rows = field_list(h);
+        let head = rows.iter().position(|(name, _)| name == group).unwrap();
+        assert_eq!(rows[head].1, Some(true), "{group} is open");
+        let items = rows[head + 1..rows.len() - (closed.len() - 1 - head)].iter().map(|(name, _)| name.clone()).collect();
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(4);
+        assert_eq!(field_list(h), closed, "the Left arrow closes {group}");
+        items
+    };
+    assert_eq!(items(&mut h, "color"), ["Red, Item 1", "Green", "Red, Item 3", "Item 4 (no export value)"]);
+    assert_eq!(items(&mut h, "days"), ["Mon", "Tue"], "the item on page 2 is listed with its group");
+    assert_eq!(items(&mut h, "pair"), ["Left", "Right"], "check boxes sharing a name are one group");
+    assert_eq!(items(&mut h, "only"), ["Sole"]);
+}
+
+/// A group's icon, value and tab-order arrows line up with the other fields', and its collapse arrow comes right after
+/// its name.
+#[test]
+fn the_fields_panel_puts_a_groups_collapse_arrow_after_its_name() {
+    use egui_kittest::kittest::Queryable;
+    for prepare in [false, true] {
+        let h = groups_harness(prepare);
+        let row = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::TreeItem, name).rect();
+        let painted = || h.output().shapes.iter().map(|s| (&s.shape, s.shape.visual_bounding_rect()));
+        // The first mark the row paints.
+        let icon = |name: &str| {
+            let row = row(name);
+            let marks = painted().filter(|(_, r)| r.is_positive() && r.width() < row.height() && row.contains(r.center()));
+            marks.map(|(_, r)| r.center().x).min_by(f32::total_cmp).expect("the row paints its icon")
+        };
+        for group in ["color", "days", "pair", "only"] {
+            for field in ["agree", "who"] {
+                assert!((icon(group) - icon(field)).abs() < 1.5, "{group}'s icon is at {}, {field}'s at {}", icon(group), icon(field));
+            }
+            let is_name = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == group);
+            let name = painted().find(|(shape, r)| is_name(shape) && row(group).contains(r.center())).expect("the row paints its name").1;
+            let arrow = h.get_by_label(&format!("Expand: {group}")).rect();
+            let gap = arrow.left() - name.right();
+            assert!(gap >= 0.0 && gap < arrow.width(), "{group}'s name ends at {}, its arrow starts at {}", name.right(), arrow.left());
+            if prepare && ["days", "only"].contains(&group) {
+                for way in ["Earlier", "Later"] {
+                    let at = |name: &str| h.get_by_label(&format!("{way} in tab order: {name}")).rect().center().x;
+                    assert!((at(group) - at("agree")).abs() < 1.5, "{group}'s {way} arrow is at {}, agree's at {}", at(group), at("agree"));
+                }
+            }
+        }
+        // `color` is a group with a value, `who` another field with one.
+        let value_end = |name: &str, value: &str| {
+            let is_value = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == value);
+            painted().find(|(shape, r)| is_value(shape) && row(name).contains(r.center())).expect("the row paints its value").1.right()
+        };
+        let (group, field) = (value_end("color", "Green"), value_end("who", "Ada"));
+        assert!((group - field).abs() < 1.5, "color's value ends at {group}, who's at {field}");
+    }
+}
+
+/// The collapse arrow opens and closes its group and does nothing else, pressed twice in a row included.
+#[test]
+fn a_groups_collapse_arrow_in_the_fields_panel_only_opens_and_closes_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = groups_harness(true);
+    let picked = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.prepare.selected.clone();
+    let closed = field_list(&h);
+    let selected = picked(&h);
+    h.get_by_label("Expand: days").click();
+    h.run_steps(3);
+    let names: Vec<String> = field_list(&h).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["color", "days", "Mon", "Tue", "pair", "only", "twins", "agree", "who"]);
+    h.get_by_label("Collapse: days").click();
+    h.run_steps(3);
+    assert_eq!(field_list(&h), closed);
+    assert_eq!(picked(&h), selected, "the arrow selects nothing");
+    assert!(h.state().dialogs.get::<pdfcraft_ui_egui::prepare::FieldPropsDialog>().is_none(), "two presses are no double click on the row");
+}
+
+#[test]
+fn a_group_item_in_the_fields_panel_goes_to_its_own_page() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = groups_harness(false);
+    open_group(&mut h, "days");
+    assert_eq!(h.state().views[0].current(), 0);
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Tue").click();
+    h.run_steps(8);
+    assert_eq!(h.state().views[0].current(), 1);
+}
+
+#[test]
+fn the_fields_panel_selects_a_group_or_one_of_its_items() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = groups_harness(true);
+    let picked = |h: &Harness<'static, PdfCraftApp>| {
+        let prepare = &h.state().views[0].session.prepare;
+        prepare.selected.iter().chain(&prepare.also).cloned().collect::<Vec<_>>()
+    };
+    let color = |items: &[usize]| items.iter().map(|&i| ("color".to_string(), i)).collect::<Vec<_>>();
+
+    open_group(&mut h, "color");
+    assert_eq!(picked(&h), color(&[0, 1, 2, 3]), "the group's row selects every item");
+    h.get_by_role_and_label(Role::TreeItem, "Green").click();
+    h.run_steps(4);
+    assert_eq!(picked(&h), color(&[1]), "an item's row selects that item");
+    h.get_by_role_and_label(Role::TreeItem, "Red, Item 3").click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(4);
+    assert_eq!(picked(&h), color(&[1, 2]));
+    h.get_by_role_and_label(Role::TreeItem, "color").click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(4);
+    assert_eq!(picked(&h).len(), 4, "the group's row adds the items not selected yet");
+    h.get_by_role_and_label(Role::TreeItem, "color").click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(4);
+    assert_eq!(picked(&h), [], "and takes them all off again");
+}
+
+/// A selection names the first field of a name, so the check box of another field that shares it can't be selected: its
+/// row must not select the first field's in its place, and says so.
+#[test]
+fn a_group_item_of_another_field_in_the_fields_panel_does_not_select_the_first_fields() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let mut h = groups_harness(true);
+    let picked = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.prepare.selected.clone();
+    open_group(&mut h, "pair");
+    h.get_by_role_and_label(Role::TreeItem, "Left").click();
+    h.run_steps(60);
+    assert_eq!(picked(&h), Some(("pair".to_string(), 0)));
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::TreeItem, "Right").click();
+        h.run_steps(4);
+    }
+    assert_eq!(picked(&h), None);
+    assert!(h.state().dialogs.get::<pdfcraft_ui_egui::prepare::FieldPropsDialog>().is_none(), "nor open its properties");
+    let says_so = |name: &str| {
+        let row = h.get_by_role_and_label(Role::TreeItem, name);
+        row.accesskit_node().data().description().is_some_and(|tip| tip.contains("another field has the same name"))
+    };
+    assert!(says_so("Right") && !says_so("Left"), "the row's tooltip says why");
+}
+
+#[test]
+fn double_clicking_a_group_item_in_the_fields_panel_opens_its_properties() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = groups_harness(true);
+    open_group(&mut h, "color");
+    // Long enough that the click that opened the group is no part of the double click.
+    h.run_steps(60);
+    for _ in 0..2 {
+        h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Green").click();
+        h.run_steps(4);
+    }
+    let dialog = h.state().dialogs.get::<pdfcraft_ui_egui::prepare::FieldPropsDialog>().expect("a double click opens Field Properties");
+    let fields = craft::ui::dialog::StackDialog::json_fields(dialog).unwrap();
+    assert_eq!((&fields["name"], &fields["export_value"]), (&"color".into(), &"Green".into()));
+}
+
 #[test]
 fn list_box_clicks_select_directly_and_ctrl_click_toggles_multi() {
     let bytes = pdf_from_objects(&[
