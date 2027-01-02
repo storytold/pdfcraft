@@ -488,6 +488,32 @@ fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
 }
 
 #[test]
+fn embedded_text_fields_apply_date_and_time_display_pictures_to_each_row() {
+    // Synthetic repeated rows exercise both the cached first value and later instances.
+    let xdp = one_area_form(
+        r#"layout="tb""#,
+        r##"
+        <subform name="row" layout="tb" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><occur min="1" max="-1" initial="3"/>
+        <field name="day" id="day" presence="hidden"><ui><textEdit/></ui>
+            <format><picture>date{DD/MM/YYYY}</picture></format><value><text>2025-03-07</text></value></field>
+        <field name="at" id="at" presence="hidden"><ui><textEdit/></ui>
+            <format><picture>time{h:MM A}</picture></format><value><text>00:05:00</text></value></field>
+        <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+            <p><span xfa:embed="#day"/> at <span xfa:embed="#at"/></p></body></exData></value></draw>
+        </subform>"##,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+        <row><day>2024-02-29</day><at>13:45:00</at></row><row><day>Tomorrow</day><at>later</at></row><row/>
+        </form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xdp).unwrap();
+    let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
+    assert_eq!(lines, ["29/02/2024 at 1:45 PM", "Tomorrow at later", "07/03/2025 at 12:05 AM"]);
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
