@@ -171,6 +171,165 @@ fn fills_close_all_open_subpaths_but_strokes_do_not() {
     assert_eq!(snap::geometry(&stroked, 0).unwrap().segment_count(), 4);
 }
 
+/// The y of each horizontal line that can be snapped to while the objects in `hidden` are off: the
+/// content draws one line at each y.
+fn lines_shown(d: &Document, hidden: &[u32]) -> Vec<f64> {
+    let hidden = hidden.iter().map(|n| ObjRef::new(*n, 0)).collect();
+    snap::geometry_shown(d, 0, snap::Limits::DEFAULT, &hidden).unwrap().segments().map(|[a, _]| a[1]).collect()
+}
+/// A page whose `/Properties` name the layers 5 and 6 (`/A`, `/B`) and a membership dictionary (`/M`).
+fn layered(content: &str, membership: &str) -> Document {
+    let form = |attrs: &str, y: u32| {
+        let body = format!("0 {y} m 50 {y} l S");
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] {attrs} /Length {} >>\nstream\n{body}\nendstream", body.len())
+    };
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+        .obj(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /A 5 0 R /B 6 0 R /M 7 0 R >> \
+             /XObject << /Plain 8 0 R /OnA 9 0 R >> >> >>",
+        )
+        .stream("", content)
+        .obj("<< /Type /OCG /Name (A) >>")
+        .obj("<< /Type /OCG /Name (B) >>")
+        .obj(membership)
+        .obj(form("", 80))
+        .obj(form("/OC 5 0 R", 90));
+    Document::open(Arc::new(pdf.build())).unwrap()
+}
+#[test]
+fn nothing_on_a_hidden_layer_can_be_snapped_to() {
+    let line = |y: u32| format!("0 {y} m 50 {y} l S");
+    let content = format!(
+        "{} /OC /A BDC {} /Span << /MCID 0 >> BDC {} EMC {} /OC /B BDC {} EMC /Plain Do EMC {} /OC /B BDC {} EMC /Artifact BMC {} EMC /Plain Do /OnA Do",
+        line(1),
+        line(2),
+        line(3),
+        line(4),
+        line(5),
+        line(6),
+        line(7),
+        line(8)
+    );
+    let d = layered(&content, "null");
+    let all = [1.0, 2.0, 3.0, 4.0, 5.0, 80.0, 6.0, 7.0, 8.0, 80.0, 90.0];
+    assert_eq!(lines_shown(&d, &[]), all);
+    assert!(snap::geometry(&d, 0).unwrap().segments().map(|[a, _]| a[1]).eq(all));
+    // The whole block goes, blocks inside it and forms drawn in it too, and nothing after it.
+    assert_eq!(lines_shown(&d, &[5]), [1.0, 6.0, 7.0, 8.0, 80.0]);
+    assert_eq!(lines_shown(&d, &[6]), [1.0, 2.0, 3.0, 4.0, 80.0, 6.0, 8.0, 80.0, 90.0]);
+    // What moves the drawing still does so on a hidden layer.
+    let d = layered("/OC /A BDC 1 0 0 1 0 10 cm 0 2 m 50 2 l S EMC 0 3 m 50 3 l S", "null");
+    assert_eq!(lines_shown(&d, &[5]), [13.0]);
+    // A stray end closes nothing.
+    let d = layered("EMC /OC /A BDC 0 2 m 50 2 l S EMC EMC 0 3 m 50 3 l S", "null");
+    assert_eq!(lines_shown(&d, &[5]), [3.0]);
+}
+/// The renderer hides a marked block by its property list, whatever its tag.
+#[test]
+fn a_layer_mark_counts_under_any_tag_and_as_a_dictionary() {
+    for (mark, shown) in [
+        ("/Span /A BDC", false),
+        ("/Span << /OC 5 0 R >> BDC", false),
+        ("/OC << /OC 7 0 R >> BDC", false),
+        ("/Span /B BDC", true),
+        ("/Span << /OC 6 0 R >> BDC", true),
+        ("/Span << /MCID 0 >> BDC", true),
+    ] {
+        let d = layered(&format!("{mark} 0 3 m 50 3 l S EMC"), "<< /Type /OCMD /OCGs [5 0 R] >>");
+        assert_eq!(!lines_shown(&d, &[5]).is_empty(), shown, "{mark}");
+    }
+}
+/// A form can hold its membership dictionary in place.
+#[test]
+fn a_form_with_a_membership_dictionary_in_place_follows_it() {
+    let form =
+        |oc: &str| format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /OC {oc} /Length 16 >>\nstream\n0 3 m 50 3 l S   \nendstream");
+    for (oc, shown) in [
+        ("<< /Type /OCMD /OCGs [5 0 R] >>", false),
+        ("<< /OCGs 5 0 R >>", false),
+        ("<< /Type /OCMD /OCGs [5 0 R] /P /AllOff >>", true),
+        ("<< /Type /OCMD /VE [/Not 5 0 R] >>", true),
+    ] {
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F 6 0 R >> >> >>")
+            .stream("", "/F Do /F Do")
+            .obj("<< /Type /OCG /Name (A) >>")
+            .obj(form(oc));
+        let d = Document::open(Arc::new(pdf.build())).unwrap();
+        assert_eq!(lines_shown(&d, &[5]).len(), if shown { 2 } else { 0 }, "{oc}");
+    }
+}
+/// The renderer skips a `BMC` or `BDC` without its operands, so the next `EMC` closes the layer.
+#[test]
+fn a_mark_without_its_operands_opens_nothing() {
+    for (mark, shown) in [
+        ("42 BMC", true),
+        ("BMC", true),
+        ("/P BDC", true),
+        ("(x) << >> BDC", true),
+        ("/P BMC", false),
+        ("(x) /P BMC", false),
+        ("/P << >> BDC", false),
+        ("(x) /P /Q BDC", false),
+    ] {
+        let d = layered(&format!("/OC /A BDC {mark} EMC 0 3 m 50 3 l S"), "null");
+        assert_eq!(!lines_shown(&d, &[5]).is_empty(), shown, "{mark}");
+    }
+}
+#[test]
+fn a_membership_dictionary_hides_what_its_policy_says() {
+    // Shown with: neither layer off, A off, both off.
+    for (policy, shown) in [
+        ("", [true, true, false]),
+        ("/P /AnyOn", [true, true, false]),
+        ("/P /AllOn", [true, false, false]),
+        ("/P /AnyOff", [false, true, true]),
+        ("/P /AllOff", [false, false, true]),
+        ("/P /Unknown", [true, true, false]),
+        // A visibility expression decides, unless it can't be read.
+        ("/VE [/Not 5 0 R]", [false, true, true]),
+        ("/VE [/And [/Not 5 0 R] 6 0 R]", [false, true, false]),
+        ("/P /AllOn /VE [/Or 5 0 R 6 0 R]", [true, true, false]),
+        ("/VE null", [true, true, false]),
+        ("/VE [/Or]", [true, true, false]),
+        ("/VE [/Xor 5 0 R]", [true, true, false]),
+        ("/VE [/Not 5 0 R 6 0 R]", [true, true, false]),
+        ("/VE [/Not 4 0 R]", [true, true, false]),
+    ] {
+        let d = layered("/OC /M BDC 0 2 m 50 2 l S EMC", &format!("<< /Type /OCMD /OCGs [5 0 R 6 0 R] {policy} >>"));
+        for (hidden, shown) in [&[][..], &[5], &[5, 6]].into_iter().zip(shown) {
+            assert_eq!(!lines_shown(&d, hidden).is_empty(), shown, "{policy:?} with {hidden:?} off");
+        }
+    }
+    let d = layered("/OC /M BDC 0 2 m 50 2 l S EMC", "<< /Type /OCMD /OCGs 5 0 R >>");
+    assert!(lines_shown(&d, &[5]).is_empty(), "one group, not in an array");
+}
+/// Membership dictionaries can share one list of groups, which is read once: each still follows its own policy.
+#[test]
+fn membership_dictionaries_sharing_their_groups_keep_their_policies() {
+    let line = |mark: &str, y: u32| format!("/OC /{mark} BDC 0 {y} m 50 {y} l S EMC ");
+    let shared = |policy: &str| format!("<< /Type /OCMD /OCGs 9 0 R /P /{policy} >>");
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /Any 7 0 R /All 8 0 R /None 10 0 R >> >> >>")
+        .stream("", line("Any", 1) + &line("All", 2) + &line("None", 3))
+        .obj("<< /Type /OCG /Name (A) >>")
+        .obj("<< /Type /OCG /Name (B) >>")
+        .obj(shared("AnyOn"))
+        .obj(shared("AllOn"))
+        .obj("[5 0 R 6 0 R]")
+        .obj("<< /Type /OCMD /OCGs 11 0 R /P /AnyOn >>")
+        .obj("[]");
+    let d = Document::open(Arc::new(pdf.build())).unwrap();
+    assert_eq!(lines_shown(&d, &[]), [1.0, 2.0, 3.0]);
+    assert_eq!(lines_shown(&d, &[5]), [1.0, 3.0]);
+    assert_eq!(lines_shown(&d, &[5, 6]), [3.0], "a list without a group hides nothing");
+}
 #[test]
 fn nested_forms_transforms_curves_and_cycles_are_bounded() {
     let body = "0 0 m 10 0 l S 0 0 m 0 10 10 10 10 0 c S /Nested Do";
