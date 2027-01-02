@@ -61,6 +61,7 @@ use bars::{Notice, notices, page_size_hint};
 pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image};
 pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_token, parse_display_token};
 use find::find_bar;
+pub(crate) use find::find_failure_notice;
 pub use find::{Find, Revealed};
 use organize::organize_grid;
 use page_menu::{FieldMenu, PageMenuAction};
