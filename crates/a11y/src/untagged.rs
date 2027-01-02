@@ -58,7 +58,27 @@ pub struct UntaggedArtifacts {
     pub items: usize,
     pub skipped: Vec<SkippedPage>,
     /// What was left untouched on the pages that were read, and what the change means.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
+}
+
+/// One of [`UntaggedArtifacts::notes`]: a wording listed in [`crate::WORDINGS`] and the count in
+/// its `{n}` hole, so an interface can say it in its own language.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub pattern: &'static str,
+    pub n: usize,
+}
+
+impl Note {
+    /// The note in English.
+    pub fn message(&self) -> String {
+        self.said(&crate::in_english)
+    }
+
+    /// The note in the language `words` translates into.
+    pub fn said(&self, words: crate::Words) -> String {
+        crate::say(&words(self.pattern), &[("{n}", self.n.to_string())])
+    }
 }
 
 /// The marked content the structure tree claims: `(page, MCID)`, and MCIDs with no page.
@@ -142,8 +162,8 @@ pub fn plan_untagged_artifacts(doc: &Document, pages: &[usize]) -> Result<Untagg
 /// Wrap the untagged content of each tagged page in `pages` (0-based; empty means every page) in
 /// `/Artifact` marked content, rewriting only the content streams that change. A page without
 /// tags, one whose content is damaged or doesn't pair up, marked content with an MCID nothing
-/// claims, forms holding MCID-marked content beside unmarked content, and annotation appearances
-/// are left as they are. Each page is written before the next is read, so only one page's content
+/// claims, forms holding tagged content (an MCID or a `/StructParent`) beside unmarked content,
+/// and annotation appearances are left as they are. Each page is written before the next is read, so only one page's content
 /// is held at a time.
 ///
 /// # Errors
@@ -210,8 +230,16 @@ impl Run {
     }
 }
 
-/// Why a page whose content can't be read is skipped.
-const DAMAGED: &str = "a content stream is missing, damaged or can't be read";
+/// Why a page whose content can't be read is skipped. This and the other `REASON_*` wordings are
+/// listed in [`crate::WORDINGS`], so an interface can say a [`SkippedPage::reason`] in its own
+/// language.
+pub(crate) const DAMAGED: &str = "a content stream is missing, damaged or can't be read";
+pub(crate) const REASON_TOO_MUCH: &str = "the page has more content than can be edited";
+pub(crate) const REASON_UNRELIABLE: &str = "its content has bytes or inline images that can't be read reliably";
+pub(crate) const REASON_NESTING: &str = "its content nests too deeply";
+pub(crate) const REASON_UNPAIRED: &str = "its content operators don't pair up";
+pub(crate) const REASON_OPEN: &str = "its content leaves a q, BT, BX or marked-content sequence open";
+pub(crate) const REASON_NO_ROOT: &str = "its content has no root";
 
 /// Whether the page's `/Contents` is absent, null (a blank page), a stream or an array.
 fn contents_readable(doc: &Document, page: &Dict) -> bool {
@@ -229,7 +257,7 @@ fn page_wraps(doc: &Document, page: &pdfcraft_model::Page, claims: &Claims) -> R
     if !contents_readable(doc, &page.dict) {
         return Err(DAMAGED.into());
     }
-    let streams = decode_page_streams(doc, &page.dict).ok_or("the page has more content than can be edited")?;
+    let streams = decode_page_streams(doc, &page.dict).ok_or(REASON_TOO_MUCH)?;
     if streams.iter().any(|(_, s)| s.as_ref().is_none_or(|(_, _, read)| *read != Read::Whole)) {
         return Err(DAMAGED.into());
     }
@@ -240,7 +268,7 @@ fn page_wraps(doc: &Document, page: &pdfcraft_model::Page, claims: &Claims) -> R
     let pieces = pdfcraft_content::Pieces::join(&decoded);
     let parsed = pieces.parse();
     if parsed.skipped > 0 || parsed.ambiguous_images > 0 {
-        return Err("its content has bytes or inline images that can't be read reliably".into());
+        return Err(REASON_UNRELIABLE.into());
     }
     let wraps = Planner::new(doc, page.obj, &page.dict, claims).plan(&pieces, &parsed.ops).map_err(|e| e.to_string())?;
     Ok(Some((streams, pieces, wraps)))
@@ -265,38 +293,26 @@ impl Left {
         self.split_paths = self.split_paths.saturating_add(wraps.split_paths);
     }
 
-    fn notes(&self, out: &UntaggedArtifacts) -> Vec<String> {
-        let mut notes = Vec::new();
-        if out.items > 0 {
-            notes.push(format!(
-                "Treated {} untagged content item(s) as decorative and marked them as artifacts; assistive technology will skip them. Tag any that carry meaning.",
-                out.items
-            ));
-        }
-        if self.orphans > 0 {
-            notes.push(format!(
-                "Left {} marked-content sequence(s) whose MCID the structure tree doesn't claim; tag them or mark them as artifacts.",
-                self.orphans
-            ));
-        }
-        if !self.mixed.is_empty() {
-            notes.push(format!(
-                "Left {} form(s) that hold content marked with an MCID beside unmarked content; their unmarked content is still untagged.",
-                self.mixed.len()
-            ));
-        }
-        if !self.unread.is_empty() {
-            notes.push(format!("Left {} form(s) that could not be read in full.", self.unread.len()));
-        }
-        if self.split > 0 {
-            notes.push(format!("Left {} untagged item(s) whose operator is split across two content streams.", self.split));
-        }
-        if self.split_paths > 0 {
-            notes.push(format!(
-                "Left {} path(s) built in one content stream and ended in the next; marking them would split the path.",
-                self.split_paths
-            ));
-        }
-        notes
+    fn notes(&self, out: &UntaggedArtifacts) -> Vec<Note> {
+        [
+            (out.items, NOTE_MARKED),
+            (self.orphans, NOTE_ORPHANS),
+            (self.mixed.len(), NOTE_MIXED),
+            (self.unread.len(), NOTE_UNREAD),
+            (self.split, NOTE_SPLIT),
+            (self.split_paths, NOTE_SPLIT_PATHS),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, pattern)| Note { pattern, n })
+        .collect()
     }
 }
+
+pub(crate) const NOTE_MARKED: &str = "Treated {n} untagged content item(s) as decorative and marked them as artifacts; assistive technology will skip them. Tag any that carry meaning.";
+pub(crate) const NOTE_ORPHANS: &str =
+    "Left {n} marked-content sequence(s) whose MCID the structure tree doesn't claim; tag them or mark them as artifacts.";
+pub(crate) const NOTE_MIXED: &str = "Left {n} form(s) that hold tagged content (marked with an MCID, or an image or form with its own /StructParent) beside unmarked content; their unmarked content is still untagged.";
+pub(crate) const NOTE_UNREAD: &str = "Left {n} form(s) that could not be read in full.";
+pub(crate) const NOTE_SPLIT: &str = "Left {n} untagged item(s) whose operator is split across two content streams.";
+pub(crate) const NOTE_SPLIT_PATHS: &str = "Left {n} path(s) built in one content stream and ended in the next; marking them would split the path.";

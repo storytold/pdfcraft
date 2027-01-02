@@ -41,6 +41,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     let mut sig_action: Option<crate::sign_ui::PanelAction> = None;
     let mut a11y_action: Option<crate::a11y_ui::PanelAction> = None;
     let mut compare_action: Option<crate::compare_ui::PanelAction> = None;
+    let mut untagged = None;
     let mut file_action: Option<crate::properties_panel::FileAction> = None;
     let mut adopt: Option<crate::edit_text_ui::ImageSelection> = None;
     {
@@ -73,6 +74,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
                     result.nav = Some(Nav::Page(page));
                 }
                 result.edit = edit;
+                untagged = crate::tags_ui::precheck_untagged(doc, &mut result.edit);
             }
             RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, id),
             RightPanel::Properties => {
@@ -102,9 +104,11 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         // The edit clears an object selection that is not pending; the single picture stays selected as a picture.
         app.views[index].session.image_selection = Some(selection);
     }
-    if let Some(e) = result.edit {
-        app.apply_edit(ui.ctx(), e);
-    }
+    let applied = match result.edit {
+        Some(e) => app.apply_edit(ui.ctx(), e),
+        None => false,
+    };
+    crate::tags_ui::untagged_notice(app, applied, untagged);
     if let Some((name, widget)) = result.field_properties {
         crate::prepare::dialog::open(app, &name, widget, crate::prepare::FieldTab::General);
     }

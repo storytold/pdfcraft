@@ -55,7 +55,9 @@ pub use report::{REPORT_WORDS, report_html};
 pub use tags::{
     ContentSource, TagContentItem, TagError, TagInfo, TagPlacement, TagProperty, move_tag, set_tag_property, tag_content, tag_listing, tags,
 };
-pub use untagged::{MarkedPage, NO_TAGS, SkippedPage, UntaggedArtifacts, UntaggedError, mark_untagged_artifacts, plan_untagged_artifacts};
+pub use untagged::{
+    MarkedPage, NO_TAGS, Note as UntaggedNote, SkippedPage, UntaggedArtifacts, UntaggedError, mark_untagged_artifacts, plan_untagged_artifacts,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
@@ -592,6 +594,21 @@ pub const WORDINGS: &[&str] = &[
     "H{n} follows an H{d}; headings should not skip levels",
     // The summary at the end of a long list.
     AND_MORE,
+    // Marking untagged content as artifacts: what was left, and what the change means.
+    untagged::NOTE_MARKED,
+    untagged::NOTE_ORPHANS,
+    untagged::NOTE_MIXED,
+    untagged::NOTE_UNREAD,
+    untagged::NOTE_SPLIT,
+    untagged::NOTE_SPLIT_PATHS,
+    // Why a tagged page was left as it is.
+    untagged::DAMAGED,
+    untagged::REASON_TOO_MUCH,
+    untagged::REASON_UNRELIABLE,
+    untagged::REASON_NESTING,
+    untagged::REASON_UNPAIRED,
+    untagged::REASON_OPEN,
+    untagged::REASON_NO_ROOT,
 ];
 
 #[derive(Clone, Debug, PartialEq)]
