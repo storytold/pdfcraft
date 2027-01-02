@@ -228,7 +228,9 @@ impl Iterator for PageTree<'_> {
             let Some(d) = obj.as_dict() else { continue };
             let mut inherited = parent.inherited.clone();
             for (key, owner) in INHERITABLE.iter().zip(&mut inherited) {
-                if let Some(value) = d.get(key) {
+                if let Some(value) = d.get(key)
+                    && !matches!(&*self.doc.resolve(value), Object::Null)
+                {
                     *owner = Some((obj.clone(), weight(value, 0)));
                 }
             }
@@ -243,7 +245,7 @@ impl Iterator for PageTree<'_> {
             } else {
                 let mut dict = d.clone();
                 for (key, owner) in INHERITABLE.iter().zip(&inherited) {
-                    if !dict.contains(key)
+                    if dict.get(key).is_none_or(|v| matches!(&*self.doc.resolve(v), Object::Null))
                         && let Some((owner, weight)) = owner
                         && let Some(value) = owner.as_dict().and_then(|d| d.get(key))
                     {
@@ -326,6 +328,91 @@ mod tests {
         let p = &pages(&d)[0];
         assert_eq!(p.crop(&d), [0.0, 0.0, 300.0, 400.0]);
         assert_eq!(p.display_size(&d), (300.0, 400.0));
+    }
+
+    /// An explicit null entry is equivalent to omitting the entry (ISO 32000-2 §7.3.9), so a leaf
+    /// inherits its parent's boxes, rotation and resources through null entries instead of falling
+    /// back to US Letter, upright, with no resources.
+    #[test]
+    fn a_leafs_null_page_attributes_inherit_from_its_parent() {
+        let d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] /Rotate 90 /Resources << /Font << /F1 4 0 R >> >> >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox null /Rotate null /Resources null >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ]);
+        let p = &pages(&d)[0];
+        assert_eq!(p.crop(&d), [0.0, 0.0, 300.0, 400.0]);
+        assert_eq!(p.rotation(&d), 90);
+        assert_eq!(p.display_size(&d), (400.0, 300.0));
+        let resources = d.resolve(p.dict.get(b"Resources").unwrap());
+        let font = resources.as_dict().unwrap().get(b"Font").unwrap();
+        assert!(d.resolve(font).as_dict().unwrap().contains(b"F1"));
+    }
+
+    /// A `null` on an intermediate `/Pages` node does not shadow a grandparent's attribute.
+    #[test]
+    fn an_intermediate_null_page_attribute_does_not_shadow_a_grandparent() {
+        let d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [100 200 400 600] /Rotate 180 >>".to_string(),
+            "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 /MediaBox null /Rotate null >>".to_string(),
+            "<< /Type /Page /Parent 3 0 R >>".to_string(),
+        ]);
+        let p = &pages(&d)[0];
+        assert_eq!(p.crop(&d), [100.0, 200.0, 400.0, 600.0]);
+        assert_eq!(p.rotation(&d), 180);
+        assert_eq!(p.display_size(&d), (300.0, 400.0));
+        assert_eq!(p.view_matrix(&d), view_matrix_for(180, [100.0, 200.0, 400.0, 600.0]));
+    }
+
+    /// A leaf with `/CropBox null` inherits its parent's crop box.
+    #[test]
+    fn a_leaf_with_a_null_crop_box_inherits_its_parents() {
+        let d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] /CropBox [20 30 220 330] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /CropBox null >>".to_string(),
+        ]);
+        let p = &pages(&d)[0];
+        assert_eq!(p.crop(&d), [20.0, 30.0, 220.0, 330.0]);
+    }
+
+    /// A non-null attribute on the leaf still wins over an inherited one.
+    #[test]
+    fn a_leafs_non_null_attribute_wins_over_an_inherited_one() {
+        let d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] /Rotate 90 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Rotate 180 >>".to_string(),
+        ]);
+        let p = &pages(&d)[0];
+        assert_eq!(p.rotation(&d), 180);
+        assert_eq!(p.crop(&d), [0.0, 0.0, 300.0, 400.0]);
+    }
+
+    /// An indirect reference resolving to null is treated as absent too.
+    #[test]
+    fn an_indirect_null_page_attribute_is_ignored_when_inheriting() {
+        let mut d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] /Rotate 90 /CropBox [10 20 210 320] /Resources << /Font << /F1 4 0 R >> >> >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ]);
+        let null = d.add(Object::Null);
+        let leaf = ObjRef { num: 3, generation: 0 };
+        d.update_dict(leaf, |dict| {
+            for key in [b"MediaBox".as_slice(), b"Rotate", b"CropBox", b"Resources"] {
+                dict.set(key.to_vec(), Object::Ref(null));
+            }
+        })
+        .unwrap();
+        let p = &pages(&d)[0];
+        assert_eq!(p.crop(&d), [10.0, 20.0, 210.0, 320.0]);
+        assert_eq!(p.rotation(&d), 90);
+        let resources = d.resolve(p.dict.get(b"Resources").unwrap());
+        assert!(resources.as_dict().unwrap().contains(b"Font"));
     }
 
     /// The box can come from further up: a grandparent `/Pages` node's `/MediaBox`, through a
