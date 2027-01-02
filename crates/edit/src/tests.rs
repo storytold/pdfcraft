@@ -20860,3 +20860,39 @@ fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
         assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
     }
 }
+
+/// Some producers show Arabic in typing order, stepping back over each glyph with `TJ`, so the
+/// first letter is the rightmost one. Codes 1 to 3 are sheen, reh and feh.
+fn backwards_arabic_page(content: &str) -> Document {
+    let cmap =
+        stream("", "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 3 beginbfchar <01> <0634> <02> <0631> <03> <0641> endbfchar endcmap");
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("", content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 1 /LastChar 3 /Widths [500 500 500] /ToUnicode 6 0 R >>",
+        &cmap,
+    ])
+}
+
+#[test]
+fn arabic_shown_backwards_in_typing_order_is_not_reversed_again() {
+    let doc = backwards_arabic_page("BT /F1 10 Tf 100 100 Td [<01> 1000 <02> 1000 <03>] TJ ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "شرف");
+    // The same letters drawn from left to right are in visual order, and still turned round.
+    let doc = backwards_arabic_page("BT /F1 10 Tf 90 100 Td <030201> Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "شرف");
+}
+
+#[test]
+fn a_run_shown_backwards_is_boxed_around_all_its_glyphs() {
+    let doc = backwards_arabic_page("BT /F1 10 Tf 100 100 Td [<01> 1000 <02> 1000 <03>] TJ ET");
+    let backwards = text::text_lines(&doc, 0).unwrap()[0].rect;
+    // The same glyphs in the same places, drawn from left to right.
+    let doc = backwards_arabic_page("BT /F1 10 Tf 90 100 Td <030201> Tj ET");
+    let forwards = text::text_lines(&doc, 0).unwrap()[0].rect;
+    assert!(close(backwards, forwards), "{backwards:?} vs {forwards:?}");
+}

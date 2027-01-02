@@ -908,6 +908,39 @@ struct TextRunState<'a> {
     soft_gap: usize,
 }
 
+/// Which way a run's right-to-left letters follow each other. A content stream normally draws them
+/// from left to right, in visual order. Some producers show them in typing order instead, with a
+/// `TJ` adjustment that steps back over each glyph: that text must not be turned round again.
+#[derive(Default)]
+struct TypingOrder {
+    /// Where the last right-to-left letter started.
+    last: Option<f64>,
+    back: usize,
+    forward: usize,
+}
+
+impl TypingOrder {
+    /// A glyph showing `text` at `start`, `advance` wide along the run (negative when the font size
+    /// or `Tz` is). Marks have no width of their own and are placed either side of their letter.
+    fn glyph(&mut self, text: &str, start: f64, advance: f64) {
+        if advance == 0.0 || !text.chars().any(crate::bidi::is_rtl) {
+            return;
+        }
+        if let Some(last) = self.last.replace(start) {
+            let step = (start - last) * advance.signum();
+            if step < 0.0 {
+                self.back = self.back.saturating_add(1);
+            } else if step > 0.0 {
+                self.forward = self.forward.saturating_add(1);
+            }
+        }
+    }
+
+    fn shown(&self) -> bool {
+        self.back > self.forward
+    }
+}
+
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
     let ts = &mut *state.ts;
     let tm = &mut *state.tm;
@@ -967,6 +1000,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     let mut after_glyph = false;
     let mut adjust = 0.0;
     let mut may_draw_outline = false;
+    // How far the glyphs reach along the run: a `TJ` can step back past where the run starts.
+    let (mut reach_lo, mut reach_hi) = (0.0_f64, 0.0_f64);
+    let mut typing_order = TypingOrder::default();
     for p in &pieces {
         match p {
             Object::String(s) => {
@@ -1040,7 +1076,11 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     }
                     in_word = !blank;
                     let w = m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
+                    let glyph_start = x_text;
                     x_text += w * ts.scale;
+                    reach_lo = reach_lo.min(glyph_start).min(x_text);
+                    reach_hi = reach_hi.max(glyph_start).max(x_text);
+                    typing_order.glyph(text.get(at..).unwrap_or_default(), glyph_start, m.width(code) * ts.size * ts.scale);
                 }
             }
             other => {
@@ -1080,7 +1120,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
             trm0.apply(b, ts.rise + m.ascent * ts.size),
         ],
     };
-    let corners = span(0.0, if vertical.is_some() { y_text } else { x_text });
+    let corners = if vertical.is_some() { span(0.0, y_text) } else { span(reach_lo.min(x_text), reach_hi.max(x_text)) };
     let rect = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
     // The same corners along and across the baseline: the run's own box, not its
     // upright bounding box turned (which is wider by the box's height on a slant).
@@ -1148,7 +1188,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         scope: marked.regions.last().copied().flatten(),
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone(), shape: ts.shape.clone() },
         containers: Vec::new(),
-        logical_order: false,
+        logical_order: typing_order.shown(),
         actual_text: false,
         soft_break: state.soft_break,
         hard_break: state.hard_break,
