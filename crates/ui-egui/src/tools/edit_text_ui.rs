@@ -401,6 +401,12 @@ impl LineEditor {
         self.family_chosen = true;
     }
 
+    /// A page font is a concrete face. Withdraw a previous standard family choice.
+    pub(crate) fn choose_resource(&mut self, resource: String) {
+        self.keep_source_font();
+        self.font_resource = Some(resource);
+    }
+
     pub(crate) fn has_changes(&self) -> bool {
         self.changes_with(&self.text)
     }
@@ -411,6 +417,7 @@ impl LineEditor {
             || self.look != self.look0
             || self.extras != self.extras0
             || self.family_chosen
+            || self.font_resource.is_some()
             || self.size_chosen
             || !self.rise.is_empty()
     }
@@ -469,12 +476,16 @@ impl LineEditor {
                 || style.char_spacing.is_some()
                 || style.scale.is_some())
         {
+            // With a concrete face, ask only for the weight or slant the user changed.
+            // The paragraph's inferred standard family need not match the page font.
+            let resource = style.resource.take();
+            let concrete = resource.is_some();
             style.ranges.push(pdfcraft_engine::RangeStyle {
                 range,
-                family: style.family.take(),
-                bold: None,
-                italic: None,
-                resource: style.resource.take(),
+                family: style.family.take().filter(|_| !concrete),
+                bold: (concrete && l.bold != o.bold).then_some(l.bold),
+                italic: (concrete && l.italic != o.italic).then_some(l.italic),
+                resource,
                 size: style.size.take(),
                 color: style.color.take(),
                 underline: style.underline.take(),
@@ -1949,6 +1960,25 @@ mod tests {
         ed.choose_family(family);
         ed.applied();
         assert_eq!(ed.style().family, None, "an applied choice is the paragraph's font now");
+    }
+
+    #[test]
+    fn a_page_font_replaces_the_pending_family_without_losing_a_weight_request() {
+        let (_, mut ed) = preview_app();
+        ed.selection = Some(TextSelection::new(0, 3));
+        ed.choose_family(pdfcraft_engine::FontFamily::Times);
+        ed.choose_resource("F4".into());
+        assert!(ed.has_changes(), "a pending page font is a change Save must still apply");
+        let style = ed.style();
+        let range = &style.ranges[0];
+        assert_eq!(range.resource.as_deref(), Some("F4"));
+        assert!(range.family.is_none() && range.bold.is_none() && range.italic.is_none());
+        ed.look.bold = !ed.look0.bold;
+        let style = ed.style();
+        let range = &style.ranges[0];
+        assert_eq!(range.resource.as_deref(), Some("F4"));
+        assert_eq!(range.bold, Some(ed.look.bold));
+        assert!(range.family.is_none() && range.italic.is_none());
     }
 
     #[test]
