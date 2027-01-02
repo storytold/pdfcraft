@@ -58,7 +58,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         gates::render_oracle,
     ),
     ("screenshots", "Regenerate the README screenshots in docs/images/ and their ATTRIBUTION entries", screenshots::run),
-    ("models", "Fetch the OCR models (ATTRIBUTION.toml kind = \"model\") into assets/models/, verified by SHA-256", assets::models),
+    (
+        "models",
+        "Fetch the OCR models (ATTRIBUTION.toml kind = \"model\") into assets/models/ or DIR, verified by SHA-256; offline, copy them from PDFCRAFT_ASSET_CACHE (an absolute path)",
+        assets::models,
+    ),
     ("demo-pdf", "Build dist/demo/pdfcraft-showcase.pdf (needs Google Chrome or Chromium)", demo_pdf::run),
     (
         "web-worker-link",
