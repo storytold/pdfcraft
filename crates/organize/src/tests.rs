@@ -4167,7 +4167,8 @@ fn extract_keeps_images_a_form_with_parameters_by_reference_draws() {
 fn extract_keeps_images_type3_glyphs_may_draw() {
     // A Type 3 font without its own /Resources draws through the page's: its glyphs could `Do`.
     let font = "/Font << /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /Encoding << /Differences [] >> /FirstChar 0 /LastChar 0 /Widths [0] >> >>";
-    let part = full_roundtrip(&extract_pages(&doc_images_with(&raw("/ImB Do"), font), &[0]).unwrap());
+    // The second page shows text in it, so the font stays with the part.
+    let part = full_roundtrip(&extract_pages(&doc_images_with(&raw("BT /T3 1 Tf (x) Tj ET"), font), &[0, 1]).unwrap());
     let names = xobject_names(&part, 0);
     assert!(names.iter().any(|n| n.as_slice() == b"ImB"), "pruning must not run through Type 3 resources");
 }
@@ -5930,3 +5931,4 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+mod unnamed;

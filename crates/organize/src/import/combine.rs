@@ -37,6 +37,10 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
     crate::pdfx::carry(&mut out, Some(src), &crate::pdfx::PrintStandard::of(src), imported.objects, None)?;
     // The pages share their source's resource dictionary, so the part would otherwise carry every
     // XObject the source lists — images and all (#204). Keep only what these pages draw.
+    // The same goes for the fonts, patterns and soft masks nothing in the part names.
+    let copies: Vec<ObjRef> = crate::walk(&out)?.into_iter().map(|(page, _)| page).collect();
+    let roots = out.trailer().iter().map(|(_, value)| value.clone()).collect();
+    crate::prune::names::prune_unnamed(&mut out, &copies, roots, &[], false)?;
     crate::prune::prune_unused_xobjects(&mut out)?;
     Ok(out)
 }
@@ -201,10 +205,13 @@ impl Combiner {
         let mut has_labels = self.has_labels;
         crate::labels::collect_page_labels(src, &pages, at, &mut labels, &mut has_labels)?;
         let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts)?;
+        let whole = pages.iter().collect::<HashSet<_>>().len() == n;
+        if !whole {
+            crate::prune::prune_copies(&mut self.out, &imported.pages, &[])?;
+        }
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
-        let whole = pages.iter().collect::<HashSet<_>>().len() == n;
         self.tags.add(&mut self.out, src, &imported.page_map, &imported.objects, whole)?;
         if !pages.iter().copied().eq(0..n) {
             // The tags keep the source's order and tag a page listed twice only once: pages
@@ -325,6 +332,9 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         renamed_fields.extend(imported.renamed_fields);
         let n = crate::page_count(file.src)?;
         let whole = file.pages.iter().collect::<HashSet<_>>().len() == n;
+        if !whole {
+            crate::prune::prune_copies(&mut out, &imported.pages, &[])?;
+        }
         tags.add(&mut out, file.src, &imported.page_map, &imported.objects, whole)?;
         if !file.pages.iter().copied().eq(0..n) {
             // The tags keep the file's order and tag a page listed twice only once: its runs'

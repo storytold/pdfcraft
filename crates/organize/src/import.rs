@@ -79,7 +79,7 @@ pub fn import_pages_with(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
-    import_pages_registering(dst, src, src_pages, at, Some(conflicts), false)
+    import_pages_registering(dst, src, src_pages, at, Some(conflicts), false, &[])
 }
 
 /// Duplicate Pages: copy `pages` (0-based, in order) of `doc` into `doc` itself at `at`. As
@@ -87,7 +87,7 @@ pub fn import_pages_with(
 /// page is still in the document (#7276). Returns the new page references in order.
 pub(crate) fn duplicate_own_pages(doc: &mut Document, pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
     let src = doc.clone();
-    import_pages_registering(doc, &src, pages, at, Some(FieldConflicts::Merge), true).map(|o| o.pages)
+    import_pages_registering(doc, &src, pages, at, Some(FieldConflicts::Merge), true, &[]).map(|o| o.pages)
 }
 
 /// Copy pages `src_pages` of `src` into `dst` at `at` only for what they show, as Replace Pages
@@ -95,13 +95,21 @@ pub(crate) fn duplicate_own_pages(doc: &mut Document, pages: &[usize], at: usize
 /// `/AcroForm`. They come from another file, and a copied field that no copied widget leads back
 /// to (one with a widget on no page, or reached only through some other page key) would stay
 /// behind in the form after the copies go (#7920). Returns the new page references in order.
-pub(crate) fn import_pages_for_content(dst: &mut Document, src: &Document, src_pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
-    import_pages_registering(dst, src, src_pages, at, None, false).map(|o| o.pages)
+///
+/// `also` is what draws through the copies' resources once they replace another page's: its annotations.
+pub(crate) fn import_pages_for_content(
+    dst: &mut Document,
+    src: &Document,
+    src_pages: &[usize],
+    at: usize,
+    also: &[Object],
+) -> Result<Vec<ObjRef>, OrganizeError> {
+    import_pages_registering(dst, src, src_pages, at, None, false, also).map(|o| o.pages)
 }
 
 /// [`import_pages_with`], registering the copied fields with their names resolved per `fields`,
 /// or not registering them at all when it is `None`. `into_itself` says `src` is a copy of `dst`
-/// as it was before.
+/// as it was before. `also` is for [`crate::prune::prune_copies`].
 fn import_pages_registering(
     dst: &mut Document,
     src: &Document,
@@ -109,6 +117,7 @@ fn import_pages_registering(
     at: usize,
     fields: Option<FieldConflicts>,
     into_itself: bool,
+    also: &[Object],
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
     let imported = match import_pages_copied(dst, src, src_pages, at, fields, into_itself) {
@@ -122,11 +131,19 @@ fn import_pages_registering(
             return Err(e);
         }
     };
+    if !into_itself && !all_of(src, src_pages)? {
+        crate::prune::prune_copies(dst, &imported.pages, also)?;
+    }
     // The form's own objects hold references to the copied fonts too: deduplication must rewrite
     // them as well, or a copy it merges into an equal font already there leaves them dangling.
     // They are only rewritten, never merged away: the catalog and the pages still point at them.
     crate::dedupe::dedupe_resources_rewriting(dst, &added_objects(dst, &before), &imported.font_owners, true);
     Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+}
+
+/// Whether `pages` are all the pages of `src`.
+fn all_of(src: &Document, pages: &[usize]) -> Result<bool, OrganizeError> {
+    Ok(pages.iter().collect::<HashSet<_>>().len() == crate::page_count(src)?)
 }
 
 /// The objects in `dst` that are not among `before`, the numbers it held before an import: the
@@ -154,6 +171,9 @@ pub fn insert_file_pages(
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
     let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
+    if !all_of(src, src_pages)? {
+        crate::prune::prune_copies(dst, &imported.pages, &[])?;
+    }
     crate::dedupe::dedupe_resources_rewriting(dst, &added_objects(dst, &before), &imported.font_owners, true);
     let outline = source_outline(src, imported.page_map);
     if let Some(first) = imported.pages.first()

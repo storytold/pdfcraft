@@ -12,6 +12,8 @@ use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::OrganizeError;
 
+pub(crate) mod names;
+
 /// Form XObjects nested deeper than this are a broken file, not a reason to hang.
 const MAX_FORM_DEPTH: u8 = 8;
 /// Count every resource object and direct child; a graph beyond this is left unpruned.
@@ -338,6 +340,20 @@ fn filter_at(doc: &mut Document, key: XKey, names: &HashSet<Vec<u8>>) -> Result<
             Ok(removed)
         }
     }
+}
+
+/// After an import of some of a file's pages: what their copies `pages` only shared with the pages left
+/// behind leaves their resources. These are copies too, so nothing else in `doc` draws through them but
+/// what `also` holds.
+pub(crate) fn prune_copies(doc: &mut Document, pages: &[ObjRef], also: &[Object]) -> Result<(), OrganizeError> {
+    let copies: HashSet<ObjRef> = pages.iter().copied().collect();
+    // Where a link or a field on a copy leads to another page, that page isn't read, and neither is the
+    // page tree above the copies: they draw through resources of their own.
+    let above = pages.iter().filter_map(|page| doc.get(*page).as_dict()?.reference(b"Parent"));
+    let apart: Vec<ObjRef> = crate::walk(doc)?.into_iter().map(|(page, _)| page).filter(|page| !copies.contains(page)).chain(above).collect();
+    let roots = pages.iter().map(|page| Object::Ref(*page)).chain(also.iter().cloned()).collect();
+    names::prune_unnamed(doc, pages, roots, &apart, true)?;
+    Ok(())
 }
 
 /// Drop the page-resource entries the document's pages never draw. Returns how many were removed.
