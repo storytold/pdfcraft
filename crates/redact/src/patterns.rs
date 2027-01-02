@@ -587,8 +587,9 @@ fn fold_number_char(c: char) -> char {
     let ascii_digit = |zero: u32| char::from_digit((u32::from(c) - zero) % 10, 10).unwrap_or(c);
     match c {
         // Hyphen, non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, minus sign,
-        // small em dash, small hyphen-minus, full-width hyphen-minus.
-        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}' => '-',
+        // small em dash, small hyphen-minus, full-width hyphen-minus; soft hyphen, see
+        // `fold_soft_hyphens`.
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}' | '\u{AD}' => '-',
         '\u{FF10}'..='\u{FF19}' => ascii_digit(0xFF10),
         // Five styles of ten mathematical digits each.
         '\u{1D7CE}'..='\u{1D7FF}' => ascii_digit(0x1D7CE),
@@ -627,16 +628,31 @@ fn fold_digits(text: &[char]) -> Vec<char> {
     text.iter().copied().map(|c| if fold_number_char(c) == '-' { c } else { fold_number_char(c) }).collect()
 }
 
+/// `text` with a soft hyphen inside a word or number read as `-`. Windows exporters store the
+/// hyphen a page shows as U+00AD (#5888), so it can be part of an address or a date.
+fn fold_soft_hyphens(text: &[char]) -> Vec<char> {
+    let mut folded = text.to_vec();
+    for (i, c) in folded.iter_mut().enumerate() {
+        if *c == '\u{AD}' && word(i.checked_sub(1).and_then(|p| text.get(p))) && word(text.get(i + 1)) {
+            *c = '-';
+        }
+    }
+    folded
+}
+
 /// Whether `found`, a phone match of the reading with dash variants left as they are, is a whole
-/// number of its own: a `+` country code, or the North American grouping (3-3-4, with a leading
-/// country digit, or ten digits in one group). A run of digits that only has the length of a phone
-/// number ("43 (1995) 1987") is the head of something else.
+/// number of its own: a `+` country code, an area code with its leading 0 ("030 12345678"), or the
+/// grouping of ten digits in North America (3-3-4, also with a leading country digit) or India (5-5),
+/// or ten digits in one group. A run of digits that only has the length of a phone number
+/// ("43 (1995) 1987") is the head of something else.
 fn whole_phone(found: &[char]) -> bool {
     if found.first() == Some(&'+') {
         return true;
     }
     let groups: Vec<usize> = found.split(|c| !c.is_ascii_digit()).map(<[char]>::len).filter(|&n| n > 0).collect();
-    matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
+    // A date and hour ("01.10.2026 12") also starts with a 0.
+    let area_code = found.iter().find(|c| c.is_ascii_digit()) == Some(&'0') && groups.first().is_some_and(|&n| n >= 2) && date(found, 0).is_none();
+    area_code || matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [5, 5] | [10])
 }
 
 fn ipv4(s: &[char], i: usize) -> Option<usize> {
@@ -841,19 +857,33 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
         Pattern::Ipv4 => ipv4,
         Pattern::Ipv6 => ipv6,
     };
-    if !matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
-        return scan(f, text);
-    }
-    // The numeric patterns read a copy with dash and digit variants folded, one character for
-    // one, so the ranges they return still index `text` (and so the same glyphs).
-    let folded = fold_numbers(text);
+    // The patterns read a copy with soft hyphens, and the numeric ones also dash and digit
+    // variants, folded one character for one, so the ranges they return still index `text` (and
+    // so the same glyphs).
+    let numeric = matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn);
+    let folded = if numeric { fold_numbers(text) } else { fold_soft_hyphens(text) };
     let mut out = scan(f, &folded);
     // A dash variant straight after or before a whole number ("555-123-4567—24 hours") is
     // punctuation or a range sign, and read as a hyphen it joins the number to the digits beside
     // it, a run too long for any matcher. So a whole number found with the variants left as they
-    // are is kept where the folded reading found nothing covering it.
-    let raw = fold_digits(text);
-    if raw != folded {
+    // are is kept where the folded reading found nothing covering it. The same goes for an
+    // address with a soft hyphen beside it.
+    let raw = if numeric { fold_digits(text) } else { text.to_vec() };
+    if raw != folded && (!numeric || pattern == Pattern::CreditCard) {
+        // Two addresses or cards with a soft hyphen between them: the folded reading can join a part
+        // of one to the other, and both must be covered whole.
+        let covered = |r: &Range<usize>, out: &[Range<usize>]| out.iter().any(|o| o.start <= r.start && r.end <= o.end);
+        let extra: Vec<Range<usize>> = scan(f, &raw).into_iter().filter(|r| !covered(r, &out)).collect();
+        out.extend(extra);
+        out.sort_by_key(|r| r.start);
+        out.dedup_by(|next, last| {
+            let overlap = next.start < last.end;
+            if overlap {
+                last.end = last.end.max(next.end);
+            }
+            overlap
+        });
+    } else if raw != folded {
         let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
         let extra: Vec<Range<usize>> = scan(f, &raw)
             .into_iter()
@@ -907,6 +937,36 @@ mod tests {
         assert_eq!(found(Pattern::Email, "Mail 'john@example.com' today"), ["john@example.com"]);
         // Only the leading quote stays outside; the whole local part is matched.
         assert_eq!(found(Pattern::Email, "Mail 'john'@example.com today"), ["john'@example.com"]);
+    }
+
+    /// Windows exporters store the hyphen a page shows as a soft hyphen (#5888).
+    #[test]
+    fn a_soft_hyphen_is_read_as_the_hyphen_the_page_shows() {
+        for (pattern, shown) in [
+            (Pattern::Ssn, "123-45-6789"),
+            (Pattern::Phone, "555-123-4567"),
+            (Pattern::Phone, "(555)-123-4567"),
+            (Pattern::CreditCard, "4111-1111-1111-1111"),
+            (Pattern::Date, "2024-05-03"),
+            (Pattern::Email, "jean-pierre@my-example.com"),
+        ] {
+            assert_eq!(found(pattern, &format!("is {shown} now")), [shown]);
+            let stored = shown.replace('-', "\u{AD}");
+            assert_eq!(found(pattern, &format!("is {stored} now")), [stored]);
+        }
+        // One that only follows an address doesn't hide it.
+        assert_eq!(found(Pattern::Email, "ann@example.com\u{AD}Tel"), ["ann@example.com"]);
+        assert_eq!(found(Pattern::Email, "ann@example.com\u{AD}"), ["ann@example.com"]);
+        // Two addresses with one between them are covered whole.
+        let two = "ann@example.com\u{AD}bob.smith@host.org";
+        assert_eq!(found(Pattern::Email, two), [two]);
+        let two = "4111 1111 1111 1111\u{AD}4111 1111 1111 1111";
+        assert_eq!(found(Pattern::CreditCard, two), [two]);
+        // So is each of two phone numbers, and a year range still is none.
+        assert_eq!(found(Pattern::Phone, "030 12345678\u{AD}030 87654321"), ["030 12345678", "030 87654321"]);
+        assert_eq!(found(Pattern::Phone, "98765 43210\u{AD}98765 43211"), ["98765 43210", "98765 43211"]);
+        assert_eq!(found(Pattern::Phone, "Vol. 43 (1995) 1987\u{AD}1999"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Phone, "01.10.2026 12\u{2013}14"), Vec::<String>::new());
     }
 
     #[test]
