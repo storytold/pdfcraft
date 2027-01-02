@@ -162,9 +162,10 @@ impl PdfCraftApp {
         }
         let mark = Mark { page, info, quads };
         let Some(view) = self.views.get(i) else { return };
-        let read = view.session.texts.get(&page).map(|t| match t.mark_in_budget(&mark.quads) {
-            true => Ok(t.text_in_quads(&mark.info, &mark.quads)),
-            false => Err(CopyText::TooLarge),
+        let read = view.session.texts.get(&page).map(|t| match (t.truncated, t.mark_in_budget(&mark.quads)) {
+            (true, _) => Err(CopyText::Unreadable),
+            (false, true) => Ok(t.text_in_quads(&mark.info, &mark.quads)),
+            (false, false) => Err(CopyText::TooLarge),
         });
         match read {
             Some(Ok(text)) => self.put_marked(Ok(&text)),
