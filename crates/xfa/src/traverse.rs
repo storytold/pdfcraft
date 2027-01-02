@@ -284,12 +284,16 @@ impl<'t> Tree<'t> {
         self.som.entry(id).or_default()
     }
 
-    /// The child of `id` that one part of a SOM reference (`name[2]`, `#draw[0]`, `name`) names.
-    fn pick(&mut self, id: usize, part: &str) -> Option<usize> {
-        let (head, index) = match part.find('[') {
+    fn part(part: &str) -> Option<(&str, usize)> {
+        Some(match part.find('[') {
             Some(i) => (part.get(..i)?, part.get(i + 1..)?.strip_suffix(']')?.trim().parse::<usize>().ok()?),
             None => (part, 0),
-        };
+        })
+    }
+
+    /// The child of `id` that one part of a SOM reference (`name[2]`, `#draw[0]`, `name`) names.
+    fn pick(&mut self, id: usize, part: &str) -> Option<usize> {
+        let (head, index) = Self::part(part)?;
         let index_of = self.som_index(id);
         let list = match head.strip_prefix('#') {
             Some(class) => index_of.by_class.get(&Class::named(class)?),
@@ -301,9 +305,23 @@ impl<'t> Tree<'t> {
     /// The object `reference` names, from `id`: its first part is looked for among `id`'s
     /// children, then each container's above it; the rest go down from there.
     fn resolve(&mut self, id: usize, reference: &str) -> Option<usize> {
-        let parts: Vec<&str> = reference.split('.').map(str::trim).collect();
+        let parts: Vec<&str> = reference.split('.').take(MAX_REF_PARTS + 1).map(str::trim).collect();
         if parts.len() > MAX_REF_PARTS {
             return None;
+        }
+        // The form model itself is implicit: node zero is its root subform.
+        // An absolute path must match it, even when a nearer container has the same name.
+        if let ["$form", root, path @ ..] | ["xfa", "form", root, path @ ..] = parts.as_slice() {
+            let (head, index) = Self::part(root)?;
+            let node = self.nodes.first()?;
+            let matches = match head.strip_prefix('#') {
+                Some(class) => Class::named(class)? == node.class,
+                None => node.name == Some(head),
+            };
+            if index != 0 || !matches {
+                return None;
+            }
+            return path.iter().try_fold(0, |at, part| self.pick(at, part));
         }
         let (first, rest) = parts.split_first()?;
         let mut scope = Some(id);
