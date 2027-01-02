@@ -30,7 +30,7 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the
 /// date it gives, written in that pattern, is the text again, and only date clauses count. `None`
-/// when the field isn't a date field with alternatives, the first pattern reads the text, no
+/// when the field isn't a date field, the first pattern reads the text unchanged, no
 /// other does, or the first pattern can't hold the date (a two-digit year for 1901).
 pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     let f = template_field(tpl, som)?;
@@ -38,20 +38,52 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
         return None;
     }
     let picture = f.picture.as_deref()?;
-    let reads = |pattern: &str| pattern_to_iso(text, pattern).filter(|iso| iso_to_pattern(iso, pattern).eq_ignore_ascii_case(text.trim()));
+    let reads = |clause: &str, pattern: &str| {
+        // British medium dates accept both spellings, while the shared month
+        // formatter uses Sep. Keep every other part of the round trip strict.
+        let mut input = std::borrow::Cow::Borrowed(text.trim());
+        if predefined_date(clause) == Some("d mmm yyyy")
+            && let Some((day, rest)) = text.trim().split_once(' ')
+            && let Some((month, year)) = rest.split_once(' ')
+            && month.eq_ignore_ascii_case("Sept")
+        {
+            input = std::borrow::Cow::Owned(format!("{day} Sep {year}"));
+        }
+        let iso = pattern_to_iso(&input, pattern)?;
+        (iso_to_pattern(&iso, pattern).eq_ignore_ascii_case(&input)
+            && (predefined_date(clause).is_none() || iso.parse::<chrono::NaiveDate>().is_ok()))
+        .then_some((iso, input))
+    };
     let mut alts = alternatives(picture).into_iter();
-    let first = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some()).map(|a| date_pattern(Some(a)))?;
-    if reads(&first).is_some() {
-        return None;
+    let clause = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some())?;
+    let first = date_pattern(Some(clause));
+    if let Some((_, input)) = reads(clause, &first) {
+        // Keep the accepted spelling for the shared parser used when saving.
+        return (input != text.trim()).then(|| input.into_owned());
     }
     // The first later date pattern that reads the text and gives a date the first pattern keeps:
     // written in the first, it must read back as the same date (a two-digit year can't hold 1901
     // or 1203), else the next pattern is tried.
-    alts.filter(|a| is_date_clause(a)).filter_map(date_letters).find_map(|p| {
-        let iso = reads(&p)?;
+    alts.filter(|a| is_date_clause(a)).find_map(|a| {
+        let (iso, _) = reads(a, &date_letters(a)?)?;
+        if predefined_date(clause).is_some() && iso.parse::<chrono::NaiveDate>().is_err() {
+            return None;
+        }
         let shown = iso_to_pattern(&iso, &first);
         (pattern_to_iso(&shown, &first).as_deref() == Some(iso.as_str())).then_some(shown)
     })
+}
+
+/// Predefined British English dates use the existing English month and weekday
+/// names. Keep the four-digit year even in the numeric short form.
+pub(crate) fn predefined_date(clause: &str) -> Option<&'static str> {
+    match clause.trim().strip_prefix("date.")?.strip_suffix("(en_GB){}")? {
+        "short" => Some("dd/mm/yyyy"),
+        "medium" | "default" => Some("d mmm yyyy"),
+        "long" => Some("d mmmm yyyy"),
+        "full" => Some("dddd, d mmmm yyyy"),
+        _ => None,
+    }
 }
 
 /// Whether picture clause `clause` is a date pattern: a `date{…}` clause (with or without a
@@ -59,6 +91,9 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
 /// another category (`text{…}`, `num{…}`, `time{…}`) is not, whatever its letters.
 fn is_date_clause(clause: &str) -> bool {
     let clause = clause.trim();
+    if predefined_date(clause).is_some() {
+        return true;
+    }
     // date_letters reads only the first braced pattern. A compound picture must
     // neither accept a partial input nor become the destination of a rewrite.
     let Some((head, body)) = clause.split_once('{') else { return true };
@@ -96,6 +131,37 @@ mod tests {
              </subform></template></xdp:xdp>"
         );
         crate::parse(&xml).expect("valid template").0
+    }
+
+    #[test]
+    fn british_date_styles_work_for_script_display_and_alternate_edits() {
+        for (style, expected) in
+            [("short", "01/07/2006"), ("medium", "1 Jul 2006"), ("default", "1 Jul 2006"), ("long", "1 July 2006"), ("full", "Saturday, 1 July 2006")]
+        {
+            let picture = format!("date.{style}(en_GB){{}}");
+            assert_eq!(crate::formatted_value(&picture, "2006-07-01").as_deref(), Some(expected));
+            let tpl = tpl_with_pictures(&[("in", &format!("date{{YYYYMMDD}}|{picture}")), ("out", &format!("{picture}|date{{YYYYMMDD}}"))]);
+            assert_eq!(typed_date(&tpl, "form[0].in[0]", expected).as_deref(), Some("20060701"));
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "20060701").as_deref(), Some(expected));
+        }
+        for style in ["medium", "default"] {
+            let picture = format!("date.{style}(en_GB){{}}");
+            let tpl = tpl_with_pictures(&[("in", &format!("date{{YYYYMMDD}}|{picture}")), ("out", &format!("{picture}|date{{YYYYMMDD}}"))]);
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "1 Sept 2006").as_deref(), Some("1 Sep 2006"));
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "1 Sep 2006"), None);
+            assert_eq!(typed_date(&tpl, "form[0].out[0]", "31 Sept 2006"), None);
+            for input in ["1 Sep 2006", "1 Sept 2006"] {
+                assert_eq!(typed_date(&tpl, "form[0].in[0]", input).as_deref(), Some("20060901"));
+            }
+            assert_eq!(typed_date(&tpl, "form[0].in[0]", "31 Sept 2006"), None);
+        }
+        for invalid in ["2006-02-31", "1900-02-29", "2006-04-31"] {
+            assert_eq!(crate::formatted_value("date.full(en_GB){}", invalid), None);
+        }
+        assert!(crate::formatted_value("date.full(en_GB){}", "2000-02-29").is_some());
+        for bad in ["date.long(xx_XX){}", "date.long(en_GB){} time{HH:MM}", "date.other(en_GB){}"] {
+            assert_eq!(crate::formatted_value(bad, "2006-07-01"), None, "{bad}");
+        }
     }
 
     #[test]
