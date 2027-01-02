@@ -143,6 +143,41 @@ fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
     assert!(h.query_by_label("Open").is_none(), "the Open button is not in English when the translation exists");
 }
 
+/// The drawer's group headings are in the interface language, named as the app names that part
+/// elsewhere, not after the command ids ("Ocr"). The search keeps a heading over a tool it finds,
+/// and finds a tool by its English name too.
+#[test]
+fn the_drawer_s_group_headings_are_in_the_interface_language() {
+    use pdfcraft_ui_egui::i18n::{Lang, tr};
+    if crate::support::skip_without_catalogs("the_drawer_s_group_headings_are_in_the_interface_language") {
+        return;
+    }
+    let de = Lang::from_code("de").unwrap();
+    let heading = tr(de, "Scan & OCR");
+    // A missing translation shows in English and is no failure.
+    if heading == "Scan & OCR" {
+        eprintln!("skipping: German has no row for \"Scan & OCR\"");
+        return;
+    }
+    let mut h = harness(|_| {});
+    h.set_option("language", "de").unwrap();
+    h.run_steps(4);
+    h.get_by_label(tr(de, "Edit toolbar")).click();
+    h.run_steps(3);
+    // The drawer's search field, named for the search in either language.
+    fn search<'a>(h: &'a Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'a> {
+        h.query_all_by(|n| n.role() == Role::TextInput && n.label().is_some_and(|l| ["search", "such"].iter().any(|w| l.to_lowercase().contains(w))))
+            .next()
+            .expect("the drawer's search field")
+    }
+    search(&h).click();
+    h.run_steps(2);
+    search(&h).type_text("Enhance camera image");
+    h.run_steps(3);
+    assert!(h.query_all_by_label(heading).next().is_some(), "the text recognition group's heading {heading:?}");
+    assert!(h.query_all_by_label("Ocr").next().is_none(), "a heading made from the command ids");
+}
+
 /// Clicks the mode bar's tab for a workspace.
 fn click_mode_tab(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.get_all_by_role_and_label(Role::Tab, label).find(|n| n.rect().bottom() < 120.0).expect("a mode tab").click();
