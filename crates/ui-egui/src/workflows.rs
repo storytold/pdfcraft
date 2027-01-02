@@ -20,4 +20,6 @@ pub(super) mod optimize_ui;
 pub(super) mod print_paper;
 pub(super) mod print_ui;
 pub(super) mod scan_clean_ui;
+#[cfg(target_os = "macos")]
+pub(super) mod tesseract_setup;
 pub(super) mod web_print;
