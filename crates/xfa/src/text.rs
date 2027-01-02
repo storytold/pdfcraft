@@ -194,6 +194,18 @@ fn ink_width(w: &Word) -> f64 {
     if ink.len() == w.text.len() { w.width } else { w.face.width(ink) }
 }
 
+/// Advance to the first decimal symbol in the line, or to the end of its ink for an integer.
+fn radix_prefix(words: &[Word], symbol: char, used: f64) -> f64 {
+    let mut advance = 0.0;
+    for w in words {
+        if let Some(at) = w.text.find(symbol) {
+            return advance + w.face.width(&w.text[..at]);
+        }
+        advance += w.width;
+    }
+    used
+}
+
 /// Most bytes of embedded field values one text block shows, as much as a text of its own
 /// holds: a value embedded over and over is expanded only so far.
 pub(crate) const MAX_EMBEDDED: usize = 1 << 20;
@@ -358,6 +370,12 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             HAlign::Left | HAlign::Justify => 0.0,
             HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
             HAlign::Right => (avail - indent - used).max(0.0),
+            HAlign::Radix => {
+                let prefix = radix_prefix(&line.words, para.radix_symbol.character(), used);
+                // Align to the requested point when it fits; do not extend beyond the text box
+                // for a value too wide on either side of the radix.
+                (avail - indent - para.radix_offset - prefix).clamp(0.0, (avail - indent - used).max(0.0))
+            }
         };
         // Baseline: ascent sits about 0.8 of the size below the line top for these faces.
         let baseline = y + lh - (lh - line.size * 0.8).max(0.0) / 2.0 - line.size * 0.08;
@@ -390,8 +408,19 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
     // box will be as wide as this.
     let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
-    let widest =
-        rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
+    let widest = rich
+        .paragraphs
+        .iter()
+        .map(|p| {
+            let words = words(&p.runs, base, embed, &mut embed_left);
+            let width = words.iter().map(|w| w.width).sum::<f64>();
+            if p.h_align.unwrap_or(para.h_align) == HAlign::Radix {
+                width.max(radix_prefix(&words, para.radix_symbol.character(), width) + para.radix_offset)
+            } else {
+                width
+            }
+        })
+        .fold(0.0, f64::max);
     (margin_left + first_indent + widest + para.margin_right).max(0.0)
 }
 
