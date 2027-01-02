@@ -481,6 +481,8 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            Val::Im(..) => Err(format!("Setting FormCalc property instanceManager.{prop} is not supported")),
+            Val::Xfa => Err(format!("Setting FormCalc property xfa.{prop} is not supported")),
             _ => Ok(()),
         }
     }
