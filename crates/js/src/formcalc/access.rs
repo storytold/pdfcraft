@@ -8,6 +8,14 @@ use super::{
 };
 
 impl Interp<'_> {
+    /// Unindexed reads and writes address the first physical sibling set.
+    /// Explicit indices and wildcards still enumerate the whole transparent scope.
+    pub(super) fn member_instances(&self, parent: usize, name: &str) -> Vec<usize> {
+        let Some(first) = child_named(self.h, parent, name) else { return Vec::new() };
+        let scope = self.node(first).and_then(|n| n.parent).unwrap_or(parent);
+        instances(self.h, scope, name)
+    }
+
     pub(super) fn step(&mut self) -> R<()> {
         self.charge(1)
     }
@@ -333,10 +341,8 @@ impl Interp<'_> {
             "mandatory" => Val::Str("disabled".into()),
             "parent" => n.parent.map_or(Val::Null, Val::Node),
             "nodes" => Val::List(n.children.iter().copied().filter(|c| self.node(*c).is_some()).map(Val::Node).collect()),
-            "all" => match n.parent {
-                Some(p) => Val::List(instances(self.h, p, &n.name).into_iter().map(Val::Node).collect()),
-                None => Val::Node(i),
-            },
+            "all" if n.parent.is_some() => Val::List(crate::xfa::named_siblings(self.h, i).into_iter().map(Val::Node).collect()),
+            "all" => Val::Node(i),
             "instanceManager" => match n.parent {
                 Some(p) => Val::Im(p, n.name.to_string()),
                 None => Val::Null,
@@ -347,9 +353,10 @@ impl Interp<'_> {
             | "calculate" | "traversal" | "extras" | "desc" => Val::Sink,
             other => {
                 if let Some(child) = other.strip_prefix('_') {
-                    return Ok(if child_named(self.h, i, child).is_some() { Val::Im(i, child.to_string()) } else { Val::Null });
+                    let parent = child_named(self.h, i, child).and_then(|index| self.node(index)?.parent);
+                    return Ok(parent.map_or(Val::Null, |p| Val::Im(p, child.to_string())));
                 }
-                let found = instances(self.h, i, other);
+                let found = self.member_instances(i, other);
                 match found.as_slice() {
                     [] => Val::Null,
                     [one] => Val::Node(*one),
@@ -410,16 +417,13 @@ impl Interp<'_> {
                 }
                 // The name resolves to its first instance; `row[*]` means every sibling of it.
                 for first in resolve_som(self.h, self.h.current, name) {
-                    match self.node(first).and_then(|n| n.parent.map(|p| (p, n.name.clone()))) {
-                        Some((p, n)) => self.gather(&mut out, &mut seen, instances(self.h, p, &n))?,
-                        None => self.gather(&mut out, &mut seen, [first])?,
-                    }
+                    self.gather(&mut out, &mut seen, crate::xfa::named_siblings(self.h, first))?;
                 }
             }
             Expr::Member(base, name) => {
                 let b = self.eval(base)?;
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, instances(self.h, i, name))?;
+                    self.gather(&mut out, &mut seen, crate::xfa::named_instances(self.h, i, name))?;
                 }
                 if out.is_empty() {
                     let v = self.member(b, name)?;
@@ -429,7 +433,7 @@ impl Interp<'_> {
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
+                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name))?;
                 }
             }
             other => {
