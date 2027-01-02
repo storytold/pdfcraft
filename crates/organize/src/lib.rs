@@ -340,7 +340,7 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
 
 /// Where a reference to a reference (`9 0 obj 6 0 R endobj`, ISO 32000-2 §7.3.10) ends, within a
 /// few steps (a cycle stops there).
-fn final_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
+pub(crate) fn final_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
     for _ in 0..8 {
         match *doc.get(r) {
             Object::Ref(next) => r = next,

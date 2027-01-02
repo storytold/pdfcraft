@@ -162,9 +162,11 @@ pub struct DocView {
     /// Whether this tab is pinned to the beginning of the tab strip.
     pub pinned: bool,
     pub id: DocId,
-    /// The document and attached file this tab was opened from, when a form or the Attachments
-    /// panel opened it: asking for that attachment again comes back to this tab.
-    pub from_attachment: Option<(DocId, pdfcraft_render::AttachmentSource)>,
+    /// The document, its content generation, and the attached file this tab was opened from, when
+    /// a form or the Attachments panel opened it: asking for that attachment again comes back to
+    /// this tab while the parent's content has not changed (so compacted annotation indexes or
+    /// replaced keys cannot match a different attachment).
+    pub from_attachment: Option<(DocId, u64, pdfcraft_render::AttachmentSource)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
     shown_boxes: crate::shown_boxes::ShownBoxes,

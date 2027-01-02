@@ -15927,6 +15927,81 @@ trailer << /Root 1 0 R >>
 }
 
 #[test]
+fn attachment_delete_and_edit_refuse_duplicate_raw_keys_and_invalidate_exact_refs() {
+    let dir = workdir("attachment-dup-raw-and-refs");
+    let dup_raw = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R (A) 7 0 R] >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
+4 0 obj << /Type /EmbeddedFile /Length 5 >> stream
+first
+endstream endobj
+5 0 obj << /Type /Filespec /F (first.txt) /UF (first.txt) /Desc (First) /EF << /F 4 0 R >> >> endobj
+6 0 obj << /Type /EmbeddedFile /Length 6 >> stream
+second
+endstream endobj
+7 0 obj << /Type /Filespec /F (second.txt) /UF (second.txt) /Desc (Second) /EF << /F 6 0 R >> >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    std::fs::write(dir.join("dup-raw.pdf"), dup_raw).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "dup-raw.pdf" }))["doc"].as_u64().unwrap();
+    assert!(matches!(
+        a.call("attachment_delete", &json!({ "doc": doc, "name": "second.txt" })),
+        Err(ToolError::Failed(msg)) if msg.contains("more than one")
+    ));
+    assert!(matches!(
+        a.call("attachment_edit", &json!({ "doc": doc, "name": "second.txt", "description": "Wrong" })),
+        Err(ToolError::Failed(msg)) if msg.contains("more than one")
+    ));
+    let listed = ok(&mut a, "doc_info", json!({ "doc": doc }))["attachments"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert_eq!(listed[0]["name"], "first.txt");
+    assert_eq!(listed[0]["description"], "First");
+    assert_eq!(listed[1]["name"], "second.txt");
+    assert_eq!(listed[1]["description"], "Second");
+
+    // Deleting (A) when <FEFF0041> survives invalidates exact /Collection /D (A) and GoToE /N (A)
+    // so neither falls back to <FEFF0041>, while GoToE /N <FEFF0041> still opens second.pdf.
+    let inner = fixture(1);
+    let stream_obj = |data: &[u8]| [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Collection << /Type /Collection /D (A) >> /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [8 0 R 9 0 R] >>".to_vec(),
+        stream_obj(&inner),
+        b"<< /Type /Filespec /F (first.pdf) /UF (first.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        stream_obj(&fixture(2)),
+        b"<< /Type /Filespec /F (second.pdf) /UF (second.pdf) /EF << /F 6 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 20 20] /A << /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [30 0 50 20] /A << /S /GoToE /T << /R /C /N <FEFF0041> >> /D [0 /Fit] >> >>".to_vec(),
+    ];
+    let mut ref_pdf = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(ref_pdf.len());
+        ref_pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        ref_pdf.extend_from_slice(o);
+        ref_pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = ref_pdf.len();
+    ref_pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        ref_pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    ref_pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("refs.pdf"), ref_pdf).unwrap();
+
+    let rdoc = ok(&mut a, "doc_open", json!({ "path": "refs.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "attachment_delete", json!({ "doc": rdoc, "key_hex": "41" }));
+    let info = &a.session().get(pdfcraft_engine::DocId(rdoc)).unwrap().info;
+    assert_eq!(info.portfolio.as_ref().and_then(|p| p.initial), None, "deleted /D (A) must not select <FEFF0041>");
+    assert!(a.call("link_open", &json!({ "doc": rdoc, "page": 1, "index": 1 })).is_err(), "exact GoToE /N (A) must not fall back to <FEFF0041>");
+    let opened = ok(&mut a, "link_open", json!({ "doc": rdoc, "page": 1, "index": 2 }));
+    assert_eq!(opened["document"]["pages"], 2, "GoToE /N <FEFF0041> still opens second.pdf");
+}
+
+#[test]
 fn fdf_nested_comment_values_survive_export_import_and_save_through_tools() {
     use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, write_full};
     use std::sync::Arc;

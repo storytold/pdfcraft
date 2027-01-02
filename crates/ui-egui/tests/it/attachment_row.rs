@@ -353,6 +353,121 @@ fn same_decoded_key_attachments_save_describe_and_delete_independently_in_the_pa
     assert!(menu.query_by_label("Delete attachment").is_none());
 }
 
+#[test]
+fn deleting_file_attachment_annotation_does_not_reuse_its_tab_for_the_next_annotation() {
+    let session = pdfcraft_engine::Session::new();
+    let one_page = Arc::unwrap_or_clone(session.create_blank(200.0, 200.0, 1).unwrap());
+    let two_pages = Arc::unwrap_or_clone(session.create_blank(200.0, 200.0, 2).unwrap());
+    let stream = |data: &[u8]| [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [7 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [8 0 R] >>".to_vec(),
+        stream(&one_page),
+        stream(&two_pages),
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /FS << /Type /Filespec /F (first.pdf) /UF (first.pdf) /EF << /F 5 0 R >> >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [40 10 60 30] /FS << /Type /Filespec /F (second.pdf) /UF (second.pdf) /EF << /F 6 0 R >> >> >>".to_vec(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut h = harness_with_pdf(pdf);
+    let parent_id = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+
+    // Open first.pdf (annotation page 0, index 0).
+    h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2);
+    assert_eq!(h.state().active, Some(1));
+    assert_eq!(h.state().session.get(h.state().views[1].id).unwrap().info.pages.len(), 1);
+
+    // Return to parent and delete page 0 so second.pdf shifts from (page 1, index 0) to (page 0, index 0).
+    h.state_mut().active = Some(0);
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0] }));
+    h.run_steps(2);
+    assert_eq!(h.state().session.get(parent_id).unwrap().info.attachments.len(), 1);
+    assert_eq!(h.state().session.get(parent_id).unwrap().info.attachments[0].name, "second.pdf");
+
+    // Opening second.pdf must open a new tab for second.pdf rather than selecting first.pdf's tab.
+    h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 3, "second.pdf must open its own tab instead of reusing first.pdf's tab");
+    assert_eq!(h.state().active, Some(2));
+    assert_eq!(h.state().session.get(h.state().views[2].id).unwrap().info.pages.len(), 2);
+
+    // While the parent stays unchanged, opening second.pdf again still focuses its existing tab.
+    h.state_mut().active = Some(0);
+    h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 3);
+    assert_eq!(h.state().active, Some(2));
+}
+
+#[test]
+fn duplicate_raw_key_attachments_refuse_delete_and_describe_in_the_panel() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R (A) 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (first.txt) /UF (first.txt) /Desc (First desc) /EF << /F 4 0 R >> >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (second.txt) /UF (second.txt) /Desc (Second desc) /EF << /F 6 0 R >> >>".to_vec(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut h = harness_with_pdf(pdf);
+    right_click(&mut h, "second.txt");
+    h.get_by_role(egui::accesskit::Role::Menu).get_by_label("Delete attachment").click();
+    h.run_steps(3);
+    {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        assert_eq!(doc.info.attachments.len(), 2, "refused duplicate-key delete must keep both attachments");
+        assert!(!doc.dirty);
+    }
+
+    right_click(&mut h, "second.txt");
+    h.get_by_role(egui::accesskit::Role::Menu).get_by_label("Edit description").click();
+    h.run_steps(2);
+    let description = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Description");
+    description.click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    description.type_text("Overwritten");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert_eq!(doc.info.attachments[0].description.as_deref(), Some("First desc"));
+    assert_eq!(doc.info.attachments[1].description.as_deref(), Some("Second desc"));
+    assert!(!doc.dirty);
+}
+
 /// Where the attachment named `label` shows in the panel: the lowest text with that name, below
 /// a tab of the same name once the attachment is open. The row's accessible name is its name
 /// followed by its details.
