@@ -104,6 +104,11 @@ impl PdfCraftApp {
             self.offer_clip_content(pasted);
         }
         let id = fired.command.id.as_str();
+        // The default keymap lets modified shortcuts through during typing.
+        // Switching tools would also commit a paragraph open in Edit text.
+        if id == "edit.snapshot" && fired.source == craft::ui::runtime::commands::FireSource::Key && crate::menus::text_editing(ctx) {
+            return;
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
@@ -944,8 +949,12 @@ impl PdfCraftApp {
             "comment.summarize" => self.open_summarize(ctx),
             "edit.column_select" => self.quick_tool = crate::QuickTool::ColumnSelect,
             "edit.snapshot" => {
-                self.quick_tool = crate::QuickTool::Snapshot;
-                self.notify_tr("Drag a rectangle around the area to copy");
+                if self.quick_tool == crate::QuickTool::Snapshot {
+                    self.quick_tool = crate::QuickTool::Select;
+                } else {
+                    self.quick_tool = crate::QuickTool::Snapshot;
+                    self.notify_tr("Drag a rectangle around the area to copy");
+                }
             }
             "comment.copy" => {
                 let Some(i) = active else { return Some(false) };

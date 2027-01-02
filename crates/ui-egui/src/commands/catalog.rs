@@ -56,7 +56,8 @@ fn kind_of(id: &str) -> CommandKind {
         "view.layout.single" | "view.layout.two_up" => CommandKind::Radio { group: Some("layout".into()) },
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
         id if menus::is_panel_command(id) => CommandKind::Radio { group: Some("panel".into()) },
-        "view.continuous"
+        "edit.snapshot"
+        | "view.continuous"
         | "view.page_gaps"
         | "view.layout.cover"
         | "view.full_screen"
@@ -269,6 +270,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
 fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
     let view = app.active.and_then(|i| app.views.get(i)).map(|v| &v.view);
     Some(match command.id.as_str() {
+        "edit.snapshot" => app.quick_tool == crate::QuickTool::Snapshot,
         "view.layout.single" => view.is_some_and(|v| v.display == PageDisplay::Single),
         "view.layout.two_up" => view.is_some_and(|v| v.display == PageDisplay::TwoUp),
         "view.continuous" => view.is_some_and(|v| v.continuous),
