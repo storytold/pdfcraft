@@ -203,8 +203,7 @@ impl DocView {
 
     /// The centre of the current match in page points on its displayed page (from the top-left
     /// corner, after the view rotation), where the page view's go-to point takes it.
-    fn match_centre(&self) -> Option<Point> {
-        let m = self.find.as_ref()?.matches.current_match()?;
+    pub(super) fn match_centre(&self, m: &FindMatch) -> Option<Point> {
         let glyphs = self.session.texts.get(&m.page)?.glyphs.get(m.range.clone())?;
         let [x0, y0, x1, y1] = glyphs.iter().map(|g| g.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
         let &(w, h) = self.page_sizes.get(m.page).filter(|(w, h)| *w > 0.0 && *h > 0.0)?;
@@ -225,7 +224,8 @@ impl DocView {
         // destination's rectangle is: a page wider or taller than the window no longer leaves it
         // off to one side or near an edge.
         // Finite only: a hostile page's glyphs can span -inf..inf, and NaN survives `clamp`.
-        if let Some(centre) = self.match_centre().filter(|c| c.x.is_finite() && c.y.is_finite()) {
+        let current = self.find.as_ref().and_then(|f| f.matches.current_match());
+        if let Some(centre) = current.and_then(|m| self.match_centre(m)).filter(|c| c.x.is_finite() && c.y.is_finite()) {
             self.view.go_to_point(page, centre, (0.5, 0.5));
         } else {
             // The match line's top, centred on that axis alone (a NaN axis keeps its offset).

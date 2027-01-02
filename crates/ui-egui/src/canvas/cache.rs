@@ -89,6 +89,7 @@ impl DocView {
         self.session.text.selection = None;
         self.session.marks_waiting = None;
         self.session.all_text = false;
+        self.tracking = None;
         // A content change is not reader navigation: keep the automatic anchor so the
         // re-extracted layers still follow it, and keep `follow_ended` so a reader who already
         // took over stays in control. `document_changed` clamps `current`; if the view no longer
@@ -104,6 +105,9 @@ impl DocView {
     pub fn page_changed(&mut self, page: usize) {
         self.revisions.bump(page);
         self.session.texts.remove(&page);
+        if self.tracking.as_ref().and_then(|t| t.word.as_ref()).is_some_and(|w| w.page == page) {
+            self.tracking = None;
+        }
         self.session.text_failed.remove(&page);
         if let Some(queue) = &self.session.text_queue {
             let _dropped = queue.reprioritize(|key, priority| (*key != page).then_some(priority));
@@ -228,6 +232,10 @@ impl DocView {
             return;
         }
         let mut keep: HashSet<usize> = visible.iter().copied().collect();
+        if let Some(t) = &self.tracking {
+            keep.extend(t.waiting_page());
+            keep.extend(t.word.as_ref().map(|w| w.page));
+        }
         if let Some(s) = self.session.text.selection.as_ref() {
             keep.extend(s.pages());
         }

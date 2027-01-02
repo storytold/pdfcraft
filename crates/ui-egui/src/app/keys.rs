@@ -37,6 +37,11 @@ impl PdfCraftApp {
             && view.escape_closes_find()
         {
             view.find = None;
+        } else if let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
+            && !view.presenting()
+            && view.tracking.is_some()
+        {
+            view.tracking = None;
         } else if self.full_screen() && self.full_screen_escape_exits && self.combine_tab.preview.is_none() {
             self.set_full_screen(false);
         } else if !matches!(self.quick_tool, QuickTool::Select | QuickTool::Hand) && self.combine_tab.preview.is_none() {

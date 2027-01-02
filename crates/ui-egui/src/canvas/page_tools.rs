@@ -97,6 +97,7 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) preparing: bool,
     /// Full screen shows the pages: the presenter's keys reach it through the running tool.
     pub(crate) presenting: bool,
+    pub(crate) tracking: bool,
     /// The measuring units.
     pub(crate) units: crate::units::Unit,
     /// The user's navigation choices, which the Hand and Zoom tools read.
@@ -171,6 +172,8 @@ pub(crate) struct PageTool<'a> {
     released: bool,
     /// Full screen: the presenter's keys the tool took for it in this pass, applied after the run.
     presenting: bool,
+    tracking: bool,
+    word_step: Option<bool>,
     presenter_keys: Vec<(ToolKey, bool)>,
     /// Select with added content selected (Edit a PDF panel open): Delete removes it.
     content_delete: bool,
@@ -200,6 +203,7 @@ pub(crate) struct ToolFinish {
     pub(crate) refused: Option<String>,
     /// Full screen: a page key turned the page, forward when `true`.
     pub(crate) turn: Option<bool>,
+    pub(crate) word_step: Option<bool>,
     edit: Option<Edit>,
     camera_page: Option<usize>,
     sign_drawn: Option<(usize, [f64; 4])>,
@@ -438,6 +442,8 @@ pub(crate) fn page_tool<'a>(
         selects_text,
         released: false,
         presenting: cx.presenting,
+        tracking: cx.tracking,
+        word_step: None,
         presenter_keys: Vec::new(),
         content_delete,
         button_held: cx.button_held,
@@ -490,6 +496,7 @@ impl<'a> PageTool<'a> {
     pub(crate) fn finish(self) -> ToolFinish {
         let mut finish = ToolFinish {
             presenter_keys: self.presenter_keys,
+            word_step: self.word_step,
             text_tool: self.selects_text.then_some(self.tool),
             text_finished: self.released && self.selects_text,
             delete_content: self.delete_content,
@@ -693,6 +700,16 @@ impl CanvasTool for PageTool<'_> {
             return false;
         }
         if self.tool_mut().key(key, cx) {
+            return true;
+        }
+        // Let the active tool and focused editors take their arrows first.
+        if self.tracking
+            && !self.button_held
+            && let ToolKey::Nudge { direction, mods, .. } = key
+            && *mods == Mods::NONE
+            && direction.x != 0.0
+        {
+            self.word_step = Some(direction.x > 0.0);
             return true;
         }
         if self.content_delete && matches!(key, ToolKey::Delete { .. }) {
