@@ -409,17 +409,20 @@ pub(crate) enum Typed {
     Unknown,
 }
 
-/// Resolve box text against the page `labels` of a document of `count` pages: a label (as typed,
-/// else in another case), a position in parentheses ("(3)"), then a physical page number. A number
-/// past the end names the last page and zero or a negative number the first.
+/// Resolve box text against the page `labels` of a document of `count` pages: a label (exactly as
+/// typed, else with the text trimmed, else in another case), a position in parentheses ("(3)"),
+/// then a physical page number. A number past the end names the last page and zero or a negative
+/// number the first.
 pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typed {
     if count == 0 {
         return Typed::Unknown;
     }
     let t = typed.trim();
-    // A document can have both "i" and "I": the label as typed comes first.
-    let exact = labels.iter().position(|l| !l.is_empty() && l == t);
-    if let Some(p) = exact.or_else(|| labels.iter().position(|l| !l.is_empty() && l.eq_ignore_ascii_case(t))) {
+    // A document can have both "i" and "I", and a label can itself contain spaces: the label
+    // exactly as typed comes first, then the trimmed text, then the trimmed text in another case.
+    let find = |matches: &dyn Fn(&str) -> bool| labels.iter().position(|l| !l.is_empty() && matches(l));
+    let found = find(&|l| l == typed).or_else(|| find(&|l| l == t)).or_else(|| find(&|l| l.eq_ignore_ascii_case(t)));
+    if let Some(p) = found {
         return if p < count { Typed::Page(p) } else { Typed::Unknown };
     }
     let number = pdfcraft_engine::print::position(t).or_else(|| {
@@ -469,6 +472,11 @@ mod tests {
         let both = labels(&["i", "ii", "I", "II"]);
         assert_eq!(resolve_typed("I", &both, 4), Typed::Page(2));
         assert_eq!(resolve_typed("ii", &both, 4), Typed::Page(1));
+        // A label with spaces is found as typed before its trimmed, case-folded look-alike.
+        let spaced = labels(&[" a", " A", "a", "b"]);
+        assert_eq!(resolve_typed(" A", &spaced, 4), Typed::Page(1));
+        assert_eq!(resolve_typed(" a", &spaced, 4), Typed::Page(0));
+        assert_eq!(resolve_typed("A", &spaced, 4), Typed::Page(2));
         // The label "2" belongs to the last page, not to the second.
         assert_eq!(resolve_typed("2", &roman, 4), Typed::Page(3));
         assert_eq!(resolve_typed("(2)", &roman, 4), Typed::Page(1));
