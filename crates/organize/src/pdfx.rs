@@ -46,7 +46,7 @@ impl PrintStandard {
             .map(|oi| {
                 let oi = doc.resolve(oi);
                 let d = oi.as_dict();
-                let kind = d.and_then(|d| d.name(b"S")).unwrap_or_default().to_vec();
+                let kind = d.and_then(|d| d.get(b"S")).and_then(|s| doc.resolve(s).as_name().map(<[u8]>::to_vec)).unwrap_or_default();
                 let id = d.and_then(|d| d.get(b"OutputConditionIdentifier")).and_then(|v| doc.resolve(v).as_string().map(|s| s.bytes.clone()));
                 let profile = d.and_then(|d| d.get(b"DestOutputProfile")).map(|p| doc.resolve(p)).and_then(|p| match &*p {
                     // Undecodable: compare the bytes as stored.

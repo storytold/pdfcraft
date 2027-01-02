@@ -5930,3 +5930,20 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+#[test]
+fn combine_compares_resolved_output_intent_types() {
+    // Synthetic printing conditions and profile bytes (no external ICC or document).
+    let direct = doc_x4("FOGRA39", "icc-sample");
+    let mut indirect = doc_x4("FOGRA39", "icc-sample");
+    let kind = indirect.add(Object::name("GTS_PDFX"));
+    indirect.update_dict(ObjRef::new(7, 0), |d| d.set(b"S".to_vec(), Object::Ref(kind))).unwrap();
+    let combined = full_roundtrip(&combine(&[("a", &direct), ("b", &indirect)]).unwrap());
+    assert_eq!(pdfx_of(&combined).intents, pdfx_of(&direct).intents);
+    assert_eq!(pdfx_of(&combined).version, pdfx_of(&direct).version);
+    let mut different = doc_x4("FOGRA39", "icc-sample");
+    let other = different.add(Object::name("GTS_PDFA1"));
+    different.update_dict(ObjRef::new(7, 0), |d| d.set(b"S".to_vec(), Object::Ref(other))).unwrap();
+    let combined = full_roundtrip(&combine(&[("a", &indirect), ("b", &different)]).unwrap());
+    assert_eq!(pdfx_of(&combined), Pdfx::default());
+}
