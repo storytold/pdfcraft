@@ -4783,8 +4783,8 @@ milestone = "M6"
 status = "partial"
 commands = ["form.fields"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/af.rs::common_button_scripts_are_recognised", "crates/ui-egui/tests/it/javascript.rs::button_scripts_run_and_alert"]
-notes = "Reset form, Named (print, page navigation), URI, Go to, and any JavaScript (run in the sandboxed engine); submit explained, not sent"
+evidence = ["crates/js/src/tests.rs::button_layout_constants_are_available_to_scripts", "crates/js/src/tests.rs::button_layout_globals_allow_script_assignments", "crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/af.rs::common_button_scripts_are_recognised", "crates/ui-egui/tests/it/javascript.rs::button_scripts_run_and_alert"]
+notes = "The position, scaleHow and scaleWhen globals are writable and their numeric constants are read-only. Setting button layouts from scripts remains unsupported. Reset form, Named (print, page navigation), URI, Go to, and any JavaScript (run in the sandboxed engine); submit explained, not sent"
 
 [[feature]]
 id = "form.field-navigation"
