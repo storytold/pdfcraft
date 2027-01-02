@@ -521,6 +521,7 @@ fn layout_option_rejects_typos() {
     let mut h = harness(&[]);
     assert!(h.set_option("layout", "singel").is_err());
     assert!(h.set_option("default-layout", "bogus").is_err());
+    assert!(!h.state().view_defaults_explicit, "a refused default affirms nothing");
     assert!(h.set_option("cover", "maybe").is_err());
     assert_eq!(h.state().views[0].view.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
     assert!(h.state().views[0].continuous(), "a rejected typo leaves the default display unchanged");
@@ -720,19 +721,53 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
-/// #5985: saving Preferences with the Default page display unchanged still makes it the
-/// reader's choice, so a saved default that matches the factory one (continuous
-/// scrolling) stands over a document's own layout from then on.
+/// #5985: saving an unrelated Preferences setting does not make the Default page
+/// display the reader's choice, even with OK. Picking the display itself does, even
+/// picking the factory value already shown, so that reader's choice registers without
+/// having to change it away and back.
 #[test]
-fn saving_preferences_with_the_default_unchanged_makes_it_the_readers_choice() {
+fn an_unrelated_preferences_ok_does_not_affirm_the_default_but_repicking_it_does() {
     let mut h = harness(&[]);
+    let shadows = h.state().show_page_edge_shadows;
     assert!(!h.state().view_defaults_explicit, "no choice recorded yet");
     assert!(h.state().view_defaults.continuous, "the factory default");
     assert!(h.execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_page(&mut h, "Appearance");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").click();
+    h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    assert!(h.state().view_defaults_explicit, "saving affirms the display as shown");
+    assert_ne!(h.state().show_page_edge_shadows, shadows, "the unrelated edit was saved");
+    assert!(!h.state().view_defaults_explicit, "an unrelated OK affirms no display");
+    // Picking the display already shown, and committing it with OK, is the choice.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    pick_in_documents_preferences(&mut h, "Default page display", "Single page");
+    assert!(h.state().view_defaults_explicit, "re-picking the shown display affirms it");
+    assert_eq!(h.state().view_defaults.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
+    assert!(h.state().view_defaults.continuous);
+}
+
+/// #5985: picking a Default page display and backing out with Escape commits nothing,
+/// so the pick is dropped with the draft and the default stays unchosen.
+#[test]
+fn picking_a_default_then_backing_out_does_not_affirm_it() {
+    let mut h = harness(&[]);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    crate::support::preferences_page(&mut h, "Documents and view");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Continuous scrolling").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Continuous scrolling").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("OK").is_none(), "Escape closed Preferences");
+    assert!(h.state().view_defaults.continuous, "the uncommitted pick was dropped");
+    assert!(!h.state().view_defaults_explicit, "an uncommitted pick affirms nothing");
 }
 
 /// Backing out of Preferences with Escape confirms nothing, so the default stays
@@ -824,28 +859,28 @@ fn always_use_my_default_does_not_make_the_imposed_display_a_document_choice() {
     assert!(!h.state().always_default_view);
     assert!(h.state().views[1].continuous());
     assert!(!h.state().views[1].display_chosen);
+    assert!(!h.state().view_defaults_explicit, "toggling Always picks no display");
     h.state_mut().close_tab(1);
     assert_eq!(h.state().last_views.len(), 1);
     assert!(!h.state().last_views[0].display_chosen, "the remembered display is the default's, not the document's");
-    // A later default change, made with the document closed, applies on reopen.
-    h.state_mut().view_defaults.continuous = false;
+    // A later default pick, made with the document closed, applies on reopen.
+    h.set_option("default-continuous", "off").unwrap();
     h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path), PAGES.to_vec()).expect("reopens");
     let v = h.state().views.last().expect("the reopened document");
     assert!(!v.continuous(), "the later default applies over the unchosen remembered display");
 }
 
-/// #5985: an OK confirms the Default page display as shown, but a later change to
-/// that display taken with Apply is a new, unconfirmed default: backing out with
-/// Escape leaves it unchosen, so a document's own layout still wins over it.
+/// #5985: taking a Default page display change with Apply affirms it there and then.
+/// Closing Preferences afterwards, dropping a later unrelated edit with Escape, and
+/// reopening for an unrelated OK all leave the affirmation standing, so a document
+/// asking for single pages opens with the affirmed continuous default.
 #[test]
-fn a_default_change_applied_without_ok_is_unconfirmed_until_the_next_ok() {
-    let mut h = harness(&[("default-continuous", "off")]);
-    assert!(h.execute("app.preferences"));
-    h.run_steps(3);
-    h.get_by_label("OK").click();
-    h.run_steps(3);
-    assert!(h.state().view_defaults_explicit, "OK affirmed the default as shown");
-    // A later session changes the display, takes it with Apply, then backs out with Escape.
+fn a_default_change_taken_with_apply_is_affirmed_when_preferences_closes() {
+    let mut h = harness(&[]);
+    // A saved default nobody picked: single pages, no continuous scrolling.
+    h.state_mut().view_defaults.continuous = false;
+    assert!(!h.state().view_defaults_explicit, "no choice recorded yet");
+    let shadows = h.state().show_page_edge_shadows;
     assert!(h.execute("app.preferences"));
     h.run_steps(3);
     crate::support::preferences_page(&mut h, "Documents and view");
@@ -856,16 +891,56 @@ fn a_default_change_applied_without_ok_is_unconfirmed_until_the_next_ok() {
     h.get_by_label("Apply").click();
     h.run_steps(3);
     assert!(h.state().view_defaults.continuous, "Apply took the edit");
+    assert!(h.state().view_defaults_explicit, "Apply affirmed the picked display");
+    // A later unrelated edit dropped with Escape withdraws nothing the Apply affirmed.
+    crate::support::preferences_page(&mut h, "Appearance");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").click();
+    h.run_steps(2);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.query_by_label("OK").is_none(), "Escape closed Preferences");
-    assert!(!h.state().view_defaults_explicit, "the changed default was never confirmed");
-    // So a document asking for single pages opens that way, over the unconfirmed default.
+    assert_eq!(h.state().show_page_edge_shadows, shadows, "Escape dropped the unrelated edit");
+    assert!(h.state().view_defaults_explicit, "the Apply affirmation stands");
+    // Reopening and confirming with nothing picked leaves it standing too.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().view_defaults_explicit, "an unrelated OK withdraws nothing");
+    // So a document asking for single pages opens with the affirmed default.
     let single = String::from_utf8_lossy(PAGES).replace("/Type /Catalog /Pages", "/Type /Catalog /PageLayout /SinglePage /Pages").into_bytes();
     let ctx = h.ctx.clone();
     h.state_mut().open_bytes(&ctx, "single.pdf", None, single).expect("opens");
     let v = h.state().views.last().expect("the document");
-    assert!(!v.continuous(), "the document's layout wins over an unconfirmed default");
+    assert!(v.continuous(), "the affirmed default stands over the document's layout");
+}
+
+/// #5985: naming the default through a control option picks it, as in Preferences,
+/// even naming the value already standing. The pick is saved with the settings, so
+/// after a restart the restored default still stands over a document's own layout.
+#[test]
+fn a_control_option_default_is_deliberate_after_a_restart() {
+    let mut h = harness(&[]);
+    assert!(!h.state().view_defaults_explicit, "no choice recorded yet");
+    h.set_option("default-layout", "single").unwrap();
+    h.set_option("default-continuous", "on").unwrap();
+    assert!(h.state().view_defaults_explicit, "naming the default picks it");
+    let saved = h.state().settings_snapshot();
+    let mut fresh = crate::control::new_app();
+    fresh.set_option(&egui::Context::default(), "language", "en").unwrap();
+    fresh.apply_settings(&saved);
+    assert!(fresh.view_defaults_explicit, "the pick survives a restart");
+    assert_eq!(fresh.view_defaults.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
+    assert!(fresh.view_defaults.continuous);
+    let single = String::from_utf8_lossy(PAGES).replace("/Type /Catalog /Pages", "/Type /Catalog /PageLayout /SinglePage /Pages").into_bytes();
+    fresh.open_bytes(&egui::Context::default(), "single.pdf", None, single).expect("opens");
+    assert!(fresh.views[0].continuous(), "the restored default stands over the document's layout");
+    // Naming another default afterwards is a new pick, not a withdrawal.
+    fresh.set_option(&egui::Context::default(), "default-continuous", "off").unwrap();
+    assert!(!fresh.view_defaults.continuous);
+    assert!(fresh.view_defaults_explicit, "the new pick is deliberate too");
 }
 
 /// #5985: splitting a presenting view gives the twin the display saved before full
