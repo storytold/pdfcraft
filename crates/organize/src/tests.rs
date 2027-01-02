@@ -5930,3 +5930,30 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+/// Original synthetic fixture: an action's required `/S` name may be indirect.
+#[test]
+fn initial_view_resolves_indirect_goto_subtype_and_destination_values() {
+    use crate::view::Magnification;
+    for indirect_action in [false, true] {
+        let mut doc = open(fixture());
+        let root = doc.root().unwrap();
+        let page3 = walk(&doc).unwrap()[2].0;
+        let subtype = doc.add(Object::name("GoTo"));
+        let kind = doc.add(Object::name("XYZ"));
+        let zoom = doc.add(Object::Real(2.0));
+        let destination = doc.add(Object::Array(vec![Object::Ref(page3), Object::Ref(kind), Object::Null, Object::Null, Object::Ref(zoom)]));
+        let mut action = pdfcraft_cos::Dict::new();
+        action.set(b"S".to_vec(), Object::Ref(subtype));
+        action.set(b"D".to_vec(), Object::Ref(destination));
+        let action = if indirect_action { Object::Ref(doc.add(action)) } else { Object::Dict(action) };
+        doc.update_dict(root, |c| c.set(b"OpenAction".to_vec(), action.clone())).unwrap();
+        let view = crate::initial_view(&doc);
+        assert_eq!((view.page, view.magnification), (2, Magnification::Percent(200.0)));
+        crate::set_initial_view(&mut doc, &crate::InitialView { hide_toolbar: true, ..view }).unwrap();
+        assert_eq!(open_action(&doc), Some(action));
+        crate::set_initial_view(&mut doc, &crate::InitialView::default()).unwrap();
+        assert_eq!(open_action(&doc), None);
+        assert_eq!(crate::initial_view(&save_and_reopen(&doc)).page, 0);
+    }
+}
