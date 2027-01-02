@@ -199,11 +199,55 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// In an edit picture both S and s accept a minus or a plus (XFA 3.3 pp. 1177–1178).
+/// Move a trailing sign only on a complete match. Work on the digits directly so
+/// that a long identifier or a high precision amount never goes through a float.
+fn signed_edit(tpl: Option<&Template>, som: &str, text: &str) -> Option<String> {
+    if text.len() > 128 {
+        return None;
+    }
+    let digits = text.strip_suffix(['+', '-'])?;
+    let field = super::template_field(tpl?, som)?;
+    if field.ui != crate::model::Ui::NumericEdit || field.data_picture.is_some() {
+        return None;
+    }
+    let picture = field.picture.as_deref()?;
+    if picture.len() > 128 {
+        return None;
+    }
+    let mask = picture.strip_prefix("num(en_US){")?.strip_suffix('}')?.strip_suffix(['S', 's'])?;
+    let (whole, fraction, slots) = match (digits.split_once('.'), mask.split_once('.')) {
+        (None, None) => (digits, "", mask),
+        (Some((w, f)), Some((left, right))) if !f.is_empty() && f.len() == right.len() && right.bytes().all(|b| b == b'9') => (w, f, left),
+        _ => return None,
+    };
+    let required = slots.trim_start_matches('z');
+    if required.is_empty()
+        || !required.bytes().all(|b| b == b'9')
+        || !(required.len()..=slots.len()).contains(&whole.len())
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    let mut result = String::new();
+    if text.ends_with('-') && !(whole.is_empty() && fraction.is_empty()) {
+        result.push('-');
+    }
+    result.push_str(if whole.is_empty() { "0" } else { whole });
+    if !fraction.is_empty() {
+        result.push('.');
+        result.push_str(fraction);
+    }
+    Some(result)
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // Read the datasets once, only for a field that may need its stored spelling.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -225,7 +269,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => t.clone(),
+                None => signed_edit(tpl, &som, t)
+                    .filter(|_| data().as_ref().and_then(|d| d.text_at(&path)) != Some(t.as_str()))
+                    .unwrap_or_else(|| t.clone()),
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
