@@ -43,6 +43,7 @@ mod rename_ink;
 mod signing;
 mod spots_to_process;
 mod text_cache;
+mod themes;
 mod tools;
 mod unembed_fonts;
 
@@ -92,6 +93,8 @@ struct OcrReview {
 pub struct Automation {
     session: Session,
     root: Option<PathBuf>,
+    suite_themes: bool,
+    session_themes: Option<Box<craft::theme_store::Store>>,
     /// The read and write folders of `--automation-read-root` / `--automation-write-root`.
     roots: Option<Arc<file_access::AutomationRoots>>,
     /// Synchronous renderers, rebuilt when a document's working bytes change.
@@ -126,6 +129,8 @@ impl Automation {
         Self {
             session: Session::new(),
             root: None,
+            suite_themes: false,
+            session_themes: None,
             roots: None,
             renderers: HashMap::new(),
             texts: TextCache::default(),

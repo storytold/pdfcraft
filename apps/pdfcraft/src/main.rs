@@ -800,6 +800,7 @@ fn app_creator<'a>(
         let settings = pdfcraft_ui_egui::settings::open();
         app.apply_settings(settings.get());
         app.attach_settings(settings);
+        app.attach_themes(&cc.egui_ctx);
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
             window_placement::restore(window, cc.storage, cc.egui_ctx.zoom_factor());

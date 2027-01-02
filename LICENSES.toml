@@ -16,7 +16,21 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "c0cd7347f4c596dc01ac7fdc4aca323b6ba97385eb399bc5dd40e460bacf247d"
+sha256 = "43d6a694752ef3aa28221a4ed43dae13980d8567e9bd591d091a5fdab463d98a"
+
+[[document]]
+source = "docs/licenses/LICENSE-catppuccin.txt"
+licences = ["MIT"]
+destination = "docs/licenses/LICENSE-catppuccin.txt"
+sha256 = "814096d2c34cc216c624738a49356f32b7237733b4f7edb0685f4e50ef5074ba"
+origin = "https://github.com/catppuccin/catppuccin/tree/d09787dd98ca6fba08af5ef2ae94a7e09f17daca"
+
+[[document]]
+source = "docs/licenses/LICENSE-solarized.txt"
+licences = ["MIT"]
+destination = "docs/licenses/LICENSE-solarized.txt"
+sha256 = "f756784d458073b04f09d81fca4de14f17cc1e1a10cf7a082d6e8979909d85c4"
+origin = "https://github.com/altercation/solarized/tree/62f656a02f93c5190a8753159e34b385588d5ff3"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"

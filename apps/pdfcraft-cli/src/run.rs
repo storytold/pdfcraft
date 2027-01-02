@@ -114,7 +114,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
     if report && flag(args, "--script").is_none() {
         return Err("run: --report needs --script".to_string().into());
     }
-    let mut auto = automation(args)?;
+    let mut auto = automation(args)?.with_suite_themes();
     if let Some(script) = flag(args, "--script") {
         let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
         let steps: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;

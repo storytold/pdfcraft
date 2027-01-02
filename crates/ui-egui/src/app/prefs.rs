@@ -85,23 +85,96 @@ impl PdfCraftApp {
         self.animation_effects = motion;
     }
 
-    /// The suite as Preferences ▸ Appearance shows it: the app's own mode and motion over the
-    /// in-memory suite's themes. `None` only if PdfCraft's id did not have the form of an app id.
+    pub(super) fn theme_follow(client: craft::theme_store::SuiteClient) -> Option<craft::ui::shell::SuiteFollow> {
+        use craft::theme::{AppDefaults, AppId, ComponentSet, Size, ThemeId, ThemePair};
+        use craft::ui::shell::{Follows, SuiteFollow};
+        let defaults = AppDefaults {
+            theme: ThemePair::same(ThemeId::parse("craft.graphite").ok()?),
+            mode: ModeChoice::System,
+            size: Size::Comfortable,
+            sizes: Default::default(),
+            set: ComponentSet::Productivity,
+        };
+        Some(SuiteFollow::new(client, AppId::parse(crate::APP_INFO.id).ok()?, defaults).follows(Follows::Theme))
+    }
+
+    /// Only the desktop entry point opts into the on-disk library. Embedded test apps stay isolated.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attach_themes(&mut self, ctx: &egui::Context) {
+        use craft::theme_store::{SuiteClient, SuiteDir, SuiteWatch};
+        let dir = if let Some(root) = settings::nightly_profile_root() {
+            SuiteDir::at(root.join("themes"))
+        } else if let Some(root) = settings::portable_dir() {
+            SuiteDir::at(root.join("themes"))
+        } else {
+            SuiteDir::resolve(false)
+        };
+        let ctx = ctx.clone();
+        self.suite = Self::theme_follow(SuiteClient::new(SuiteWatch::start(dir, move || ctx.request_repaint())));
+    }
+
+    pub(super) fn sync_themes(&mut self) {
+        let Some(suite) = self.suite.as_mut() else { return };
+        let was_failed = suite.client().failure().is_some();
+        let was_conflicted = suite.client().conflict().is_some();
+        if !suite.sync() {
+            return;
+        }
+        let client = suite.client();
+        // Keep the failed operation in the client so Appearance can offer Retry.
+        let mut failed = !was_failed && client.failure().is_some();
+        let conflict = !was_conflicted && client.conflict().is_some();
+        let snapshot = client.snapshot();
+        self.preset_imports.retain(|id| {
+            if let Some(result) = snapshot.result(*id) {
+                failed |= result.is_err();
+                return false;
+            }
+            // As in SuiteClient, a request older than the retained results has already run.
+            // Appearance offers installation again for any presets missing from the index.
+            snapshot.results.first().is_none_or(|(oldest, _)| oldest <= id)
+        });
+        if failed {
+            self.notify_tr("Could not save the theme. Check the theme folder and try again in Appearance.");
+        } else if conflict {
+            self.notify_tr("The theme changed elsewhere. Review the change in Appearance.");
+        }
+    }
+
+    pub(crate) fn install_presets(&mut self) {
+        use craft::theme_store::Op;
+        let Some(suite) = &self.suite else { return };
+        if !self.preset_imports.is_empty() {
+            return;
+        }
+        for preset in pdfcraft_platform::theme_presets::PRESETS {
+            if suite.client().snapshot().index.iter().any(|entry| entry.theme.id.as_str() == preset.id) {
+                continue;
+            }
+            let bytes = preset.document().to_string().into_bytes().into();
+            self.preset_imports.push(suite.client().watch().request(Op::Import { bytes, as_copy: false, show_in_apps: true }));
+        }
+    }
+
     pub(crate) fn suite_view(&self) -> Option<craft::theme_store::SuiteView> {
-        let app = craft::theme::AppId::parse(crate::APP_INFO.id).ok()?;
-        let mut view = self.suite.app_view(&app);
+        let mut view = self.suite.as_ref()?.view();
         view.shown.mode = Some(self.theme_preference);
         view.shown.motion = Some(self.animation_effects);
         Some(view)
     }
 
-    /// Applies what the Appearance page changed to the app's own settings.
-    pub(crate) fn apply_selection(&mut self, change: craft::theme_store::SelectionChange) {
-        if let Some(mode) = change.mode {
+    /// Only commit the palette slots on Apply or OK. The shared store merges per-app changes.
+    pub(crate) fn apply_selection(&mut self, mut change: craft::theme_store::SelectionChange) {
+        if let Some(mode) = change.mode.take() {
             self.set_theme_preference(mode);
         }
-        if let Some(motion) = change.motion {
+        if let Some(motion) = change.motion.take() {
             self.set_motion(motion);
+        }
+        if !change.is_empty()
+            && let Some(suite) = self.suite.as_mut()
+        {
+            suite.choose(change);
         }
     }
 
@@ -691,5 +764,99 @@ impl PdfCraftApp {
             let certs = pems.iter().filter_map(|p| pdfcraft_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
             self.apply_trusted_certificates(certs);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn theme_changes_from_another_store_reach_the_active_mode() {
+    use craft::theme::{AppId, ThemeId};
+    use craft::theme_store::{Op, Scope, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = SuiteDir::at(temp.path());
+    let open = || Store::open(&dir, StoreOptions::new("test"));
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::new(&ctx);
+    app.suite = PdfCraftApp::theme_follow(SuiteClient::new(SuiteWatch::inline(open(), || {})));
+    app.set_theme_preference(ModeChoice::Dark);
+    let initial = app.root_env(&ctx).theme_id().clone();
+    app.install_presets();
+    app.sync_themes();
+    assert!(app.preset_imports.is_empty());
+    let mut cli = open();
+    let ocean = cli.theme(&ThemeId::parse("ocean").unwrap()).unwrap();
+    app.apply_selection(SelectionChange::pick_theme(&ocean));
+    app.sync_themes();
+    assert_eq!(app.root_env(&ctx).theme_id(), &ocean.id);
+    cli.load_selection().unwrap();
+    let selection = cli.accepted().clone();
+    let forest = cli.theme(&ThemeId::parse("forest").unwrap()).unwrap();
+    let scope = Scope::App(AppId::parse(crate::APP_INFO.id).unwrap());
+    cli.update(&selection, scope, SelectionChange::pick_theme(&forest)).unwrap();
+    app.suite.as_ref().unwrap().client().watch().request(Op::Rescan);
+    app.sync_themes();
+    assert_eq!(app.root_env(&ctx).theme_id(), &forest.id);
+    app.set_theme_preference(ModeChoice::Light);
+    assert_eq!(app.root_env(&ctx).theme_id(), &initial);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn failed_theme_selection_can_be_retried_after_the_folder_is_repaired() {
+    use craft::theme::ThemeId;
+    use craft::theme_store::{SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("suite");
+    let dir = SuiteDir::at(&path);
+    let store = Store::open(&dir, StoreOptions::new("test"));
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::new(&ctx);
+    app.suite = PdfCraftApp::theme_follow(SuiteClient::new(SuiteWatch::inline(store, || {})));
+    app.set_theme_preference(ModeChoice::Light);
+    app.sync_themes();
+    let saved = temp.path().join("saved");
+    if path.is_dir() {
+        std::fs::rename(&path, &saved).unwrap();
+    }
+    std::fs::write(&path, "blocks the suite directory").unwrap();
+    let theme = ThemeId::parse("craft.studio").unwrap();
+    app.apply_selection(SelectionChange::theme_light(theme.clone()));
+    app.sync_themes();
+    let client = app.suite.as_mut().unwrap().client_mut();
+    assert!(client.failure().is_some());
+    std::fs::remove_file(&path).unwrap();
+    if saved.exists() {
+        std::fs::rename(saved, &path).unwrap();
+    }
+    client.retry();
+    app.sync_themes();
+    assert!(app.suite.as_ref().unwrap().client().failure().is_none());
+    assert_eq!(app.root_env(&ctx).theme_id(), &theme);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn an_evicted_preset_import_result_does_not_block_a_retry() {
+    use craft::theme_store::{Op, RESULTS_KEPT, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("suite");
+    std::fs::write(&root, "blocks the suite directory").unwrap();
+    let store = Store::open(&SuiteDir::at(&root), StoreOptions::new("test"));
+    let mut app = PdfCraftApp::new(&egui::Context::default());
+    app.suite = PdfCraftApp::theme_follow(SuiteClient::new(SuiteWatch::inline(store, || {})));
+    app.install_presets();
+    let watch = app.suite.as_ref().unwrap().client().watch();
+    assert!(watch.snapshot().result(app.preset_imports[0]).unwrap().is_err());
+    for _ in 0..RESULTS_KEPT {
+        watch.request(Op::Export(craft::theme::ThemeId::parse("ocean").unwrap()));
+    }
+    assert!(watch.snapshot().result(app.preset_imports[0]).is_none());
+    app.sync_themes();
+    std::fs::remove_file(&root).unwrap();
+    app.install_presets();
+    app.sync_themes();
+    let snapshot = app.suite.as_ref().unwrap().client().snapshot();
+    for preset in pdfcraft_platform::theme_presets::PRESETS {
+        assert!(snapshot.index.iter().any(|entry| entry.theme.id.as_str() == preset.id));
     }
 }
