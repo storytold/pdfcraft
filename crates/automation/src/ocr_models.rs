@@ -4,7 +4,7 @@ use pdfcraft_engine::ocr::addons::{DiscoveryNote, OcrModel, VerifyBudget, defaul
 
 use std::path::PathBuf;
 
-use super::{Args, Automation, Path, Result, Value, file_access, json};
+use super::{Args, Automation, Result, Value, file_access, json};
 
 impl Automation {
     /// Find add-ons under `folder` (or the default roots that exist), check each listed file's SHA-256
@@ -50,7 +50,7 @@ impl Automation {
     /// Each root resolved as a `folder` argument is, so a relative one (from `PDFCRAFT_MODELS`)
     /// is read inside the automation root rather than the working folder; refused ones are
     /// counted, not named.
-    fn resolve_roots(&self, roots: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+    pub(crate) fn resolve_roots(&self, roots: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
         let mut refused = 0usize;
         let resolved = roots
             .into_iter()
@@ -61,11 +61,6 @@ impl Automation {
             })
             .collect();
         (resolved, refused)
-    }
-
-    /// Whether `path` lies inside the automation read root (always, without roots).
-    fn readable(&self, path: &Path) -> bool {
-        self.resolve_for(&path.to_string_lossy(), file_access::Access::Read, true).is_ok()
     }
 
     fn model_json(&self, model: &OcrModel, budget: Option<&mut VerifyBudget>) -> Value {

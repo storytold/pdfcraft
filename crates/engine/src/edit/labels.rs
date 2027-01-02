@@ -23,6 +23,8 @@ pub const EDIT_LABELS: &[&str] = &[
     "Crop page",
     "Crop pages",
     "Set page boxes",
+    "Scale page",
+    "Scale pages",
     "Set page transitions",
     "Change Title",
     "Change Author",
@@ -37,6 +39,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Edit attachment description",
     "Add bookmark",
     "Rename bookmark",
+    "Rename ink",
     "Delete bookmark",
     "Move bookmark",
     "Set bookmark destination",
@@ -52,6 +55,12 @@ pub const EDIT_LABELS: &[&str] = &[
     "Measure radius",
     "Measure diameter",
     "Set measurement scale",
+    "Add measurement group",
+    "Rename measurement group",
+    "Delete measurement group",
+    "Move to measurement group",
+    "Set measurement group scale",
+    "Calibrate measurement group",
     "Add sticky note",
     "Add highlight",
     "Add underline",
@@ -122,6 +131,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Delete document JavaScript",
     "Edit document JavaScript",
     "Edit text",
+    "Delete text",
     "Prepare grouped text",
     "Load document font",
     "Move object",
@@ -202,6 +212,7 @@ impl Edit {
             Edit::ReplacePages { pages, .. } => plural("Replace page", "Replace pages", pages.len()),
             Edit::SetPageBox { pages, which: PageBox::Crop, .. } => plural("Crop page", "Crop pages", pages.len()),
             Edit::SetPageBox { .. } => Label::of("Set page boxes"),
+            Edit::ScalePages { pages, .. } => plural("Scale page", "Scale pages", pages.iter().collect::<std::collections::BTreeSet<_>>().len()),
             Edit::SetTransition { .. } => Label::of("Set page transitions"),
             // The four `/Info` keys PdfCraft itself offers get a wording of their own, so each can
             // be said in another language; any other key is the document's and goes in as it stands.
@@ -235,6 +246,14 @@ impl Edit {
                 pdfcraft_measure::Kind::Diameter => "Measure diameter",
             }),
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
+            Edit::MeasurementGroup(g) => Label::of(match g {
+                pdfcraft_measure::groups::GroupEdit::Add { .. } => "Add measurement group",
+                pdfcraft_measure::groups::GroupEdit::Rename { .. } => "Rename measurement group",
+                pdfcraft_measure::groups::GroupEdit::Delete { .. } => "Delete measurement group",
+                pdfcraft_measure::groups::GroupEdit::Assign { .. } => "Move to measurement group",
+                pdfcraft_measure::groups::GroupEdit::SetScale { .. } => "Set measurement group scale",
+                pdfcraft_measure::groups::GroupEdit::Calibrate { .. } => "Calibrate measurement group",
+            }),
             Edit::AddAnnotation(a) => Label::of(add_annotation(&a.shape)),
             Edit::AddCustomStamp { .. } => Label::of("Add stamp"),
             Edit::AddModel3d { .. } => Label::of("Add 3D model"),
@@ -284,9 +303,11 @@ impl Edit {
             Edit::SetCalculationOrder { .. } => Label::of("Set calculation order"),
             Edit::SetInitialView(_) => Label::of("Change initial view"),
             Edit::FixHairlines { .. } => Label::of("Fix hairlines"),
+            Edit::RenameInk { .. } => Label::of("Rename ink"),
             Edit::AddAttachment { name, .. } => Label::with("Attach {name}", name.as_str()),
             Edit::DeleteAttachment { key } => Label::with("Delete attachment {key}", key.as_str()),
             Edit::ConvertColours { .. } => Label::of("Convert colours"),
+            Edit::ConvertSpotsToProcess { .. } => Label::of("Convert spots to process"),
             Edit::EditAttachmentDescription { .. } => Label::of("Edit attachment description"),
             Edit::AutoTagText => Label::of("Automatically tag text"),
             Edit::SetAltText { .. } => Label::of("Set alternate text"),
@@ -295,6 +316,7 @@ impl Edit {
             Edit::MoveTag { .. } => Label::of("Move object"),
             Edit::MarkDecorative { .. } => Label::of("Mark figure as decorative"),
             Edit::MarkTagArtifact { .. } => Label::of("Mark content as artifact"),
+            Edit::MarkUntaggedArtifact { .. } => Label::of("Mark untagged content as artifacts"),
             Edit::LayoutTableToBlocks { .. } => Label::of("Change tag properties"),
             Edit::AddOcrText { .. } => Label::of("Recognize text"),
             Edit::EnhanceScan { .. } => Label::of("Enhance scanned file"),
@@ -303,9 +325,12 @@ impl Edit {
             // The level is the standard's own name ("PDF/A-2b"), so it goes in as it stands.
             Edit::ConvertPdfA { level } => Label::with("Save as {level}", level.label()),
             Edit::RemoveStandardId { standard } => Label::with("Remove {standard} identification", standard.label()),
+            Edit::UnembedFonts { .. } => Label::of("Unembed fonts"),
             Edit::SetFieldScript { name, .. } => Label::with("Edit script of {name}", name.as_str()),
             Edit::SetDocumentScript { script: None, .. } => Label::of("Delete document JavaScript"),
             Edit::SetDocumentScript { .. } => Label::of("Edit document JavaScript"),
+            // Deleting a selected paragraph rewrites its block with an empty string.
+            Edit::EditTextBlock { text, .. } if text.is_empty() => Label::of("Delete text"),
             Edit::EditTextLine { .. } | Edit::EditTextBlock { .. } => Label::of("Edit text"),
             Edit::PrepareText { .. } => Label::of("Prepare grouped text"),
             Edit::RegisterTextFont { .. } => Label::of("Load document font"),
@@ -326,6 +351,7 @@ impl Edit {
                 },
                 ImageEdit::RemoveCrop => "Remove crop",
                 ImageEdit::Ungroup => "Ungroup artwork",
+                ImageEdit::Opacity(_) => "Set opacity",
             }),
             Edit::AddHeaderFooter { replace: false, .. } => Label::of("Add header & footer"),
             Edit::AddHeaderFooter { .. } | Edit::UpdateHeaderFooter { .. } => Label::of("Update header & footer"),
@@ -337,6 +363,7 @@ impl Edit {
             Edit::RemoveMarks { kind: MarkKind::Watermark } => Label::of("Remove watermark"),
             Edit::RemoveMarks { kind: MarkKind::Background } => Label::of("Remove background"),
             Edit::RemoveMarks { kind: MarkKind::PrinterMarks } => Label::of("Remove printer marks"),
+            Edit::RemoveBates => Label::of("Remove Bates numbering"),
             Edit::AddPrinterMarks { .. } => Label::of("Add printer marks"),
             Edit::AddText { .. } => Label::of("Add text"),
             Edit::AddImage { .. } => Label::of("Add image"),
@@ -405,4 +432,24 @@ fn add_annotation(s: &Shape) -> &'static str {
 /// its own way, and `one` and `many` may differ in more than an "s".
 fn plural(one: &'static str, many: &'static str, n: usize) -> Label {
     Label::of(if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EDIT_LABELS, Edit};
+    use pdfcraft_measure::group_scale::{GroupScale, ScaleEntry, Unit};
+    use pdfcraft_measure::groups::GroupEdit;
+
+    /// Setting or calibrating a group's scale is undone under a wording the catalogues translate.
+    #[test]
+    fn group_scale_labels_are_listed_for_translation() {
+        let edits = [
+            GroupEdit::SetScale { group: 0, scale: GroupScale::default() },
+            GroupEdit::Calibrate { group: 0, entry: ScaleEntry::Ratio { paper: 1.0, real: 100.0, unit: Unit::Metre } },
+        ];
+        for e in edits {
+            let wording = Edit::MeasurementGroup(e).label().wording;
+            assert!(EDIT_LABELS.contains(&wording), "{wording:?} is not in EDIT_LABELS");
+        }
+    }
 }

@@ -4,8 +4,8 @@ An MCP client starts `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-re
 itself, as the command in its configuration; nothing starts it on its own. The server uses JSON
 lines on stdin/stdout, opens no port of its own, and stops on EOF. `--root` confines all reads and
 writes of the document tools, including commands invoked through the common tools. The window
-tools (`ui_*`, `control_call`) act in the open window, which holds them to the agent folders of its
-own settings, not to `--root` ([Agents in the open window](#agents-in-the-open-window)). Logs stay
+tools (`ui_*`, `control_call`) act in the open window under its own settings
+([Agents in the open window](#agents-in-the-open-window)). Logs stay
 on stderr. There are two
 setups: plain `pdfcraft-cli mcp` also reaches the open PdfCraft window while agents may use it
 ([In the open window](#in-the-open-window)), and `pdfcraft-cli mcp --headless` always works without
@@ -76,10 +76,15 @@ the next.
    ```
 
 The command finds the open window by itself, through the `agent-connection.json` file the window
-publishes in its settings folder. It checks the setting when the client starts it: turn agents
-on first, or restart the client after. While agents may not use PdfCraft, the same entry works as
-a session without a window, confined only by the `--root` or the folders the command is given
-(none in the entry above); [Without a window](#without-a-window) gives it folders.
+publishes in its settings folder. It checks consent as it routes requests. Without window consent, the normal entry requires
+explicit automation folders for a scoped session; it does not fall back to wider access.
+Older settings that contain only a Control Port do not grant consent.
+After enabling consent, restart the MCP client, especially if its session started with explicit roots.
+Save needed work before restarting: a restart ends the old process and discards its unsaved edits.
+With consent enabled, a common `--root` remains an additional document boundary: document paths
+must also be inside the read or write folder from Preferences. It does not replace those folders
+or turn off window tools. Explicit automation read/write roots still replace them as a pair.
+[Without a window](#without-a-window) gives a standalone session folders.
 
 ### Without a window
 
@@ -133,7 +138,8 @@ config works across the suite) keep the agent to the folders you give it:
   and `sign_document`.
 - Read and write access are separate. Give the same folder twice for both. A root left out grants
   none of its access: with only `--automation-read-root`, nothing can be written to disk, though
-  tools that give their result back instead of a path still do. Without either flag nothing changes.
+  tools that give their result back instead of a path still do. Without either flag, normal entry refuses an unscoped session when consent is unavailable.
+  Explicit `--headless` retains its existing standalone behavior; supply roots to confine it.
 - A path is made absolute against the server's working directory, then its links are followed: a file
   (or folder) link that leads out of a root is outside it. For a file that doesn't exist yet, its
   nearest existing folder's links are followed and the rest must be plain names, so `..` below a
@@ -153,9 +159,9 @@ config works across the suite) keep the agent to the folders you give it:
   inside `--root` and inside the matching automation root.
 
 The document tools always run in `pdfcraft-cli mcp`'s own session, so the roots cover every
-document an agent opens with them. In the open window an agent's requests are held to the agent
-folders instead ([Agents in the open window](#agents-in-the-open-window)); the person's own work
-in the window is not confined.
+document an agent opens with them. Window operations such as `ui.open` use the window's
+agent folders ([Agents in the open window](#agents-in-the-open-window)). Giving an agent live
+window control also lets it use the dialogs available in that window.
 
 What the roots do not cover: tools that take no path still read and change the open documents, and
 `text_extract` and the other inspection tools return their content. Keychain and Windows
@@ -192,18 +198,19 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
   nightly lets no agents in.
 - **The agent folders.** Agents open files from the *read folder* and save to the *write folder*
   of the agent settings (`agents.json` in the settings folder); an empty one is
-  `Documents/ArtCraft/Agents/PdfCraft`, made when first used. Every file an
-  agent's request opens or saves in the window, and every file pick it answers, must lie there:
-  `ui.open`, the files a click or key it sent opens, Save and Save As, exports. Outside it the
-  request gets the refusal (`automation path rejected: outside the read root …`). Agents can't
-  change these settings, not even by clicking through Preferences.
+  `Documents/ArtCraft/Agents/PdfCraft`, made when first used. The document tools and guarded
+  window operations such as `ui.open` check their file paths against those folders. Agents cannot
+  open or answer file dialogs, including Save As, export-folder choices and replacement questions.
+  Use the document tools for agent file work. The person can open and answer their own dialogs
+  normally, and only the person using the window can change the agent settings.
 - **Plain `pdfcraft-cli mcp`** reads the connection file on every call, so the client's
   configuration holds no port and no token, and the app may start, quit or change port while the
   client stays connected. It checks that the published process is still running and makes the
   window prove it holds the token before it sends anything derived from it (the challenge
   handshake); a file a crashed run left is ignored and removed on the next start.
   - `ui_state`, `ui_inspect`, `ui_screenshot`, `ui_open`, `ui_command` and `control_call` (any
-    `ui.*` method, such as `ui.click`, `ui.key`, `ui.pick` or `ui.quit`) drive the open window.
+    `ui.*` method, such as `ui.click`, `ui.key` or `ui.quit`) drive the open window. Pickers shown in the
+    window are person-only for confined agents. For agent file operations, use the document tools within the configured folders.
   - The document tools don't reach the window's tabs yet: while the window is open they run in the
     command's own session, held to the agent folders, and `ui_open` shows a saved result in the
     window.
@@ -218,13 +225,19 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
     **error** says to open PdfCraft.
   - The command's own `--automation-read-root` and `--automation-write-root` replace the agent
     folders as a pair, as given: a root left out grants none of its access, rather than falling
-    back to Preferences. The window holds every agent request to its own agent folders (a Save
-    writes the document's own path), so with folders of its own that differ from those, the
-    command's window tools are off and say so; the document tools still work. With the same
+    back to Preferences. If the command's folders differ from the window's, its window tools are
+    off and the document tools still work. With the same
     folders, each window request carries them (`agents.call`), and the window runs it only if
     they are still its agent folders when it gets there.
-  - While agents may not use PdfCraft, `mcp` works as before: no window, and only the folders the
-    command was given. `--headless` always works that way.
+  - While agents may not use PdfCraft, normal `mcp` refuses document operations unless the command
+    supplies `--root DIR` or automation read/write roots. Merely setting folders in Preferences
+    does not grant consent. Enable Let AI agents use this window and Allow Agent Control
+    (with AI-MCP, use the launcher switch), then restart the MCP client; or restart with explicit
+    roots for a scoped document session. Explicit `--headless` keeps standalone behavior; supply
+    roots to confine it.
+  - Withdrawing consent also prevents saving documents in an existing session without explicit
+    command scope. Unsaved edits remain in memory but are lost if the MCP client exits. Save
+    needed work before withdrawing consent or ending the session.
 
 ## Tools
 

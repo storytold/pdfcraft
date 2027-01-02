@@ -11,6 +11,7 @@ const JAPANESE: &str = "日本語の文字";
 const CHINESE: &str = "简体中文欢迎";
 const ARABIC: &str = "واحد اثنين";
 const TELUGU: &str = "తెలుగు ఫైల్";
+const GEORGIAN: &str = "ქართული ენა აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ";
 const DEVANAGARI: &str = "हिंदी पाठ सम्पादन";
 
 /// The embedded craft-i18n catalogs `code` reads (the shared one and PdfCraft's), one text; empty
@@ -88,7 +89,14 @@ fn chinese_ui_text_prefers_the_chinese_face() {
         eprintln!("skipping chinese_ui_text_prefers_the_chinese_face: no Hans face bundled (set CRAFT_FONTS_DIR with a Chinese face to run it)");
         return;
     }
-    let defs = definitions("zh-hans");
+    if crate::support::skip_without_catalogs("chinese_ui_text_prefers_the_chinese_face") {
+        return;
+    }
+    let Some(zh_hans) = Lang::from_code("zh-hans") else {
+        eprintln!("skipping chinese_ui_text_prefers_the_chinese_face: zh-hans interface language is not available");
+        return;
+    };
+    let defs = ui_fonts(zh_hans).stack().flat_definitions();
     let hans: Vec<String> = pdfcraft_fonts::ui_chinese_fonts().iter().map(|f| f.name()).collect();
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         let stack = &defs.families[&family];
@@ -161,6 +169,23 @@ fn telugu_ui_text_uses_craft_fonts() {
     }
 }
 
+/// Built with a craft-fonts Georgian face, Georgian text (the whole Mkhedruli alphabet) has real
+/// glyphs in every family, from a Georgian face placed after the app's own fonts.
+#[test]
+fn georgian_ui_text_uses_craft_fonts() {
+    let georgian: Vec<String> = pdfcraft_fonts::ui_georgian_fonts().iter().map(|f| f.name()).collect();
+    if georgian.is_empty() {
+        eprintln!("skipping georgian_ui_text_uses_craft_fonts: no Geor face bundled (set CRAFT_FONTS_DIR with a Georgian face to run it)");
+        return;
+    }
+    let defs = definitions("ka");
+    assert_script_order(&defs, Lang::from_code("ka").is_some(), |name| georgian.iter().any(|face| face == name));
+    let mut fonts = Fonts::new(TextOptions::default(), defs);
+    for id in families() {
+        assert!(fonts.has_glyphs(&id, GEORGIAN), "{id:?} lacks {GEORGIAN}");
+    }
+}
+
 /// Built with craft-fonts, Hindi text renders with real glyphs (no tofu) in every family: a
 /// `Deva` face is in the configured stack. Without craft-fonts it is the installed
 /// face's job (the framework's on-demand search), and the web build has neither.
@@ -194,7 +219,7 @@ fn ui_fonts_work_without_craft_fonts() {
     ui_fonts(Lang::EN).install(&ctx);
 }
 
-/// Latin- and Cyrillic-script catalogs (Czech, Brazilian Portuguese, German, Spanish, French, Russian, Bulgarian, Kazakh, Hungarian, Ukrainian, Italian, Slovene, Lithuanian, Greek, Turkish, Indonesian, Vietnamese, Albanian, Catalan) are drawn entirely by the app's own faces
+/// Latin- and Cyrillic-script catalogs (Czech, Brazilian Portuguese, German, Spanish, French, Russian, Bulgarian, Kazakh, Hungarian, Ukrainian, Italian, Slovene, Lithuanian, Greek, Turkish, Indonesian, Vietnamese, Finnish, Albanian, Catalan, Romanian, Norwegian Bokmål, Polish) are drawn entirely by the app's own faces
 /// (Inter, JetBrains Mono with Inter fallback): no letter falls through to egui's defaults or a CJK fallback. (egui's
 /// `has_glyphs` can't answer this: with only the primary face it is also the replacement face.)
 #[test]
@@ -231,11 +256,12 @@ fn primary_ui_fonts_cover_latin_and_cyrillic_catalogs() {
         ("ca", &catalog("ca")),
         ("ro", &catalog("ro")),
         ("nb", &catalog("nb")),
+        ("pl", &catalog("pl")),
     ] {
         // Vietnamese stacks its diacritics: the precomposed letters and the base letters they
         // combine with, including `đ` and the tone marks `ạ ả ấ ầ ẩ ẫ ậ ắ ằ ẳ ẵ ặ ế ề ể ễ ệ`.
         let mut text = String::from(
-            "áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽãõçâêôàÃÕÇÂÊÔÀñÑüÜäÄöÖőűßæøåÆØÅ„“¿¡«»…ґҐєЄіІїЇәғқңөұүһӘҒҚҢӨҰҮҺđĐạảấầẩẫậắằẳẵặếềểễệọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ",
+            "áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽãõçâêôàÃÕÇÂÊÔÀñÑüÜäÄöÖőűßæøåÆØÅąćęłńśźżĄĆĘŁŃŚŹŻ„“¿¡«»…ґҐєЄіІїЇәғқңөұүһӘҒҚҢӨҰҮҺđĐạảấầẩẫậắằẳẵặếềểễệọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ",
         );
         for line in catalog.lines().filter(|l| !l.starts_with('#')) {
             let mut columns = line.split('\t').skip(1);

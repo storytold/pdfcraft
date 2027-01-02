@@ -121,7 +121,15 @@ fn major_minor(device: u64) -> (u64, u64) {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn pci_ids(sys_dev_char: &std::path::Path, device: u64) -> Option<(u32, u32)> {
     let read_hex = |p: std::path::PathBuf| -> Option<u32> {
-        let s = std::fs::read_to_string(p).ok()?;
+        let s = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("could not read {}: {error}", p.display());
+                }
+                return None;
+            }
+        };
         u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
     };
     let (major, minor) = major_minor(device);
