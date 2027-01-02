@@ -1536,6 +1536,130 @@ fn undo_from_the_menu_takes_back_retyping_in_the_added_text_box() {
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_redo(), Some("Edit content"), "the document's Redo still waits");
 }
 
+/// Undo with an empty new box open takes the box away as its own step; the text applied before it stays until the next Undo.
+#[test]
+fn undo_discards_an_empty_new_box_before_the_document_step() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("First".into()));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 200.0);
+    click(&mut h, p);
+    assert_eq!(texts(&h), ["First"]);
+    h.event(egui::Event::Text("Second".into()));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some(""), "the box's typing is taken back");
+    assert_eq!(texts(&h), ["First"]);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.content.draft.is_none(), "the empty box is gone");
+    assert_eq!(texts(&h), ["First"], "the document still has the first text");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!(texts(&h).is_empty(), "the next Undo takes the first text back");
+}
+
+/// Undo is enabled for an empty new box in a document with nothing to undo, and takes the box away.
+#[test]
+fn undo_discards_an_empty_new_box_with_no_document_step() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    let s = h.state();
+    assert!(s.views[0].session.content.draft.is_some(), "a new box is open");
+    assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), None);
+    assert!(h.execute("edit.undo"), "Undo is enabled for the box");
+    h.run_steps(3);
+    assert!(h.state().views[0].session.content.draft.is_none(), "the empty box is gone");
+}
+
+/// Redo after Undo took a new box's typing and then the box reopens the box, then puts the typing back.
+#[test]
+fn redo_reopens_a_discarded_new_box_and_its_typing() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Typed".into()));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    let text = |h: &Harness<PdfCraftApp>| h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    for (command, left) in [("edit.undo", Some("")), ("edit.undo", None), ("edit.redo", Some("")), ("edit.redo", Some("Typed"))] {
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+        assert!(h.execute(command), "{command} is enabled, leaving {left:?}");
+        h.run_steps(3);
+        assert_eq!(text(&h).as_deref(), left, "after {command}");
+    }
+}
+
+/// Redo restores the text applied before a discarded box, then reopens the box, then puts its typing back.
+#[test]
+fn redo_reopens_a_discarded_box_after_the_document_step_before_it() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    for (y, typed) in [(100.0, "First"), (200.0, "Second")] {
+        let p = at(&h, 40.0, y);
+        click(&mut h, p);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    let steps: [(&str, Option<&str>, &[&str]); 6] = [
+        ("edit.undo", Some(""), &["First"]),
+        ("edit.undo", None, &["First"]),
+        ("edit.undo", None, &[]),
+        ("edit.redo", None, &["First"]),
+        ("edit.redo", Some(""), &["First"]),
+        ("edit.redo", Some("Second"), &["First"]),
+    ];
+    for (n, (command, open, page)) in steps.into_iter().enumerate() {
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+        assert!(h.execute(command), "{command} is enabled at step {n}");
+        h.run_steps(3);
+        assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), open, "the box after step {n}");
+        assert_eq!(texts(&h), page, "the page after step {n}");
+    }
+}
+
+/// A box Undo discarded does not come back once the document has changed.
+#[test]
+fn redo_does_not_reopen_a_discarded_box_after_a_document_edit() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Typed".into()));
+    h.run_steps(2);
+    for _ in 0..2 {
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+    }
+    let text = pdfcraft_engine::AddedText { rect: [40.0, 195.0, 240.0, 210.0], text: "Other".into(), ..Default::default() };
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    h.run_steps(2);
+    assert!(!h.execute("edit.redo"), "there is nothing to redo");
+    assert!(h.state().views[0].session.content.draft.is_none());
+    for command in ["edit.undo", "edit.redo"] {
+        assert!(h.execute(command));
+        h.run_steps(3);
+    }
+    assert!(h.state().views[0].session.content.draft.is_none(), "Redo is the document's after its edit is undone");
+    assert_eq!(texts(&h), ["Other"]);
+}
+
 /// Redo from the menu after Undo in an added text box, with nothing for the document to redo: the
 /// menu item follows the box's own Redo too, and puts the typing back.
 #[test]

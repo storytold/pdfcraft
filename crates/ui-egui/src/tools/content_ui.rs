@@ -128,6 +128,11 @@ impl TextDraft {
         self.text != self.style.text
     }
 
+    /// Whether this is an empty box of new text, which Undo discards.
+    pub(crate) fn is_empty_new(&self) -> bool {
+        self.index.is_none() && self.text.is_empty()
+    }
+
     /// The box as the history records it.
     fn typed(&self) -> Typed {
         Typed::of(self.text.clone(), self.selection, self.style.aligns.clone())
@@ -234,11 +239,23 @@ impl QueuedText {
     }
 }
 
+/// A new box Undo discarded, and the document state it was open over.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DiscardedBox {
+    pub(crate) draft: TextDraft,
+    /// The document's last step when the box was discarded.
+    pub(crate) step: Option<pdfcraft_engine::HistoryStep>,
+    /// The document's content generation, followed through Undo and Redo only: an edit leaves it behind.
+    pub(crate) generation: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContentView {
     /// The selected added item: (page, index among the page's items).
     pub selected: Option<(usize, usize)>,
     pub draft: Option<TextDraft>,
+    /// The new box Undo last discarded with typing to redo.
+    pub(crate) discarded: Option<DiscardedBox>,
     pub(crate) queued: Option<QueuedText>,
     /// Select the item an add creates (the page's item count before it).
     pub select_added: Option<(usize, usize)>,
@@ -600,7 +617,7 @@ impl<'a> AddTextTool<'a> {
         // session on the same background press, so whichever runs first finds the other done.
         let typed = cv.queue_draft(added);
         // The Format panel styles the new text, not the box just kept.
-        (cv.selected, cv.select_added) = (None, None);
+        (cv.selected, cv.select_added, cv.discarded) = (None, None, None);
         let at = frame.display(at);
         let mut style = self.style.clone();
         if self.font_page != Some((self.doc.id, page)) {
@@ -931,7 +948,7 @@ impl TextEditorHost for AddedTextHost<'_> {
         let end = range.start + text.chars().count();
         self.draft.selection = Some(TextSelection::caret_at(end));
         let now = self.draft.typed();
-        self.draft.history.record(kind, now);
+        self.draft.history.record(kind, range.clone(), now);
         Some(TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 

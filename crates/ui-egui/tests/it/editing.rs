@@ -11735,6 +11735,28 @@ fn undo_from_the_menu_takes_back_typing_in_the_box() {
     assert_eq!((doc.can_redo(), doc.can_undo()), (Some("Edit text"), None), "the document is untouched");
 }
 
+/// Undo from the menu steps the box's typing even when its text has come back to what the page has.
+#[test]
+fn undo_from_the_menu_steps_the_box_when_its_text_matches_the_page() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    for text in ["Other", original.as_str()] {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().unwrap().text, original);
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+    assert!(h.execute("edit.undo"), "Undo is enabled for the box's typing");
+    h.run_steps(3);
+    let ed = h.state().views[0].session.line_editor.as_ref().expect("the box stays open");
+    assert_eq!(ed.text, "Other", "the box takes the step");
+}
+
 /// Redo from the menu after Undo in the box took the typing back, with nothing for the document
 /// to redo: the menu item follows the box's own Redo too, and puts the typing back. It was
 /// disabled, as it followed only the document's Redo, and only the key could do it.

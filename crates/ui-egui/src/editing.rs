@@ -451,7 +451,7 @@ impl PdfCraftApp {
         }
         if self.combine_showing() {
             self.combine_history_step(ctx, true);
-        } else if !self.undo_in_page_box() {
+        } else if !self.undo_in_page_box() && !self.discard_empty_new_box() {
             if let Some((i, _)) = self.active_ids()
                 && self.views[i].session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)
             {
@@ -467,23 +467,56 @@ impl PdfCraftApp {
     /// typing was taken back all at once. True when the box took the step.
     fn undo_in_page_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
+        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text() || ed.history.can_undo()) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
             if stepped {
                 ed.drop_pending_rise();
             }
             return stepped;
         }
-        if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing()) {
+        if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing() || d.history.can_undo()) {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Undo);
         }
         false
     }
 
+    /// Discards an empty, never-applied added text box as this Undo's own step; true when it did.
+    fn discard_empty_new_box(&mut self) -> bool {
+        let Some((i, id)) = self.active_ids() else { return false };
+        let Some((step, generation)) = self.session.get(id).map(|doc| (doc.undo_step(), doc.content_generation())) else { return false };
+        let Some(content) = self.views.get_mut(i).map(|v| &mut v.session.content) else { return false };
+        if content.draft.as_ref().is_some_and(|d| d.is_empty_new()) {
+            let draft = content.draft.clone().filter(|d| d.history.can_redo());
+            content.discarded = draft.map(|draft| crate::content_ui::DiscardedBox { draft, step, generation });
+            return content.finish_draft(&[]).is_none();
+        }
+        false
+    }
+
+    /// Whether Redo can reopen the box Undo discarded: no other box is open, a text tool is in use and the document is back in the box's state.
+    fn can_reopen_discarded_box(&self) -> bool {
+        let Some((i, id)) = self.active_ids() else { return false };
+        let (Some(view), Some(doc)) = (self.views.get(i), self.session.get(id)) else { return false };
+        matches!(self.quick_tool, crate::QuickTool::AddText | crate::QuickTool::EditText)
+            && view.session.line_editor.is_none()
+            && view.session.content.draft.is_none()
+            && view.session.content.discarded.as_ref().is_some_and(|b| b.generation == doc.content_generation() && b.step == doc.undo_step())
+    }
+
+    /// Reopens the box Undo discarded, with its typing to redo; true when it did.
+    fn reopen_discarded_box(&mut self) -> bool {
+        if !self.can_reopen_discarded_box() {
+            return false;
+        }
+        let Some(content) = self.active.and_then(|i| self.views.get_mut(i)).map(|v| &mut v.session.content) else { return false };
+        content.draft = content.discarded.take().map(|b| crate::TextDraft { focus: true, ..b.draft });
+        content.draft.is_some()
+    }
+
     pub fn redo(&mut self, ctx: &egui::Context) {
         if self.combine_showing() {
             self.combine_history_step(ctx, false);
-        } else if !self.redo_in_page_box() {
+        } else if !self.redo_in_page_box() && !self.reopen_discarded_box() {
             if let Some((i, _)) = self.active_ids()
                 && self.views[i].session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)
             {
@@ -530,9 +563,16 @@ impl PdfCraftApp {
         // Undo is about to take back Edit's own text recognition: the page won't be read again
         // by itself, and the user never asked for it, so the notice says how to get it back.
         let undoing_auto_ocr = undo && self.session.get(id).and_then(|d| d.undo_step()).is_some_and(|s| self.auto_ocr_steps.contains(&s));
+        let generation_before = self.session.get(id).map(|d| d.content_generation());
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
+                if let Some(doc) = self.session.get(id)
+                    && let Some(b) = self.views.get_mut(i).and_then(|v| v.session.content.discarded.as_mut())
+                    && Some(b.generation) == generation_before
+                {
+                    b.generation = doc.content_generation();
+                }
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {
@@ -618,15 +658,15 @@ impl PdfCraftApp {
         if let Some(ed) = &view.session.line_editor {
             return ed.history.can_redo();
         }
-        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
+        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo()) || self.can_reopen_discarded_box()
     }
 
     /// Typing in a box on the page (a paragraph being edited, added text) that the page doesn't
     /// have yet: Undo and Redo keys take it back in the box first.
     pub(crate) fn page_typing_unapplied(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
-            v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text())
-                || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing())
+            v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text() || ed.history.can_undo())
+                || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing() || d.history.can_undo() || d.is_empty_new())
         })
     }
 
