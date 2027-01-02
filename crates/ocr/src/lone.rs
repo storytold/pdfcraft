@@ -83,10 +83,12 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
     if usual < pale {
         pieces.extend(characters(pixels, channels, width, usual).into_iter().map(|p| (p, usual)));
     }
-    // The same budget as the other comparisons of every word with every other.
-    if pieces.len().saturating_mul(words.len()) > crate::merge::ROVER_MAX_COMPARISONS {
-        return;
-    }
+    // The boxes by their tops: a piece is compared only with those that can reach its rows.
+    let mut by_top: Vec<(usize, &RectF)> = boxes.iter().enumerate().collect();
+    by_top.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    let tallest = boxes.iter().map(|w| w.bottom() - w.top()).fold(0.0, f32::max);
+    // The same budget as the other comparisons of words. Past it, no more characters get a box.
+    let mut comparisons_left = crate::merge::ROVER_MAX_COMPARISONS;
     let mut replaced = vec![false; words.len()];
     let mut added: Vec<RectF> = Vec::new();
     // Where a pale print's own limit gave a box, for each pixel: the usual limit finds that ink again.
@@ -104,9 +106,14 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
             // A box taller than wide is a word on its side, or no word.
             w.right() - w.left() > tall && (HEIGHT.0 * tall..=HEIGHT.1 * tall).contains(&h) && w.bottom().min(b) - w.top().max(t) >= ON_ROW * h
         };
+        let first = by_top.partition_point(|(_, w)| w.top() < t - tallest - GROW);
+        let near = by_top.get(first..).unwrap_or_default();
+        let near = near.get(..near.partition_point(|(_, w)| w.top() <= b + GROW)).unwrap_or_default();
+        let Some(left) = comparisons_left.checked_sub(near.len()) else { break };
+        comparisons_left = left;
         let mut on_row = false;
         let mut taken = false;
-        for w in &boxes {
+        for (_, w) in near {
             if !within(w) {
                 taken |= touches(w);
                 on_row |= shares_row(w);
@@ -117,15 +124,17 @@ pub(crate) fn add_lone_characters(words: &mut Vec<RotatedRect>, pixels: &[u8], w
         if taken || !on_row || has_box {
             continue;
         }
-        let inside: Vec<&RectF> = boxes.iter().filter(|w| within(w)).collect();
+        let inside: Vec<&RectF> = near.iter().map(|(_, w)| *w).filter(|w| within(w)).collect();
         let reads = if inside.is_empty() { 1 } else { 2 };
         let Some(left) = reads_left.checked_sub(piece.pixels().saturating_mul(reads)) else { break };
         reads_left = left;
         if is_stroke(&piece, pixels, width, height, threshold) || !holds_ink_of(&piece, &inside, pixels, width as usize, channels, threshold) {
             continue;
         }
-        for (replaced, w) in replaced.iter_mut().zip(&boxes) {
-            *replaced |= within(w);
+        for (i, _) in near.iter().filter(|(_, w)| within(w)) {
+            if let Some(replaced) = replaced.get_mut(*i) {
+                *replaced = true;
+            }
         }
         if threshold == pale {
             for y in piece.top..piece.bottom {
@@ -516,6 +525,37 @@ mod tests {
         let pixels: u32 = (0..30).map(|i| (140 - i * 4) * (180 - i * 4)).sum();
         assert!(pixels > 2 * 400 * 200, "the rings are more than the page's share");
         assert!(found.len() > 1 && !found.contains(&outer), "{found:?}");
+    }
+
+    /// The letters of the words found don't use up the page's share of comparisons.
+    #[test]
+    fn a_digit_alone_on_a_dense_page_gets_a_box() {
+        let (width, height) = (1600u32, 1400u32);
+        let mut px = vec![255u8; (width * height) as usize];
+        let mut ink = |[l, t, r, b]: [u32; 4]| {
+            for y in t..b {
+                px[(y * width + l) as usize..(y * width + r) as usize].fill(0);
+            }
+        };
+        // The digit and the word of its row are at the foot of the page, read last.
+        ink([103, 1353, 177, 1377]);
+        one([303, 1353, 317, 1377]).into_iter().for_each(&mut ink);
+        let mut words = vec![boxed([100.0, 1350.0, 180.0, 1380.0])];
+        let mut letters = 0;
+        for y in (0..1200).step_by(16) {
+            for x in (0..width).step_by(16) {
+                ink([x + 2, y + 2, x + 7, y + 14]);
+                ink([x + 10, y + 2, x + 15, y + 14]);
+                words.push(boxed([x, y, x + 16, y + 16].map(|v| v as f32)));
+                letters += 2;
+            }
+        }
+        let found = words.len();
+        assert!(letters * found > crate::merge::ROVER_MAX_COMPARISONS, "{letters} letters, {found} words");
+        add_lone_characters(&mut words, &px, width, height);
+        assert_eq!(words.len(), found + 1);
+        let r = words.last().unwrap().bounding_rect();
+        assert_eq!([r.left(), r.top(), r.right(), r.bottom()].map(f32::round), [300.0, 1350.0, 320.0, 1380.0]);
     }
 
     #[test]
