@@ -3729,6 +3729,18 @@ fn af_simple_calculate_counts_a_repeated_field_once() {
     }
 }
 
+/// An average counts a repeated field once: `row.a` twice and `row.b` once average to 15, not
+/// the 13.33 that counting every copy gives.
+#[test]
+fn af_simple_calculate_averages_a_repeated_field_once() {
+    let field = |name: &str, value: &str| FieldState::new(name, FieldType::Text, vec![value.into()]);
+    let fields = vec![field("row.a", "10"), field("row.b", "20"), field("row.a", "10")];
+    let script = "event.value=AFSimple_Calculate('AVG',['row']);event.value;";
+    let out = run(script, &Event::field("Calculate", "out", ""), &Default::default(), &fields, &[], Default::default());
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("15"));
+}
+
 #[test]
 fn af_simple_calculate_bounds_selector_work_before_expansion() {
     let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];
