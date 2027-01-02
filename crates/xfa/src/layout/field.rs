@@ -157,6 +157,19 @@ impl Layouter<'_> {
             // canonical, shown in the time's pattern. A date default is already canonical,
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.value) {
+                // The writer marks an emptied multi-select group so it survives a save
+                // (XFA 3.3 p. 150). It has no picks to draw, even if the template has one.
+                (None, _)
+                    if f.ui == Ui::ChoiceList
+                        && f.choice.multi
+                        && f.binds_data()
+                        && self
+                            .data
+                            .and_then(|d| d.get(&data_path(self.tpl, &som_path())))
+                            .is_some_and(|node| node.group && node.children.is_empty()) =>
+                {
+                    return Ok(());
+                }
                 (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
                 (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::canonical_to_pattern(v, pattern))),
                 (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
