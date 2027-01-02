@@ -53,15 +53,20 @@ impl Layouter<'_> {
         let rect = Rect::new(inner.x + x, inner.y + y, w, h);
         let start = self.item_count();
         self.draw_node(k, rect, ctx, depth + 1, sib)?;
-        if c.rotate != 0 && matches!(k, Node::Draw(_)) {
-            let stands = k.standing_box(w, h);
-            let extent = (inner.y + stands.y, inner.y + stands.bottom());
-            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
-        }
+        self.turn_positioned(k, start, inner, rect);
         Ok(())
     }
 
-    /// Turn the items the last page got since `start`, a draw, about `about`.
+    fn turn_positioned(&mut self, k: &Node, start: usize, inner: Rect, rect: Rect) {
+        if k.turns_when_positioned() {
+            let c = k.common();
+            let stands = k.standing_box(rect.w, rect.h);
+            let extent = (inner.y + stands.y, inner.y + stands.bottom());
+            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
+        }
+    }
+
+    /// Turn the items the last page got since `start` about `about`.
     fn turn(&mut self, start: usize, about: (f64, f64), quarters: u8, extent: (f64, f64)) {
         let Some(page) = self.pages.last_mut().filter(|p| start < p.items.len()) else { return };
         let items = page.items.split_off(start);
@@ -445,9 +450,15 @@ impl Layouter<'_> {
                     f
                 };
                 let outer = std::mem::replace(&mut self.views, views);
+                let start = self.item_count();
                 let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
                 self.views = outer;
                 drawn?;
+                if g.layout == Layout::Positioned
+                    && let Some(node) = nodes.get(i)
+                {
+                    self.turn_positioned(node, start, inner, r);
+                }
             }
         }
         Ok(())

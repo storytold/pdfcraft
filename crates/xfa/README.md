@@ -56,9 +56,9 @@ that warning and keeps the existing layout and accepted widget values.
   list's picks, a date in its display picture), and an event, reset (a hidden one without a
   widget included), typed value or pick that changes one lays the form out again;
   a field inside an exclusion group is not shown yet;
-  a draw placed by position turns about its anchor (`rotate`: degrees counter-clockwise, a multiple
-  of 90), as one item a page break doesn't cut, and its container grows to the box it stands in. A
-  field, a subform or a draw in a flow doesn't turn. A
+  positioned draws and non-interactive fields without a widget turn about their anchor in
+  quarter turns counter-clockwise. A page break keeps each together and its container grows
+  to its rotated extent. Widgets, subforms and objects in a flow stay upright. A
   caption without a font of its own is drawn in its field's font, and one naming only
   some font properties takes the rest from it (XFA 3.3, "Formatting Text That Appears as Fixed
   or Variable Content", p. 43); a field caption's paragraph

@@ -373,8 +373,7 @@ pub struct Common {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub anchor: Anchor,
-    /// Quarter turns counter-clockwise about the anchor (`rotate`), 0 to 3. Only a draw placed by
-    /// position is turned.
+    /// Quarter turns counter-clockwise about the anchor (`rotate`), 0 to 3. See [`Node::turns_when_positioned`].
     pub rotate: u8,
     pub w: Option<f64>,
     pub h: Option<f64>,
@@ -460,13 +459,24 @@ impl Common {
 }
 
 impl Node {
+    /// A positioned object made entirely of page content can turn as one unit.
+    /// A live widget would also need a transformed hit rectangle and appearance.
+    pub(crate) fn turns_when_positioned(&self) -> bool {
+        self.common().rotate != 0
+            && match self {
+                Node::Draw(_) => true,
+                Node::Field(f) => f.access == Access::NonInteractive && f.ui != Ui::Button,
+                _ => false,
+            }
+    }
+
     /// The box a positioned object of `w` by `h` stands in, in its parent: from `x`, `y` and the
-    /// anchor, and for a draw, the only object that turns, turned about the anchor.
+    /// anchor, including any turn about the anchor.
     pub fn standing_box(&self, w: f64, h: f64) -> Rect {
         let c = self.common();
         let (x, y) = c.top_left(w, h);
         let upright = Rect::new(x, y, w, h);
-        if !matches!(self, Node::Draw(_)) {
+        if !self.turns_when_positioned() {
             return upright;
         }
         let (ax, ay) = (c.x.unwrap_or(0.0), c.y.unwrap_or(0.0));
