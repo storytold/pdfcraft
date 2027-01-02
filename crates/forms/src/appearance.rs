@@ -488,7 +488,7 @@ fn stroke_op(fill: &str) -> String {
 
 /// Background and border from `/MK` and `/BS`; returns (content, border width). A round XFA
 /// check button's ([`is_round`]) are a circle inside the widget instead of its rectangle.
-fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
+pub(crate) fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
     let mk = wd.get(b"MK").map(|m| doc.resolve(m)).and_then(|m| m.as_dict().cloned());
     let mut c = String::new();
     if is_round(doc, wd) {

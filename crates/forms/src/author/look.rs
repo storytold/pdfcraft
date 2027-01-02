@@ -402,25 +402,15 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
     Ok(())
 }
 
-fn frame_only(doc: &Document, w: &Widget) -> (String, crate::appearance::Placement) {
+/// The background and border of a widget, the width the border takes, and how it is placed.
+fn frame_only(doc: &Document, w: &Widget) -> (String, f64, crate::appearance::Placement) {
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let wobj = doc.get(w.obj);
     let wd = wobj.as_dict().cloned().unwrap_or_default();
     let place = crate::appearance::placement(crate::appearance::mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
-    let mk = wd.get(b"MK").and_then(|m| m.as_dict()).cloned().unwrap_or_default();
-    let col = |k: &[u8]| -> Option<String> {
-        let v: Vec<f64> = mk.get(k)?.as_array()?.iter().filter_map(|x| x.as_f64()).collect();
-        (v.len() == 3).then(|| format!("{} {} {}", crate::appearance::fmt(v[0]), crate::appearance::fmt(v[1]), crate::appearance::fmt(v[2])))
-    };
-    let mut c = String::new();
-    if let Some(bg) = col(b"BG") {
-        c.push_str(&format!("{bg} rg 0 0 {width:.3} {height:.3} re f\n"));
-    }
-    if let Some(bc) = col(b"BC") {
-        c.push_str(&format!("{bc} RG 1 w 0.5 0.5 {:.3} {:.3} re S\n", width - 1.0, height - 1.0));
-    }
-    (c, place)
+    let (content, border) = crate::appearance::frame(doc, &wd, width, height);
+    (content, border, place)
 }
 
 fn form_stream(place: crate::appearance::Placement, content: Vec<u8>, resources: Dict) -> Stream {
@@ -438,7 +428,7 @@ fn form_stream(place: crate::appearance::Placement, content: Vec<u8>, resources:
 /// Also returns the first caption character the font can't draw (drawn as `?`), for the caller to
 /// mark and report.
 pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (Stream, Option<char>) {
-    let (mut c, place) = frame_only(doc, w);
+    let (mut c, border, place) = frame_only(doc, w);
     let (width, height) = (place.layout_w, place.layout_h);
     let wobj = doc.get(w.obj);
     let mk = wobj.as_dict().and_then(|d| d.get(b"MK")).map(|m| doc.resolve(m)).and_then(|m| m.as_dict().cloned()).unwrap_or_default();
@@ -454,11 +444,11 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
             && x1 > x0
             && y1 > y0
         {
-            // /IF /FB fits the icon to the whole widget, including its border area.
+            // The icon stays inside the border; /IF /FB fits it to the whole widget instead.
             let fit_bounds = mk.get(b"IF").is_some_and(|fit| {
                 doc.resolve(fit).as_dict().and_then(|fit| fit.get(b"FB")).is_some_and(|flag| matches!(&*doc.resolve(flag), Object::Bool(true)))
             });
-            let inset = if fit_bounds { 0.0 } else { 2.0 };
+            let inset = if fit_bounds { 0.0 } else { 2.0 * border.max(1.0) };
             let k = ((width - inset) / (x1 - x0)).min((height - inset) / (y1 - y0)).max(0.0);
             let (dx, dy) = ((width - (x1 - x0) * k) / 2.0 - x0 * k, (height - (y1 - y0) * k) / 2.0 - y0 * k);
             content.extend(format!("q {k:.6} 0 0 {k:.6} {dx:.3} {dy:.3} cm /Icon Do Q\n").bytes());
@@ -519,7 +509,7 @@ pub fn set_button_icon_target(doc: &mut Document, name: &str, object: Option<Obj
 }
 
 fn empty_box(doc: &Document, w: &Widget) -> Stream {
-    let (c, place) = frame_only(doc, w);
+    let (c, _, place) = frame_only(doc, w);
     form_stream(place, c.into_bytes(), Dict::new())
 }
 
