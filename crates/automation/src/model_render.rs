@@ -11,6 +11,7 @@ use super::Automation;
 use super::dispatch::Content;
 use super::error::{Result, ToolError, failed};
 use super::json::Args;
+use super::model_walk::walk_camera;
 use super::pages::encode_png;
 
 /// Default and largest side of the image, in pixels.
@@ -22,6 +23,14 @@ const DEFAULT_DIRECTION: [f64; 3] = [-1.0, 1.0, -1.0];
 
 impl Automation {
     pub(crate) fn model_render(&mut self, a: &Args) -> Result<Vec<Content>> {
+        let view = self.model_view(a)?;
+        let image = render(&view.meshes, &view.camera, &view.options).map_err(failed)?;
+        let data = encode_png(image.width, image.height, &premultiplied(image.rgba))?;
+        Ok(vec![Content::Png { data, width: image.width, height: image.height }])
+    }
+
+    /// The model `a` names, assembled, and the camera and image size `model_render` draws it with.
+    pub(crate) fn model_view(&mut self, a: &Args) -> Result<ModelView> {
         let page = self.page(a)?;
         let (width_arg, height_arg) = (side(a, "width")?, side(a, "height")?);
         let perspective = a.opt_bool("perspective")?.unwrap_or(true);
@@ -47,11 +56,13 @@ impl Automation {
         let annot = pdfcraft_render::annot_3d(doc.bytes.clone(), doc.password.as_deref(), page, index);
         let annot = annot.as_ref();
         let centre = Bounds::of(&meshes).map_or([0.0; 3], |b| b.centre());
-        let framing = ["direction", "perspective", "orbit"].iter().any(|k| a.get(k).is_some());
+        let framing = ["direction", "perspective", "orbit", "walk"].iter().any(|k| a.get(k).is_some());
         let chosen = match a.opt_str("view")? {
             // A saved view has its own camera and projection: framing arguments would be ignored.
             Some("saved") if framing => {
-                return Err(ToolError::InvalidArgs("direction, orbit and perspective frame view \"fit\"; a saved view keeps its own camera".into()));
+                return Err(ToolError::InvalidArgs(
+                    "direction, orbit, walk and perspective frame view \"fit\"; a saved view keeps its own camera".into(),
+                ));
             }
             Some("saved") => Some(annot.and_then(|m| m.view).ok_or_else(|| failed("this 3D model has no saved view; use view \"fit\""))?),
             Some("fit") => None,
@@ -71,8 +82,8 @@ impl Automation {
         let (width, height) = image_size(width_arg, height_arg, shape)?;
         let aspect = f64::from(width) / f64::from(height);
         let mut options = RenderOptions { width, height, ..RenderOptions::default() };
-        let camera = match (saved, a.get("orbit")) {
-            (Some((view, _)), _) => {
+        let camera = match (saved, a.get("orbit"), a.get("walk")) {
+            (Some((view, _)), _, _) => {
                 // The lens is converted for the image's own sides, so the view's scaled side
                 // shows what it says even when the image is not the annotation's shape.
                 let size = [f64::from(width), f64::from(height)];
@@ -82,17 +93,32 @@ impl Automation {
                 }
                 Camera::from_view(view.camera_to_world, view.center_of_orbit, lens(view.projection), size, centre).map_err(failed)?
             }
-            (None, Some(_)) if a.get("direction").is_some() => return Err(Args::wrong("orbit", "left out when direction is given")),
-            (None, Some(moves)) => orbit_camera(moves, &meshes, perspective, aspect)?,
-            (None, None) => {
+            (None, Some(_), _) if a.get("direction").is_some() => return Err(Args::wrong("orbit", "left out when direction is given")),
+            (None, Some(_), Some(_)) => return Err(Args::wrong("walk", "left out when orbit is given")),
+            (None, _, Some(_)) if a.get("direction").is_some() || a.get("perspective").is_some() => {
+                return Err(Args::wrong("walk", "left out when direction or perspective is given"));
+            }
+            (None, Some(moves), None) => orbit_camera(moves, &meshes, perspective, aspect)?,
+            (None, None, Some(walk)) => walk_camera(walk, &meshes, aspect)?,
+            (None, None, None) => {
                 let direction = direction(a)?;
                 Camera::fit_meshes(&meshes, direction, up_for(direction), perspective, aspect).map_err(failed)?
             }
         };
-        let image = render(&meshes, &camera, &options).map_err(failed)?;
-        let data = encode_png(image.width, image.height, &premultiplied(image.rgba))?;
-        Ok(vec![Content::Png { data, width: image.width, height: image.height }])
+        Ok(ModelView { meshes, camera, width, height, options, prc })
     }
+}
+
+/// A page's model as `model_render` sees it.
+pub(crate) struct ModelView {
+    pub(crate) meshes: Vec<WorldMesh>,
+    pub(crate) camera: Camera,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// How to draw it: the size and, for a saved view, its background.
+    pub(crate) options: RenderOptions,
+    /// The parsed model, for its product tree.
+    pub(crate) prc: PrcFile,
 }
 
 fn side(a: &Args, key: &str) -> Result<Option<u32>> {
