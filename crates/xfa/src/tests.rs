@@ -17,6 +17,43 @@ use crate::model::*;
 use crate::parse::measure_css;
 use crate::script::{NodeKind, Overrides, apply_overrides, fields_by_som, form_tree, overrides, rerender, set_overrides};
 
+#[test]
+fn calculation_locks_follow_the_template_override_mode() {
+    let template = scripted_template().replacen(r#" access="readOnly""#, "", 1);
+    for (mode, locked) in [("", true), ("error", true), ("ignore", true), ("warning", false), ("disabled", false)] {
+        let calculate = if mode.is_empty() { "<calculate>".to_string() } else { format!(r#"<calculate override="{mode}">"#) };
+        let form = layout_xml(&template.replacen("<calculate>", &calculate, 1)).unwrap();
+        let fields = form.pages.iter().flat_map(widgets).collect::<Vec<_>>();
+        let field = |name| fields.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(field("total").read_only, locked, "{mode}");
+        assert!(!field("qty").read_only, "without a calculate element the input remains editable");
+    }
+}
+
+#[test]
+fn empty_calculations_leave_inputs_editable() {
+    let template = scripted_template().replacen(r#" access="readOnly""#, "", 1);
+    for calculation in [
+        "<calculate/>",
+        "<calculate><script>  </script></calculate>",
+        r#"<calculate><script contentType="application/x-javascript">// entered by hand</script></calculate>"#,
+        r#"<calculate override="ignore"><script contentType="application/x-javascript">/* manual */ // input</script></calculate>"#,
+        "<calculate><script>; no calculation</script></calculate>",
+    ] {
+        let xml = template
+            .replace("<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>", calculation);
+        let form = layout_xml(&xml).unwrap();
+        let total = form.pages.iter().flat_map(widgets).find(|f| f.name == "total").unwrap();
+        assert!(!total.read_only, "{calculation}");
+        let (tpl, _) = parse(&xml).unwrap();
+        let live = form_tree(&tpl, None, &Overrides::default());
+        assert!(!live.events.iter().any(|e| e.activity == "calculate" && e.som.ends_with(".total[0]")), "{calculation}");
+    }
+    let xml = template.replace("qty.rawValue * price.rawValue", r#"// note&#x2028;"// literal value""#);
+    let form = layout_xml(&xml).unwrap();
+    assert!(form.pages.iter().flat_map(widgets).find(|f| f.name == "total").unwrap().read_only);
+}
+
 /// The widgets laid out on `page`, in order.
 fn widgets(page: &Page) -> Vec<&Widget> {
     page.items.iter().filter_map(|i| if let Item::Widget(w) = i { Some(w.as_ref()) } else { None }).collect()
@@ -5875,6 +5912,11 @@ fn page_roles_come_from_layout_ready_scripts() {
 </subform></template></xdp:xdp>"##;
     let (tpl, _) = parse(xdp).unwrap();
     assert_eq!(tpl.page_roles, vec![("no".to_string(), PageRole::Number)]);
+    let commented = xdp.replace(
+        r#"<script contentType="application/x-javascript">this.rawValue = xfa.layout.page(this);</script>"#,
+        "<script>; note&#13;$ = xfa.layout.page($)&#10;$ = 7</script>",
+    );
+    assert!(parse(&commented).unwrap().0.page_roles.is_empty());
 }
 
 /// A `layout:ready` script is an activity of its own (`layoutReady`), told apart from `form:ready`
