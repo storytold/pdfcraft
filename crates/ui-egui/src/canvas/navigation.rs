@@ -353,8 +353,8 @@ impl DocView {
     }
 
     /// Retain the current page when `typed` exactly matches its displayed label, even if
-    /// another page has that label. Otherwise resolve a trimmed label (case-insensitive),
-    /// then a position in parentheses ("(3)", as print ranges take it), then a physical page
+    /// another page has that label. Otherwise resolve a label exactly as typed, else the trimmed
+    /// text exactly, else the trimmed text in another case, then a position in parentheses ("(3)", as print ranges take it), then a physical page
     /// number; a number past the last page goes to the last, and zero or less to the first, as other
     /// viewers do. `false` when it names no page.
     pub fn go_to_typed(&mut self, typed: &str, labels: &[String]) -> bool {
