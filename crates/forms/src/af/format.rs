@@ -287,9 +287,73 @@ struct Part {
     /// "yy", "mm", "dd", "HH", "MM" and "ss". 0 when the width varies ("m", "d") or the field is
     /// a name ("mmm").
     width: usize,
-    /// The next field follows with nothing between them ("yyyymmdd"), so one run of typed digits
-    /// can hold both.
+    /// The next field, or the literal digits after it ("yyyy\2"), follow with nothing between
+    /// them ("yyyymmdd"), so one run of typed digits can hold both.
     joined: bool,
+}
+
+/// What follows the last field of a format.
+const NO_PART: Part = Part { kind: ' ', literal: 0, width: 0, joined: false };
+
+/// `fmt` as it is read to take typed text apart: a letter after `\` is shown as it is ("HH\hMM")
+/// and is no field, so it leaves a space. A digit stays a literal digit.
+fn without_escapes(fmt: &str) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => chars.next().filter(char::is_ascii_digit).unwrap_or(' '),
+            c => c,
+        });
+    }
+    out
+}
+
+/// `text` without the words `fmt` shows as they are, if it uses `\` and `text` has any: read
+/// again, they must not count as a month ("Mar") or as morning and afternoon ("am").
+fn without_shown_words(text: &str, fmt: &str) -> Option<String> {
+    if !fmt.contains('\\') || text.len().max(fmt.len()) > MAX_DATE_TEXT_BYTES {
+        return None;
+    }
+    // Each word, and whether a field shown as a name ("mmmm", "tt") touches its start and its end.
+    let mut words: Vec<(Vec<char>, [bool; 2])> = vec![Default::default()];
+    let mut name = false;
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        let shown = if c == '\\' { chars.next() } else { Some(c).filter(|c| !"ymdHhMst".contains(*c)) };
+        match (shown.filter(|c| c.is_alphabetic()), words.last_mut()) {
+            (Some(shown), Some((word, attached))) => {
+                if word.is_empty() {
+                    attached[0] = name;
+                }
+                word.push(shown);
+            }
+            (_, last) => {
+                name = "mdt".contains(c);
+                if let Some((_, attached)) = last {
+                    attached[1] = name;
+                }
+                words.push(Default::default());
+            }
+        }
+    }
+    let mut typed: Vec<char> = text.chars().collect();
+    let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphabetic());
+    let (mut from, mut found) = (0, false);
+    for (word, attached) in words.iter().filter(|(w, _)| !w.is_empty()) {
+        let at = (from..typed.len()).find(|&i| {
+            let end = i.saturating_add(word.len());
+            typed.get(i..end) == Some(word)
+                && (attached[0] || !letter(i.checked_sub(1).and_then(|p| typed.get(p))))
+                && (attached[1] || !letter(typed.get(end)))
+        });
+        if let Some(at) = at {
+            from = at.saturating_add(word.len());
+            typed.iter_mut().take(from).skip(at).for_each(|c| *c = ' ');
+            found = true;
+        }
+    }
+    found.then(|| typed.into_iter().collect())
 }
 
 /// The fields of a format (year, month, day, hours, minutes, seconds and literal digits), in
@@ -320,7 +384,13 @@ fn order(fmt: &str) -> Vec<Part> {
         if let Some(digit) = c.to_digit(10) {
             match out.last_mut() {
                 Some(p) if p.kind == '#' && prev.is_ascii_digit() => p.literal = p.literal.saturating_mul(10).saturating_add(digit),
-                _ => out.push(Part { kind: '#', literal: digit, width: 0, joined: false }),
+                last => {
+                    // Literal digits right after a field's letters are joined to it.
+                    if let Some(last) = last.filter(|p| p.kind != '#') {
+                        last.joined = matches!(prev, 'y' | 'm' | 'd' | 'H' | 'h' | 'M' | 's');
+                    }
+                    out.push(Part { kind: '#', literal: digit, width: 0, joined: false });
+                }
             }
             prev = c;
             continue;
@@ -367,6 +437,35 @@ pub fn parse_date(text: &str, fmt: &str) -> Option<DateTime> {
 
 /// [`parse_date`] with a two-digit year below `century_split` read as 20xx and the rest as 19xx.
 pub(super) fn parse_date_split(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
+    let typed = without_shown_words(text, fmt);
+    let fmt = without_escapes(fmt);
+    let whole = || parse_typed(text, &fmt, century_split);
+    let Some(typed) = typed else { return whole() };
+    let names = date_names();
+    let is_month = |word: &str| month_named(word, &names).is_some();
+    let is_half = |word: &str| ["am", "pm", "a", "p"].iter().any(|half| word.eq_ignore_ascii_case(half));
+    let has = |t: &str, field: &dyn Fn(&str) -> bool| t.split(|c: char| !c.is_alphabetic()).any(field);
+    let lost = |field: &dyn Fn(&str) -> bool| has(text, field) && !has(&typed, field);
+    // A month typed by name has as many numbers before it as the format has before its month.
+    let in_place = || {
+        let before = text
+            .char_indices()
+            .filter_map(|(at, _)| text.split_at_checked(at))
+            .find(|(before, rest)| !before.ends_with(char::is_alphabetic) && rest.split(|c: char| !c.is_alphabetic()).next().is_some_and(is_month));
+        let typed = before.map(|(b, _)| b.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).count());
+        let fields: Vec<char> = order(&fmt).iter().map(|p| p.kind).take_while(|k| *k != 'm').collect();
+        // Literal digits may be left out.
+        typed.is_some_and(|n| n <= fields.len() && n >= fields.iter().filter(|k| **k != '#').count())
+    };
+    // Without the shown words the month or the half of the day is gone: what was typed may be just
+    // that, with the shown word left out.
+    let taken = (fmt.contains("mmm") && lost(&is_month) && in_place()) || (fmt.contains('t') && lost(&is_half));
+    let own = taken.then(whole).flatten();
+    own.or_else(|| parse_typed(&typed, &fmt, century_split)).or_else(whole)
+}
+
+/// [`parse_date_split`] for a format without `\`.
+fn parse_typed(text: &str, fmt: &str, century_split: i32) -> Option<DateTime> {
     let names = date_names();
     let lists: [&[&str]; 4] = [&names.months, &names.months_short, &names.days, &names.days_short];
     // Weekdays are shown, not typed (see `order`): where the format has one but none was typed, a
@@ -425,18 +524,25 @@ fn read_date(english: &str, fmt: &str, names: &DateNames, century_split: i32) ->
     // A run typed on its own is split only when fewer runs were typed than the fields of its kind
     // still to fill (`need`, this one included: date fields for a date field, time fields for a
     // time field, since times may be left out), and only when its rest can fill the next field
-    // (`next_width`): with separators each run is one field's number, so "2026-10-18" keeps its
+    // (`next.width`): with separators each run is one field's number, so "2026-10-18" keeps its
     // four-digit year in a yymmdd or yymmddHHMM field, and "2026 10 018" is the 18th. What is left
     // of a split run (`tail`: the front of `nums` is one) goes on being split along the fields
     // written side by side, and must fill its last field exactly, so "202610018" leaves "018" for
     // dd and is refused. `None` when there is no number left, it doesn't fit a u32, or such a
     // rest has the wrong width.
-    let next_number = |nums: &mut VecDeque<String>, tail: &mut bool, part: &Part, need: usize, next_width: usize| -> Option<u32> {
+    // A field followed by literal digits ("yyyy\2") also splits a run whose rest is exactly those
+    // digits ("20262"), as they are shown after it.
+    let next_number = |nums: &mut VecDeque<String>, tail: &mut bool, part: &Part, need: usize, next: &Part| -> Option<u32> {
         let run = nums.pop_front()?;
         let was_tail = std::mem::replace(tail, false);
         let short = nums.len() < need.saturating_sub(1);
         let digits = match (run.get(..part.width), run.get(part.width..)) {
-            (Some(head), Some(rest)) if part.joined && part.width > 0 && !rest.is_empty() && (was_tail || (short && rest.len() >= next_width)) => {
+            (Some(head), Some(rest))
+                if part.joined
+                    && part.width > 0
+                    && !rest.is_empty()
+                    && (was_tail || (short && rest.len() >= next.width) || (next.kind == '#' && rest.parse::<u32>().ok() == Some(next.literal))) =>
+            {
                 nums.push_front(rest.to_string());
                 *tail = true;
                 head
@@ -456,13 +562,13 @@ fn read_date(english: &str, fmt: &str, names: &DateNames, century_split: i32) ->
     for (i, part) in parts.iter().enumerate() {
         let kind = usize::from(is_time(part));
         let need = wanted.get(kind).copied().unwrap_or(0);
-        let next_width = parts.get(i + 1).map_or(0, |p| p.width);
+        let next = parts.get(i + 1).unwrap_or(&NO_PART);
         if takes_number(part)
             && let Some(left) = wanted.get_mut(kind)
         {
             *left = left.saturating_sub(1);
         }
-        let take = |nums: &mut VecDeque<String>, tail: &mut bool| next_number(nums, tail, part, need, next_width);
+        let take = |nums: &mut VecDeque<String>, tail: &mut bool| next_number(nums, tail, part, need, next);
         match part.kind {
             // Literal digits in the format may be typed or left out ("15.05.26" or "15.05"
             // for "dd.mm.26"); a different number there is left over and rejected below.
@@ -530,6 +636,12 @@ pub(crate) fn format_date_meridiem(dt: DateTime, fmt: &str, names: &DateNames, m
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        // `\` shows the next character as it is, as in `util.printd`.
+        if let ('\\', Some(shown)) = (c, chars.get(i + 1)) {
+            out.push(*shown);
+            i += 2;
+            continue;
+        }
         let mut n = 1;
         while i + n < chars.len() && chars[i + n] == c {
             n += 1;
