@@ -472,7 +472,13 @@ impl Automation {
                 start = end;
                 batch = batch.saturating_mul(2).min(FIND_MAX_BATCH);
             }
-            (pdfcraft_engine::find_replace::Which::first_in(texts.iter().map(|(p, t)| (*p, t.as_ref())), &query), None)
+            // The find bar's matches on that page, so the paragraph's own are paired with them.
+            let mut found = pdfcraft_engine::find_replace::Found::new();
+            for (p, text) in &texts {
+                let matches = text.find_opts(&query.find, query.case_sensitive, query.whole_words);
+                found.insert(*p, matches.iter().map(|m| pdfcraft_engine::find_replace::match_ends(text, m)).collect());
+            }
+            (pdfcraft_engine::find_replace::Which::first_in(texts.iter().map(|(p, t)| (*p, t.as_ref())), &query), Some(found))
         };
         let mut plan = match which {
             Some(which) => self.doc(a)?.plan_replace(&pages, &query, which, found.as_ref()).map_err(failed)?,
