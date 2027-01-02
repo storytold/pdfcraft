@@ -483,7 +483,17 @@ impl Walker<'_> {
                                     .dict
                                     .get(b"Matrix")
                                     .map(|m| self.doc.resolve(m))
-                                    .and_then(|o| o.as_array().and_then(|a| Matrix::from_operands(a)))
+                                    .and_then(|o| {
+                                        let a = o.as_array()?;
+                                        if a.len() != 6 {
+                                            return None;
+                                        }
+                                        let mut components = [0.0; 6];
+                                        for (out, value) in components.iter_mut().zip(a) {
+                                            *out = self.doc.resolve(value).as_f64()?;
+                                        }
+                                        Some(Matrix(components))
+                                    })
                                     .unwrap_or_default()
                                     .then(&matrix);
                                 let own = s.dict.get(b"Resources").map(|o| self.doc.resolve(o));
