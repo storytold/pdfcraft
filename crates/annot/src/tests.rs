@@ -1929,6 +1929,30 @@ fn urls_are_found_in_text() {
     assert_eq!(found, ["https://example.org/a?b=1", "http://www.rust-lang.org"]);
 }
 
+/// Chinese and Japanese put no space around an address, and their punctuation ends it.
+#[test]
+fn addresses_are_found_in_text_without_spaces() {
+    let found = |s: &str| -> Vec<String> { crate::links::find_urls(&s.chars().collect::<Vec<_>>()).into_iter().map(|(_, u)| u).collect() };
+    for text in [
+        "网址：https://example.com/a，谢谢。",
+        "详见https://example.com/a。",
+        "（https://example.com/a）",
+        "詳細は「https://example.com/a」へ",
+        "ดูที่https://example.com/a",
+        "ﾘﾝｸhttps://example.com/a",
+    ] {
+        assert_eq!(found(text), ["https://example.com/a"], "{text}");
+    }
+    assert_eq!(found("邮箱ada@example.com、www.example.org！"), ["mailto:ada@example.com", "http://www.example.org"]);
+    // Letters stay in the address they stand in, and one can't start inside a word.
+    assert_eq!(found("https://example.com/漢字/ジョン・レノン を見る"), ["https://example.com/漢字/ジョン・レノン"]);
+    assert_eq!(found("https://example.com/Ｃ＋＋ を見る"), ["https://example.com/Ｃ＋＋"]);
+    // An address of another scheme gives no part of itself.
+    assert_eq!(found("ftp://例子www.example.com/pub と smb://用户a@example.org/s"), Vec::<String>::new());
+    assert_eq!(found("ftp://例子，详见www.example.com"), ["http://www.example.com"]);
+    assert_eq!(found("seehttps://example.com/a and éhttps://example.com/a"), Vec::<String>::new());
+}
+
 #[test]
 fn common_email_addresses_become_mailto_links_with_source_character_ranges() {
     let source = "İ Contact ada.lovelace+forms@example.co.uk, browse HTTPS://EXAMPLE.ORG; or ask admin@example.org.";
