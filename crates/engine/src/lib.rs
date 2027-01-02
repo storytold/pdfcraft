@@ -224,4 +224,6 @@ mod measurement_group_tests;
 #[cfg(test)]
 mod scale_shared_tests;
 #[cfg(test)]
+mod stored_password_tests;
+#[cfg(test)]
 mod tests;
