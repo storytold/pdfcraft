@@ -413,11 +413,17 @@ pub(crate) enum Typed {
 /// (case-insensitive), a position in parentheses ("(3)"), then a physical page number. A number
 /// past the end names the last page and zero or a negative number the first.
 pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typed {
-    if count == 0 {
+    let t = typed.trim();
+    if count == 0 || t.is_empty() {
         return Typed::Unknown;
     }
-    let t = typed.trim();
-    if let Some(p) = labels.iter().position(|l| !l.is_empty() && l.eq_ignore_ascii_case(t)) {
+    // Keep the original spelling and ASCII-case matches ahead of broader matches: two
+    // different labels may fold alike. For the fallback, use the same case rules as Find.
+    let label = labels.iter().position(|l| l.eq_ignore_ascii_case(t)).or_else(|| {
+        let folded = pdfcraft_render::text::fold_case(t);
+        labels.iter().position(|l| if l.is_ascii() { l.eq_ignore_ascii_case(&folded) } else { pdfcraft_render::text::fold_case(l) == folded })
+    });
+    if let Some(p) = label {
         return if p < count { Typed::Page(p) } else { Typed::Unknown };
     }
     let number = pdfcraft_engine::print::position(t).or_else(|| {
@@ -457,6 +463,16 @@ mod tests {
         assert_eq!(resolve_typed("( 99999999999999999999 )", &none, 4), Typed::Page(3));
         assert_eq!(resolve_typed("(-3)", &none, 4), Typed::Unknown);
         assert_eq!(resolve_typed("()", &none, 4), Typed::Unknown);
+    }
+
+    #[test]
+    fn page_labels_follow_find_case_rules_without_stealing_an_existing_match() {
+        let pages = labels(&["ÉTÉ", "Été", "ΟΣ", "Index"]);
+        assert_eq!(resolve_typed("été", &pages, pages.len()), Typed::Page(0), "first case-folded label");
+        assert_eq!(resolve_typed("Été", &pages, pages.len()), Typed::Page(1), "the original spelling still selects its own page");
+        assert_eq!(resolve_typed("ος", &pages, pages.len()), Typed::Page(2), "final sigma, as in Find");
+        assert_eq!(resolve_typed("ındex", &pages, pages.len()), Typed::Page(3), "the typed label alone can be non-ASCII");
+        assert_eq!(resolve_typed("ete", &pages, pages.len()), Typed::Unknown, "case-insensitive does not mean accent-insensitive");
     }
 
     #[test]
