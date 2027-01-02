@@ -17,8 +17,14 @@ use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 use crate::print_paper::CustomPaper;
 use crate::units::Unit;
 
-const WHICH: [(Which, &str); 5] =
-    [(Which::All, "all"), (Which::Current, "current"), (Which::Range, "range"), (Which::Area, "area"), (Which::Selected, "selected")];
+const WHICH: [(Which, &str); 6] = [
+    (Which::All, "all"),
+    (Which::Current, "current"),
+    (Which::CurrentView, "current_view"),
+    (Which::Range, "range"),
+    (Which::Area, "area"),
+    (Which::Selected, "selected"),
+];
 const HANDLING: [(Handling, &str); 5] = [
     (Handling::Size, "size"),
     (Handling::Poster, "poster"),
@@ -132,7 +138,7 @@ fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, 
 /// The Size, Poster, Multiple, Booklet and Label tabs. A press writes the `handling` field, which `draft_from_fields`
 /// applies through the draft's `set_handling`; every tab but Size is off while an area is chosen.
 fn handling_tabs(d: &PrintDraft) -> Param {
-    let area = d.which == Which::Area;
+    let area = d.which.is_area();
     let tabs = [
         (Handling::Size, lbl(tl!("Size"))),
         (Handling::Poster, lbl(tl!("Poster"))),
@@ -310,7 +316,11 @@ fn driver_key(option: &str) -> String {
 }
 
 fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> PrintSection {
-    let mut which = vec![(Which::All, lbl(tl!("All"))), (Which::Current, lbl(tl!("Current page"))), (Which::Range, lbl(tl!("Pages")))];
+    let mut which = vec![(Which::All, lbl(tl!("All"))), (Which::Current, lbl(tl!("Current page")))];
+    if d.current_view.is_some() {
+        which.push((Which::CurrentView, lbl(tl!("Current view"))));
+    }
+    which.push((Which::Range, lbl(tl!("Pages"))));
     // Offered only when an area was chosen with Snapshot (its menu's Print area…).
     if let (true, Some((page, a))) = (has_area, d.area) {
         let text = crate::i18n::fmt(
@@ -504,7 +514,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(which) = text("which").and_then(|t| value_of(&WHICH, t))
     {
         // Leaving Label this way gives back the paper it replaced, as its tabs do.
-        if which == Which::Area && d.which != Which::Area {
+        if which.is_area() && !d.which.is_area() {
             d.set_handling(Handling::Size);
         }
         d.which = which;
@@ -529,6 +539,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     if on("handling")
         && let Some(h) = text("handling").and_then(handling_from_id)
         && h != d.handling
+        && (!d.which.is_area() || h == Handling::Size)
     {
         d.set_handling(h);
     }
@@ -541,7 +552,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         d.paper = p;
         d.paper_overridden = true;
         // Label stock gets the label layout (cut, turned upright, fitted).
-        if p == print::LABEL_PAPER && d.which != Which::Area {
+        if p == print::LABEL_PAPER && !d.which.is_area() {
             d.paper_before_label = Some(before);
             d.handling = Handling::Label;
             d.sheet = 0;

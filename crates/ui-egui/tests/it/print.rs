@@ -521,6 +521,115 @@ fn current_print_page_saves_the_viewed_page_when_labels_restart() {
 }
 
 #[test]
+fn current_view_prints_the_visible_region_of_the_active_page() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    use pdfcraft_ui_egui::{PrintHandling, PrintWhich};
+
+    // Original synthetic art: a grey page with four coloured swatches, in PDF user space.
+    let mut doc = Document::open(Arc::new(crate::support::fixtures::pdf_pages(2))).unwrap();
+    let swatches = [
+        ([255, 0, 0], [115.0, 115.0, 163.0, 163.0]),
+        ([0, 255, 0], [637.0, 115.0, 685.0, 163.0]),
+        ([0, 0, 255], [115.0, 437.0, 163.0, 485.0]),
+        ([255, 255, 0], [637.0, 437.0, 685.0, 485.0]),
+    ];
+    let mut art = String::from("0.7 g 0 0 800 600 re f\n");
+    for ([r, g, b], [x, y, _, _]) in swatches {
+        use std::fmt::Write as _;
+        writeln!(art, "{} {} {} rg {x} {y} 48 48 re f", r / 255, g / 255, b / 255).unwrap();
+    }
+    let art = doc.add(Object::Stream(Stream::flate(Dict::new(), art.as_bytes())));
+    for (i, page) in pdfcraft_model::pages(&doc).into_iter().enumerate() {
+        doc.update_dict(page.obj, |d| {
+            d.set(b"MediaBox".to_vec(), Object::Array([0, 0, 800, 600].map(Object::Int).to_vec()));
+            d.set(b"Contents".to_vec(), Object::Ref(art));
+            if i == 1 {
+                d.set(b"CropBox".to_vec(), Object::Array([100, 100, 700, 500].map(Object::Int).to_vec()));
+                d.set(b"Rotate".to_vec(), Object::Int(90));
+            }
+        })
+        .unwrap();
+    }
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let original = bytes.clone();
+    let mut h = rig_on(saves(2), move |app| {
+        app.open_bytes(&egui::Context::default(), "print-view.pdf", None, bytes).unwrap();
+        app.set_option(&egui::Context::default(), "continuous", "off").unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "600").unwrap();
+    });
+    let id = h.state().views[0].id;
+
+    for page in 0..2 {
+        h.set_option("page", &(page + 1).to_string()).unwrap();
+        if page == 1 {
+            assert!(h.execute("view.rotate.cw"), "turn the already rotated and cropped page in the viewer");
+        }
+        h.run_steps(4);
+        let view = &h.state().views[0];
+        let xf = view.page_xform(page).expect("the current page is drawn");
+        let visible = view.viewport_rect().intersect(xf.rect);
+        assert!(visible.width() < xf.rect.width() && visible.height() < xf.rect.height());
+        let info = &h.state().session.get(id).unwrap().info;
+        let outside: Vec<_> =
+            swatches.iter().filter(|(_, rect)| !xf.user_rect(info, page, *rect).intersects(visible)).map(|(colour, _)| *colour).collect();
+        assert!(!outside.is_empty(), "there is art outside the view to exclude");
+
+        h.open();
+        h.get_by_label("Booklet").click();
+        h.run_steps(2);
+        assert_eq!(h.state().print_draft.handling, PrintHandling::Booklet);
+        h.get_by_label("Current view").click();
+        h.run_steps(2);
+        let draft = &h.state().print_draft;
+        assert_eq!(draft.which, PrintWhich::CurrentView);
+        assert_eq!(draft.handling, PrintHandling::Size, "an area uses the Size settings");
+        assert_eq!(h.pager(), (1, 1));
+        let settings = draft.settings(2, &[]).unwrap();
+        assert_eq!(settings.pages, [page], "the view is taken from the active page");
+        let [x0, y0, x1, y1] = settings.area.expect("the selected-area engine receives the visible rectangle").map(|v| v as f32);
+        let projected = xf.view_rect([x0, xf.ph - y1, x1, xf.ph - y0]);
+        assert!(projected.min.distance(visible.min) < 0.1 && projected.max.distance(visible.max) < 0.1, "{projected:?} vs {visible:?}");
+
+        h.pick(None);
+        h.ok();
+        assert!(!h.is_open());
+        let saved = h.saved(page);
+        let printed = Document::open(Arc::clone(&saved)).unwrap();
+        assert_eq!(pdfcraft_model::pages(&printed).len(), 1);
+        let mut renderer = pdfcraft_render::PageRenderer::new(saved, Default::default());
+        let sheet = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(sheet.error.is_none(), "{:?}", sheet.error);
+        let mut pixels = sheet.rgba.as_chunks::<4>().0.iter();
+        assert!(pixels.clone().any(|p| p[0] < 240 && p[0] == p[1] && p[1] == p[2]), "the sheet paints the visible grey page");
+        assert!(pixels.clone().any(|p| p[0..3] == [255, 255, 255]), "the paper outside the print area stays white");
+        assert!(pixels.all(|p| !outside.contains(&[p[0], p[1], p[2]])), "offscreen swatches must stay off the sheet");
+    }
+    assert_eq!(h.state().session.get(id).unwrap().bytes.as_slice(), original);
+}
+
+/// Organize Pages draws its grid over the page, so there is no view of the page to print.
+#[test]
+fn current_view_is_not_offered_while_organize_pages_covers_the_page() {
+    let bytes = crate::support::fixtures::pdf_pages(2);
+    let mut h = rig_on(saves(0), move |app| {
+        app.open_bytes(&egui::Context::default(), "print-organize.pdf", None, bytes).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "600").unwrap();
+    });
+    h.run_steps(4);
+    for organize in [false, true, false] {
+        if h.state().views[0].organize != organize {
+            assert!(h.execute("page.organize"));
+            h.run_steps(4);
+        }
+        assert_eq!(h.state().views[0].organize, organize);
+        h.open();
+        assert_eq!(h.state().print_draft.current_view.is_none(), organize);
+        assert_eq!(h.query_by_label("Current view").is_none(), organize);
+        h.close();
+    }
+}
+
+#[test]
 fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
     use craft::behavior::{Monitor, MonitorKey};
     use craft::window::system::FakeSystem;

@@ -68,7 +68,21 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let printers = self.sync_listed();
 
-        let current = self.views[i].current();
+        let view = &self.views[i];
+        let current = view.current();
+        // Organize Pages covers the page, whose place on screen is still the one from before it opened.
+        let shown = if view.organize { None } else { view.page_xform(current) };
+        let current_view = shown.and_then(|page| {
+            let visible = page.rect.intersect(view.viewport_rect());
+            if !visible.is_finite() || !visible.is_positive() {
+                return None;
+            }
+            let (x0, y0) = page.screen_to_view(visible.left_top());
+            let (x1, y1) = page.screen_to_view(visible.right_bottom());
+            // The viewer's points run down from the top; the print area runs up from the bottom.
+            let area = [x0.min(x1), page.ph - y0.max(y1), x0.max(x1), page.ph - y0.min(y1)];
+            (area[2] - area[0] >= 1.0 && area[3] - area[1] >= 1.0).then(|| area.map(f64::from))
+        });
         let selected: Vec<usize> = self.views[i].selected.items.to_vec();
         let mut keep = std::mem::take(&mut self.print_draft);
         // Leaving Label gives back the paper it replaced (#3564), before the layout resets below.
@@ -123,6 +137,7 @@ impl PdfCraftApp {
             selected,
             which,
             area: None,
+            current_view,
             custom_new: None,
             ..keep
         };

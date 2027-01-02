@@ -6,11 +6,19 @@ use pdfcraft_engine::print::PAPERS;
 pub enum Which {
     All,
     Current,
+    /// The visible part of the current page when Print opened.
+    CurrentView,
     Range,
     /// The pages picked in the Pages panel or the organize grid when the dialog opened.
     Selected,
     /// Only the area chosen with Snapshot (`PrintDraft::area`).
     Area,
+}
+
+impl Which {
+    pub(super) fn is_area(self) -> bool {
+        matches!(self, Self::Area | Self::CurrentView)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +66,8 @@ pub struct PrintDraft {
     pub selected: Vec<usize>,
     /// The area Snapshot's Print area… asked for: (page, rectangle in display space, points, y up).
     pub area: Option<(usize, [f64; 4])>,
+    /// The visible rectangle of `current_page` when Print opened, in display points, y up.
+    pub current_view: Option<[f64; 4]>,
     pub subset: Subset,
     pub reverse: bool,
     pub handling: Handling,
@@ -147,6 +157,7 @@ impl Default for PrintDraft {
             range: String::new(),
             selected: Vec::new(),
             area: None,
+            current_view: None,
             subset: Subset::All,
             reverse: false,
             handling: Handling::Size,
@@ -510,8 +521,9 @@ impl PrintDraft {
         let raster = self.raster();
         // A selected area prints alone, its one page sized like a page of its own: Size is its
         // only handling (the dialog offers no other while it is chosen).
-        if self.which == Which::Area {
-            let Some((page, area)) = self.area.filter(|(p, _)| *p < count) else {
+        if self.which.is_area() {
+            let area = if self.which == Which::CurrentView { self.current_view.map(|area| (self.current_page, area)) } else { self.area };
+            let Some((page, area)) = area.filter(|(p, _)| *p < count) else {
                 return Err("The selected area is no longer on a page of this document.".into());
             };
             return Ok(print::Settings {
@@ -529,7 +541,7 @@ impl PrintDraft {
             return Err("Cut and stack needs Two-sided: Off. Print single-sided sheets.".into());
         }
         let range = match self.which {
-            Which::All | Which::Selected | Which::Current | Which::Area => None,
+            Which::All | Which::Selected | Which::Current | Which::CurrentView | Which::Area => None,
             Which::Range => Some(self.range.clone()),
         };
         // Selected and Current are positions, not a typed range: a range would read numbers as
@@ -537,7 +549,9 @@ impl PrintDraft {
         let pages = match self.which {
             Which::Selected => print::select_listed(count, &self.selected, self.subset, self.reverse),
             Which::Current => print::select_listed(count, &[self.current_page], self.subset, self.reverse),
-            Which::All | Which::Range | Which::Area => print::select_pages(count, range.as_deref(), labels, self.subset, self.reverse),
+            Which::All | Which::Range | Which::CurrentView | Which::Area => {
+                print::select_pages(count, range.as_deref(), labels, self.subset, self.reverse)
+            }
         }
         // What the person got wrong about what to print is said in their language: the engine hands
         // the wording over whole and the page numbers apart from it.
