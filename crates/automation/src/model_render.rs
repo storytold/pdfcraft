@@ -22,6 +22,14 @@ const DEFAULT_DIRECTION: [f64; 3] = [-1.0, 1.0, -1.0];
 
 impl Automation {
     pub(crate) fn model_render(&mut self, a: &Args) -> Result<Vec<Content>> {
+        let view = self.model_view(a)?;
+        let image = render(&view.meshes, &view.camera, &view.options).map_err(failed)?;
+        let data = encode_png(image.width, image.height, &premultiplied(image.rgba))?;
+        Ok(vec![Content::Png { data, width: image.width, height: image.height }])
+    }
+
+    /// The model `a` names, assembled, and the camera and image size `model_render` draws it with.
+    pub(crate) fn model_view(&mut self, a: &Args) -> Result<ModelView> {
         let page = self.page(a)?;
         let (width_arg, height_arg) = (side(a, "width")?, side(a, "height")?);
         let perspective = a.opt_bool("perspective")?.unwrap_or(true);
@@ -89,10 +97,20 @@ impl Automation {
                 Camera::fit_meshes(&meshes, direction, up_for(direction), perspective, aspect).map_err(failed)?
             }
         };
-        let image = render(&meshes, &camera, &options).map_err(failed)?;
-        let data = encode_png(image.width, image.height, &premultiplied(image.rgba))?;
-        Ok(vec![Content::Png { data, width: image.width, height: image.height }])
+        Ok(ModelView { meshes, camera, width, height, options, prc })
     }
+}
+
+/// A page's model as `model_render` sees it.
+pub(crate) struct ModelView {
+    pub(crate) meshes: Vec<WorldMesh>,
+    pub(crate) camera: Camera,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// How to draw it: the size and, for a saved view, its background.
+    pub(crate) options: RenderOptions,
+    /// The parsed model, for its product tree.
+    pub(crate) prc: PrcFile,
 }
 
 fn side(a: &Args, key: &str) -> Result<Option<u32>> {
