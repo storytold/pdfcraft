@@ -2069,6 +2069,17 @@ mod tests {
         assert_eq!(run_face(&faces, "F1", "เรา"), Some(&subset));
     }
 
+    /// A Latin-only subset has no Thai to place, and typed Thai can't be drawn in it either way: the
+    /// run keeps the subset, so its Latin letters keep the page's glyphs and only the Thai
+    /// characters fall back per glyph (#10957).
+    #[test]
+    fn a_latin_face_keeps_a_run_with_thai_marks() {
+        let subset = FontRef::named("latin subset");
+        let faces = BTreeMap::from([("F1".to_owned(), SourceFace::new(subset.clone(), "Inter", pdfcraft_fonts::INTER_REGULAR))]);
+        assert_eq!(run_face(&faces, "F1", "Hello"), Some(&subset));
+        assert_eq!(run_face(&faces, "F1", "Hello ที่ ทำ"), Some(&subset), "Latin letters keep the page's glyphs");
+    }
+
     /// A run in a stand-in face is spaced out to the width it has on the page, whatever its
     /// script. Letter spacing goes between clusters, not between a Thai letter and its vowel and
     /// tone marks, so spread over every character a Thai run missed its width, and a changed
