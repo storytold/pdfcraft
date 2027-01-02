@@ -10,6 +10,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--root", takes_value: true },
     OptionSpec { name: "--out-dir", takes_value: true },
     OptionSpec { name: "--steps", takes_value: true },
+    OptionSpec { name: "--metadata", takes_value: true },
     OptionSpec { name: "--recursive", takes_value: false },
     OptionSpec { name: "--stop-on-error", takes_value: false },
     OptionSpec { name: "--ppi", takes_value: true },
@@ -42,13 +43,20 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
         }
         i += 1;
     }
-    let steps: Vec<_> = flag(args, "--steps").ok_or("batch: missing --steps (convert, ocr, optimize)")?.split(',').collect();
+    let steps: Vec<_> = flag(args, "--steps").ok_or("batch: missing --steps (convert, ocr, optimize, metadata)")?.split(',').collect();
     let out = flag(args, "--out-dir").ok_or("batch: missing --out-dir")?;
     let mut params = json!({"paths":paths,"steps":steps,"out_dir":out,"recursive":seen.contains("--recursive"),"stop_on_error":seen.contains("--stop-on-error"),"dry_run":seen.contains("--dry-run")});
     for (option, key) in [("--ppi", "ppi"), ("--quality", "quality"), ("--dpi", "dpi")] {
         if let Some(v) = flag(args, option) {
             params[key] = serde_json::from_str(v).map_err(|_| format!("batch: {option} needs a number"))?;
         }
+    }
+    if let Some(raw) = flag(args, "--metadata") {
+        let properties: serde_json::Value = serde_json::from_str(raw).map_err(|_| "batch: --metadata needs a JSON object")?;
+        if !properties.is_object() {
+            return Err("batch: --metadata needs a JSON object".into());
+        }
+        params["metadata"] = properties;
     }
     if let Some(lang) = flag(args, "--language") {
         params["language"] = json!(lang);

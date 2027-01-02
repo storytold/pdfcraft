@@ -296,3 +296,61 @@ fn dry_run_planned_files_are_not_counted_as_skipped() {
         }
     }
 }
+
+#[test]
+fn batch_metadata_updates_only_the_output_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let names = ["first.pdf", "second.pdf"];
+    for name in names {
+        std::fs::write(dir.path().join(name), pdf()).unwrap();
+    }
+    let report = result(
+        &mut auto,
+        json!({"paths":names,"steps":["metadata"],"out_dir":"out",
+        "metadata":{"Subject":"München","Keywords":"test, review","CaseID":"42"}}),
+    );
+    assert_eq!(report["completed"], 2, "{report}");
+    for name in names {
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), pdf());
+        let bytes = std::fs::read(dir.path().join("out").join(name)).unwrap();
+        let mut session = Session::new();
+        let id = session.open(name, None, std::sync::Arc::new(bytes), None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.info.subject.as_deref(), Some("München"));
+        assert_eq!(doc.info.keywords.as_deref(), Some("test, review"));
+        assert!(doc.custom_info().contains(&("CaseID".into(), "42".into())));
+    }
+}
+
+#[test]
+fn batch_metadata_drops_the_old_revision_when_clearing_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let mut session = Session::new();
+    let id = session.open("tagged.pdf", None, std::sync::Arc::new(pdf()), None).unwrap();
+    session.apply(id, pdfcraft_engine::Edit::SetInfo { key: "Subject".into(), value: "former subject".into() }).unwrap();
+    let before = session.save_bytes(id).unwrap();
+    std::fs::write(dir.path().join("tagged.pdf"), &*before).unwrap();
+    let report = result(&mut auto, json!({"paths":["tagged.pdf"],"steps":["metadata"],"out_dir":"out","metadata":{"Subject":""}}));
+    assert_eq!(report["completed"], 1, "{report}");
+    let bytes = std::fs::read(dir.path().join("out/tagged.pdf")).unwrap();
+    assert!(!bytes.starts_with(&before), "the previous revision was copied into the output");
+    let copy = session.open("copy.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+    assert!(session.get(copy).unwrap().info.subject.as_deref().is_none_or(str::is_empty));
+}
+
+#[test]
+fn batch_metadata_rejects_bad_recipes_before_creating_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("one.pdf"), pdf()).unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    for metadata in [json!({}), json!({"Title":42}), json!({"bad/key":"no"}), json!({"ModDate":"invalid"}), Value::Null] {
+        assert!(auto.call("doc_batch", &json!({"paths":["one.pdf"],"steps":["metadata"],"out_dir":"out","metadata":metadata})).is_err());
+    }
+    assert!(auto.call("doc_batch", &json!({"paths":["one.pdf"],"steps":["optimize"],"out_dir":"out","metadata":{"Title":"unused"}})).is_err());
+    assert!(
+        auto.call("doc_batch", &json!({"paths":["one.pdf"],"steps":["metadata","optimize"],"out_dir":"out","metadata":{"Title":"lost"}})).is_err()
+    );
+    assert!(!dir.path().join("out").exists());
+}
