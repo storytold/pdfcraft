@@ -827,6 +827,47 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
     assert!(!h.contains("<table>"), "tall two-column text must stay paragraphs: {h}");
 }
 
+/// A picture the page shows turned (a scan on a page with /Rotate 90, a photo placed by a turned
+/// matrix) keeps its own shape and is turned as much on a flowing Word page, scaled to fit as it
+/// shows; an upright one keeps its box.
+#[test]
+fn word_turns_a_flowing_picture_as_the_page_shows_it() {
+    use craft_wordmodel::para::Wrap;
+    let inline = |rotation: f64, size: [f64; 2], rect: [f64; 4]| {
+        let mut p = page();
+        p.images[0] = Image { rotation, size, rect, ..p.images[0].clone() };
+        let doc = craft_docx::read(&docx(&[p], "Scan")).unwrap();
+        let pictures: Vec<_> = body_objects(&doc)
+            .into_iter()
+            .filter_map(|o| match o {
+                craft_wordmodel::InlineObject::Image { w, h, float, .. } => Some((float.wrap == Wrap::Inline, *w, *h, float.rot)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures.len(), 1);
+        pictures[0]
+    };
+    let near = |(flows, w, h, rot): (bool, f32, f32, f32), want: [f32; 3]| {
+        assert!(flows, "the page still flows");
+        assert!((w - want[0]).abs() < 0.1 && (h - want[1]).abs() < 0.1 && (rot - want[2]).abs() < 0.01, "{w} x {h} turned {rot}, not {want:?}");
+    };
+    // 150 x 200 pt, shown a quarter turn clockwise, then counterclockwise, in a box of 200 x 150.
+    let shown = [72.0, 450.0, 272.0, 600.0];
+    near(inline(-90.0, [150.0, 200.0], shown), [150.0, 200.0, 90.0]);
+    near(inline(90.0, [150.0, 200.0], shown), [150.0, 200.0, 270.0]);
+    near(inline(180.0, [200.0, 150.0], shown), [200.0, 150.0, 180.0]);
+    // Upright through /Rotate 270 and a matrix that turns it back.
+    near(inline(-360.0, [200.0, 150.0], shown), [200.0, 150.0, 0.0]);
+    near(inline(0.0, [200.0, 150.0], shown), [200.0, 150.0, 0.0]);
+    // Shown 936 pt wide, twice the 468 pt between the margins: half its size.
+    near(inline(-90.0, [100.0, 936.0], [0.0, 470.0, 936.0, 570.0]), [50.0, 468.0, 90.0]);
+    // Slanted by the page as well: the turned frame fills more than `rect`, and it is what must fit.
+    let (flows, w, h, rot) = inline(-45.0, [200.0, 800.0], [72.0, 470.0, 472.0, 570.0]);
+    let turned = (w + h) * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(flows && (rot - 45.0).abs() < 0.01 && (h / w - 4.0).abs() < 0.01, "{w} x {h} turned {rot}");
+    assert!((turned - 468.0).abs() < 0.5, "{turned} pt wide between margins 468 pt apart");
+}
+
 /// #1936: every picture Word is told to draw (`r:embed`) names a relationship whose target is a
 /// file in the package, with a content type; JPEG pictures too, inline or placed.
 #[test]
@@ -1768,6 +1809,22 @@ fn rtf_keeps_pictures() {
         .filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. }))
         .count();
     assert_eq!(pictures, 1, "{r}");
+}
+
+/// RTF gets a turned picture's pixels already turned, so the picture fills the box it shows in and
+/// is not turned again.
+#[test]
+fn rtf_sizes_a_turned_picture_as_it_shows() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(3, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut p = page();
+    p.images[0] = Image { bytes: png.into_inner().into(), size: [150.0, 200.0], rotation: -90.0, ..p.images[0].clone() };
+    let doc = crate::as_word::flow_doc(&[p], &crate::as_word::Meta { title: "", language: None, font: "Helvetica" }).0;
+    let placed: Vec<_> = body_objects(&doc)
+        .into_iter()
+        .filter_map(|o| if let craft_wordmodel::InlineObject::Image { w, h, float, .. } = o { Some((*w, *h, float.rot)) } else { None })
+        .collect();
+    assert_eq!(placed, [(200.0, 150.0, 0.0)]);
 }
 
 /// Headings are Word's Heading 1 and 2 styles, which a word processor shows in its outline.
