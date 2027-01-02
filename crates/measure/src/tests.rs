@@ -226,6 +226,43 @@ fn nothing_on_a_hidden_layer_can_be_snapped_to() {
     let d = layered("EMC /OC /A BDC 0 2 m 50 2 l S EMC EMC 0 3 m 50 3 l S", "null");
     assert_eq!(lines_shown(&d, &[5]), [3.0]);
 }
+/// The renderer hides a marked block by its property list, whatever its tag.
+#[test]
+fn a_layer_mark_counts_under_any_tag_and_as_a_dictionary() {
+    for (mark, shown) in [
+        ("/Span /A BDC", false),
+        ("/Span << /OC 5 0 R >> BDC", false),
+        ("/OC << /OC 7 0 R >> BDC", false),
+        ("/Span /B BDC", true),
+        ("/Span << /OC 6 0 R >> BDC", true),
+        ("/Span << /MCID 0 >> BDC", true),
+    ] {
+        let d = layered(&format!("{mark} 0 3 m 50 3 l S EMC"), "<< /Type /OCMD /OCGs [5 0 R] >>");
+        assert_eq!(!lines_shown(&d, &[5]).is_empty(), shown, "{mark}");
+    }
+}
+/// A form can hold its membership dictionary in place.
+#[test]
+fn a_form_with_a_membership_dictionary_in_place_follows_it() {
+    let form =
+        |oc: &str| format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /OC {oc} /Length 16 >>\nstream\n0 3 m 50 3 l S   \nendstream");
+    for (oc, shown) in [
+        ("<< /Type /OCMD /OCGs [5 0 R] >>", false),
+        ("<< /OCGs 5 0 R >>", false),
+        ("<< /Type /OCMD /OCGs [5 0 R] /P /AllOff >>", true),
+        ("<< /Type /OCMD /VE [/Not 5 0 R] >>", true),
+    ] {
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F 6 0 R >> >> >>")
+            .stream("", "/F Do /F Do")
+            .obj("<< /Type /OCG /Name (A) >>")
+            .obj(form(oc));
+        let d = Document::open(Arc::new(pdf.build())).unwrap();
+        assert_eq!(lines_shown(&d, &[5]).len(), if shown { 2 } else { 0 }, "{oc}");
+    }
+}
 /// The renderer skips a `BMC` or `BDC` without its operands, so the next `EMC` closes the layer.
 #[test]
 fn a_mark_without_its_operands_opens_nothing() {
@@ -253,7 +290,15 @@ fn a_membership_dictionary_hides_what_its_policy_says() {
         ("/P /AnyOff", [false, true, true]),
         ("/P /AllOff", [false, false, true]),
         ("/P /Unknown", [true, true, false]),
-        ("/VE [/Not 5 0 R]", [true, true, true]),
+        // A visibility expression decides, unless it can't be read.
+        ("/VE [/Not 5 0 R]", [false, true, true]),
+        ("/VE [/And [/Not 5 0 R] 6 0 R]", [false, true, false]),
+        ("/P /AllOn /VE [/Or 5 0 R 6 0 R]", [true, true, false]),
+        ("/VE null", [true, true, false]),
+        ("/VE [/Or]", [true, true, false]),
+        ("/VE [/Xor 5 0 R]", [true, true, false]),
+        ("/VE [/Not 5 0 R 6 0 R]", [true, true, false]),
+        ("/VE [/Not 4 0 R]", [true, true, false]),
     ] {
         let d = layered("/OC /M BDC 0 2 m 50 2 l S EMC", &format!("<< /Type /OCMD /OCGs [5 0 R 6 0 R] {policy} >>"));
         for (hidden, shown) in [&[][..], &[5], &[5, 6]].into_iter().zip(shown) {

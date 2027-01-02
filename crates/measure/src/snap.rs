@@ -271,12 +271,24 @@ struct Walker<'a> {
     budget: DecodeBudget,
     streams: usize,
     limits: Limits,
+    layers: Layers<'a>,
+}
+/// Nested visibility expressions read at most, as many as the renderer reads.
+const MAX_EXPRESSION_DEPTH: usize = 32;
+/// Which layers are shown, and what was read about them on this page.
+struct Layers<'a> {
+    doc: &'a Document,
     /// The layers (optional content groups) that aren't shown.
     hidden: &'a HashSet<ObjRef>,
-    /// Membership dictionaries already read: whether each hides its content.
+    /// Membership dictionaries already read, by themselves or by the form that holds one: whether each
+    /// hides its content.
     memberships: HashMap<ObjRef, bool>,
     /// The lists of groups already read for them, which many can share.
     lists: HashMap<ObjRef, Option<GroupList>>,
+    /// The visibility expressions already read for them, which many can share too.
+    expressions: HashMap<ObjRef, Option<bool>>,
+    /// The groups the document lists, read for the first expression.
+    listed: Option<HashSet<ObjRef>>,
 }
 /// What a membership dictionary's list of groups comes to.
 #[derive(Clone, Copy)]
@@ -312,49 +324,122 @@ struct Marks {
     /// The stream's `/Properties`, read on the first layer mark and kept.
     properties: Option<Option<Arc<Object>>>,
 }
-/// Whether the optional content membership dictionary `membership` hides its content while the
-/// groups in `hidden` are off (ISO 32000-2 §8.11.2.2). An unknown policy counts as `/AnyOn`, as the
-/// renderer reads it. A visibility expression (`/VE`) isn't read: its content counts as shown.
-fn membership_hides(doc: &Document, membership: ObjRef, hidden: &HashSet<ObjRef>, lists: &mut HashMap<ObjRef, Option<GroupList>>) -> bool {
-    let o = doc.resolve(&Object::Ref(membership));
-    let Some(d) = o.as_dict() else { return false };
-    if d.name(b"Type") != Some(b"OCMD") || d.contains(b"VE") {
-        return false;
+impl<'a> Layers<'a> {
+    fn new(doc: &'a Document, hidden: &'a HashSet<ObjRef>) -> Self {
+        Self { doc, hidden, memberships: HashMap::new(), lists: HashMap::new(), expressions: HashMap::new(), listed: None }
     }
-    let Some(listed) = d.get(b"OCGs") else { return false };
-    let read = || GroupList::read(listed, &doc.resolve(listed), hidden);
-    let list = match listed.as_ref() {
-        Some(r) => *lists.entry(r).or_insert_with(read),
-        None => read(),
-    };
-    let Some(GroupList { any_off, all_off }) = list else { return false };
-    let policy = d.get(b"P").map(|p| doc.resolve(p));
-    match policy.as_deref().and_then(Object::as_name) {
-        Some(b"AllOn") => any_off,
-        Some(b"AnyOff") => !any_off,
-        Some(b"AllOff") => !all_off,
-        _ => all_off,
-    }
-}
-impl Walker<'_> {
     /// Whether content marked with `oc`, a layer or a membership dictionary, isn't shown.
     fn conceals(&mut self, oc: ObjRef) -> bool {
         if self.hidden.contains(&oc) {
             return true;
         }
-        let (doc, hidden, lists) = (self.doc, self.hidden, &mut self.lists);
-        *self.memberships.entry(oc).or_insert_with(|| membership_hides(doc, oc, hidden, lists))
-    }
-    /// Whether the `BDC` operator `op` opens a layer's content that isn't shown.
-    fn mark_hides(&mut self, op: &Op, resources: &Dict, marks: &mut Marks) -> bool {
-        if op.name_back(1) != Some(b"OC") {
-            return false;
+        if let Some(&hides) = self.memberships.get(&oc) {
+            return hides;
         }
-        let Some(name) = op.last_name() else { return false };
+        let o = self.doc.resolve(&Object::Ref(oc));
+        let hides = o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"OCMD") && self.membership_hides(d));
+        self.memberships.insert(oc, hides);
+        hides
+    }
+    /// Whether the form `form`, whose dictionary is `dict`, isn't shown. Its `/OC` can also be a
+    /// membership dictionary written in place.
+    fn conceal_form(&mut self, form: Option<ObjRef>, dict: &Dict) -> bool {
+        match dict.get(b"OC") {
+            Some(Object::Ref(oc)) => self.conceals(*oc),
+            Some(Object::Dict(d)) => {
+                if let Some(&hides) = form.and_then(|r| self.memberships.get(&r)) {
+                    return hides;
+                }
+                let hides = self.membership_hides(d);
+                self.memberships.extend(form.map(|r| (r, hides)));
+                hides
+            }
+            _ => false,
+        }
+    }
+    /// Whether the optional content membership dictionary `d` hides its content (ISO 32000-2
+    /// §8.11.2.2), as the renderer reads it: a visibility expression (`/VE`) decides, and when there is
+    /// none that can be read, `/OCGs` and `/P`. An unknown policy counts as `/AnyOn`.
+    fn membership_hides(&mut self, d: &Dict) -> bool {
+        if let Some(shown) = d.get(b"VE").and_then(|ve| self.expression(ve)) {
+            return !shown;
+        }
+        let (doc, hidden) = (self.doc, self.hidden);
+        let Some(listed) = d.get(b"OCGs") else { return false };
+        let read = || GroupList::read(listed, &doc.resolve(listed), hidden);
+        let list = match listed.as_ref() {
+            Some(r) => *self.lists.entry(r).or_insert_with(read),
+            None => read(),
+        };
+        let Some(GroupList { any_off, all_off }) = list else { return false };
+        let policy = d.get(b"P").map(|p| doc.resolve(p));
+        match policy.as_deref().and_then(Object::as_name) {
+            Some(b"AllOn") => any_off,
+            Some(b"AnyOff") => !any_off,
+            Some(b"AllOff") => !all_off,
+            _ => all_off,
+        }
+    }
+    /// Whether the visibility expression `ve` shows its content; `None` when it can't be read.
+    fn expression(&mut self, ve: &Object) -> Option<bool> {
+        if let Some(read) = ve.as_ref().and_then(|r| self.expressions.get(&r)) {
+            return *read;
+        }
         let doc = self.doc;
-        let read = marks.properties.get_or_insert_with(|| resources.get(b"Properties").map(|o| doc.resolve(o)));
-        let layer = read.as_ref().and_then(|o| o.as_dict()).and_then(|d| d.get(name)).and_then(Object::as_ref);
-        layer.is_some_and(|oc| self.conceals(oc))
+        let listed = self.listed.get_or_insert_with(|| listed_groups(doc));
+        let shown = doc.resolve(ve).as_array().and_then(|a| expression_shows(a, self.hidden, listed, 0));
+        self.expressions.extend(ve.as_ref().map(|r| (r, shown)));
+        shown
+    }
+}
+/// The optional content groups the document lists (`/OCProperties /OCGs`).
+fn listed_groups(doc: &Document) -> HashSet<ObjRef> {
+    let read = || {
+        let catalog = doc.get(doc.root()?);
+        let properties = doc.resolve(catalog.as_dict()?.get(b"OCProperties")?);
+        let groups = doc.resolve(properties.as_dict()?.get(b"OCGs")?);
+        Some(groups.as_array()?.iter().filter_map(Object::as_ref).collect())
+    };
+    read().unwrap_or_default()
+}
+/// Evaluate `[/And e…]`, `[/Or e…]` or `[/Not e]`, each `e` a group in `listed` or another such array.
+/// `None` for anything else, as in the renderer.
+fn expression_shows(expression: &[Object], hidden: &HashSet<ObjRef>, listed: &HashSet<ObjRef>, depth: usize) -> Option<bool> {
+    if depth > MAX_EXPRESSION_DEPTH {
+        return None;
+    }
+    let (operator, operands) = expression.split_first()?;
+    let (mut all, mut any) = (true, false);
+    for operand in operands {
+        let shown = match operand {
+            Object::Ref(group) if listed.contains(group) => !hidden.contains(group),
+            Object::Array(nested) => expression_shows(nested, hidden, listed, depth + 1)?,
+            _ => return None,
+        };
+        (all, any) = (all && shown, any || shown);
+    }
+    match (operator.as_name()?, operands.len()) {
+        (b"And", 1..) => Some(all),
+        (b"Or", 1..) => Some(any),
+        (b"Not", 1) => Some(!all),
+        _ => None,
+    }
+}
+impl Walker<'_> {
+    /// Whether the `BDC` operator `op` opens a layer's content that isn't shown: its property list is a
+    /// name in `/Properties`, or a dictionary whose `/OC` names the layer. The renderer does not ask for
+    /// the tag `/OC`.
+    fn mark_hides(&mut self, op: &Op, resources: &Dict, marks: &mut Marks) -> bool {
+        let doc = self.doc;
+        let layer = match op.back(0) {
+            Some(Object::Name(name)) => {
+                let read = marks.properties.get_or_insert_with(|| resources.get(b"Properties").map(|o| doc.resolve(o)));
+                read.as_ref().and_then(|o| o.as_dict()).and_then(|d| d.get(name)).and_then(Object::as_ref)
+            }
+            Some(Object::Dict(d)) => d.get(b"OC").and_then(Object::as_ref),
+            _ => None,
+        };
+        layer.is_some_and(|oc| self.layers.conceals(oc))
     }
     /// What `op` does to the page as shown, keeping `marks` up to date: on a layer that isn't shown,
     /// a painted path ends as `n` ends one and `Do` draws nothing.
@@ -589,7 +674,7 @@ impl Walker<'_> {
                             let form = self.doc.resolve(o);
                             if let Object::Stream(s) = form.as_ref()
                                 && s.dict.name(b"Subtype") == Some(b"Form")
-                                && !s.dict.get(b"OC").and_then(Object::as_ref).is_some_and(|oc| self.conceals(oc))
+                                && !self.layers.conceal_form(r, &s.dict)
                             {
                                 let m = s
                                     .dict
@@ -653,9 +738,7 @@ pub fn geometry_shown(doc: &Document, page_index: usize, limits: Limits, hidden:
         budget: DecodeBudget::new(limits.bytes, usize::MAX),
         streams: 0,
         limits,
-        hidden,
-        memberships: HashMap::new(),
-        lists: HashMap::new(),
+        layers: Layers::new(doc, hidden),
     };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
