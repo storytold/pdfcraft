@@ -189,7 +189,7 @@ pub(super) fn retained(a: &Annotation) -> usize {
 /// spending nothing, when the budget can't cover them.
 fn spend_remote(target: LinkTarget, budget: &mut usize) -> Option<LinkTarget> {
     let LinkTarget::RemoteGoTo { file, destination, .. } = &target else { return Some(target) };
-    let bytes = file.len().saturating_add(if let RemoteDestination::Named(name) = destination { name.len() } else { 0 });
+    let bytes = file.len().saturating_add(if let RemoteDestination::Named(name) = destination { name.retained_bytes() } else { 0 });
     *budget = budget.checked_sub(bytes)?;
     Some(target)
 }
@@ -1000,19 +1000,19 @@ impl<'a> Inspector<'a> {
                     let operands: [Option<f32>; 4] = std::array::from_fn(|i| items.get(i + 2).and_then(|o| self.resolve(o).as_float().ok()));
                     RemoteDestination::Page { page, view: DestView::from_operands(kind, &operands) }
                 }
-                Object::Name(name) if name.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
-                    let name = String::from_utf8_lossy(name).into_owned();
+                Object::Name(bytes) if bytes.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
+                    let name = String::from_utf8_lossy(bytes);
                     if name.is_empty() || name.len() > MAX_REMOTE_DESTINATION_NAME_BYTES {
                         return None;
                     }
-                    RemoteDestination::Named(name)
+                    RemoteDestination::Named(crate::DestinationName::PdfName(bytes.clone()))
                 }
                 Object::String(bytes, _) if bytes.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
                     let name = text_string(bytes);
                     if name.is_empty() || name.len() > MAX_REMOTE_DESTINATION_NAME_BYTES {
                         return None;
                     }
-                    RemoteDestination::Named(name)
+                    RemoteDestination::Named(crate::DestinationName::PdfString(bytes.clone()))
                 }
                 _ => return None,
             },
@@ -1055,7 +1055,7 @@ impl<'a> Inspector<'a> {
         };
         let destination = self.remote_destination(action)?;
         if let RemoteDestination::Named(name) = &destination {
-            *text_budget = text_budget.checked_sub(name.len())?;
+            *text_budget = text_budget.checked_sub(name.retained_bytes())?;
         }
         Some(LinkTarget::EmbeddedGoTo { source, destination, new_window: self.new_window(action) })
     }

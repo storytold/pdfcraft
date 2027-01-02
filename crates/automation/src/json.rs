@@ -458,7 +458,7 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
             "destination": match destination {
                 pdfcraft_render::RemoteDestination::Default => json!({ "kind": "default" }),
                 pdfcraft_render::RemoteDestination::Page { page, view } => json!({ "kind": "page", "page": page1(*page), "view": format!("{view:?}") }),
-                pdfcraft_render::RemoteDestination::Named(name) => json!({ "kind": "named", "name": name }),
+                pdfcraft_render::RemoteDestination::Named(name) => json!({ "kind": "named", "name": name.text() }),
             },
             "new_window": new_window,
         }),
@@ -471,7 +471,7 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
             "destination": match destination {
                 pdfcraft_render::RemoteDestination::Default => json!({ "kind": "default" }),
                 pdfcraft_render::RemoteDestination::Page { page, view } => json!({ "kind": "page", "page": page1(*page), "view": format!("{view:?}") }),
-                pdfcraft_render::RemoteDestination::Named(name) => json!({ "kind": "named", "name": name }),
+                pdfcraft_render::RemoteDestination::Named(name) => json!({ "kind": "named", "name": name.text() }),
             },
             "new_window": new_window,
         }),

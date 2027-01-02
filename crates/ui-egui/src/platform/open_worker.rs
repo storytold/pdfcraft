@@ -26,7 +26,7 @@ pub(crate) enum ResultKind {
         result: Box<Result<PreparedDocument, OpenError>>,
         /// The named destination the open was asked to show and what the document's name tree says of it, looked
         /// up here with the document so the tab opens at it (#3425).
-        named: Option<(String, Option<(usize, pdfcraft_render::DestView)>)>,
+        named: Option<(pdfcraft_render::DestinationName, Option<(usize, pdfcraft_render::DestView)>)>,
     },
     ReadFailed(String),
     RemoteFailed(String),
@@ -42,7 +42,7 @@ pub(crate) struct Job {
     pub password: Option<zeroize::Zeroizing<String>>,
     pub input: Input,
     /// The named destination to look up once the document is prepared.
-    pub named: Option<String>,
+    pub named: Option<pdfcraft_render::DestinationName>,
 }
 
 /// The queue that prepares opens: one lane, oldest first, so files open in the order they were
@@ -96,7 +96,7 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
     let named = job
         .named
         .filter(|_| result.is_ok() && !cancel.is_cancelled())
-        .map(|name| (name.clone(), pdfcraft_render::named_destination(bytes.clone(), password, &name)));
+        .map(|name| (name.clone(), pdfcraft_render::lookup_destination(bytes.clone(), password, &name)));
     ResultKind::Prepared { bytes, result: Box::new(result), named }
 }
 

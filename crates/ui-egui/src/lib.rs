@@ -222,7 +222,7 @@ struct PendingOpen {
 #[cfg(not(target_arch = "wasm32"))]
 struct PendingDestination {
     doc: DocId,
-    name: String,
+    name: pdfcraft_render::DestinationName,
     /// A launch with a zoom asked for it: the place is shown at the view's zoom, not the destination's own.
     keep_zoom: bool,
 }
