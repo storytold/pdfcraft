@@ -1774,6 +1774,106 @@ fn a_horizontal_toolbar_fits_its_controls_above_or_below_the_page() {
     }
 }
 
+/// Dropping the toolbar on the page's left or right edge keeps its tools in one column, not in rows across a quarter of
+/// the page, and a window too short for one column gets as many as the tools need to show (#9398).
+#[test]
+fn a_toolbar_dropped_beside_the_page_stands_in_a_column() {
+    use egui::accesskit::Role;
+    for edge in ["Start", "End"] {
+        let (mut h, c) = harness();
+        ok(&mut h, &c, "ui.set", json!({"key":"mode","value":"edit"}));
+        h.run_steps(3);
+        ok(&mut h, &c, "ui.dock.apply", json!({"action":{"Move":{"panel":"toolbar","anchor":"document","placement":{"Edge":edge}}}}));
+        let mut tall: Option<(usize, f32)> = None;
+        for height in [900.0, 360.0] {
+            h.set_size(egui::vec2(1400.0, height));
+            h.run_steps(6);
+            let rail = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+            let pages = h.get_by_role_and_label(Role::Canvas, "Pages").rect();
+            // The tool buttons and Edit toolbar, without the small marks of the tools that open a menu.
+            let tools: Vec<egui::Rect> =
+                h.query_all_by_role(Role::Button).map(|node| node.rect()).filter(|r| rail.contains(r.center()) && r.width() > 8.0).collect();
+            assert!(tools.len() > 2, "{edge}, height {height}: {} tools on the toolbar", tools.len());
+            assert!(tools.iter().all(|r| r.bottom() <= pages.bottom() + 1.0), "{edge}, height {height}: a tool below the page area");
+            match tall {
+                None => {
+                    let column = tools[0].center().x;
+                    assert!(
+                        tools.iter().all(|r| (r.center().x - column).abs() < r.width() / 2.0),
+                        "{edge}: the tools stand in more than one column: {tools:?}"
+                    );
+                    tall = Some((tools.len(), rail.width()));
+                }
+                // The short window shows every tool the tall one did, in more columns.
+                Some((count, width)) => {
+                    assert_eq!(tools.len(), count, "{edge}: the short window shows fewer tools");
+                    assert!(rail.width() > width, "{edge}: the short window keeps one column: {} points", rail.width());
+                }
+            }
+        }
+    }
+}
+
+/// The path of the split `panel` shares with its neighbour, in the dock as `ui.inspect` reports it.
+fn split_around(node: &Value, panel: &str) -> Option<Vec<bool>> {
+    let split = node.get("Split")?;
+    [("first", false), ("second", true)].into_iter().find_map(|(key, second)| {
+        let child = &split[key];
+        if child["Tabs"]["panels"] == json!([panel]) {
+            return Some(Vec::new());
+        }
+        split_around(child, panel).map(|mut path| {
+            path.insert(0, second);
+            path
+        })
+    })
+}
+
+/// A toolbar beside the page whose split was saved one column wide gets the columns its tools need in a window too short
+/// for one column, and is one column wide again in a tall one. In a narrow window the page keeps half of the width.
+#[test]
+fn a_toolbar_saved_one_column_wide_beside_the_page_widens_in_a_short_window() {
+    use egui::accesskit::Role;
+    // The toolbar, the page area and the tool buttons, without the small marks of the tools that open a menu.
+    let shown = |h: &Harness<'static, PdfCraftApp>| {
+        let rail = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+        let pages = h.get_by_role_and_label(Role::Canvas, "Pages").rect();
+        let tools: Vec<egui::Rect> =
+            h.query_all_by_role(Role::Button).map(|node| node.rect()).filter(|r| rail.contains(r.center()) && r.width() > 8.0).collect();
+        (rail, pages, tools)
+    };
+    for (edge, side) in [("Start", "FixedFirst"), ("End", "FixedSecond")] {
+        let (mut h, c) = harness();
+        ok(&mut h, &c, "ui.set", json!({"key":"mode","value":"edit"}));
+        h.run_steps(3);
+        ok(&mut h, &c, "ui.dock.apply", json!({"action":{"Move":{"panel":"toolbar","anchor":"document","placement":{"Edge":edge}}}}));
+        h.set_size(egui::vec2(1400.0, 900.0));
+        h.run_steps(6);
+        let (column, _, all) = shown(&h);
+        let inspected = ok(&mut h, &c, "ui.inspect", json!({}));
+        let path = split_around(&inspected["dock"]["layout"]["root"], "toolbar").expect("the toolbar stands beside the page");
+        ok(&mut h, &c, "ui.dock.apply", json!({"action":{"ResizeSplit":{"path":path,"size":{side: column.width()}}}}));
+        h.run_steps(6);
+        assert!((shown(&h).0.width() - column.width()).abs() < 1.0, "{edge}: saved one column wide");
+
+        h.set_size(egui::vec2(1400.0, 360.0));
+        h.run_steps(6);
+        let (rail, pages, tools) = shown(&h);
+        assert_eq!(tools.len(), all.len(), "{edge}: the short window shows fewer tools");
+        assert!(tools.iter().all(|r| r.bottom() <= pages.bottom() + 1.0), "{edge}: a tool below the page area: {tools:?}");
+        assert!(rail.width() > column.width(), "{edge}: the short window keeps one column: {} points", rail.width());
+
+        h.set_size(egui::vec2(560.0, 200.0));
+        h.run_steps(8);
+        let (rail, pages, _) = shown(&h);
+        assert!(rail.width() <= pages.width() + 1.0, "{edge}: the toolbar takes {} points and leaves the page {}", rail.width(), pages.width());
+
+        h.set_size(egui::vec2(1400.0, 900.0));
+        h.run_steps(6);
+        assert!((shown(&h).0.width() - column.width()).abs() < 1.0, "{edge}: one column again in a tall window");
+    }
+}
+
 #[test]
 fn ui_panel_opens_closes_and_sizes_panes_and_survives_restore() {
     let (mut h, c) = harness();

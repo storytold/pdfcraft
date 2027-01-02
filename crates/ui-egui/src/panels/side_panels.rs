@@ -547,6 +547,8 @@ pub(crate) struct DockSpecs {
     toolbar_cells: usize,
     /// Maximum body height for a toolbar docked across the page. The dock adds its strip allowance.
     toolbar_body_height: Option<f32>,
+    /// Minimum and maximum body width for a toolbar docked beside the page.
+    toolbar_body_width: Option<(f32, f32)>,
     /// The page area's title.
     document_title: String,
     /// The least widths the page area and each panel keep in the window ([`dock_room`]).
@@ -595,6 +597,7 @@ impl DockSpecs {
             toolbar_title: tl!("Toolbar").to_string(),
             toolbar_cells: crate::hotbar::rail_cells(app),
             toolbar_body_height: None,
+            toolbar_body_width: None,
             document_title: crate::i18n::t("Document").to_owned(),
             page_min_width: 0.0,
             panel_min_width: 0.0,
@@ -608,9 +611,12 @@ impl PanelSpecs<PanelId> for DockSpecs {
         match panel {
             PanelId::Toolbar => {
                 let spec = crate::hotbar::panel_spec(&self.toolbar_title, self.toolbar_cells);
-                match self.toolbar_body_height {
-                    Some(height) => spec.limits(SizeLimits::at_most(egui::vec2(SizeLimits::BOUND, height))),
-                    None => spec,
+                match (self.toolbar_body_width, self.toolbar_body_height) {
+                    (None, None) => spec,
+                    (width, height) => {
+                        let (least, most) = width.unwrap_or((0.0, SizeLimits::BOUND));
+                        spec.limits(SizeLimits::new(egui::vec2(least, 0.0), egui::vec2(most, height.unwrap_or(SizeLimits::BOUND))))
+                    }
                 }
             }
             PanelId::Document => {
@@ -713,14 +719,34 @@ fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui, shown: &dyn Fn(&PanelId) -> boo
     let layout = app.dock.layout();
     if let Some(PanelPlace::Node(path)) = layout.place(&PanelId::Toolbar)
         && let Some((_, parent)) = path.split_last()
-        && let Some(Node::Split { axis: Axis::Y, .. }) = layout.root.as_ref().and_then(|root| node_at(root, parent))
+        && let Some(&Node::Split { axis, .. }) = layout.root.as_ref().and_then(|root| node_at(root, parent))
     {
-        // A top/bottom edge drop starts with a quarter of the page. Cap that frame at the
-        // height of the wrapped tools, footer and grip, including for already saved layouts.
-        let width = app.hotbar.layout_width.unwrap_or(ui.available_width()).max(1.0);
         let sizes = DockSizes::of_scope(ui);
-        let measured = crate::hotbar::measure_rail(app, ui, width);
-        specs.toolbar_body_height = Some((measured + sizes.grip - sizes.strip).max(0.0));
+        match axis {
+            Axis::Y => {
+                // A top/bottom edge drop starts with a quarter of the page. Cap that frame at the
+                // height of the wrapped tools, footer and grip, including for already saved layouts.
+                let width = app.hotbar.layout_width.unwrap_or(ui.available_width()).max(1.0);
+                let measured = crate::hotbar::measure_rail(app, ui, width);
+                specs.toolbar_body_height = Some((measured + sizes.grip - sizes.strip).max(0.0));
+            }
+            Axis::X => {
+                // A left/right edge drop starts with a quarter of the page's width, which the rail fills with
+                // rows of tools. Cap that frame at the fewest tool columns whose height fits the frame's: one
+                // column, as the toolbar stands when it floats or docks in a column, unless the window is too
+                // short for it. This also holds for already saved layouts.
+                let grid = craft::ui::docking::DockGrid::rail(specs.toolbar_cells).resolved(&sizes);
+                // A minimized window offers no height; one column then, not as many as the tools have.
+                let room = app.hotbar.layout_height.filter(|height| *height >= 1.0).unwrap_or(ui.available_height());
+                let steps = if room >= 1.0 { grid.steps_for_height(room, |width| crate::hotbar::measure_rail(app, ui, width)) } else { 1 };
+                // A split saved narrower than those columns would leave the lower tools below the frame, so the frame
+                // is no narrower either, as far as the page keeps half of the width the two share.
+                let shared = app.hotbar.page_width.map(|page| page + app.hotbar.layout_width.unwrap_or(0.0));
+                let least = shared.map_or(steps, |width| steps.min(grid.steps_within(width / 2.0)));
+                specs.toolbar_body_width = Some((grid.width(least), grid.width(steps)));
+            }
+            _ => {}
+        }
     }
     if *app.dock_specs != specs {
         *app.dock_specs = specs;
@@ -761,8 +787,9 @@ impl DockPanels<PanelId> for Panels<'_> {
         match at {
             GroupAt::Measure(width) if panels.contains(&PanelId::Toolbar) => Some(crate::hotbar::measure_rail(self.app, ui, width)),
             GroupAt::Show(rect) if panels.contains(&PanelId::Toolbar) => {
-                if self.app.hotbar.layout_width != Some(rect.width()) {
+                if self.app.hotbar.layout_width != Some(rect.width()) || self.app.hotbar.layout_height != Some(rect.height()) {
                     self.app.hotbar.layout_width = Some(rect.width());
+                    self.app.hotbar.layout_height = Some(rect.height());
                     ui.ctx().request_repaint();
                 }
                 // The floating frame rounds surfaces that reach its bottom edge. Put
@@ -776,6 +803,10 @@ impl DockPanels<PanelId> for Panels<'_> {
                 Some(rect.height())
             }
             GroupAt::Show(rect) if panels.contains(&PanelId::Document) => {
+                if self.app.hotbar.page_width != Some(rect.width()) {
+                    self.app.hotbar.page_width = Some(rect.width());
+                    ui.ctx().request_repaint();
+                }
                 document_view(self.app, ui, rect);
                 Some(rect.height())
             }
