@@ -1,5 +1,6 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
+use super::path::{EmptyGroups, empty_groups};
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
@@ -103,7 +104,32 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
-fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
+/// An ifEmpty rule describes the input, never a scalar cleared, emptied
+/// by removal or inserted between two writes. Track original group tags
+/// by byte offset in the unwrapped packet, in document order.
+#[derive(Default)]
+struct InputGroups(Vec<usize>);
+
+impl InputGroups {
+    fn apply(&mut self, edits: &[Edit], shift: usize) {
+        let mut edits = edits.iter().peekable();
+        let (mut removed, mut inserted) = (0, 0);
+        self.0.retain_mut(|offset| {
+            let start = *offset + shift;
+            while let Some(edit) = edits.next_if(|e| e.end <= start) {
+                removed += edit.end - edit.start;
+                inserted += edit.text.len();
+            }
+            if edits.peek().is_some_and(|e| e.start <= start) {
+                return false;
+            }
+            *offset = *offset + inserted - removed;
+            true
+        });
+    }
+}
+
+fn merge(text: &str, within: Within, groups: &EmptyGroups, original: &mut Option<InputGroups>, op: Op, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
         Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
@@ -175,9 +201,32 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
             }
         },
     }
+    let original = original.get_or_insert_with(|| {
+        let Some(data) = data else { return InputGroups::default() };
+        let local;
+        let groups = if within == Within::Xdp {
+            local = empty_groups(parsed.root_element());
+            &local
+        } else {
+            groups
+        };
+        if groups.is_empty() {
+            return InputGroups::default();
+        }
+        InputGroups(
+            data.descendants()
+                .filter(|n| {
+                    n.is_element()
+                        && groups.contains(n.tag_name().name())
+                        && !n.children().any(|c| c.is_element() || (c.is_text() && c.text().is_some_and(|s| !s.is_empty())))
+                })
+                .map(|n| n.range().start - shift)
+                .collect(),
+        )
+    });
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
+            Op::Values(w) => merge_values(src, data, w, original, shift, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -268,17 +317,18 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
             None => return Merged::Failed,
         }
     }
+    original.apply(&kept, shift);
     Merged::Changed(out)
 }
 
 /// Whether `node` is a multi-select choice list's data group: element children only, every one
 /// a `value` holding text alone; or, with no children, an element marked `xfa:dataNode=
 /// "dataGroup"`, as a group with no picks is written (XFA 3.3 p. 150).
-fn is_value_group(node: crate::xml::Node) -> bool {
+fn is_value_group(node: crate::xml::Node, configured: bool) -> bool {
     let blank = node.children().filter(|c| c.is_text()).all(|c| c.text().is_some_and(|t| t.trim().is_empty()));
     let mut elements = node.children().filter(|c| c.is_element()).peekable();
     if elements.peek().is_none() {
-        return blank && marked_data_group(node);
+        return blank && (configured || marked_data_group(node));
     }
     blank && elements.all(|c| c.tag_name().name() == "value" && !c.children().any(|g| g.is_element()))
 }
@@ -310,7 +360,15 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 }
 
 /// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+fn merge_values(
+    src: &str,
+    data: crate::xml::Node,
+    wants: &[Want],
+    original: &InputGroups,
+    shift: usize,
+    edits: &mut Vec<Edit>,
+    warnings: &mut Vec<String>,
+) {
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
@@ -352,7 +410,8 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             // A multi-select choice list is bound to a data group of `value` elements, one per
             // pick, and its value is theirs joined by newlines (XFA 3.3 p. 198); a new pick
             // replaces them all, as in Acrobat (p. 199).
-            if is_value_group(node) {
+            let configured = original.0.binary_search(&(node.range().start - shift)).is_ok();
+            if is_value_group(node, current.is_empty() && configured) {
                 // Every text segment of each `value`, as `current` reads a leaf (a comment may
                 // split or lead it).
                 let held: Vec<String> = node
@@ -400,7 +459,9 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 continue;
             }
             match replace_edit(src, node, &escaped) {
-                Some(e) => edits.push(e),
+                Some(e) => {
+                    edits.push(e);
+                }
                 None => skipped(warnings, STRUCTURED, &w.som),
             }
         } else {
@@ -445,8 +506,15 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, removed: &mut Vec<DataPath>) -> Option<String> {
-    merge_all_within(text, within, ops, warnings, removed, MAX_MERGE_WORK)
+pub(super) fn merge_all(
+    text: &str,
+    within: Within,
+    groups: &EmptyGroups,
+    ops: &[Op],
+    warnings: &mut Vec<String>,
+    removed: &mut Vec<DataPath>,
+) -> Option<String> {
+    merge_all_within(text, within, groups, ops, warnings, removed, MAX_MERGE_WORK)
 }
 
 /// Bytes of packet all the merges of one [`merge_all`] may read in all: each op parses and copies
@@ -456,11 +524,13 @@ const MAX_MERGE_WORK: usize = 1 << 30;
 fn merge_all_within(
     text: &str,
     within: Within,
+    groups: &EmptyGroups,
     ops: &[Op],
     warnings: &mut Vec<String>,
     removed: &mut Vec<DataPath>,
     mut work: usize,
 ) -> Option<String> {
+    let mut original = None;
     let mut current: Option<String> = None;
     for op in ops {
         let size = current.as_deref().unwrap_or(text).len();
@@ -472,7 +542,7 @@ fn merge_all_within(
                 break;
             }
         }
-        match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
+        match merge(current.as_deref().unwrap_or(text), within, groups, &mut original, *op, warnings) {
             Merged::Changed(t) => {
                 if let Op::Remove(path) = *op {
                     removed.push(path.clone());
@@ -516,11 +586,11 @@ mod work_tests {
         let paths: Vec<DataPath> = ["a", "b", "c"].iter().map(|n| vec![((*n).to_string(), 0)]).collect();
         let ops: Vec<Op> = paths.iter().map(Op::Remove).collect();
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
-        let all = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 10 * text.len());
+        let all = merge_all_within(text, Within::Packet, &EmptyGroups::new(), &ops, &mut warnings, &mut removed, 10 * text.len());
         assert_eq!(removed.len(), 3, "{warnings:?}");
         assert!(all.is_some_and(|t| !t.contains("<a>") && !t.contains("<c>")));
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
-        let cut = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 2 * text.len());
+        let cut = merge_all_within(text, Within::Packet, &EmptyGroups::new(), &ops, &mut warnings, &mut removed, 2 * text.len());
         assert_eq!(removed.len(), 2, "the first two removals stay applied: {warnings:?}");
         assert!(
             cut.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && t.contains("<c>3</c>")),

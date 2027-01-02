@@ -9271,6 +9271,141 @@ fn a_template_inside_the_data_is_not_the_form() {
     assert_eq!(parse(real).unwrap().0.root.common.name.as_deref(), Some("form1"));
 }
 
+#[test]
+fn configured_empty_groups_take_structured_picks_in_memory_and_on_save() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+    <template><subform name="form"/></template><config><common><data><transform ref="options"><ifEmpty>dataGroup</ifEmpty></transform></data></common></config>
+    <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+    <form><options/><options>existing</options><other/></form>
+    </xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    let mut tree = crate::script::data_of(&doc).unwrap();
+    let path = som_to_path("form.options");
+    let picks = "tea\ncoffee";
+    tree.apply(&crate::data::DataOp::Value { path: path.clone(), text: picks.into() });
+    assert_eq!(tree.count(&path, "value"), 2);
+    assert!(!tree.get(&som_to_path("form.options[1]")).unwrap().group);
+    assert!(!tree.get(&som_to_path("form.other")).unwrap().group);
+    assert!(write_data_value(&mut doc, &path, picks).unwrap().written);
+    let reopened = crate::script::data_of(&doc).unwrap();
+    assert_eq!(reopened.count(&path, "value"), 2);
+    assert_eq!(reopened.value_at(&path), tree.value_at(&path));
+    assert_eq!(reopened.text_at(&som_to_path("form.options[1]")), Some("existing"));
+
+    // A remove flushes queued values but must not reinterpret a temporarily
+    // empty scalar. Removing an earlier sibling shifts the remaining path.
+    use crate::data::DataOp;
+    for remove in [None, Some("form.missing"), Some("form.options")] {
+        let mut batch = Document::open(Arc::new(shell(xml))).unwrap();
+        let mut memory = crate::script::data_of(&batch).unwrap();
+        let scalar = som_to_path("form.options[1]");
+        let mut ops = vec![DataOp::Value { path: scalar.clone(), text: String::new() }];
+        if let Some(name) = remove {
+            ops.push(DataOp::Remove(som_to_path(name)));
+        }
+        let target = if remove == Some("form.options") { path.clone() } else { scalar };
+        ops.push(DataOp::Value { path: target.clone(), text: picks.into() });
+        for op in &ops {
+            memory.apply(op);
+        }
+        crate::data::write_data_ops(&mut batch, &ops, None).unwrap();
+        let saved = crate::script::data_of(&batch).unwrap();
+        assert_eq!(memory.text_at(&target), Some(picks));
+        assert_eq!(saved.text_at(&target), memory.text_at(&target));
+        assert_eq!(saved.count(&target, "value"), 0);
+    }
+
+    // Intermediate empty nodes were not groups when the batch started.
+    for (initial, mut ops) in [
+        ("<options><note>x</note></options>", vec![DataOp::Remove(som_to_path("form.options.note"))]),
+        ("", vec![DataOp::Instances { parent: som_to_path("form"), name: "options".into(), count: 1 }, DataOp::Remove(som_to_path("form.missing"))]),
+    ] {
+        let input = xml.replace("<options/><options>existing</options>", initial);
+        let mut batch = Document::open(Arc::new(shell(&input))).unwrap();
+        let mut memory = crate::script::data_of(&batch).unwrap();
+        ops.push(DataOp::Value { path: path.clone(), text: picks.into() });
+        for op in &ops {
+            memory.apply(op);
+        }
+        crate::data::write_data_ops(&mut batch, &ops, None).unwrap();
+        let saved = crate::script::data_of(&batch).unwrap();
+        assert_eq!(memory.text_at(&path), Some(picks));
+        assert_eq!(saved.text_at(&path), memory.text_at(&path));
+        assert_eq!(saved.count(&path, "value"), 0);
+    }
+
+    // In a packet array the writer receives only the datasets stream for editing.
+    let xml = xml
+        .replace("<xdp:xdp ", r#"<xdp:xdp xmlns:xci="http://www.xfa.org/schema/xci/3.0/" "#)
+        .replace("<config>", "<xci:config>")
+        .replace("</config>", "</xci:config>");
+    let mut parts = Vec::new();
+    let mut rest = xml.as_str();
+    for (name, end) in
+        [("preamble", ">"), ("template", "</template>"), ("config", "</xci:config>"), ("datasets", "</xfa:datasets>"), ("postamble", "</xdp:xdp>")]
+    {
+        let (part, tail) = rest.split_at(rest.find(end).unwrap() + end.len());
+        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), part.as_bytes())));
+        parts.push(Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())));
+        parts.push(Object::Ref(stream));
+        rest = tail;
+    }
+    let template = parts[3].as_ref().unwrap();
+    doc.update_dict(doc.root().unwrap(), |catalog| {
+        let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    assert!(write_data_value(&mut doc, &path, picks).unwrap().written);
+    assert_eq!(crate::script::data_of(&doc).unwrap().count(&path, "value"), 2);
+
+    let original = (*doc.get(template)).clone();
+    let mut broken = Dict::new();
+    broken.set(b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()));
+    doc.set(template, Object::Stream(pdfcraft_cos::Stream::from_raw(broken, b"broken".to_vec())));
+    let other = som_to_path("form.other");
+    let report = write_data_value(&mut doc, &other, "saved").unwrap();
+    assert!(report.written && report.warnings.iter().any(|w| w.contains("configuration")));
+    doc.set(template, original);
+    assert_eq!(crate::script::data_of(&doc).unwrap().text_at(&other), Some("saved"));
+}
+
+/// The reader takes a stream with no name before it as a packet of its own, so the configuration
+/// is found when unnamed streams shift the names off the even positions of the `/XFA` array.
+#[test]
+fn configured_empty_groups_are_found_past_unnamed_packets_on_save() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xci="http://www.xfa.org/schema/xci/3.0/">
+    <template><subform name="form"/></template><xci:config><common><data><transform ref="options"><ifEmpty>dataGroup</ifEmpty></transform></data></common></xci:config>
+    <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+    <form><options/></form>
+    </xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    let mut parts = Vec::new();
+    let mut rest = xml;
+    for (name, end) in
+        [(None, ">"), (None, "</template>"), (Some("config"), "</xci:config>"), (Some("datasets"), "</xfa:datasets>"), (None, "</xdp:xdp>")]
+    {
+        let (part, tail) = rest.split_at(rest.find(end).unwrap() + end.len());
+        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), part.as_bytes())));
+        if let Some(name) = name {
+            parts.push(Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())));
+        }
+        parts.push(Object::Ref(stream));
+        rest = tail;
+    }
+    doc.update_dict(doc.root().unwrap(), |catalog| {
+        let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    let path = som_to_path("form.options");
+    assert_eq!(crate::script::data_of(&doc).unwrap().get(&path).map(|n| n.group), Some(true));
+    assert!(write_data_value(&mut doc, &path, "tea\ncoffee").unwrap().written);
+    assert_eq!(crate::script::data_of(&doc).unwrap().count(&path, "value"), 2);
+}
+
 /// A multi-select choice list is bound to a data group of `value` elements, one per pick, and its
 /// value is theirs joined by newlines (XFA 3.3 p. 198). New picks replace the group's `value`
 /// elements, values off the list included, as Acrobat discards them (p. 199): the group was left

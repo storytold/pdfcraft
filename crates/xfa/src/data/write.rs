@@ -1,6 +1,6 @@
 use super::build::{MAX_INDEX, build_children, fresh_datasets};
 use super::merge::{Op, Within, merge_all, readable};
-use super::path::path_som;
+use super::path::{EmptyGroups, empty_groups, path_som};
 use super::values::{FieldDatum, Want, wanted, with_template};
 use super::{DataOp, DataPath, Dict, Document, Encoding, HashMap, ObjRef, Object, PdfString, Stream, Template, XfaError, encode};
 
@@ -197,6 +197,24 @@ fn put_stream(doc: &mut Document, old: Option<&Object>, reuse: Option<ObjRef>, b
 /// Longest packet text written (the packets together are read up to 64 MB).
 pub(super) const MAX_PACKET_WRITE: usize = 48 << 20;
 
+/// Whether the `/XFA` array names a `config` packet, walked as `read_packets` walks it: a stream
+/// with no name before it is a packet of its own, so names need not sit at even positions.
+fn has_config_packet(items: &[Object]) -> bool {
+    let mut i = 0;
+    while i < items.len() {
+        match items.get(i).and_then(|n| n.as_string()) {
+            Some(name) => {
+                if name.to_text() == "config" {
+                    return true;
+                }
+                i += 2;
+            }
+            None => i += 1,
+        }
+    }
+    false
+}
+
 pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
     let mut report = DatasetsWrite::default();
     if ops.is_empty() {
@@ -212,6 +230,27 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     let mut removed = Vec::new();
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
+            // The config packet can use prefixes declared by the XDP preamble.
+            // Use the reader's bounded assembly so it sees the same namespaces.
+            let groups = if ops.iter().any(|op| matches!(op, Op::Values(_))) && has_config_packet(items) {
+                crate::read_packets(doc)
+                    .ok()
+                    .flatten()
+                    .and_then(|packets| {
+                        if crate::xml_nesting_depth(&packets.xdp) > crate::MAX_XML_DEPTH {
+                            return None;
+                        }
+                        let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: super::MAX_NODES };
+                        let xml = crate::xml::Document::parse_with_options(&packets.xdp, opts).ok()?;
+                        Some(empty_groups(xml.root_element()))
+                    })
+                    .unwrap_or_else(|| {
+                        warnings.push("The XFA configuration could not be read. Empty-node rules were not applied.".into());
+                        EmptyGroups::new()
+                    })
+            } else {
+                EmptyGroups::new()
+            };
             let mut items = items.clone();
             let at = (0..items.len())
                 .step_by(2)
@@ -220,7 +259,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, &groups, ops, warnings, &mut removed) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -236,7 +275,9 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
+                    let text =
+                        merge_all(&fresh, Within::Packet, &EmptyGroups::new(), ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed)
+                            .unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -251,7 +292,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, &EmptyGroups::new(), ops, warnings, &mut removed) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }
