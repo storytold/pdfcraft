@@ -1098,6 +1098,9 @@ fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) 
         workspace.set_visible(panel, true, fallback, false, |id| {
             if *id == PanelId::Document { permissions(id).accepts_splits(true) } else { permissions(id) }
         })?;
+        if let Some(anchor) = fallback {
+            keep_rail_order(workspace, panel, anchor);
+        }
     } else if workspace.layout().panel_state(&panel) != PanelState::Front {
         return Ok(());
     }
@@ -1106,6 +1109,22 @@ fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) 
         return if visible { Ok(()) } else { workspace.set_visible(panel, false, fallback, false, permissions) };
     }
     workspace.apply(Action::set_iconic(panel, !visible), false, permissions).map(drop)
+}
+
+/// A side panel opened as a tab beside `anchor` comes last in the group. When the group holds a side panel that the
+/// rail lists after it, it moves before that panel, as `return_to_rail` does, so the group keeps the rail's order. A
+/// panel that is not in the anchor's group, or already in order, stays; a move the dock refuses leaves it where it is.
+fn keep_rail_order(workspace: &mut Workspace<PanelId>, panel: PanelId, anchor: PanelId) {
+    let Some(edge) = edge_of(workspace, panel) else { return };
+    let group = dock_columns(workspace, edge).iter().flat_map(|column| &column.groups).find(|group| group.panels.contains(&panel));
+    let Some(group) = group.filter(|group| group.panels.contains(&anchor)) else { return };
+    let Some(before) = SIDE.iter().skip_while(|p| **p != panel).skip(1).find(|p| group.panels.contains(p)).copied() else { return };
+    let (Some(at), Some(next)) = (group.panels.iter().position(|p| *p == panel), group.panels.iter().position(|p| *p == before)) else { return };
+    if at < next {
+        return;
+    }
+    let target = Target::at(before, DockPlacement::tab(Some(before)));
+    drop(workspace.apply_all([Action::move_panel(panel, target), Action::activate(panel)], false, permissions));
 }
 
 /// The side panel `workspace` has open, `None` when every side panel is closed.
@@ -1890,6 +1909,15 @@ mod tests {
         set_shown(&mut dock, PanelId::Bookmarks, true).unwrap();
         assert_eq!(dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
         assert_eq!(edge_of(&dock, PanelId::Bookmarks), Some(DockEdge::Start));
+        // It joins the rail group where the rail lists it, not at the end of the group.
+        let group = dock_columns(&dock, DockEdge::Start)
+            .iter()
+            .flat_map(|column| &column.groups)
+            .find(|group| group.panels.contains(&PanelId::Bookmarks))
+            .unwrap();
+        let order: Vec<PanelId> = group.panels.iter().copied().filter(|p| SIDE.contains(p)).collect();
+        let listed: Vec<PanelId> = SIDE.iter().copied().filter(|p| order.contains(p)).collect();
+        assert_eq!(order, listed);
     }
 
     /// Tools shares no column, so the toolbar cannot take it as a tab when its recorded place is refused (#11520).
