@@ -1,8 +1,9 @@
 //! Export a PDF ▸ Image ▸ Export all images, and Edit ▸ Save image as: the images that pages
 //! use, as files. JPEG images are written unchanged; other images, and JPEG images with
-//! transparency or with CMYK samples a viewer would read inverted, are decoded and written as PNG with their soft mask, stencil mask or colour
-//! key as alpha. Images PdfCraft can't decode yet (JPEG 2000, separations) are
-//! reported, never silently left out.
+//! transparency or a `/Decode` mapping (including non-inverted CMYK) that a viewer would read
+//! differently, are decoded and written as PNG with their soft mask, stencil mask or colour key
+//! as alpha. Images PdfCraft can't decode yet (JPEG 2000, separations) are reported, never
+//! silently left out.
 
 use std::collections::{HashMap, HashSet};
 
@@ -248,24 +249,10 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
         return Err(FilterError::Spent.to_string());
     }
     let key = if mask { None } else { colour_key(doc, s) };
-    // Keep the existing JPEG and stencil-mask Decode handling separate from lossless colour images.
-    let endpoint = |value: Option<&Object>| value.map(|v| doc.resolve(v)).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
-    let inverted = (jpeg || mask)
-        && s.dict
-            .get(b"Decode")
-            .map(|d| doc.resolve(d))
-            // Both ends have to be finite numbers, as for lossless images, or the default mapping stands.
-            .and_then(|d| {
-                let a = d.as_array()?;
-                Some(endpoint(a.first())? > endpoint(a.get(1))?)
-            })
-            .unwrap_or(false);
-    // In a PDF a CMYK JPEG's samples are ink amounts unless /Decode inverts them, while image
-    // viewers read a CMYK JPEG file as inverted (Adobe's convention): as is, it would show as
-    // a negative. The space is read once: an indexed one's lookup table is paid for each time.
-    let read = (jpeg && !inverted).then(|| space(doc, s.dict.get(b"ColorSpace"), budget));
-    let as_is_negative = matches!(read, Some(Ok(Space::Cmyk)));
-    if jpeg && alpha.is_none() && key.is_none() && !as_is_negative {
+    // The space is read once: an indexed one's lookup table is paid for each time.
+    let read = (jpeg && !mask).then(|| space(doc, s.dict.get(b"ColorSpace"), budget));
+    let (jpeg_decode, as_is_mismatched) = jpeg_decode_plan(doc, s, read.as_ref());
+    if jpeg && alpha.is_none() && key.is_none() && !as_is_mismatched {
         return as_is();
     }
     let mut space = match read {
@@ -296,14 +283,20 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
         (unpack(&data, w, h, space.components(), bpc).ok_or("the image data is shorter than its size says")?, bpc)
     };
     let n = space.components();
-    let decode = if jpeg || mask { None } else { decode(doc, s, n) };
+    let decode = if mask {
+        None
+    } else if jpeg {
+        jpeg_decode
+    } else {
+        decode(doc, s, n)
+    };
     if alpha.is_none() {
         alpha = key.and_then(|k| keyed_alpha(&samples, n, bpc, &k));
     }
-    if jpeg && alpha.is_none() && !as_is_negative {
+    if jpeg && alpha.is_none() && !as_is_mismatched {
         return as_is();
     }
-    let invert = inverted ^ mask; // a stencil mask paints its 0 samples
+    let invert = mask && !stencil_inverted(doc, s); // a stencil mask paints its 0 samples unless /Decode inverts it
     // `unpack` keeps only the high byte at 16 bits, so Decode uses an effective maximum of 255 too.
     let max = (1u32 << bpc.min(8)) - 1;
     let mut rgb = Vec::with_capacity(w * h * 3);
@@ -349,7 +342,40 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
     png(w as u32, h as u32, &rgb, alpha.as_deref()).map(|p| ("png", p))
 }
 
-/// The explicit Decode intervals for a lossless colour image (8.9.5.2, Table 90).
+/// Explicit `/Decode` for a JPEG image and whether writing the raw JPEG bytes unchanged would
+/// disagree with it: viewers read CMYK JPEGs inverted (`[1 0]` per component, Adobe's convention)
+/// and Gray/RGB JPEGs with the identity mapping (`[0 1]` per component).
+fn jpeg_decode_plan(doc: &Document, s: &Stream, read: Option<&Result<Space, String>>) -> (Option<Vec<[f64; 2]>>, bool) {
+    match read {
+        Some(Ok(Space::Cmyk)) => {
+            let pairs = decode(doc, s, 4);
+            let matches_viewer = pairs.as_deref().is_some_and(|p| p.iter().all(|&[lo, hi]| lo == 1.0 && hi == 0.0));
+            (pairs, !matches_viewer)
+        }
+        Some(Ok(sp @ (Space::Gray | Space::Rgb))) => {
+            let pairs = decode(doc, s, sp.components());
+            let matches_viewer = pairs.as_deref().is_none_or(|p| p.iter().all(|&[lo, hi]| lo == 0.0 && hi == 1.0));
+            (pairs, !matches_viewer)
+        }
+        _ => (None, false),
+    }
+}
+
+/// Whether a stencil mask's `/Decode` array reverses its foreground/background mapping.
+fn stencil_inverted(doc: &Document, s: &Stream) -> bool {
+    let endpoint = |value: Option<&Object>| value.map(|v| doc.resolve(v)).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
+    s.dict
+        .get(b"Decode")
+        .map(|d| doc.resolve(d))
+        // Both ends have to be finite numbers, as for lossless images, or the default mapping stands.
+        .and_then(|d| {
+            let a = d.as_array()?;
+            Some(endpoint(a.first())? > endpoint(a.get(1))?)
+        })
+        .unwrap_or(false)
+}
+
+/// The explicit Decode intervals for a colour image (8.9.5.2, Table 90).
 ///
 /// A malformed array (not an array, the wrong length, a non-number or non-finite entry) gives
 /// the default mapping, so the image still exports.

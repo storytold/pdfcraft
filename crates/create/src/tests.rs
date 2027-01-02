@@ -1520,6 +1520,146 @@ fn cmyk_and_ycck_jpegs_export_in_the_colours_the_page_shows() {
     }
 }
 
+fn jpeg_with_decode_doc(dims: (i64, i64), space: &str, jpeg: Vec<u8>, decode: Option<&[f64]>, indirect_decode: bool) -> Document {
+    let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut doc, |doc| {
+        let mut d = image_dict(dims.0, dims.1, "DeviceGray", 8);
+        let cs = match space {
+            "ICCBasedGray" => {
+                let mut icc = Dict::new();
+                icc.set(b"N".to_vec(), Object::Int(1));
+                let r = doc.add(Object::Stream(Stream::from_raw(icc, icc_profile(b"GRAY"))));
+                Object::Array(vec![Object::name("ICCBased"), Object::Ref(r)])
+            }
+            "ICCBasedRgb" => {
+                let mut icc = Dict::new();
+                icc.set(b"N".to_vec(), Object::Int(3));
+                let r = doc.add(Object::Stream(Stream::from_raw(icc, icc_profile(b"RGB "))));
+                Object::Array(vec![Object::name("ICCBased"), Object::Ref(r)])
+            }
+            "CalGray" | "CalRGB" => {
+                let mut cal = Dict::new();
+                cal.set(b"WhitePoint".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(1), Object::Int(1)]));
+                Object::Array(vec![Object::name(space), Object::Dict(cal)])
+            }
+            other => Object::name(other),
+        };
+        d.set(b"ColorSpace".to_vec(), cs);
+        d.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        if let Some(values) = decode {
+            let elements: Vec<Object> = values
+                .iter()
+                .map(|&v| {
+                    let obj = Object::Real(v);
+                    if indirect_decode { Object::Ref(doc.add(obj)) } else { obj }
+                })
+                .collect();
+            let arr = Object::Array(elements);
+            let arr = if indirect_decode { Object::Ref(doc.add(arr)) } else { arr };
+            d.set(b"Decode".to_vec(), arr);
+        }
+        Stream::from_raw(d, jpeg)
+    });
+    reopen(&doc)
+}
+
+#[test]
+fn inverted_and_non_default_decode_jpegs_export_as_png_with_decode_applied() {
+    let opts = craft_image_codecs::EncodeOptions { jpeg_quality: 95, ..Default::default() };
+    let black_gray = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Gray, vec![0u8; 8]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &opts,
+    )
+    .unwrap();
+    let black_rgb = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![0u8; 24]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &opts,
+    )
+    .unwrap();
+    let assert_png_rgb = |doc: &Document, label: &str, check: fn(&[u8; 3]) -> bool| {
+        let out = extract_images(doc, &[0], 0);
+        assert!(out.skipped.is_empty(), "{label}: {:?}", out.skipped);
+        assert_eq!(out.images.len(), 1, "{label}");
+        assert_eq!(out.images[0].extension, "png", "{label}");
+        let pixels = exported_png_pixels(&out.images[0].data);
+        assert!(pixels.as_chunks::<3>().0.iter().all(check), "{label}: {:?}", &pixels[..pixels.len().min(12)]);
+        let (ext, bytes) = image_file(doc, out.images[0].object).unwrap();
+        assert_eq!((ext, bytes), ("png", out.images[0].data.clone()), "{label}: Save image as");
+    };
+
+    for indirect in [false, true] {
+        for space in ["DeviceGray", "CalGray", "ICCBasedGray"] {
+            let doc = jpeg_with_decode_doc((4, 2), space, black_gray.clone(), Some(&[1.0, 0.0]), indirect);
+            assert_png_rgb(&doc, &format!("{space} inverted indirect={indirect}"), |p| p[0] >= 245 && p[1] >= 245 && p[2] >= 245);
+        }
+        for space in ["DeviceRGB", "CalRGB", "ICCBasedRgb"] {
+            let doc = jpeg_with_decode_doc((4, 2), space, black_rgb.clone(), Some(&[1.0, 0.0, 1.0, 0.0, 1.0, 0.0]), indirect);
+            assert_png_rgb(&doc, &format!("{space} inverted indirect={indirect}"), |p| p[0] >= 245 && p[1] >= 245 && p[2] >= 245);
+        }
+    }
+
+    // Per-component inversion (only green inverted): black RGB becomes green.
+    let doc = jpeg_with_decode_doc((4, 2), "DeviceRGB", black_rgb, Some(&[0.0, 1.0, 1.0, 0.0, 0.0, 1.0]), false);
+    assert_png_rgb(&doc, "RGB green-only /Decode", |p| p[0] <= 10 && p[1] >= 245 && p[2] <= 10);
+
+    // Partial CMYK /Decode (only cyan inverted) does not match Adobe's all-channel convention.
+    let cmyk_zero = flat_four_component_jpeg([0, 0, 0, 0], 0);
+    let doc = jpeg_with_decode_doc((8, 8), "DeviceCMYK", cmyk_zero, Some(&[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]), false);
+    assert_png_rgb(&doc, "CMYK cyan-only /Decode", |p| p[0] <= 10 && p[1] >= 245 && p[2] >= 245);
+}
+
+#[test]
+fn default_decode_gray_and_rgb_jpegs_still_export_unchanged() {
+    let opts = craft_image_codecs::EncodeOptions { jpeg_quality: 95, ..Default::default() };
+    let black_gray = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Gray, vec![0u8; 8]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &opts,
+    )
+    .unwrap();
+    let black_rgb = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![0u8; 24]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &opts,
+    )
+    .unwrap();
+    let gray_default = [0.0, 1.0];
+    let rgb_default = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+
+    for (space, jpeg, default_decode) in [
+        ("DeviceGray", &black_gray, &gray_default[..]),
+        ("CalGray", &black_gray, &gray_default[..]),
+        ("ICCBasedGray", &black_gray, &gray_default[..]),
+        ("DeviceRGB", &black_rgb, &rgb_default[..]),
+        ("CalRGB", &black_rgb, &rgb_default[..]),
+        ("ICCBasedRgb", &black_rgb, &rgb_default[..]),
+    ] {
+        for (decode, indirect) in [(None, false), (Some(default_decode), false), (Some(default_decode), true)] {
+            let doc = jpeg_with_decode_doc((4, 2), space, jpeg.clone(), decode, indirect);
+            crate::extract::JPEGS_DECODED.with(|n| n.set(0));
+            let out = extract_images(&doc, &[0], 0);
+            assert!(out.skipped.is_empty(), "{space}: {:?}", out.skipped);
+            assert_eq!(out.images.len(), 1);
+            assert_eq!((out.images[0].extension, &out.images[0].data), ("jpg", jpeg), "{space} decode={decode:?} indirect={indirect}");
+            assert_eq!(image_file(&doc, out.images[0].object).unwrap(), ("jpg", jpeg.clone()));
+            assert_eq!(crate::extract::JPEGS_DECODED.with(std::cell::Cell::get), 0, "{space} should not decode JPEG");
+        }
+    }
+
+    // Adobe-inverted CMYK JPEG with direct or indirect /Decode [1 0 1 0 1 0 1 0] still exports as JPEG.
+    let cmyk_adobe = flat_four_component_jpeg([0, 255, 255, 255], 0);
+    let cmyk_inverted = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
+    for indirect in [false, true] {
+        let doc = jpeg_with_decode_doc((8, 8), "DeviceCMYK", cmyk_adobe.clone(), Some(&cmyk_inverted), indirect);
+        let out = extract_images(&doc, &[0], 0);
+        assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+        assert_eq!((out.images[0].extension, &out.images[0].data), ("jpg", &cmyk_adobe), "CMYK indirect={indirect}");
+        assert_eq!(image_file(&doc, out.images[0].object).unwrap(), ("jpg", cmyk_adobe.clone()));
+    }
+}
+
 /// A 60 x 20 JPEG at `dpi` x 72 dpi, tagged with EXIF `orientation` (6: shown turned 90 degrees
 /// clockwise).
 pub(crate) fn phone_jpeg(orientation: u8, dpi: u16) -> Vec<u8> {
