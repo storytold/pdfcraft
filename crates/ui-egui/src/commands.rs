@@ -131,7 +131,9 @@ impl PdfCraftApp {
         if matches!(id, "find.next" | "find.previous") {
             // The pane whose bar was clicked (split view shows two), else the active one. A tab in the background keeps
             // its bar's rect from when it last showed, so only the bars drawn in the latest pass count.
-            let at = ctx.input(|i| i.pointer.interact_pos());
+            // Only a component activation can come from the bar under the pointer. A
+            // shortcut, menu or palette command belongs to the active pane.
+            let at = (fired.source == craft::ui::runtime::commands::FireSource::Pointer).then(|| ctx.input(|i| i.pointer.interact_pos())).flatten();
             let bars = || self.views.iter().filter_map(|v| v.find.as_ref().filter(|f| f.bar_rect.is_some()));
             let latest = bars().map(|f| f.bar_pass).max();
             let clicked = at.and_then(|p| {

@@ -3,9 +3,10 @@
 use craft::behavior::{Cursor, CursorIcon, CursorPriority, IconId};
 use craft::keymap::CommandRef;
 use craft::menu::ThemeChoice;
+use craft::text::ui::find::FindStep;
 use craft::theme::{ModeChoice, Variant};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Commands as _, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
@@ -67,7 +68,15 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             |_| None,
             |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
-        .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
+        .body(|ui, cx, app: &mut PdfCraftApp| {
+            // Find shortcuts are app-scope commands. Take them before either pane's FindBar
+            // can consume them in drawing order; clicks fired by the bars themselves still
+            // reach the bar in its own pass or the app's pointer fallback.
+            while let Some((_, fired)) = cx.take_command::<FindStep>() {
+                app.run_fired(ui.ctx(), &fired);
+            }
+            window_body(app, ui);
+        })
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
     app.set_screen_mode(out.screen_mode);
