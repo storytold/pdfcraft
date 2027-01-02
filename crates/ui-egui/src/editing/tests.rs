@@ -368,6 +368,135 @@ fn save_as_remembers_the_destination_across_documents() {
     std::fs::remove_dir_all(source).unwrap();
 }
 
+/// A plain Save that has to ask where (a recovered document, a redaction not yet saved to a file)
+/// opens the picker in the document's own folder, not where the last Save As went (#9995).
+#[test]
+fn a_save_that_asks_where_starts_in_the_documents_folder() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-asks-folder");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let copy = output.join("copy.pdf");
+    let fallback = || Answer::Unavailable("show the in-app chooser".into());
+    let answers = [
+        Answer::Saved { path: copy.clone(), filter: None },
+        fallback(),
+        fallback(),
+        Answer::Saved { path: source.join("again.pdf"), filter: None },
+        fallback(),
+    ];
+    let (files, mut panels) = FileService::scripted(Wake::none(), answers);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    // A Save As into `output` makes it the folder the next Save As starts in.
+    for name in ["first.pdf", "second.pdf"] {
+        let bytes = one_page_pdf();
+        std::fs::write(source.join(name), &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(source.join(name).to_string_lossy().into_owned()), bytes).unwrap();
+    }
+    app.active = Some(0);
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert!(copy.is_file());
+
+    app.active = Some(1);
+    let id = app.views[1].id;
+    app.recovered_paths.insert(id);
+    app.save_active(&ctx, SaveTarget::InPlace);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "a recovered document's Save asks in its own folder");
+
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    app.recovered_paths.remove(&id);
+    app.views[1].redactions_applied = 1;
+    app.save_active(&ctx, SaveTarget::InPlace);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "so does the Save after Apply redactions");
+
+    // Undoing the redaction while that picker is open asks again, still in the document's folder.
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    app.save_active(&ctx, SaveTarget::InPlace);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.views[1].redactions_applied = 0;
+    app.save_flow_pass(&ctx);
+    assert!(!source.join("again.pdf").exists(), "the name proposed for the redacted content is not written");
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "asking again keeps the document's folder");
+    std::fs::remove_dir_all(source).unwrap();
+}
+
+/// A plain Save asked again after its redactions changed still starts in the document's folder when
+/// the Lock signatures question comes up in between, answered without remembering it (#9995).
+#[test]
+fn a_save_asked_again_through_the_lock_question_keeps_the_documents_folder() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-again-lock");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let answers = [
+        Answer::Saved { path: output.join("copy.pdf"), filter: None },
+        Answer::Saved { path: source.join("again.pdf"), filter: None },
+        Answer::Unavailable("show the in-app chooser".into()),
+    ];
+    let (files, mut panels) = FileService::scripted(Wake::none(), answers);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    for name in ["first.pdf", "second.pdf"] {
+        let bytes = one_page_pdf();
+        std::fs::write(source.join(name), &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(source.join(name).to_string_lossy().into_owned()), bytes).unwrap();
+    }
+    // A Save As into `output` makes it the folder the next Save As starts in.
+    app.active = Some(0);
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+
+    app.active = Some(1);
+    let id = app.views[1].id;
+    let shape = pdfcraft_engine::Shape::Typewriter { rect: [20.0, 40.0, 140.0, 60.0], font_size: 10.0 };
+    let mark = pdfcraft_engine::NewAnnotation {
+        page: 0,
+        style: pdfcraft_engine::Style::default_for(&shape),
+        shape,
+        contents: "Ada Lovelace".into(),
+        author: String::new(),
+    };
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
+    app.placed_signatures.insert(id);
+    app.views[1].redactions_applied = 1;
+    app.save_active(&ctx, SaveTarget::InPlace);
+    assert!(app.pending_lock.is_some(), "the save asks about the signature");
+    app.answer_lock_signatures(&ctx, false, false);
+
+    // Undoing the redaction while the picker is open asks again, so the signature question does too.
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.views[1].redactions_applied = 0;
+    app.save_flow_pass(&ctx);
+    assert!(app.pending_lock.is_some(), "the save asked again asks about the signature again");
+    app.answer_lock_signatures(&ctx, false, false);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "the answered save keeps the document's folder");
+    std::fs::remove_dir_all(source).unwrap();
+}
+
 /// #10265: a document saved under its own name (here after a Fill & Sign signature was
 /// locked into it) is Save-As'd. rfd 0.17.2's macOS save panel appends the suggested name to
 /// the starting folder and gives NSSavePanel the result as a folder; when that file exists,
