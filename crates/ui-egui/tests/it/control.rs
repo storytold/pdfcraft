@@ -1743,6 +1743,107 @@ fn plan_ratios_keep_the_selected_millimetres_and_page_length() {
     assert_eq!(h.state().views[0].session.measure.ratio_text, "1:1");
 }
 
+/// Picks `ratio` in the Measure panel's Common scales.
+fn pick_common_scale(h: &mut Harness<'static, PdfCraftApp>, ratio: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Common scales").click();
+    h.run_steps(2);
+    h.get_by_label(ratio).click_accesskit();
+    h.run_steps(3);
+}
+
+/// What 60 mm of paper measure on the first page.
+fn sixty_mm(h: &Harness<'static, PdfCraftApp>) -> String {
+    use pdfcraft_engine::measure::{self, Kind};
+    let line = [[20.0, 20.0], [20.0 + 60.0 / 25.4 * 72.0, 20.0]];
+    let app = h.state();
+    let scale = app.session.get(app.views[0].id).unwrap().measurement_scale(0, line[0]).unwrap();
+    measure::reading(Kind::Distance, &line, &scale).unwrap().label
+}
+
+/// Undo takes the page's scale back: the panel must not go on showing it, and picking it again must set it again.
+#[test]
+fn the_scale_fields_follow_undo_and_redo_and_the_scale_can_be_picked_again() {
+    let (mut h, c) = harness_pages(1);
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.measure.ratio_text.clone();
+    let unscaled = (shown(&h), sixty_mm(&h));
+    pick_common_scale(&mut h, "1:200");
+    assert_eq!((shown(&h), sixty_mm(&h)), ("1:200".into(), "12.00 m".into()));
+    ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
+    h.run_steps(3);
+    assert_eq!((shown(&h), sixty_mm(&h)), unscaled);
+    ok(&mut h, &c, "ui.command", json!({"id":"edit.redo"}));
+    h.run_steps(3);
+    assert_eq!((shown(&h), sixty_mm(&h)), ("1:200".into(), "12.00 m".into()));
+    ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
+    h.run_steps(3);
+    pick_common_scale(&mut h, "1:200");
+    assert_eq!((shown(&h), sixty_mm(&h)), ("1:200".into(), "12.00 m".into()));
+}
+
+/// Undoing something else must not drop a scale typed in the fields and not applied yet, nor rewrite one applied as typed.
+#[test]
+fn the_scale_fields_keep_what_is_typed_when_the_scale_stays() {
+    use pdfcraft_engine::{
+        Style,
+        measure::{Kind, NewMeasurement, PageUnit, Scale},
+    };
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let fields = |h: &Harness<'static, PdfCraftApp>| {
+        let m = &h.state().views[0].session.measure;
+        (m.drawing_points, m.page_unit, m.real_distance, m.unit.clone())
+    };
+    let typed = (2.0, Some(PageUnit::Cm), 37.0, "m".to_string());
+    let m = &mut h.state_mut().views[0].session.measure;
+    (m.drawing_points, m.page_unit, m.real_distance, m.unit) = typed.clone();
+    h.run_steps(2);
+    // Another display unit is no other scale, though the page, without one, now measures in it.
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Millimetres;
+    h.run_steps(2);
+    for applied in [false, true] {
+        if applied {
+            h.get_by_label("Apply scale").click_accesskit();
+            h.run_steps(3);
+            assert_eq!(fields(&h), typed, "applying keeps the fields as typed");
+        }
+        let other = pdfcraft_engine::Edit::AddMeasurement(NewMeasurement {
+            page: 0,
+            kind: Kind::Distance,
+            points: vec![[20.0, 40.0], [80.0, 40.0]],
+            scale: Scale::default(),
+            style: Style::default(),
+            label: String::new(),
+            author: String::new(),
+        });
+        assert!(h.state_mut().apply_edit(&ctx, other));
+        h.run_steps(3);
+        assert_eq!(fields(&h), typed, "another edit, applied: {applied}");
+        ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
+        h.run_steps(3);
+        assert_eq!(fields(&h), typed, "its undo, applied: {applied}");
+    }
+}
+
+/// Another page in the place of the one shown brings its own scale.
+#[test]
+fn the_scale_fields_follow_the_page_that_takes_the_place_of_a_deleted_one() {
+    let (mut h, c) = harness_pages(2);
+    let ctx = h.ctx.clone();
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.measure.ratio_text.clone();
+    let unscaled = shown(&h);
+    pick_common_scale(&mut h, "1:200");
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0] }));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 0);
+    assert_eq!(shown(&h), unscaled);
+}
+
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
 fn dock(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> Value {
     ok(h, c, "ui.panel", json!({"panel": "side"}))["side_panels"].clone()

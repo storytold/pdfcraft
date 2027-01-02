@@ -87,6 +87,10 @@ pub struct MeasureView {
     pub rect: [f64; 4],
     pub label: String,
     seeded_page: Option<usize>,
+    /// The page the panel was last drawn for, the edit generation and the scale the page had then.
+    followed: Option<(usize, u64, Option<ScaleWords>)>,
+    /// The scale the panel is applying: the fields hold it as typed, so they are not read again when the page has it.
+    applied: Option<ScaleWords>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
     paths: Option<PathsRead>,
@@ -128,6 +132,8 @@ impl Default for MeasureView {
             rect: [0.0, 0.0, 100.0, 100.0],
             label: String::new(),
             seeded_page: None,
+            followed: None,
+            applied: None,
             paths: None,
             reads: None,
             pending_read: None,
@@ -278,6 +284,39 @@ fn snap_to_content(
         }
     }
     None
+}
+
+/// What tells one page scale from another in the panel: its ratio, unit and decimals. Not its factors, which a save can round.
+type ScaleWords = (String, String, u8);
+
+impl MeasureView {
+    /// Have the scale fields read again when `page`, still the one shown, no longer has the scale it had: after Undo or
+    /// Redo, or when another page took its place. They would go on naming a scale the page doesn't measure with, and
+    /// picking that scale again would do nothing. A change that leaves the scale alone leaves the fields alone too, with
+    /// what is typed there and not applied yet.
+    fn follow_scale(&mut self, doc: &Document, page: usize) {
+        let generation = doc.edit_generation();
+        if self.followed.as_ref().is_some_and(|(p, g, _)| (*p, *g) == (page, generation)) {
+            return;
+        }
+        // Always in points: in the display unit, a page without a scale would seem to change scale with that preference.
+        let scale = page_scale(doc, page, crate::units::Unit::Points).map(|(_, scale)| words_of(&scale));
+        let applied = self.applied.take();
+        if self.followed.as_ref().is_some_and(|(p, _, before)| *p == page && *before != scale) && applied != scale {
+            self.seeded_page = None;
+        }
+        self.followed = Some((page, generation, scale));
+    }
+}
+
+/// The corner of `page` as shown, in user space, and the scale the page has there.
+fn page_scale(doc: &Document, page: usize, units: crate::units::Unit) -> Option<(Point, Scale)> {
+    let corner = doc.measurement_to_user(page, [0.0, 0.0]).ok()?;
+    Some((corner, doc.measurement_scale_or(page, corner, units.per_point(), units.label()).ok()?))
+}
+
+fn words_of(scale: &Scale) -> ScaleWords {
+    (scale.ratio.clone(), scale.unit.clone(), scale.precision)
 }
 
 /// A file smaller than this may have its snapping geometry read on the spot.
@@ -693,6 +732,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some(doc) = app.session.get(id) else { return };
     let units = app.units;
     let page = app.views[index].current();
+    app.views[index].session.measure.follow_scale(doc, page);
     let info = doc.info.pages.get(page).cloned();
     let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
@@ -701,8 +741,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if state.seeded_page != Some(page) {
         state.seeded_page = Some(page);
         // One page unit (the one the scale's unit gives) and what it measures.
-        if let Ok(a) = doc.measurement_to_user(page, [0.0, 0.0])
-            && let Ok(scale) = doc.measurement_scale_or(page, a, units.per_point(), units.label())
+        if let Some((a, scale)) = page_scale(doc, page, units)
             && let Ok(b) = doc.measurement_to_user(page, [page_unit_of(None, &scale.unit, units).points(), 0.0])
             && let Ok(reading) = measure::reading(Kind::Distance, &[a, b], &scale)
         {
@@ -867,6 +906,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             });
         match result {
             Ok(scale) => {
+                state.applied = Some(words_of(&scale));
                 // A corrected equation makes an earlier range error stale.
                 if !range_failed && state.error.as_deref() == Some(range_error_text()) {
                     state.error = None;
