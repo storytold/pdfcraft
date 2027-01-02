@@ -600,6 +600,15 @@ pub(crate) fn format_date_meridiem(dt: DateTime, fmt: &str, names: &DateNames, m
 
 const SPECIAL_MASKS: [&str; 4] = ["99999", "99999-9999", "(999) 999-9999", "999-99-9999"];
 
+/// The mask of `AFSpecial_Format(n)` for `value`: a phone number of seven digits is a local one,
+/// without an area code.
+fn special_mask(n: u8, value: &str) -> &'static str {
+    if n == 2 && value.chars().filter(|c| c.is_alphanumeric()).count() == 7 {
+        return "999-9999";
+    }
+    SPECIAL_MASKS[n.min(3) as usize]
+}
+
 fn mask_fits(mask: &str, text: &str) -> bool {
     let t: Vec<char> = text.chars().collect();
     let m: Vec<char> = mask.chars().collect();
@@ -673,7 +682,7 @@ pub fn format_value_in(f: &Format, value: &str, names: &DateNames) -> String {
             None => value.to_string(),
         },
         Format::Date(fmt) | Format::Time(fmt) => parse_date(value, fmt).map_or_else(|| value.to_string(), |dt| format_date_in(dt, fmt, names)),
-        Format::Special(n) => apply_mask(SPECIAL_MASKS[(*n).min(3) as usize], value).unwrap_or_else(|| value.to_string()),
+        Format::Special(n) => apply_mask(special_mask(*n, value), value).unwrap_or_else(|| value.to_string()),
         Format::Mask(m) => apply_mask(m, value).unwrap_or_else(|| value.to_string()),
     }
 }
@@ -698,7 +707,7 @@ pub fn keystroke(f: &Format, field: &str, value: &str) -> Result<String, String>
             .map(|_| value.trim().to_string())
             .ok_or_else(|| format!("Invalid date/time: please ensure that the date/time exists. Field [ {field} ] should match format {fmt}")),
         Format::Special(n) => {
-            let m = SPECIAL_MASKS[(*n).min(3) as usize];
+            let m = special_mask(*n, value);
             apply_mask(m, value).filter(|s| mask_fits(m, s)).map(|_| value.trim().to_string()).ok_or_else(bad)
         }
         Format::Mask(m) => apply_mask(m, value).map(|_| value.trim().to_string()).ok_or_else(bad),
