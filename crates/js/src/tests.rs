@@ -170,6 +170,21 @@ fn get_page_box_rejects_unknown_boxes_and_invalid_pages() {
 }
 
 #[test]
+fn get_page_rotation_reads_the_snapshot_and_rejects_invalid_pages() {
+    let document = DocInfo { num_pages: 4, page: 3, page_rotations: vec![90, 0, 180, 270], ..doc() };
+    let read = |script: &str| run(script, &Event::doc("Console"), &document, &[], &[], Limits::default());
+    let out = read("JSON.stringify([this.getPageRotation(), this.getPageRotation(0), getPageRotation(1), getPageRotation(2), getPageRotation(3)])");
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("[90,90,0,180,270]"));
+    for argument in ["-1", "1.5", "4", "NaN", "Infinity", "'1'", "null", "1e100"] {
+        let out = read(&format!("this.getPageRotation({argument})"));
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("getPageRotation page")), "{argument}: {out:?}");
+    }
+    let out = go("this.getPageRotation()", &Event::doc("Console"));
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("outside the document")), "{out:?}");
+}
+
+#[test]
 fn numbers_with_leading_zeros_stay_text() {
     let o = go("event.value = typeof getField('zip').value + ':' + typeof getField('qty').value;", &Event::field("Calculate", "total", ""));
     assert_eq!(o.value, "string:number");
