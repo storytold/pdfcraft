@@ -3203,6 +3203,67 @@ fn a_drag_across_columns_of_running_text_keeps_reading_order() {
     assert_eq!(t.visual_between(0, right_start + 1, at(right_start + 1)), None, "along the first row");
 }
 
+/// Three columns of running prose: the far column shares its rows with the one beside the gutter,
+/// so counting every line as evidence would hide a real gutter. The drag predicate is shared by
+/// drag selection and triple-click; a drag from the middle column into the right keeps
+/// left-then-right order, and a triple click stays inside its column.
+#[test]
+fn three_columns_of_running_text_keep_their_gutters() {
+    // The far-left column shares the middle column's rows (aligned) or not (staggered): neither
+    // may count as a second line beside the middle-right gutter.
+    for stagger in [0.0, 7.0] {
+        let mut v = Vec::new();
+        let rows = [
+            "A line of running text",
+            "of the middle column",
+            "that reads down the page",
+            "for several ordinary rows",
+            "until it ends here and",
+            "the next column starts",
+        ];
+        for (col, x) in [10.0, 210.0, 410.0].into_iter().enumerate() {
+            for (row, s) in rows.iter().enumerate() {
+                word(&mut v, s, x, 10.0 + row as f32 * 14.0 + if col == 0 { stagger } else { 0.0 }, 6.0);
+            }
+        }
+        let t = layout(v);
+        let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+        let mid = at(210.0, 24.0);
+        let (first, last) = t.line_at(mid).expect("a line");
+        assert!(
+            t.glyphs[first..=last].iter().all(|g| g.rect[0] >= 210.0 && g.rect[2] < 410.0),
+            "stagger {stagger}: the middle column alone: {first}..={last}"
+        );
+        // A drag from the middle column into the right keeps left-then-right order.
+        let right = at(410.0, 10.0);
+        let x = Some((t.glyphs[right].rect[0] + t.glyphs[right].rect[2]) / 2.0);
+        assert_eq!(t.visual_between(mid, right + 2, x), None, "stagger {stagger}: reading order across the middle-right gutter");
+    }
+}
+
+/// Solid-set rows at a pitch of one em or less: boxes that touch (pitch 10) or overlap without
+/// one's centre falling in the other (pitch 9) stay separate rows; only a centre inside the other
+/// box joins them, the same test `one_a_row` applies.
+#[test]
+fn one_per_row_keeps_touching_and_overlapping_lines_apart() {
+    let line = |y: f32| [10.0, y, 100.0, y + 10.0];
+    for pitch in [10.0, 9.0] {
+        let rows = one_per_row((0..3).map(|k| line(10.0 + k as f32 * pitch)).collect(), |a, _| *a);
+        assert_eq!(rows.len(), 3, "pitch {pitch}: touching or overlapping lines stay rows");
+    }
+    assert_eq!(one_per_row(vec![line(10.0), line(12.0)], |a, _| *a).len(), 1, "a centre inside the other box is one row");
+}
+
+/// Only the column nearest the gutter counts: a farther column, and its short lines', evidence
+/// is dropped, while the nearest column's shortest line still counts.
+#[test]
+fn nearest_column_drops_a_farther_column() {
+    let near = vec![[100.0, 0.0, 200.0, 10.0], [100.0, 12.0, 190.0, 22.0], [100.0, 24.0, 120.0, 34.0]];
+    let mut all = near.clone();
+    all.push([0.0, 0.0, 40.0, 10.0]);
+    assert_eq!(nearest_column(all, true), near, "the far column is dropped, the short line kept");
+}
+
 /// A column of running text beside a short sidebar (not a table: most of its rows have nothing
 /// beside them): a drag from the bottom of the text up to the top of the sidebar keeps reading
 /// order, the text to its end and then the sidebar's first line, not every row between.
@@ -3279,6 +3340,409 @@ fn a_cell_padded_with_spaces_joins_the_next_cell_of_its_row() {
     assert!(line_of_cells("Item    ", 120.0), "padded to x 58, the amount 62 further on");
     assert!(!line_of_cells("Item", 120.0), "unpadded, the gap is a column gap");
     assert!(!line_of_cells("Item    ", 160.0), "padded, but the next cell is too far");
+}
+
+/// Triple-click takes the whole visual line: a row of table cells set far apart (each its own
+/// line in `line_of`, as a table's cells are) is selected whole, whatever the script or size.
+#[test]
+fn a_triple_click_line_takes_every_cell_of_its_row() {
+    let mut v = Vec::new();
+    word(&mut v, "Total", 10.0, 10.0, 6.0);
+    word(&mut v, "1,234.56", 200.0, 10.0, 6.0);
+    word(&mut v, "USD", 400.0, 10.0, 6.0);
+    let t = layout(v);
+    let last = t.glyphs.len() - 1;
+    assert_ne!(t.line_of[0], t.line_of[last], "the cells are lines of their own, which triple-click must bridge");
+    assert_eq!(t.line_at(8), Some((0, last)), "a triple click on the amount takes the whole row");
+    assert_eq!(t.line_at(0), Some((0, last)), "and from its first cell");
+    assert_eq!(t.line_at(last), Some((0, last)), "and from its last");
+    assert_eq!(t.text_of(0..last + 1), "Total\n1,234.56\nUSD", "copy keeps one line per run");
+    // Nearest and row drags still see the cell's own line, not the bridged row.
+    let (x0, x1) = t.line_span(8).expect("the amount's line");
+    assert_eq!((x0, x1), (t.glyphs[5].rect[0], t.glyphs[12].rect[2]));
+
+    // A short label and a taller value on one baseline are one row too.
+    let t = layout(vec![em_box("A", 10.0, 100.0, 16.0, 109.0), em_box("B", 200.0, 96.0, 214.0, 110.0)]);
+    assert_ne!(t.line_of[0], t.line_of[1]);
+    assert_eq!(t.line_at(0), Some((0, 1)), "mixed sizes on one baseline bridge");
+
+    // Right-to-left words bridge the same way.
+    let mut v = Vec::new();
+    word(&mut v, "שלום", 10.0, 10.0, 6.0);
+    word(&mut v, "עולם", 300.0, 10.0, 6.0);
+    let t = layout(v);
+    assert_ne!(t.line_of[0], t.line_of[7]);
+    assert_eq!(t.line_at(0), Some((0, 7)), "a right-to-left row bridges too");
+
+    // Rows above and below stay out: a line that bridged everything would pass every case so far.
+    let mut v = Vec::new();
+    word(&mut v, "above", 10.0, 10.0, 6.0);
+    word(&mut v, "below", 10.0, 40.0, 6.0);
+    let t = layout(v);
+    assert_ne!(t.line_of[0], t.line_of[5]);
+    assert_eq!(t.line_at(0), Some((0, 4)), "the row above is not joined to the row below");
+    assert_eq!(t.line_at(5), Some((5, 9)), "and the row below stays its own");
+}
+
+/// Triple-click stops at a column gutter: two columns of prose whose lines share a baseline at
+/// the column boundary stay separate lines.
+#[test]
+fn a_triple_click_line_stops_at_a_column_gutter() {
+    let mut v = Vec::new();
+    let left = ["Left column line 1 here", "Left column line 2 here", "Left column line 3 here"];
+    let right = ["Right column line 1 here", "Right column line 2 here", "Right column line 3 here"];
+    for (k, s) in left.iter().enumerate() {
+        word(&mut v, s, 10.0, 10.0 + k as f32 * 14.0, 6.0);
+    }
+    for (k, s) in right.iter().enumerate() {
+        word(&mut v, s, 260.0, 38.0 + k as f32 * 14.0, 6.0);
+    }
+    let t = layout(v);
+    let n = left[0].chars().count();
+    let m = right[0].chars().count();
+    assert_ne!(t.line_of[2 * n], t.line_of[3 * n], "the columns are lines of their own");
+    assert_eq!(t.line_at(2 * n + 3), Some((2 * n, 3 * n - 1)), "the left column's last line is not joined to the right column");
+    assert_eq!(t.line_at(3 * n + 3), Some((3 * n, 3 * n + m - 1)), "the right column's first line is not joined to the left");
+}
+
+/// A row of a table with rows above and below it is bridged whole, and takes nothing from them.
+#[test]
+fn a_triple_click_line_of_a_multi_row_table_takes_only_its_row() {
+    let mut v = Vec::new();
+    let rows = [("Alpha cell one", "Alpha cell two"), ("Beta cell one", "Beta cell two"), ("Gamma cell one", "Gamma cell two")];
+    for (k, (left, right)) in rows.into_iter().enumerate() {
+        // Each row is shifted right of the one above, so reading order stays row by row:
+        // aligned columns read down instead (#3658), where a row is not one range.
+        let y = 10.0 + k as f32 * 24.0;
+        word(&mut v, left, 10.0 + k as f32 * 130.0, y, 6.0);
+        word(&mut v, right, 260.0 + k as f32 * 130.0, y, 6.0);
+    }
+    let t = layout(v);
+    let n = "Beta cell one".chars().count();
+    let first = "Alpha cell one".chars().count() + "Alpha cell two".chars().count();
+    assert_ne!(t.line_of[first], t.line_of[first + n], "the middle row's cells are lines of their own");
+    assert_eq!(t.line_at(first + 3), Some((first, first + 2 * n - 1)), "the middle row is bridged whole");
+    let middle = 34.0..=44.0;
+    assert!(
+        t.glyphs[first..=first + 2 * n - 1].iter().all(|g| middle.contains(&((g.rect[1] + g.rect[3]) / 2.0))),
+        "and takes nothing from the rows above or below"
+    );
+}
+
+/// A table of several rows with three cells to a row, each cell a line of its own: a triple
+/// click on any cell still takes the whole row. The second and third columns are fixed-width
+/// values (dates, amounts), so taken one column at a time they look like two columns of running
+/// text beside a gutter: only the label cells on the same rows say it is a table.
+#[test]
+fn a_triple_click_line_of_a_three_cell_table_takes_its_row() {
+    let mut v = Vec::new();
+    let rows = [
+        ["Apples", "2026-12-01 09:30", "1,234.56 EUR net"],
+        ["Pears", "2026-12-02 14:05", "  987.10 EUR net"],
+        ["Plums", "2026-12-03 08:45", "2,001.00 EUR net"],
+        ["Figs", "2026-12-04 17:20", "   45.90 EUR net"],
+    ];
+    let xs = [10.0, 200.0, 400.0];
+    for (k, row) in rows.iter().enumerate() {
+        for (s, x) in row.iter().zip(xs) {
+            word(&mut v, s, x, 10.0 + k as f32 * 24.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let last_of = |x: f32, y: f32, s: &str| at(x + (s.chars().count() - 1) as f32 * 6.0, y);
+    for (k, row) in rows.iter().enumerate() {
+        let y = 10.0 + k as f32 * 24.0;
+        let (a, b, c) = (at(xs[0], y), at(xs[1], y), at(xs[2], y));
+        assert_ne!(t.line_of[a], t.line_of[b], "row {k}: the cells are lines of their own");
+        assert_ne!(t.line_of[b], t.line_of[c], "row {k}: the cells are lines of their own");
+        let whole = Some((a, last_of(xs[2], y, row[2])));
+        assert_eq!(t.line_at(b + 3), whole, "row {k}: a triple click on the middle cell takes the row");
+        assert_eq!(t.line_at(a + 3), whole, "row {k}: and from the first cell");
+        assert_eq!(t.line_at(c + 3), whole, "row {k}: and from the last cell");
+    }
+}
+
+/// The same table with its label cells last: the fixed-width values on the left, short labels on
+/// the right. A triple click on any cell still takes the whole row.
+#[test]
+fn a_triple_click_line_of_a_table_with_labels_last_takes_its_row() {
+    let mut v = Vec::new();
+    let rows = [
+        ["2026-12-01 09:30", "1,234.56 EUR net", "Apples"],
+        ["2026-12-02 14:05", "  987.10 EUR net", "Pears"],
+        ["2026-12-03 08:45", "2,001.00 EUR net", "Plums"],
+        ["2026-12-04 17:20", "   45.90 EUR net", "Figs"],
+    ];
+    let xs = [10.0, 200.0, 390.0];
+    for (k, row) in rows.iter().enumerate() {
+        for (s, x) in row.iter().zip(xs) {
+            word(&mut v, s, x, 10.0 + k as f32 * 24.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let last_of = |x: f32, y: f32, s: &str| at(x + (s.chars().count() - 1) as f32 * 6.0, y);
+    for (k, row) in rows.iter().enumerate() {
+        let y = 10.0 + k as f32 * 24.0;
+        let (a, b, c) = (at(xs[0], y), at(xs[1], y), at(xs[2], y));
+        let whole = Some((a, last_of(xs[2], y, row[2])));
+        assert_eq!(t.line_at(b + 3), whole, "row {k}: a triple click on the middle cell takes the row");
+        assert_eq!(t.line_at(a + 3), whole, "row {k}: and from the first cell");
+        assert_eq!(t.line_at(c + 3), whole, "row {k}: and from the last cell");
+    }
+}
+
+/// Margin line numbers are not table cells: two columns of running text beside them keep
+/// reading order on a drag across the gutter, whether the numbers are in the left or the right
+/// margin, along one row or over several.
+#[test]
+fn a_drag_across_columns_with_margin_line_numbers_keeps_reading_order() {
+    for right_margin in [false, true] {
+        let mut v = Vec::new();
+        let left = ["A line of running text here", "and another line below it", "to fill the left column"];
+        let right = ["The right column carries on", "with more running text in it", "and ends a few rows down"];
+        for (row, s) in left.into_iter().enumerate() {
+            word(&mut v, s, 60.0, 10.0 + row as f32 * 14.0, 6.0);
+        }
+        for (row, s) in right.into_iter().enumerate() {
+            word(&mut v, s, 280.0, 10.0 + row as f32 * 14.0, 6.0);
+        }
+        let numbers_x = if right_margin { 500.0 } else { 10.0 };
+        for (row, s) in ["1", "2", "3", "4", "5", "6"].into_iter().enumerate() {
+            word(&mut v, s, numbers_x, 10.0 + row as f32 * 14.0, 6.0);
+        }
+        let t = layout(v);
+        let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+        let first = at(60.0, 10.0);
+        let right_first = at(280.0, 10.0);
+        let right_second = at(280.0, 38.0);
+        let mid = |i: usize| Some((t.glyphs[i].rect[0] + t.glyphs[i].rect[2]) / 2.0);
+        assert_eq!(
+            t.visual_between(first, right_first + 2, mid(right_first + 2)),
+            None,
+            "right margin {right_margin}: a drag along the first row keeps reading order"
+        );
+        assert_eq!(
+            t.visual_between(first, right_second + 2, mid(right_second + 2)),
+            None,
+            "right margin {right_margin}: a drag across rows keeps reading order"
+        );
+    }
+}
+
+/// Two columns beside margin line numbers: at a boundary where the right column starts on the
+/// left column's last row (or a row below it), a triple-click takes one column's line only,
+/// with the numbers in either margin.
+#[test]
+fn a_boundary_triple_click_with_margin_line_numbers_takes_one_column() {
+    let left = ["Left column first line here", "Left column second line here", "Left column third line here", "Left column last line here"];
+    let right = ["Right column first line here", "Right column second line here", "Right column third line here", "Right column last line here"];
+    for right_margin in [false, true] {
+        for stagger in [0.0, 14.0] {
+            let mut v = Vec::new();
+            let boundary_y = 10.0 + 3.0 * 14.0;
+            for (row, s) in left.into_iter().enumerate() {
+                word(&mut v, s, 60.0, 10.0 + row as f32 * 14.0, 6.0);
+            }
+            for (row, s) in right.into_iter().enumerate() {
+                word(&mut v, s, 300.0, boundary_y + stagger + row as f32 * 14.0, 6.0);
+            }
+            let numbers_x = if right_margin { 520.0 } else { 10.0 };
+            for row in 0..9 {
+                word(&mut v, &(row + 1).to_string(), numbers_x, 10.0 + row as f32 * 14.0, 6.0);
+            }
+            let t = layout(v);
+            let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+            let line = |x: f32, y: f32, s: &str| {
+                let first = at(x, y);
+                (first, first + s.chars().count() - 1)
+            };
+            let left_last = line(60.0, boundary_y, left[3]);
+            let right_first = line(300.0, boundary_y + stagger, right[0]);
+            assert_eq!(
+                t.line_at(left_last.0 + 2),
+                Some(left_last),
+                "right margin {right_margin}, stagger {stagger}: triple-click on the left column's last line"
+            );
+            assert_eq!(
+                t.line_at(right_first.0 + 2),
+                Some(right_first),
+                "right margin {right_margin}, stagger {stagger}: triple-click on the right column's first line"
+            );
+        }
+    }
+}
+
+/// Hanging bullets in the left column (each bullet a short run of its own) are not table cells:
+/// a drag across the gutter to the right column keeps reading order.
+#[test]
+fn a_drag_beside_a_hanging_bulleted_list_keeps_reading_order() {
+    let mut v = Vec::new();
+    let list = [
+        ("•", "Bulleted item one is here"),
+        ("", "and its continuation line"),
+        ("•", "Bulleted item two is here"),
+        ("", "and its continuation line"),
+        ("•", "Bulleted item three here"),
+        ("", "and its continuation line"),
+    ];
+    for (row, (bullet, text)) in list.into_iter().enumerate() {
+        let y = 10.0 + row as f32 * 14.0;
+        word(&mut v, bullet, 10.0, y, 6.0);
+        word(&mut v, text, 50.0, y, 6.0);
+    }
+    let right = ["The right column of text", "carries on beside the list", "and keeps its own lines here"];
+    for (row, s) in right.into_iter().enumerate() {
+        word(&mut v, s, 300.0, 10.0 + row as f32 * 14.0, 6.0);
+    }
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let first = at(50.0, 10.0);
+    let right_first = at(300.0, 10.0);
+    let right_second = at(300.0, 38.0);
+    let mid = |i: usize| Some((t.glyphs[i].rect[0] + t.glyphs[i].rect[2]) / 2.0);
+    assert_eq!(t.visual_between(first, right_first + 2, mid(right_first + 2)), None, "a drag along the first row keeps reading order");
+    assert_eq!(t.visual_between(first, right_second + 2, mid(right_second + 2)), None, "a drag across rows keeps reading order");
+}
+
+/// Three columns where the far column has only one line in the band: a drag along that row
+/// across the gutter keeps reading order instead of taking the rows.
+#[test]
+fn a_drag_with_a_single_line_far_column_keeps_reading_order() {
+    let mut v = Vec::new();
+    let rows = [
+        "A line of running text here",
+        "and another line below it",
+        "to fill the left column",
+        "with one more line below",
+        "and a final line at last",
+    ];
+    for (row, s) in rows.iter().enumerate() {
+        word(&mut v, s, 60.0, 10.0 + row as f32 * 14.0, 6.0);
+        word(&mut v, s, 300.0, 10.0 + row as f32 * 14.0, 6.0);
+    }
+    word(&mut v, "The far column has one line", 540.0, 10.0 + 2.0 * 14.0, 6.0);
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    for row in [0usize, 2] {
+        let y = 10.0 + row as f32 * 14.0;
+        let anchor = at(60.0, y);
+        let head = at(300.0, y) + 2;
+        let head_x = Some((t.glyphs[head].rect[0] + t.glyphs[head].rect[2]) / 2.0);
+        assert_eq!(t.visual_between(anchor, head, head_x), None, "drag along row {row} across the gutter");
+    }
+}
+
+/// Three columns where the far column has only one line in the band: a triple-click at the
+/// boundary stays within its column instead of joining the next column.
+#[test]
+fn a_triple_click_beside_a_single_line_far_column_stays_in_its_column() {
+    let mut v = Vec::new();
+    let left = ["Left column first line here", "Left column second line here", "Left column third line here", "Left column last line here"];
+    let right = ["Right column first line here", "Right column second line here", "Right column third line here", "Right column last line here"];
+    let boundary_y = 10.0 + 3.0 * 14.0;
+    for (row, s) in left.into_iter().enumerate() {
+        word(&mut v, s, 60.0, 10.0 + row as f32 * 14.0, 6.0);
+    }
+    for (row, s) in right.into_iter().enumerate() {
+        word(&mut v, s, 300.0, boundary_y + row as f32 * 14.0, 6.0);
+    }
+    word(&mut v, "The far column has one line", 540.0, boundary_y, 6.0);
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let line = |x: f32, y: f32, s: &str| {
+        let first = at(x, y);
+        (first, first + s.chars().count() - 1)
+    };
+    let left_last = line(60.0, boundary_y, left[3]);
+    let right_first = line(300.0, boundary_y, right[0]);
+    assert_eq!(t.line_at(left_last.0 + 2), Some(left_last), "triple-click on the left column's last line");
+    assert_eq!(t.line_at(right_first.0 + 2), Some(right_first), "triple-click on the right column's first line");
+}
+
+/// A vertical column is not a row: triple-click keeps the column it was made in.
+#[test]
+fn a_triple_click_line_keeps_a_vertical_column() {
+    let mut glyphs = Vec::new();
+    for x in [10.0, 60.0] {
+        for k in 0..5 {
+            let y = 10.0 + k as f32 * 12.0;
+            let mut g = em_box("字", x, y, x + 10.0, y + 12.0);
+            g.direction = [0.0, 1.0];
+            glyphs.push(g);
+        }
+    }
+    let line_of: Vec<u32> = [0u32; 5].into_iter().chain([1u32; 5]).collect();
+    let t = PageText { glyphs, line_of, space_before: vec![false; 10], truncated: false };
+    assert_eq!(t.line_at(2), Some((0, 4)), "the column stays its own line");
+    assert_eq!(t.line_at(7), Some((5, 9)));
+}
+
+/// A glyph box with no finite extent joins nothing and does not panic.
+#[test]
+fn a_triple_click_line_with_a_broken_box_stays_its_line() {
+    let glyph = |text: &str, rect: [f32; 4]| TextGlyph { text: text.into(), rect, quad: [[0.0; 2]; 4], direction: [1.0, 0.0] };
+    let t = PageText {
+        glyphs: vec![glyph("a", [0.0, 0.0, 6.0, f32::NAN]), glyph("b", [10.0, 0.0, 16.0, 10.0])],
+        line_of: vec![0, 1],
+        space_before: vec![false, false],
+        truncated: false,
+    };
+    assert_eq!(t.line_at(0), Some((0, 0)));
+    assert_eq!(t.line_at(1), Some((1, 1)));
+}
+
+/// A horizontal line never joins a vertical neighbour, whichever side it is on: the forward and
+/// backward loops both check the candidate's direction.
+#[test]
+fn a_triple_click_line_does_not_bridge_into_a_vertical_line() {
+    let row = |vertical_first: bool| {
+        let h = em_box("a", 10.0, 10.0, 20.0, 20.0);
+        let mut v = em_box("b", 60.0, 10.0, 70.0, 20.0);
+        v.direction = [0.0, 1.0];
+        let glyphs = if vertical_first { vec![v, h] } else { vec![h, v] };
+        let t = PageText { glyphs, line_of: vec![0, 1], space_before: vec![false, false], truncated: false };
+        (t.line_at(0), t.line_at(1))
+    };
+    // The vertical line after the seed: the forward loop stops.
+    assert_eq!(row(false), (Some((0, 0)), Some((1, 1))));
+    // The vertical line before the seed: the backward loop stops.
+    assert_eq!(row(true), (Some((0, 0)), Some((1, 1))));
+}
+
+/// A row of many runs joins a bounded number of them: a hostile page cannot make one
+/// triple-click scan the page once per run.
+#[test]
+fn a_triple_click_line_joins_a_bounded_number_of_runs() {
+    let mut v = Vec::new();
+    for k in 0..200 {
+        word(&mut v, "x", 10.0 + k as f32 * 100.0, 10.0, 6.0);
+    }
+    let t = layout(v);
+    assert_ne!(t.line_of[0], t.line_of[1], "every run is a line of its own");
+    assert_eq!(t.line_at(0), Some((0, ROW_LINES_MAX - 1)), "the click stops at the cap");
+    assert_eq!(t.line_at(199), Some((200 - ROW_LINES_MAX, 199)), "from the other end too");
+    // From the middle the budget is shared: forward first, then only what is left.
+    assert_eq!(t.line_at(100), Some((100, 100 + ROW_LINES_MAX - 1)));
+}
+
+/// A line whose boxes are all non-finite has no span to report, rather than an inverted one.
+#[test]
+fn a_line_of_non_finite_boxes_has_no_span() {
+    let mut v = Vec::new();
+    word(&mut v, "wild", f32::NAN, 10.0, 6.0);
+    let t = layout(v);
+    assert_eq!(t.line_span(0), None);
+    // Complementary NaNs must not fold to a finite box: every glyph is checked before the union.
+    let glyph = |text: &str, rect: [f32; 4]| TextGlyph { text: text.into(), rect, quad: [[0.0; 2]; 4], direction: [1.0, 0.0] };
+    let t = PageText {
+        glyphs: vec![glyph("a", [f32::NAN, 0.0, 6.0, 10.0]), glyph("b", [0.0, f32::NAN, 6.0, 10.0])],
+        line_of: vec![0, 0],
+        space_before: vec![false, false],
+        truncated: false,
+    };
+    assert_eq!(t.line_span(0), None, "a NaN coordinate in any glyph leaves the line with no bounds");
 }
 
 /// Past the end of a short row, the pointer stays on that row: a longer row just below,
