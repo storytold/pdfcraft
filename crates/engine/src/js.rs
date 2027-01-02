@@ -2416,6 +2416,7 @@ mod widget_budget_review_tests {
             on_state: None,
             state: None,
             tab: 0,
+            annot_index: None,
             locked: false,
             hidden: false,
             read_only: false,

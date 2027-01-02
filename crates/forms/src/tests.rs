@@ -3186,6 +3186,25 @@ fn tab_order_follows_the_page_setting() {
     assert!(set_tab_order(&mut doc.clone(), &[3], TabOrder::Row).is_err());
 }
 
+/// Widgets are drawn in `/Annots` order, whatever `/Fields` and `/Tabs` say; one its page doesn't list is on no page.
+#[test]
+fn a_widgets_place_in_its_pages_annotations_is_drawing_order() {
+    let widget = |name: &str, y: u32| format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [0 {y} 9 {}] >>", y + 9);
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Tabs /R /Annots [5 0 R << /Type /Annot /Subtype /Square /Rect [0 0 9 9] >> 4 0 R] >>".into(),
+        widget("top", 90),
+        widget("bottom", 10),
+        widget("unlisted", 50),
+    ]);
+    let all = fields(&doc);
+    let on = |name: &str| field(&all, name).widgets[0].clone();
+    assert!(on("top").annot_index > on("bottom").annot_index, "listed later, so drawn over the other");
+    assert!(on("top").tab < on("bottom").tab, "while Tab goes by rows");
+    assert_eq!((on("unlisted").page, on("unlisted").annot_index), (None, None));
+}
+
 #[test]
 fn rows_and_columns_tab_right_to_left_in_a_document_bound_on_the_right() {
     let mut doc = one_page();

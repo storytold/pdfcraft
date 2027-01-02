@@ -206,8 +206,8 @@ impl PagePart {
     }
 
     /// Where the part stacks among the parts of its layer, the higher on top, in place of its place in the list: for
-    /// parts listed in another order than they overlap (form fields go in tab order, while the earlier field in the
-    /// form takes a press where two overlap).
+    /// parts listed in another order than they overlap (form fields go in tab order, while the one drawn on top takes a
+    /// press where two overlap).
     #[must_use]
     pub(crate) fn stacked(mut self, order: u32) -> Self {
         self.stacking = Some(order);

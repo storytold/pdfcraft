@@ -420,6 +420,17 @@ pub(crate) fn hover_moved(session: &mut PageSession, now: Option<WidgetRef>) {
     }
 }
 
+/// The first stacking order over every form widget's, for what is painted over the fields.
+pub(crate) const OVER_FIELDS: u32 = 1 << 31;
+
+/// Where `w` stacks among the widgets it overlaps: the one drawn on top takes the press, except that a read-only one
+/// does not respond to clicks (ISO 32000-2 Table 227), so any widget that does goes before it.
+fn stacking(w: &FormWidget) -> u32 {
+    const RESPONDS: u32 = 1 << 30;
+    let drawn = w.annot_index.and_then(|index| u32::try_from(index).ok()).map_or(0, |index| index.min(RESPONDS - 1));
+    if w.read_only { drawn } else { RESPONDS | drawn }
+}
+
 /// The parts of the form widgets on `page`, one per shown widget (as the document's page actions and timers show
 /// them, [`pdfcraft_engine::Document::shown_by_scripts`]), hit over its turned rectangle. Each has the cursor a press
 /// would earn, its tooltip (`/TU`, the name the user interface identifies the field by, ISO 32000-2 Table 226, as
@@ -453,10 +464,9 @@ pub(crate) fn field_parts(
             (true, FormFieldKind::Text) => CursorIcon::Text,
             _ => CursorIcon::PointingHand,
         };
-        // Where widgets overlap, the field earlier in the form takes the press, whatever the tab order.
-        let stacking = u32::try_from(form.len().saturating_sub(fi)).unwrap_or(u32::MAX);
-        let mut part =
-            PagePart::new(Owner::Field { field: fi, widget: wi }, page, HitShape::Polygon(corners), PageLayer::Field).cursor(icon).stacked(stacking);
+        let mut part = PagePart::new(Owner::Field { field: fi, widget: wi }, page, HitShape::Polygon(corners), PageLayer::Field)
+            .cursor(icon)
+            .stacked(stacking(w));
         let badge_tip = (f.kind == FormFieldKind::Signature)
             .then(|| {
                 badges.iter().find(|b| b.rect.iter().zip(w.rect).all(|(a, b)| (a - b).abs() < 1.0)).map(|b| crate::i18n::t(b.summary).to_string())
@@ -1140,6 +1150,7 @@ mod tests {
                 on_state: None,
                 state: None,
                 tab: 0,
+                annot_index: Some(0),
                 locked: false,
                 hidden: false,
                 read_only: false,
