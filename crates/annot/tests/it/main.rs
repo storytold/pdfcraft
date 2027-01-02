@@ -5,6 +5,7 @@ mod support {
     pub mod fixture;
 }
 
+mod callout_border;
 mod malformed;
 mod properties;
 mod round_trip;

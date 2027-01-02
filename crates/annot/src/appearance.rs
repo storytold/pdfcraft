@@ -884,7 +884,7 @@ pub(crate) fn is_drawn_from_points(d: &Dict) -> bool {
 /// A free text annotation whose `/CL` is drawn: ISO 32000-2 Table 177 makes `/CL` "meaningful
 /// only if IT is FreeTextCallout", so a text box or typewriter text that carries one draws no
 /// leader line.
-fn is_callout(d: &Dict) -> bool {
+pub(crate) fn is_callout(d: &Dict) -> bool {
     d.name(b"Subtype") == Some(b"FreeText") && d.name(b"IT") == Some(b"FreeTextCallout") && d.contains(b"CL")
 }
 
