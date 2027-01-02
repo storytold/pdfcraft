@@ -142,11 +142,7 @@ pub fn export_data(doc: &Document, format: Format) -> String {
                     out
                 }
             };
-            format!(
-                "{}\n{}\n",
-                fields.iter().map(|f| q(&f.0)).collect::<Vec<_>>().join(","),
-                fields.iter().map(|f| q(&f.1)).collect::<Vec<_>>().join(",")
-            )
+            format!("{}\n{}\n", csv_header(fields.iter().map(|f| q(&f.0))), fields.iter().map(|f| q(&f.1)).collect::<Vec<_>>().join(","))
         }
         _ => {
             // A formula-like cell gets a leading `'`, as in CSV; `tab_delimited` takes it off.
@@ -228,7 +224,7 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
             out
         }
     };
-    let mut out = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(",");
+    let mut out = csv_header(columns.iter().map(|c| q(c)));
     out.push('\n');
     for f in files {
         // The first value of a name repeated in one file wins, as the scan it replaces found it.
@@ -241,6 +237,23 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
         out.push('\n');
     }
     (out, columns.len())
+}
+
+/// Join already-escaped header cells. Import detects the file format from its contents: a
+/// first field like `< 18 years` must not look like XML, nor `%FDF` or `%PDF-` like a file header.
+fn csv_header(mut cells: impl Iterator<Item = String>) -> String {
+    let Some(first) = cells.next() else { return String::new() };
+    let mut header = if first.trim_start().starts_with('<') || first.starts_with("%FDF") || first.starts_with("%PDF-") {
+        // A cell containing double quotes was already quoted by the CSV writer.
+        format!("\"{first}\"")
+    } else {
+        first
+    };
+    for cell in cells {
+        header.push(',');
+        header.push_str(&cell);
+    }
+    header
 }
 
 /// Whether a spreadsheet program runs CSV cell `s` as a formula: after any leading whitespace it
