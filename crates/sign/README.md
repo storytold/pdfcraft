@@ -49,7 +49,8 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   `revocation` parses and verifies RFC 5280 CRLs and
   RFC 6960 OCSP responses (responder identity, OCSP-signing EKU for delegated responders,
   CertID hash matching, validity windows); validation checks embedded evidence against the
-  signer's chain and a verified revocation invalidates the signature.
+  signer's chain and a verified revocation invalidates the signature. A `keyCompromise` entry
+  revokes whatever its date and the evidence's window.
 - **Status layers:** `show_status_layers` draws each signature's validated state (icon, and a
   caption in the caller's words) into named-layer appearances, whose `/N` draws one layer form
   that holds and draws `n1` and `n3`; `has_status_layers` says whether a document has any. It

@@ -471,6 +471,11 @@ fn later_evidence_of_a_hold_proves_nothing() {
     assert_eq!(check_crl(key_compromise), RevocationStatus::Revoked { at: before });
     assert_eq!(check_crl(hold), RevocationStatus::Unknown);
     assert_eq!(check_crl(remove), RevocationStatus::Unknown);
+    // A CRL reasonCode that is not an ENUMERATED cannot be read back: not permanent, and never a
+    // key compromise.
+    let unreadable = der::seq(&[&der::oid("2.5.29.21"), &der::octets(&der::tlv(tag::INTEGER, &[1]))]);
+    let entry = der::seq(&[&der::uint(&issuer.serial), &before.encode(), &der::seq(&[&unreadable])]);
+    assert_eq!(CertificateList::parse(&crl_with_entry(&id, Some(entry), this, next)).unwrap().check(issuer, issuer, at), RevocationStatus::Unknown);
     let check_ocsp = |status: &[u8]| OcspResponse::parse(&ocsp_with_status(&id, status, this, next)).unwrap().check(issuer, issuer, at);
     assert_eq!(check_ocsp(&ocsp_revoked_with_reason(before, key_compromise)), RevocationStatus::Revoked { at: before });
     assert_eq!(check_ocsp(&ocsp_revoked_with_reason(before, hold)), RevocationStatus::Unknown);
@@ -497,6 +502,27 @@ fn later_evidence_of_a_hold_proves_nothing() {
     let mut response = OcspResponse::parse(&signed_ocsp(&id.key, &responder_id, None, &both, this)).unwrap();
     response.responses.remove(0);
     assert_eq!(response.check(issuer, issuer, at), RevocationStatus::Unknown);
+}
+
+/// Issue #10848: a keyCompromise entry revokes whatever its date and the window: a stolen key
+/// can back-date what it signs. A hold, a removal or an unreadable reason dated at or before the
+/// checked time, and an entry with no reason dated after it, all outside the window, still read
+/// Unknown (later_evidence_of_a_hold_proves_nothing, later_evidence_still_proves_an_earlier_revocation);
+/// the same guard covers after-dated hold, removal and unreadable entries.
+#[test]
+fn a_key_compromise_dated_after_the_checked_time_still_revokes() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let issuer = &id.certificate;
+    let at = mid_june();
+    let (this, next) =
+        (Time { year: 2026, month: 7, day: 1, hour: 0, minute: 0, second: 0 }, Time { year: 2026, month: 8, day: 1, hour: 0, minute: 0, second: 0 });
+    let after = Time { year: 2026, month: 6, day: 20, hour: 8, minute: 0, second: 0 };
+    let key_compromise = 1;
+    let entry = crl_entry_with_reason(&issuer.serial, after, key_compromise);
+    let crl = CertificateList::parse(&crl_with_entry(&id, Some(entry), this, next)).unwrap();
+    assert_eq!(crl.check(issuer, issuer, at), RevocationStatus::Revoked { at: after });
+    let ocsp = OcspResponse::parse(&ocsp_with_status(&id, &ocsp_revoked_with_reason(after, key_compromise), this, next)).unwrap();
+    assert_eq!(ocsp.check(issuer, issuer, at), RevocationStatus::Revoked { at: after });
 }
 
 /// Issue #159: `.p12` files that aren't clean DER still open — trailing
