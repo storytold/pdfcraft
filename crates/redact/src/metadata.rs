@@ -69,10 +69,12 @@ fn normalize(s: &str) -> Option<String> {
 }
 
 /// Does `c` belong to a word: a letter, a digit, or a sign written inside a word? The Devanagari
-/// virama and nukta, the Thai tone marks and the zero-width (non-)joiner are not alphanumeric, but
-/// they don't end a word: "शर्मा" is one word, not "शर" and "मा".
+/// virama and nukta, the Thai tone marks and the zero-width joiner are not alphanumeric, but they
+/// don't end a word: "शर्मा" is one word, not "शर" and "मा". The zero-width non-joiner (U+200C) is
+/// left out because in Persian and other Arabic-script names it separates parts of a compound word
+/// that still need to be scrubbed on their own.
 fn in_word(c: char) -> bool {
-    c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '\u{200C}' | '\u{200D}')
+    c.is_alphanumeric() || is_combining_mark(c) || c == '\u{200D}'
 }
 
 fn significant(s: &str, min: usize) -> bool {
