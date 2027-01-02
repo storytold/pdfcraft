@@ -128,6 +128,15 @@ struct Gs {
     width: f64,
     /// Line cap (`J`, `/LC`): 0 butt, 1 round, 2 projecting square.
     cap: i64,
+    /// A clipping path that `Clip` cannot represent as an axis-aligned rectangle (polygon, curve,
+    /// multi-subpath, skewed rect, or glyph clip) is active.
+    clip_unmodeled: bool,
+    /// Non-Normal blend mode (`/BM` other than `/Normal` or `/Compatible`) is active.
+    non_normal_blend: bool,
+    /// A soft mask (`/SMask` other than `/None` or `null`) is active.
+    has_smask: bool,
+    /// A non-empty stroke dash pattern (`d` or `/D`) is active.
+    dashed: bool,
 }
 
 /// Most subpaths in one path whose painted region is worked out exactly when the fill rule can
@@ -311,21 +320,22 @@ impl Path {
     /// polygon that ends the path counts as one that starts it (#9421). A path with more
     /// rectangles than the audit keeps fails it, as a fill would paint covers it never compared;
     /// a path that is clipped (not read) or never filled costs nothing.
-    fn finish(mut self) -> Result<(Vec<WoundRect>, bool), AuditError> {
+    fn finish(mut self) -> Result<(Vec<WoundRect>, bool, bool), AuditError> {
         self.close_lines();
         let whole = self.skewed || self.unread_area;
+        let unmodeled = self.unread_area || (self.unreadable && self.touched);
         if self.unreadable {
-            Ok((Vec::new(), whole))
+            Ok((Vec::new(), whole, unmodeled))
         } else if self.too_many {
             Err(AuditError::TooManyComparisons)
         } else {
-            Ok((self.rects, whole))
+            Ok((self.rects, whole, unmodeled))
         }
     }
 
     /// The rectangle a fill of this path paints, if the path is that one rectangle alone.
     fn rect(&self) -> Option<[f64; 4]> {
-        if self.unreadable {
+        if self.unreadable || self.unread_area {
             return None;
         }
         match (self.rects.as_slice(), &self.lines) {
@@ -561,6 +571,10 @@ impl Default for Gs {
             glyph_source: None,
             width: 1.0,
             cap: 0,
+            clip_unmodeled: false,
+            non_normal_blend: false,
+            has_smask: false,
+            dashed: false,
         }
     }
 }
@@ -584,14 +598,21 @@ struct Walker<'a> {
     /// ([`MAX_INDEXED_TABLE`]), or `None` when the stream cannot be decoded. A `cs` repeated
     /// thousands of times must not decode or copy the same stream each time.
     lookups: HashMap<ObjRef, Option<Rc<[u8]>>>,
-    /// Set when something opaque was painted that is not a rectangle this walk records: a filled
-    /// path of curves or other shapes, an image, a shading. Page audits do not read it; an
-    /// appearance check does, as such a shape may hide text all the same.
-    other_paint: bool,
+    /// When walking a `/Square` normal appearance stream, the annotation's `/Rect` in page user
+    /// space (used as the clip bound for unmodeled opaque paint). `None` for page content walks.
+    appearance_rect: Option<[f64; 4]>,
+    /// Opaque paints recorded in paint order for a `/Square` normal appearance stream. Empty for
+    /// page content walks.
+    appearance_paints: Vec<AppearancePaint>,
 }
 
 /// Most bytes an Indexed lookup table uses: 256 entries of a four-component base.
 const MAX_INDEXED_TABLE: usize = 256 * 4;
+
+/// Maximum pieces kept while splitting earlier rectangles around later exact fills.
+const MAX_VISIBLE_PIECES: usize = 512;
+/// Maximum rectangle-against-rectangle subtraction checks per appearance stream.
+const MAX_OCCLUSION_WORK: usize = 64_000;
 
 /// An object read through [`held`]: borrowed when it is direct, shared when it was a reference.
 enum Held<'a> {
@@ -616,6 +637,54 @@ fn held<'a>(doc: &Document, o: &'a Object) -> Held<'a> {
     if matches!(o, Object::Ref(_)) { Held::Shared(doc.resolve(o)) } else { Held::Direct(o) }
 }
 
+/// Follows indirect references (up to 32 hops), preserving load errors instead of turning them
+/// into `Null` as [`Document::resolve`] does. Undefined, freed, or generation-mismatched
+/// references resolve to `Ok(Object::Null)`, matching ISO 32000-2 §7.3.10.
+fn try_held<'a>(doc: &Document, o: &'a Object) -> Result<Held<'a>, ()> {
+    let &Object::Ref(mut r) = o else {
+        return Ok(Held::Direct(o));
+    };
+    for _ in 0..32 {
+        if !doc.accepted_generations(r.num).contains(&r.generation) {
+            return Ok(Held::Shared(Arc::new(Object::Null)));
+        }
+        let resolved = doc.try_get(r.num).map_err(|_| ())?;
+        match &*resolved {
+            Object::Ref(next) => r = *next,
+            _ => return Ok(Held::Shared(resolved)),
+        }
+    }
+    Err(())
+}
+
+/// Largest singular value of the 2x2 linear part of `ctm`: the maximum factor by which `ctm`
+/// stretches a stroke's line width in any direction.
+fn ctm_max_scale(ctm: &Matrix) -> f64 {
+    let [m0, m1, m2, m3, ..] = ctm.0;
+    let scale = m0.abs().max(m1.abs()).max(m2.abs()).max(m3.abs());
+    if !scale.is_finite() || scale == 0.0 {
+        return scale;
+    }
+    let (a, b, c, d) = (m0 / scale, m1 / scale, m2 / scale, m3 / scale);
+    let f2 = a * a + b * b + c * c + d * d;
+    let det = (a * d - b * c).abs();
+    scale * ((f2 + (f2 * f2 - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt()
+}
+
+/// Bounding box of `pts` expanded by `pad` on every side, or `None` when empty or non-finite.
+fn points_bbox(pts: &[[f64; 2]], pad: f64) -> Option<[f64; 4]> {
+    let &[first, ..] = pts else { return None };
+    let (mut x0, mut y0, mut x1, mut y1) = (first[0], first[1], first[0], first[1]);
+    for &[x, y] in pts {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let r = [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
+    r.iter().all(|v| v.is_finite()).then_some(r)
+}
+
 impl<'a> Walker<'a> {
     fn bump(&mut self) -> Result<(), AuditError> {
         self.ops_seen += 1;
@@ -634,13 +703,121 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn paint_path(&mut self, path: Path, operator: &[u8], gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
-        if matches!(operator, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s") {
-            self.push_cover(path.stroked_rect(gs), gs, true, pos);
+    fn push_appearance_paint(&mut self, paint: AppearancePaint) -> Result<(), AuditError> {
+        if self.appearance_paints.len() >= MAX_PAGE_RECTS {
+            return Err(AuditError::TooManyComparisons);
         }
-        if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
-            let (even_odd, has_shape) = (operator.ends_with(b"*"), !path.is_empty());
-            let (rects, whole) = path.finish()?;
+        self.appearance_paints.push(paint);
+        Ok(())
+    }
+
+    /// Four disjoint border strips (or one solid rectangle when the stroke fills the interior)
+    /// for a single stroked axis-aligned rectangle in an appearance stream.
+    fn stroke_rect_strips(box_r: [f64; 4], annot_rect: [f64; 4], gs: &Gs) -> Vec<AppearancePaint> {
+        const EPS: f64 = 1e-6;
+        let [x0, y0, x1, y1] = box_r;
+        let [m0, m1, m2, m3, ..] = gs.ctm.0;
+        let hx = gs.width * m0.hypot(m2) / 2.0;
+        let hy = gs.width * m1.hypot(m3) / 2.0;
+        if !hx.is_finite() || !hy.is_finite() {
+            return gs
+                .clip
+                .visible_rect(annot_rect)
+                .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact: false, stroke_width: None })
+                .into_iter()
+                .collect();
+        }
+        if hx <= EPS && hy <= EPS {
+            return Vec::new();
+        }
+        let strips: Vec<[f64; 4]> = if y0 + hy >= y1 - hy || x0 + hx >= x1 - hx {
+            vec![[x0 - hx, y0 - hy, x1 + hx, y1 + hy]]
+        } else {
+            vec![
+                [x0 - hx, y0 - hy, x1 + hx, y0 + hy],
+                [x0 - hx, y1 - hy, x1 + hx, y1 + hy],
+                [x0 - hx, y0 + hy, x0 + hx, y1 - hy],
+                [x1 - hx, y0 + hy, x1 + hx, y1 - hy],
+            ]
+        };
+        let exact = gs.exact_occlusion(true);
+        strips
+            .into_iter()
+            .filter_map(|strip| gs.clip.visible_rect(strip))
+            .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact, stroke_width: None })
+            .collect()
+    }
+
+    /// Computes appearance-stream paint entries for an opaque stroke of `path`.
+    fn compute_appearance_stroke(&self, path: &Path, operator: &[u8], stroked: Option<[f64; 4]>, gs: &Gs) -> Vec<AppearancePaint> {
+        const EPS: f64 = 1e-6;
+        let Some(annot_rect) = self.appearance_rect else { return Vec::new() };
+        if gs.stroke_alpha < 1.0 || path.is_empty() || matches!(gs.clip, Clip::Empty) {
+            return Vec::new();
+        }
+        let exact = gs.exact_occlusion(true);
+        if let Some(r) = stroked {
+            return gs
+                .clip
+                .visible_rect(r)
+                .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact, stroke_width: None })
+                .into_iter()
+                .collect();
+        }
+        let closed = !path.rects.is_empty()
+            || matches!(operator, b"s" | b"b" | b"b*")
+            || matches!(&path.lines, Some((pts, closed)) if *closed || pts.len() == 5);
+        if closed
+            && !path.multiple
+            && !path.unreadable
+            && !path.skewed
+            && let Some(box_r) = path.rect()
+        {
+            return Self::stroke_rect_strips(box_r, annot_rect, gs);
+        }
+        let width = gs.width * ctm_max_scale(&gs.ctm);
+        if width.is_finite() && width <= EPS {
+            return Vec::new();
+        }
+        let bbox = if width.is_finite()
+            && !path.unreadable
+            && !path.multiple
+            && path.rects.is_empty()
+            && let Some((pts, _)) = &path.lines
+        {
+            points_bbox(pts, width).unwrap_or(annot_rect)
+        } else {
+            annot_rect
+        };
+        gs.clip
+            .visible_rect(bbox)
+            .map(|rect| AppearancePaint { rect, rgb: Some(gs.stroke), exact: false, stroke_width: width.is_finite().then_some(width) })
+            .into_iter()
+            .collect()
+    }
+
+    fn paint_path(&mut self, path: Path, operator: &[u8], gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
+        let strokes = matches!(operator, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s");
+        let fills = !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0;
+        let (stroked, stroke_paints) = if strokes {
+            let s = path.stroked_rect(gs);
+            let ap = self.compute_appearance_stroke(&path, operator, s, gs);
+            (s, ap)
+        } else {
+            (None, Vec::new())
+        };
+        // Fill before stroke to match PDF paint order for `B`/`B*`/`b`/`b*` (ISO 32000-2 Table 60).
+        if fills {
+            let even_odd = operator.ends_with(b"*");
+            let (rects, whole, unmodeled) = path.finish()?;
+            // A translucent or zero-alpha stroke on `B`/`B*`/`b`/`b*` knocks out the fill beneath
+            // the stroke band (ISO 32000-2 §11.7.4.4) so earlier paint shows through; keep such
+            // fills approximate so they cannot erase earlier layers.
+            let translucent_stroke = strokes && gs.stroke_alpha < 1.0 && gs.width != 0.0;
+            let exact_fill = !whole
+                && !translucent_stroke
+                && gs.exact_occlusion(false)
+                && (rects.len() <= MAX_EXACT_SUBPATHS || (!even_odd && rects.windows(2).all(|w| w[0].1 == w[1].1)));
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): the fill paints the union of its
             // rectangles, holes and all.
@@ -652,12 +829,28 @@ impl<'a> Walker<'a> {
             if exact_whole && (2..=MAX_PAIRWISE).contains(&painted.len()) {
                 painted = outer_rects(&painted);
             }
-            self.other_paint |= has_shape && painted.is_empty() && !matches!(gs.clip, Clip::Empty);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
             }
             for r in painted {
                 self.push_cover(Some(r), gs, false, pos);
+                if self.appearance_rect.is_some()
+                    && let Some(rect) = gs.clip.visible_rect(r)
+                {
+                    self.push_appearance_paint(AppearancePaint { rect, rgb: Some(gs.fill), exact: exact_fill, stroke_width: None })?;
+                }
+            }
+            if unmodeled
+                && let Some(annot_rect) = self.appearance_rect
+                && let Some(rect) = gs.clip.visible_rect(annot_rect)
+            {
+                self.push_appearance_paint(AppearancePaint { rect, rgb: Some(gs.fill), exact: false, stroke_width: None })?;
+            }
+        }
+        if strokes {
+            self.push_cover(stroked, gs, true, pos);
+            for paint in stroke_paints {
+                self.push_appearance_paint(paint)?;
             }
         }
         Ok(())
@@ -727,6 +920,11 @@ impl<'a> Walker<'a> {
                         gs.cap = v as i64;
                     }
                 }
+                b"d" => {
+                    if let Some(Object::Array(pattern)) = op.operands.iter().rev().nth(1) {
+                        gs.dashed = !pattern.is_empty();
+                    }
+                }
                 b"gs" => {
                     if let Some(name) = op.last_name() {
                         ext_state(self.doc, resources, name, gs);
@@ -790,12 +988,15 @@ impl<'a> Walker<'a> {
                 b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n" => {
                     let done = std::mem::take(&mut path);
                     // A clipping operator takes effect after the path-ending paint.
-                    let clip = if clip_next && !done.multiple { done.rect() } else { None };
+                    let clip = if clip_next && !done.multiple && !done.skewed { done.rect() } else { None };
                     if hidden_depth == 0 {
                         self.paint_path(done, op.op.as_slice(), gs, pos)?;
                     }
-                    if let Some(rect) = clip {
-                        gs.clip.intersect_rect(rect);
+                    if clip_next {
+                        match clip {
+                            Some(rect) => gs.clip.intersect_rect(rect),
+                            None => gs.clip_unmodeled = true,
+                        }
                     }
                     clip_next = false;
                 }
@@ -828,6 +1029,7 @@ impl<'a> Walker<'a> {
                     if std::mem::take(&mut glyph_clip_pending) {
                         // Without glyph outlines, retain the rectangular bound as a conservative
                         // estimate. Paint through the clip can still cover independently drawn text.
+                        gs.clip_unmodeled = true;
                         gs.glyph_source =
                             (glyph_only_text && at_do.is_none()).then_some(GlyphSource { operators: text_start..i, painted: glyph_source_painted });
                     }
@@ -840,7 +1042,14 @@ impl<'a> Walker<'a> {
                 b"BMC" if hidden_depth > 0 => hidden_depth += 1,
                 b"EMC" => hidden_depth = hidden_depth.saturating_sub(1),
                 // An image or a shading paints what no rectangle here stands for.
-                b"sh" | b"BI" => self.other_paint |= hidden_depth == 0 && gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty),
+                b"sh" | b"BI" => {
+                    if hidden_depth == 0
+                        && gs.alpha >= 1.0
+                        && let Some(rect) = self.appearance_rect.and_then(|r| gs.clip.visible_rect(r))
+                    {
+                        self.push_appearance_paint(AppearancePaint { rect, rgb: None, exact: false, stroke_width: None })?;
+                    }
+                }
                 b"Do" => {
                     if let Some(name) = op.last_name().filter(|_| hidden_depth == 0) {
                         if depth >= MAX_DEPTH {
@@ -877,7 +1086,11 @@ impl<'a> Walker<'a> {
         let Object::Stream(stream) = &*resolved else { return Ok(()) };
         let dict = &stream.dict;
         if crate::subtype(self.doc, dict)?.as_deref() != Some(b"Form") {
-            self.other_paint |= gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty);
+            if gs.alpha >= 1.0
+                && let Some(rect) = self.appearance_rect.and_then(|r| gs.clip.visible_rect(r))
+            {
+                self.push_appearance_paint(AppearancePaint { rect, rgb: None, exact: false, stroke_width: None })?;
+            }
             return Ok(());
         }
         if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
@@ -913,6 +1126,10 @@ impl<'a> Walker<'a> {
             let bbox = sub_gs.ctm.bbox(bounds);
             if bbox.iter().all(|v| v.is_finite()) {
                 sub_gs.clip.intersect_rect(bbox);
+            }
+            let [a, b, c, d, ..] = sub_gs.ctm.0;
+            if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+                sub_gs.clip_unmodeled = true;
             }
         }
         let mut sub_stack = Vec::new();
@@ -1186,11 +1403,25 @@ impl Gs {
         }
         *self.color(stroking) = rgb;
     }
+
+    /// Whether an opaque rect/strip painted in this state may exactly occlude earlier layers.
+    fn exact_occlusion(&self, for_stroke: bool) -> bool {
+        !self.clip_unmodeled && !self.non_normal_blend && !self.has_smask && (!for_stroke || !self.dashed)
+    }
+}
+
+fn is_normal_blend(doc: &Document, obj: &Object) -> bool {
+    let resolved = held(doc, obj);
+    match &*resolved {
+        Object::Name(n) => matches!(n.as_slice(), b"Normal" | b"Compatible"),
+        Object::Array(items) => items.first().and_then(|o| held(doc, o).as_name().map(|n| matches!(n, b"Normal" | b"Compatible"))).unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// Apply what a named ExtGState sets of the state tracked here: the non-stroking and stroking
-/// alphas (`/ca`, `/CA`), the line width (`/LW`) and the line cap (`/LC`). A key it leaves out
-/// keeps its value.
+/// alphas (`/ca`, `/CA`), the line width (`/LW`), the line cap (`/LC`), the dash pattern (`/D`),
+/// the blend mode (`/BM`) and the soft mask (`/SMask`). A key it leaves out keeps its value.
 fn ext_state(doc: &Document, resources: &Dict, name: &[u8], gs: &mut Gs) {
     // Borrowed, not copied: a `gs` must not cost the size of the whole ExtGState table.
     let states = resources.get(b"ExtGState").map(|o| doc.resolve(o));
@@ -1208,6 +1439,20 @@ fn ext_state(doc: &Document, resources: &Dict, name: &[u8], gs: &mut Gs) {
     }
     if let Some(c) = num(b"LC").filter(|c| [0.0, 1.0, 2.0].contains(c)) {
         gs.cap = c as i64;
+    }
+    if let Some(bm) = state.get(b"BM") {
+        gs.non_normal_blend = !is_normal_blend(doc, bm);
+    }
+    if let Some(smask) = state.get(b"SMask") {
+        let sm = held(doc, smask);
+        gs.has_smask = !matches!(&*sm, Object::Null) && sm.as_name() != Some(b"None");
+    }
+    if let Some(dash) = state.get(b"D")
+        && let Object::Array(pair) = &*held(doc, dash)
+        && let Some(first) = pair.first()
+        && let Object::Array(pattern) = &*held(doc, first)
+    {
+        gs.dashed = !pattern.is_empty();
     }
 }
 
@@ -1269,7 +1514,8 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
         off_layers: off_layers(doc),
         blank_clips,
         lookups: HashMap::new(),
-        other_paint: false,
+        appearance_rect: None,
+        appearance_paints: Vec::new(),
     };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
@@ -1277,6 +1523,217 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
     // decode budget, and the walk only ever needs the current one.
     w.walk_ops(ops(pieces.data()), &mut gs, &mut stack, &resources, 0, None)?;
     Ok(w.out)
+}
+
+/// One opaque painted region from a `/Square` normal appearance stream, in page user space
+/// (clipped to the annotation's `/Rect`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AppearancePaint {
+    /// `[x0, y0, x1, y1]`, normalized and finite.
+    pub rect: [f64; 4],
+    /// Paint colour as sRGB-ish `[r, g, b]`, or `None` for unknown opaque paint (image, shading).
+    pub rgb: Option<[f64; 3]>,
+    /// True when `rect` is the exact painted region (axis-aligned filled rect or exact stroked
+    /// rect), so later layers of this kind occlude earlier paint beneath them. False for
+    /// conservative bounding boxes (skewed rect, curved fill, unmodeled stroke, image, shading).
+    pub exact: bool,
+    /// Page-space stroke width for an unmodeled opaque stroke (diagonal, curved, multi-segment);
+    /// `None` for fills, exact stroked rects, images, and shadings.
+    pub stroke_width: Option<f64>,
+}
+
+/// Visible opaque paints of one normal appearance stream, after later exact fills have occluded
+/// earlier paint beneath them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PaintedStream {
+    /// Pairwise-disjoint exact painted rectangles remaining visible.
+    pub exact: Vec<AppearancePaint>,
+    /// Conservative approximate paints (curved fills, unmodeled strokes, skewed rects, images,
+    /// shadings, or paints under unmodeled clip/blend/mask/dash state) remaining visible after
+    /// subtracting later exact fills.
+    pub approx: Vec<AppearancePaint>,
+}
+
+impl PaintedStream {
+    pub(crate) fn paint_count(&self) -> usize {
+        self.exact.len().saturating_add(self.approx.len())
+    }
+}
+
+/// What a `/Square` annotation's normal appearance stream (`/AP /N`) paints.
+pub(crate) enum SquareAppearance {
+    /// No normal appearance stream (`/AP` absent or `null`, or `/AP` dict with `/N` absent or
+    /// `null`): the viewer synthesizes the annotation from `/IC`, `/ca` and `/CA`.
+    Absent,
+    /// A readable normal appearance stream that paints no opaque fill, stroke or other shape.
+    Transparent,
+    /// One or more readable normal appearance streams (one for a single `/N` stream or a selected
+    /// `/AS` state; several for an `/N` state subdictionary with no `/AS`) that paint opaque
+    /// geometry in page space.
+    Painted(Vec<PaintedStream>),
+    /// A malformed or unloadable `/AP` or `/N`, an undecodable or budget-exceeding stream, or
+    /// opaque paint whose `/BBox`/`/Matrix` cannot be mapped cleanly to `/Rect`: fail closed as
+    /// an opaque cover over `/Rect`.
+    UnknownOpaque,
+}
+
+fn try_nums<const N: usize>(doc: &Document, obj: &Object) -> Result<Option<[f64; N]>, ()> {
+    let resolved = try_held(doc, obj)?;
+    let Some(arr) = resolved.as_array() else { return Ok(None) };
+    if arr.len() != N {
+        return Ok(None);
+    }
+    let mut out = [0.0; N];
+    for (slot, item) in out.iter_mut().zip(arr) {
+        let item = try_held(doc, item)?;
+        let Some(v) = item.as_f64().filter(|v| v.is_finite()) else { return Ok(None) };
+        *slot = v;
+    }
+    Ok(Some(out))
+}
+
+/// Maps an annotation appearance stream's form space into page user space (ISO 32000-2 §12.5.5):
+/// transforms `/BBox` by `/Matrix` (default identity), then scales and translates that box onto
+/// `annot_rect`. Returns `Err` on an unloadable indirect reference, `Ok(None)` when `/BBox` is
+/// missing or degenerate or the transform is non-finite.
+fn appearance_matrix(doc: &Document, stream_dict: &Dict, annot_rect: [f64; 4]) -> Result<Option<Matrix>, ()> {
+    let Some(bbox_obj) = stream_dict.get(b"BBox") else { return Ok(None) };
+    let Some([bx0, by0, bx1, by1]) = try_nums::<4>(doc, bbox_obj)? else { return Ok(None) };
+    let matrix = match stream_dict.get(b"Matrix") {
+        None => Matrix::IDENTITY,
+        Some(m_obj) => {
+            let m_resolved = try_held(doc, m_obj)?;
+            if matches!(*m_resolved, Object::Null) {
+                Matrix::IDENTITY
+            } else if let Some(m) = try_nums::<6>(doc, &m_resolved)? {
+                Matrix(m)
+            } else {
+                return Ok(None);
+            }
+        }
+    };
+    let norm_bbox = [bx0.min(bx1), by0.min(by1), bx0.max(bx1), by0.max(by1)];
+    let t = matrix.bbox(norm_bbox);
+    let (tw, th) = (t[2] - t[0], t[3] - t[1]);
+    let (rw, rh) = (annot_rect[2] - annot_rect[0], annot_rect[3] - annot_rect[1]);
+    if !(t.iter().all(|v| v.is_finite()) && tw.is_finite() && th.is_finite() && tw > 0.0 && th > 0.0 && rw > 0.0 && rh > 0.0) {
+        return Ok(None);
+    }
+    let (sx, sy) = (rw / tw, rh / th);
+    let align = Matrix([sx, 0.0, 0.0, sy, annot_rect[0] - t[0] * sx, annot_rect[1] - t[1] * sy]);
+    let total = matrix.then(&align);
+    Ok(total.0.iter().all(|v| v.is_finite()).then_some(total))
+}
+
+/// `a \ b` as up to four pairwise-disjoint non-empty rectangles.
+fn subtract_rect(a: [f64; 4], b: [f64; 4], out: &mut Vec<[f64; 4]>) {
+    let ix0 = a[0].max(b[0]);
+    let iy0 = a[1].max(b[1]);
+    let ix1 = a[2].min(b[2]);
+    let iy1 = a[3].min(b[3]);
+    if ix0 >= ix1 || iy0 >= iy1 {
+        out.push(a);
+        return;
+    }
+    if a[0] < ix0 {
+        out.push([a[0], a[1], ix0, a[3]]);
+    }
+    if ix1 < a[2] {
+        out.push([ix1, a[1], a[2], a[3]]);
+    }
+    if a[1] < iy0 {
+        out.push([ix0, a[1], ix1, iy0]);
+    }
+    if iy1 < a[3] {
+        out.push([ix0, iy1, ix1, a[3]]);
+    }
+}
+
+fn subtract_layer(list: &mut Vec<AppearancePaint>, cutter: [f64; 4], work: &mut usize) -> bool {
+    if list.is_empty() {
+        return true;
+    }
+    if *work >= MAX_OCCLUSION_WORK {
+        return false;
+    }
+    let mut next = Vec::with_capacity(list.len().min(MAX_VISIBLE_PIECES));
+    let mut pieces = Vec::with_capacity(4);
+    for item in list.iter() {
+        *work = work.saturating_add(1);
+        if *work > MAX_OCCLUSION_WORK {
+            return false;
+        }
+        if inside(&item.rect, &cutter) {
+            continue;
+        }
+        if next.len().saturating_add(4) > MAX_VISIBLE_PIECES {
+            return false;
+        }
+        pieces.clear();
+        subtract_rect(item.rect, cutter, &mut pieces);
+        for &rect in &pieces {
+            next.push(AppearancePaint { rect, ..*item });
+        }
+    }
+    *list = next;
+    true
+}
+
+/// A colour (`None` when it is not known) and the rectangles painted in it.
+type ColorRects = (Option<[f64; 3]>, Vec<[f64; 4]>);
+
+/// Joins touching or overlapping exact rectangles that share the exact same colour, keeping
+/// deterministic order.
+fn merge_exact_same_color(exact: Vec<AppearancePaint>) -> Vec<AppearancePaint> {
+    if exact.len() < 2 {
+        return exact;
+    }
+    let mut by_color: Vec<ColorRects> = Vec::new();
+    let mut index: HashMap<Option<[u64; 3]>, usize> = HashMap::new();
+    for paint in exact {
+        let key = paint.rgb.map(|c| c.map(f64::to_bits));
+        let slot = *index.entry(key).or_insert_with(|| {
+            let i = by_color.len();
+            by_color.push((paint.rgb, Vec::new()));
+            i
+        });
+        by_color[slot].1.push(paint.rect);
+    }
+    let mut out = Vec::new();
+    for (rgb, rects) in by_color {
+        for rect in join_touching(rects) {
+            out.push(AppearancePaint { rect, rgb, exact: true, stroke_width: None });
+        }
+    }
+    out
+}
+
+/// Resolves paint order for one appearance stream: later exact opaque rectangles occlude earlier
+/// paint underneath them, while approximate bounds add coverage without erasing earlier layers.
+/// Returns `None` if either the occlusion work budget or the piece cap is exceeded so the caller
+/// fails closed to [`SquareAppearance::UnknownOpaque`].
+fn visible_paints(paints: Vec<AppearancePaint>) -> Option<PaintedStream> {
+    let mut exact: Vec<AppearancePaint> = Vec::new();
+    let mut approx: Vec<AppearancePaint> = Vec::new();
+    let mut work = 0usize;
+    for paint in paints {
+        if paint.exact {
+            if !subtract_layer(&mut exact, paint.rect, &mut work) || !subtract_layer(&mut approx, paint.rect, &mut work) {
+                return None;
+            }
+            if exact.len() >= MAX_VISIBLE_PIECES {
+                return None;
+            }
+            exact.push(paint);
+        } else {
+            if approx.len() >= MAX_VISIBLE_PIECES {
+                return None;
+            }
+            approx.push(paint);
+        }
+    }
+    let exact = merge_exact_same_color(exact);
+    Some(PaintedStream { exact, approx })
 }
 
 /// Reads what the appearance streams of annotations paint, with one decode allowance for the
@@ -1291,36 +1748,90 @@ impl AppearanceCheck {
         Self { budget: DecodeBudget::page(), off_layers: off_layers(doc) }
     }
 
-    /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a
-    /// fill, or a stroke wide enough to be one) or any other opaque shape (a filled curve such as
-    /// a cloudy border, an image, a shading), with the opacity its own graphics state gives:
-    /// the annotation's `/ca` and `/CA` do not apply to what an appearance stream paints. An
-    /// appearance that cannot be read counts as opaque: it might be, and the audit says so.
-    pub(crate) fn paints_opaque(&mut self, doc: &Document, annot: &Dict) -> bool {
-        let Some(ap) = annot.get(b"AP").map(|o| held(doc, o)) else { return true };
-        let Some(normal) = ap.as_dict().and_then(|d| d.get(b"N")).map(|o| held(doc, o)) else { return true };
+    /// Inspects the normal appearance of the annotation `annot` with the opacity its own graphics
+    /// state gives: the annotation's `/ca` and `/CA` do not apply to what an appearance stream
+    /// paints. Absent or `null` `/AP` or `/AP /N` reports [`SquareAppearance::Absent`] so callers
+    /// fall back to `/IC` and `/ca`/`/CA`; malformed or unloadable entries and undecodable streams
+    /// report [`SquareAppearance::UnknownOpaque`] so the audit fails closed.
+    pub(crate) fn check(&mut self, doc: &Document, annot: &Dict, annot_rect: [f64; 4]) -> SquareAppearance {
+        let Some(ap_obj) = annot.get(b"AP") else {
+            return SquareAppearance::Absent;
+        };
+        let Ok(ap) = try_held(doc, ap_obj) else {
+            return SquareAppearance::UnknownOpaque;
+        };
+        let ap_dict = match &*ap {
+            Object::Null => return SquareAppearance::Absent,
+            Object::Dict(d) => d,
+            _ => return SquareAppearance::UnknownOpaque,
+        };
+        let Some(normal_obj) = ap_dict.get(b"N") else {
+            return SquareAppearance::Absent;
+        };
+        let Ok(normal) = try_held(doc, normal_obj) else {
+            return SquareAppearance::UnknownOpaque;
+        };
         match &*normal {
-            Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
+            Object::Null => SquareAppearance::Absent,
+            Object::Stream(stream) => self.check_stream(doc, stream, annot_rect),
             // A set of states: the one `/AS` names, or any of them when it names none.
-            Object::Dict(states) => {
-                let current = annot.get(b"AS").map(|o| held(doc, o));
-                match current.as_deref().and_then(Object::as_name) {
-                    Some(name) => match states.get(name).map(|o| held(doc, o)) {
-                        Some(state) => matches!(&*state, Object::Stream(stream) if self.stream_paints_opaque(doc, stream)),
-                        None => false,
-                    },
-                    None => states.iter().any(|(_, o)| match &*held(doc, o) {
-                        Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
-                        _ => false,
-                    }),
-                }
-            }
-            _ => true,
+            Object::Dict(states) => self.check_states(doc, annot, states, annot_rect),
+            _ => SquareAppearance::UnknownOpaque,
         }
     }
 
-    fn stream_paints_opaque(&mut self, doc: &Document, stream: &pdfcraft_cos::Stream) -> bool {
-        let resources = stream.dict.get(b"Resources").map(|o| held(doc, o));
+    fn check_states(&mut self, doc: &Document, annot: &Dict, states: &Dict, annot_rect: [f64; 4]) -> SquareAppearance {
+        if let Some(as_obj) = annot.get(b"AS") {
+            let Ok(current) = try_held(doc, as_obj) else {
+                return SquareAppearance::UnknownOpaque;
+            };
+            match &*current {
+                Object::Null => {}
+                Object::Name(name) => {
+                    let Some(entry) = states.get(name) else {
+                        return SquareAppearance::Transparent;
+                    };
+                    let Ok(state) = try_held(doc, entry) else {
+                        return SquareAppearance::UnknownOpaque;
+                    };
+                    return self.check_state(doc, &state, annot_rect);
+                }
+                _ => return SquareAppearance::UnknownOpaque,
+            }
+        }
+        let mut painted = Vec::new();
+        for (_, o) in states.iter() {
+            let Ok(state) = try_held(doc, o) else {
+                return SquareAppearance::UnknownOpaque;
+            };
+            match self.check_state(doc, &state, annot_rect) {
+                SquareAppearance::UnknownOpaque => return SquareAppearance::UnknownOpaque,
+                SquareAppearance::Painted(streams) => painted.extend(streams),
+                SquareAppearance::Absent | SquareAppearance::Transparent => {}
+            }
+        }
+        if painted.is_empty() { SquareAppearance::Transparent } else { SquareAppearance::Painted(painted) }
+    }
+
+    fn check_state(&mut self, doc: &Document, state: &Object, annot_rect: [f64; 4]) -> SquareAppearance {
+        match state {
+            Object::Stream(stream) => self.check_stream(doc, stream, annot_rect),
+            Object::Null => SquareAppearance::Transparent,
+            _ => SquareAppearance::UnknownOpaque,
+        }
+    }
+
+    fn check_stream(&mut self, doc: &Document, stream: &pdfcraft_cos::Stream, annot_rect: [f64; 4]) -> SquareAppearance {
+        let Ok(mapping) = appearance_matrix(doc, &stream.dict, annot_rect) else {
+            return SquareAppearance::UnknownOpaque;
+        };
+        let resources = match stream.dict.get(b"Resources") {
+            None => None,
+            Some(o) => match try_held(doc, o) {
+                Ok(r) => Some(r),
+                Err(()) => return SquareAppearance::UnknownOpaque,
+            },
+        };
         let empty = Dict::new();
         let resources = resources.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
         let streams: Vec<Vec<u8>> = Vec::new();
@@ -1337,15 +1848,33 @@ impl AppearanceCheck {
             off_layers: std::mem::take(&mut self.off_layers),
             blank_clips: &blank_clips,
             lookups: HashMap::new(),
-            other_paint: false,
+            appearance_rect: Some(annot_rect),
+            appearance_paints: Vec::new(),
         };
         let walked = w.budget.decode_strict(doc, stream).map_err(AuditError::from).and_then(|data| {
             let mut gs = Gs::default();
+            if let Some(ctm) = mapping {
+                gs.ctm = ctm;
+                gs.clip = Clip::Rect(annot_rect);
+                let [a, b, c, d, ..] = ctm.0;
+                if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+                    gs.clip_unmodeled = true;
+                }
+            }
             w.walk_ops(ops(&data), &mut gs, &mut Vec::new(), resources, 1, Some((0, 0)))
         });
-        let opaque = walked.is_err() || !w.out.is_empty() || w.other_paint;
+        let appearance = if walked.is_err() {
+            SquareAppearance::UnknownOpaque
+        } else if w.appearance_paints.is_empty() {
+            SquareAppearance::Transparent
+        } else if mapping.is_none() {
+            // Opaque paint exists, but `/BBox` or `/Matrix` could not map it to `/Rect`: fail closed.
+            SquareAppearance::UnknownOpaque
+        } else {
+            visible_paints(w.appearance_paints).map_or(SquareAppearance::UnknownOpaque, |ps| SquareAppearance::Painted(vec![ps]))
+        };
         self.budget = w.budget;
         self.off_layers = w.off_layers;
-        opaque
+        appearance
     }
 }
