@@ -45,6 +45,12 @@ impl PrinterProfile {
     /// regular file (links followed) is refused before it is opened: opening a FIFO or a device
     /// can wait forever.
     pub fn read(path: &Path) -> Result<PrinterProfile, String> {
+        Self::read_checked(path, || {})
+    }
+
+    /// [`PrinterProfile::read`], running `before_open` between the path check and the open:
+    /// where a test swaps the file.
+    fn read_checked(path: &Path, before_open: impl FnOnce()) -> Result<PrinterProfile, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let meta = std::fs::metadata(path).map_err(|e| at(e.to_string()))?;
         if !meta.is_file() {
@@ -53,7 +59,24 @@ impl PrinterProfile {
         if meta.len() > MAX_PROFILE_BYTES {
             return Err(at(too_large()));
         }
-        let file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+        // Nonblocking on Unix, so a FIFO swapped in after the check does not block the open; the
+        // handle is then checked again, so the bytes read are those of a regular file.
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 });
+        }
+        before_open();
+        let file = options.open(path).map_err(|e| at(e.to_string()))?;
+        let meta = file.metadata().map_err(|e| at(e.to_string()))?;
+        if !meta.is_file() {
+            return Err(at("not a regular file".into()));
+        }
+        if meta.len() > MAX_PROFILE_BYTES {
+            return Err(at(too_large()));
+        }
         let bytes = read_limited(file, MAX_PROFILE_BYTES).map_err(at)?;
         PrinterProfile::from_bytes(&bytes).map_err(at)
     }
@@ -238,10 +261,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_named_like_a_profile_is_skipped() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-fifo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let fifo = dir.join("printer.icc");
-        let _ = std::fs::remove_file(&fifo);
         let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
         if !made {
             eprintln!("mkfifo is unavailable; skipped");
@@ -254,10 +276,39 @@ mod tests {
             let _ = tx.send((installed_profiles_in(&folders).len(), PrinterProfile::read(&path).err()));
         });
         let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
-        let _ = std::fs::remove_dir_all(&dir);
         let (listed, refused) = outcome.expect("reading the FIFO blocked");
         assert_eq!(listed, 0, "the listing skipped the FIFO");
         assert!(refused.is_some_and(|e| e.contains("not a regular file")), "the FIFO was refused before it was opened");
+    }
+
+    /// A FIFO swapped in between the path check and the open is refused, without the open waiting
+    /// for a writer: the open is nonblocking and the opened handle is checked again.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_swapped_in_after_the_check_is_refused_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let path = dir.join("printer.icc");
+        std::fs::write(&path, b"a regular file at the check").unwrap();
+        let probe = dir.join("probe");
+        if !std::process::Command::new("mkfifo").arg(&probe).status().is_ok_and(|s| s.success()) {
+            eprintln!("mkfifo is unavailable; skipped");
+            return;
+        }
+        // On a thread, so that an open which blocks fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let swap = path.clone();
+        std::thread::spawn(move || {
+            let read = PrinterProfile::read_checked(&swap, || {
+                std::fs::remove_file(&swap).unwrap();
+                assert!(std::process::Command::new("mkfifo").arg(&swap).status().unwrap().success());
+            });
+            let _ = tx.send(read.err());
+        });
+        let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(tmp);
+        let refused = outcome.expect("opening the swapped-in FIFO blocked");
+        assert!(refused.as_deref().is_some_and(|e| e.contains("not a regular file")), "{refused:?}");
     }
 
     /// A grey printer profile whose darkest black is a light charcoal (8% luminance, L* 34):
@@ -315,8 +366,8 @@ mod tests {
     /// profiles, other files and broken ones; a name finds one by description or file name.
     #[test]
     fn installed_profiles_are_rgb_and_grey_ones() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-profiles-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("vendor").join("deeper")).unwrap();
         std::fs::write(dir.join("office.ICC"), Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
         std::fs::write(dir.join("vendor").join("matte.icm"), lifted_black_grey()).unwrap();
@@ -333,6 +384,5 @@ mod tests {
         assert!(find_installed(&found, "matte").is_some_and(|p| p.gray), "by file stem");
         assert!(find_installed(&found, "office.icc").is_some_and(|p| !p.gray), "by file name");
         assert!(find_installed(&found, "press").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

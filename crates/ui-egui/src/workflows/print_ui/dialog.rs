@@ -127,8 +127,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
-            self.print_draft.change_printer_papers();
-            self.print_draft.apply_setup();
+            self.print_draft.reset_for_new_destination();
         } else {
             // The pages' order is the printer's (it stacks them face up or down), so it comes
             // back with the printer even when the other choices are this session's.
@@ -149,6 +148,12 @@ impl PdfCraftApp {
         state.settings = settings_of(&self.print_draft, looking);
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
+        // Color Handling offers the installed printer profiles, listed once in the background;
+        // the rows appear when the list arrives.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.print_draft.colour_profiles.is_none() {
+            self.read_colour_profiles_in_background();
+        }
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
@@ -248,13 +253,7 @@ impl PdfCraftApp {
         body::draft_from_fields(d, &fields, &edited);
         let printer_changed = d.printer != before;
         if printer_changed {
-            d.driver_settings = None;
-            d.driver_settings_error = None;
-            d.show_driver_options = false;
-            d.driver_error = None;
-            // What this printer was last printed with (#2001).
-            d.change_printer_papers();
-            d.apply_setup();
+            d.reset_for_new_destination();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {

@@ -99,6 +99,9 @@ pub(crate) struct PrintTasks {
     /// The papers and default paper, by printer (`read_papers_in_background`).
     #[cfg(not(target_arch = "wasm32"))]
     papers: JobQueue<String, PaperInfo>,
+    /// The installed colour profiles, read once (`read_colour_profiles_in_background`).
+    #[cfg(not(target_arch = "wasm32"))]
+    profiles: JobQueue<(), Vec<print::colour::InstalledProfile>>,
     /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
     #[cfg(not(target_arch = "wasm32"))]
     two_sided: JobQueue<String, Option<bool>>,
@@ -140,6 +143,7 @@ impl PrintTasks {
                 lists: JobQueue::new(jobs.clone(), wake.clone(), options("print-printers")),
                 options: JobQueue::new(jobs.clone(), wake.clone(), options("print-options")),
                 papers: JobQueue::new(jobs.clone(), wake.clone(), options("print-papers")),
+                profiles: JobQueue::new(jobs.clone(), wake.clone(), options("print-colour-profiles")),
                 two_sided: JobQueue::new(
                     jobs.clone(),
                     wake.clone(),
@@ -388,6 +392,18 @@ impl PdfCraftApp {
         });
     }
 
+    /// List the installed colour profiles off the GUI thread: the folders can be slow to read. The
+    /// dialog offers Color Handling once `poll_print` has stored them. A read already under way
+    /// is left to finish.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_colour_profiles_in_background(&mut self) {
+        if self.print_tasks.profiles.contains(&()) {
+            return;
+        }
+        // A read that died lists none; the dialog then offers no profiles.
+        self.print_tasks.profiles.submit((), Priority::VISIBLE, |_| pdfcraft_engine::guard(print::colour::installed_profiles).unwrap_or_default());
+    }
+
     /// The papers and default paper read for `printer` arrived.
     #[cfg(not(target_arch = "wasm32"))]
     fn receive_papers(&mut self, printer: String, papers: Vec<spool::Paper>, default_paper: Option<spool::Paper>) {
@@ -427,12 +443,7 @@ impl PdfCraftApp {
             return;
         }
         d.printer = printer;
-        d.driver_settings = None;
-        d.driver_settings_error = None;
-        d.driver_error = None;
-        d.show_driver_options = false;
-        d.change_printer_papers();
-        d.apply_setup();
+        d.reset_for_new_destination();
         if let Some(p) = d.printer.clone() {
             self.read_papers_in_background(p);
         }
@@ -448,6 +459,9 @@ impl PdfCraftApp {
             while let Some(done) = self.print_tasks.papers.try_recv() {
                 let (papers, default_paper) = done.result;
                 self.receive_papers(done.key, papers, default_paper);
+            }
+            while let Some(done) = self.print_tasks.profiles.try_recv() {
+                self.print_draft.colour_profiles = Some(done.result);
             }
             while let Some(done) = self.print_tasks.options.try_recv() {
                 self.receive_options(done.key, done.result);
@@ -894,6 +908,98 @@ mod tests {
         assert!(raster.is_some_and(|r| r.black_only), "the pages go as black and white pictures");
     }
 
+    /// #6852: Color Handling converts the printed pictures into the profile chosen, with the
+    /// intent and black point compensation; a profile that can't be printed into says why.
+    #[test]
+    fn color_handling_prints_the_pictures_into_the_chosen_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let wide = dir.join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let press = dir.join("press.icc");
+        std::fs::write(&press, craft_cms::Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+
+        let mut draft = PrintDraft { printer: Some("Office".into()), ..PrintDraft::default() };
+        draft.choose_colour_profile(Some(&wide));
+        assert_eq!(draft.colour_error, None);
+        assert!(!draft.as_image, "the profile prints as image without changing the user's own choice");
+        if let Some(c) = &mut draft.colour {
+            c.intent = print::colour::Intent::Perceptual;
+            c.black_point = false;
+        }
+        let raster = draft.settings(1, &[]).unwrap().raster.expect("a profile prints as image");
+        let colour = raster.colour.expect("the pictures go into the profile");
+        assert_eq!((colour.intent, colour.black_point), (print::colour::Intent::Perceptual, false));
+
+        draft.choose_colour_profile(Some(&press));
+        assert!(draft.colour_error.as_deref().is_some_and(|e| e.contains("RGB or grey")), "{:?}", draft.colour_error);
+        assert_eq!(draft.colour_path.as_deref(), Some(wide.as_path()), "the choice stays as it was");
+
+        draft.choose_colour_profile(None);
+        assert!(draft.settings(1, &[]).unwrap().raster.is_none(), "the printer manages colour, and Print as image is the user's own again");
+
+        let mut own = PrintDraft { printer: Some("Office".into()), as_image: true, ..PrintDraft::default() };
+        own.choose_colour_profile(Some(&wide));
+        own.choose_colour_profile(None);
+        assert!(own.as_image);
+        assert!(own.settings(1, &[]).unwrap().raster.is_some_and(|r| r.colour.is_none()), "still prints as image, without the profile");
+    }
+
+    /// #6852: grayscale printed through a profile is converted after it is made grey, so the driver
+    /// is asked for grey as well; grey pictures without a profile stay neutral on their own.
+    #[test]
+    fn grayscale_through_a_profile_still_asks_the_driver_for_grey() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wide = tmp.path().join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let mut draft = PrintDraft { grayscale: true, printer: Some("Office".into()), ..PrintDraft::default() };
+        draft.choose_colour_profile(Some(&wide));
+        let raster = draft.settings(1, &[]).unwrap().raster.expect("a profile prints as image");
+        assert!(raster.grayscale && print::driver_needs_grayscale(true, Some(&raster)));
+        draft.choose_colour_profile(None);
+        draft.as_image = true;
+        let raster = draft.settings(1, &[]).unwrap().raster.expect("as image");
+        assert!(!print::driver_needs_grayscale(true, Some(&raster)), "grey pictures need no driver setting");
+    }
+
+    /// #6852: the dialog's Color handling, Rendering intent and Black point compensation rows
+    /// reach the draft, and a profile shows Print as image ticked without changing the user's own box.
+    #[test]
+    fn color_handling_rows_choose_the_profile_and_its_intent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let wide = dir.join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let listed = print::colour::installed_profiles_in(std::slice::from_ref(&dir));
+        let mut draft = PrintDraft { colour_profiles: Some(listed), printer: Some("Office".into()), ..PrintDraft::default() };
+        let rows = |d: &PrintDraft| body::build(d, &[(612.0, 792.0)], crate::units::Unit::Inches, false, false);
+        let keys = |d: &PrintDraft| rows(d).into_iter().flat_map(|s| s.params).filter(|p| p.shown).map(|p| p.key).collect::<Vec<_>>();
+        assert!(keys(&draft).iter().any(|k| k == "colour"), "Color handling is offered");
+        let to_pdf = PrintDraft { printer: None, ..draft.clone() };
+        assert!(!keys(&to_pdf).iter().any(|k| k == "colour"), "Save as PDF has no printer profile to offer");
+
+        let mut fields = body::fields_from_draft(&draft);
+        assert_eq!(fields.text("colour"), Some("printer"));
+        fields.set("colour", wide.to_string_lossy().into_owned());
+        body::draft_from_fields(&mut draft, &fields, &["colour".to_owned()]);
+        assert_eq!(draft.colour_path.as_deref(), Some(wide.as_path()));
+        assert!(!draft.as_image);
+        assert_eq!(body::fields_from_draft(&draft).bool("as_image"), Some(true), "the profile prints as image");
+
+        let mut fields = body::fields_from_draft(&draft);
+        fields.set("intent", "saturation");
+        fields.set("black_point", false);
+        fields.set("as_image", false);
+        body::draft_from_fields(&mut draft, &fields, &["intent".to_owned(), "black_point".to_owned(), "as_image".to_owned()]);
+        let colour = draft.colour.as_ref().expect("still the profile");
+        assert_eq!((colour.intent, colour.black_point), (print::colour::Intent::Saturation, false));
+
+        let mut fields = body::fields_from_draft(&draft);
+        fields.set("colour", "printer");
+        body::draft_from_fields(&mut draft, &fields, &["colour".to_owned()]);
+        assert!(draft.colour.is_none() && !draft.as_image, "the printer manages colour, and Print as image is the user's own again");
+    }
+
     #[test]
     fn composed_sheets_keep_exact_scaling_and_the_dialogs_duplex_choice() {
         let draft = PrintDraft { duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
@@ -968,6 +1074,134 @@ mod tests {
         d.printer = None;
         d.booklet_subset = BookletSubset::BothSides;
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    /// A profile file written into `dir`, and a draft printing to "Office" through it.
+    fn draft_with_profile(dir: &std::path::Path) -> PrintDraft {
+        let wide = dir.join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let mut draft = PrintDraft { printer: Some("Office".into()), ..PrintDraft::default() };
+        draft.choose_colour_profile(Some(&wide));
+        assert!(draft.colour.is_some(), "{:?}", draft.colour_error);
+        draft
+    }
+
+    fn listed(names: &[&str]) -> Vec<spool::Printer> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| spool::Printer { name: (*n).into(), default: i == 0, two_sided: None, description: String::new() })
+            .collect()
+    }
+
+    /// #6852: Save as PDF never converts into a printer profile, even when a stale one is still in
+    /// the draft: the job settings leave it out.
+    #[test]
+    fn save_as_pdf_never_converts_into_a_printer_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut draft = draft_with_profile(tmp.path());
+        assert!(draft.settings(1, &[]).unwrap().raster.is_some_and(|r| r.colour.is_some()), "a printer takes the profile");
+        draft.printer = None;
+        assert!(draft.colour.is_some(), "the stale profile is still in the draft");
+        assert!(draft.settings(1, &[]).unwrap().raster.is_none(), "Save as PDF neither converts nor prints as image");
+        draft.as_image = true;
+        assert!(draft.settings(1, &[]).unwrap().raster.is_some_and(|r| r.colour.is_none()), "its own Print as image has no profile");
+    }
+
+    /// #6852: a printer list that arrives late moves the dialog off a printer that is gone, and the
+    /// profile of the former printer goes with it; a printer still listed keeps its profile.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_late_printer_list_resets_the_profile_only_when_the_printer_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_draft = draft_with_profile(tmp.path());
+        app.print_draft.printer_picked = true;
+        app.receive_list(listed(&["Other", "Office"]));
+        assert_eq!(app.print_draft.printer.as_deref(), Some("Office"));
+        assert!(app.print_draft.colour.is_some(), "the printer is still listed: its profile stays");
+
+        app.receive_list(listed(&["Other"]));
+        assert_eq!(app.print_draft.printer.as_deref(), Some("Other"), "the replacement");
+        assert!(app.print_draft.colour.is_none() && app.print_draft.colour_path.is_none(), "no stale profile on the replacement");
+
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_draft = draft_with_profile(tmp.path());
+        app.receive_list(listed(&[]));
+        assert_eq!(app.print_draft.printer, None, "nothing listed: Save as PDF");
+        assert!(app.print_draft.colour.is_none(), "no profile on the Save as PDF fallback");
+        assert!(app.print_draft.settings(1, &[]).unwrap().raster.is_none());
+    }
+
+    /// #6852: reopening the dialog keeps the profile while the same printer is still listed, and
+    /// drops it when the former printer is gone (replacement printer, or Save as PDF).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reopening_the_dialog_resets_the_profile_only_when_the_printer_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let reopen = |names: &[&str]| {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.print_tasks = PrintTasks::new(Arc::new(craft::host::ManualJobs::new()), Wake::none());
+            let list = listed(names);
+            app.printer_source = Some(Arc::new(move || list.clone()));
+            app.open_bytes(&ctx, "a.pdf", None, blank_pdf()).unwrap();
+            app.record_listed(&listed(names));
+            app.print_draft = draft_with_profile(tmp.path());
+            app.print_draft.printer_picked = true;
+            app.open_print();
+            app.print_draft
+        };
+        let same = reopen(&["Other", "Office"]);
+        assert_eq!(same.printer.as_deref(), Some("Office"));
+        assert!(same.colour.is_some(), "the same printer keeps its profile");
+
+        let replaced = reopen(&["Other"]);
+        assert_eq!(replaced.printer.as_deref(), Some("Other"));
+        assert!(replaced.colour.is_none() && replaced.colour_path.is_none(), "no stale profile on the replacement");
+
+        let none = reopen(&[]);
+        assert_eq!(none.printer, None);
+        assert!(none.colour.is_none() && none.settings(1, &[]).unwrap().raster.is_none(), "Save as PDF has no profile");
+    }
+
+    /// A one-page document.
+    fn blank_pdf() -> Vec<u8> {
+        let mut out = String::from("%PDF-1.7\n");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>",
+        ];
+        let mut offsets = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+        }
+        let xref = out.len();
+        out.push_str("xref\n0 4\n0000000000 65535 f \n");
+        for o in offsets {
+            out.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        out.push_str(&format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+        out.into_bytes()
+    }
+
+    /// The installed colour profiles are listed on a background job, not while the dialog builds:
+    /// nothing is listed until the job runs, and `poll_print` then stores them.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_installed_colour_profiles_are_read_off_the_gui_thread() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        app.read_colour_profiles_in_background();
+        app.read_colour_profiles_in_background();
+        app.poll_print();
+        assert!(app.print_draft.colour_profiles.is_none(), "the folders have not been read yet");
+        jobs.run_all();
+        app.poll_print();
+        assert!(app.print_draft.colour_profiles.is_some(), "the finished read is stored");
     }
 
     /// A two-sided read holds the spooler's provider lock for every printer, so Properties waits on
