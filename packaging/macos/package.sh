@@ -202,14 +202,20 @@ codesign --verify --strict --verbose=2 "$DMG"
 # The app inside the image must still pass --strict, so a makehybrid-style regression can't ship.
 MOUNT="$WORK/dmg-check"
 rm -rf "$MOUNT"
-mkdir -p "$MOUNT"
+mkdir -p "$MOUNT" "$WORK/installed"
 hdiutil_retry attach attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG" >/dev/null
-if ! codesign --verify --strict --deep --verbose=2 "$MOUNT/PdfCraft.app"; then
+# Verify a fresh copy too: the installed bundle is what Gatekeeper assesses when a
+# user opens the app. Keep it in the clean packaging workspace, outside the mount.
+INSTALLED="$WORK/installed/PdfCraft.app"
+if ! codesign --verify --strict --deep --verbose=2 "$MOUNT/PdfCraft.app" ||
+  ! ditto "$MOUNT/PdfCraft.app" "$INSTALLED"; then
   hdiutil_retry detach detach "$MOUNT" >/dev/null || true
   exit 1
 fi
 hdiutil_retry detach detach "$MOUNT" >/dev/null
+codesign --verify --all-architectures --strict --deep --verbose=2 "$INSTALLED"
 if [[ "$NOTARIZE" = 1 ]]; then
+  spctl --assess --type execute -vvv "$INSTALLED"
   notarize "$DMG"
   stapler_retry staple "$DMG"
   stapler_retry validate "$DMG"
