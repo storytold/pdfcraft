@@ -2043,6 +2043,210 @@ fn table_rows_apart_still_read_across() {
     assert_eq!(t.column_text(&t.glyphs_in([0.0, 0.0, 300.0, 300.0])), "Name\tQty\nApple\t12\nPear\t7");
 }
 
+/// Asserts every output line holds one cell's markers only, the cells appear left to right,
+/// and each cell's `lines_per_cell` markers appear once each, contiguous and in order.
+fn assert_cells_read_in_order(text: &str, cells: u32, lines_per_cell: u32) {
+    // The markers are matched as substrings, so l1 would also match l10.
+    assert!(lines_per_cell < 10, "markers must stay unambiguous");
+    let out: Vec<&str> = text.lines().collect();
+    for line in &out {
+        let hit: Vec<u32> = (0..cells).filter(|c| line.contains(&format!("c{c}l"))).collect();
+        assert!(hit.len() <= 1, "a line mixed cells {hit:?}: {line:?} in {text:?}");
+    }
+    let mut after = 0;
+    for cell in 0..cells {
+        let first = out.iter().position(|l| l.contains(&format!("c{cell}l0"))).unwrap_or_else(|| panic!("cell {cell} missing in {text:?}"));
+        assert!(first >= after, "cell {cell} is out of column order in {text:?}");
+        for line in 0..lines_per_cell {
+            let marker = format!("c{cell}l{line}");
+            assert_eq!(out.iter().position(|l| l.contains(&marker)), Some(first + line as usize), "{marker} not contiguous in {text:?}");
+            assert_eq!(text.matches(&marker).count(), 1, "{marker} must appear once in {text:?}");
+        }
+        after = first + lines_per_cell as usize;
+    }
+}
+
+/// #9148: a four-column table of running prose reads cell by cell. Cells are 80 pt wide, 9 pt
+/// apart (under 1.2 heights of an 11 pt line) and 12.6 pt to the next line. The last line of the
+/// last cell is short: a cell is still prose when its neighbour is the wider one.
+#[test]
+fn a_prose_table_reads_cell_by_cell() {
+    let mut v = Vec::new();
+    for cell in 0..4u32 {
+        let x = 40.0 + cell as f32 * 89.0;
+        for line in 0..6u32 {
+            let y = 40.0 + line as f32 * 12.6;
+            let w = if cell == 3 && line == 5 { 20.0 } else { 80.0 };
+            v.push(em_box(&format!("c{cell}l{line}"), x, y, x + w, y + 11.0));
+        }
+    }
+    assert_cells_read_in_order(&layout(v).plain_text(), 4, 6);
+}
+
+/// As the sample: cells are bottom-aligned, so their first lines start a whole line apart
+/// and only some rows share a baseline. Left-to-right order holds: cell 3 ties cell 1's top and
+/// cell 2 is chosen first by `beside_left` (it overlaps both vertically and sits left).
+#[test]
+fn a_prose_table_with_cells_starting_at_different_heights_reads_cell_by_cell() {
+    let mut v = Vec::new();
+    for (cell, top) in [(0u32, 40.0f32), (1, 52.6), (2, 65.2), (3, 52.6)] {
+        let x = 40.0 + cell as f32 * 89.0;
+        for line in 0..6u32 {
+            let y = top + line as f32 * 12.6;
+            v.push(em_box(&format!("c{cell}l{line}"), x, y, x + 80.0, y + 11.0));
+        }
+    }
+    assert_cells_read_in_order(&layout(v).plain_text(), 4, 6);
+}
+
+#[test]
+fn a_one_line_table_row_below_a_heading_still_reads_across() {
+    // A heading across the columns just above a one-line row of four cells; the cells are
+    // drawn right to left so only the same-baseline merge can make one row of them.
+    let mut v = vec![em_box("Heading", 40.0, 20.0, 300.0, 31.0)];
+    for (i, x) in [307.0f32, 218.0, 129.0, 40.0].into_iter().enumerate() {
+        v.push(em_box(&format!("x{}", 4 - i), x, 40.0, x + 80.0, 51.0));
+    }
+    let text = layout(v).plain_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text:?}");
+    assert_eq!(lines[0], "Heading", "{text:?}");
+    let pos: Vec<usize> =
+        ["x1", "x2", "x3", "x4"].iter().map(|m| lines[1].find(m).unwrap_or_else(|| panic!("{m} not on the row: {text:?}"))).collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "row in left-to-right order: {text:?}");
+}
+
+#[test]
+fn a_multi_row_table_of_short_cells_reads_row_by_row() {
+    // Three rows of 30 pt cells (under four heights), drawn a column at a time, 12.6 pt pitch.
+    let mut v = Vec::new();
+    for cell in 0..2u32 {
+        let x = 40.0 + cell as f32 * 39.0;
+        for row in 0..3u32 {
+            let y = 40.0 + row as f32 * 12.6;
+            v.push(em_box(&format!("r{row}c{cell}"), x, y, x + 30.0, y + 11.0));
+        }
+    }
+    let text = layout(v).plain_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text:?}");
+    for (row, line) in lines.iter().enumerate() {
+        let a = line.find(&format!("r{row}c0")).unwrap_or_else(|| panic!("row {row} left cell missing: {text:?}"));
+        let b = line.find(&format!("r{row}c1")).unwrap_or_else(|| panic!("row {row} right cell missing: {text:?}"));
+        assert!(a < b, "row {row} reads left to right: {text:?}");
+    }
+}
+
+/// The deliberate behaviour change: a multi-row table of prose-wide cells drawn a column at a
+/// time reads cell by cell, not row by row.
+#[test]
+fn a_wide_cell_table_drawn_by_columns_reads_cell_by_cell() {
+    let mut v = Vec::new();
+    for cell in 0..2u32 {
+        let x = 40.0 + cell as f32 * 109.0;
+        for row in 0..3u32 {
+            let y = 40.0 + row as f32 * 12.6;
+            v.push(em_box(&format!("w{cell}r{row}"), x, y, x + 100.0, y + 11.0));
+        }
+    }
+    let text = layout(v).plain_text();
+    let out: Vec<&str> = text.lines().collect();
+    let first = |m: &str| out.iter().position(|l| l.contains(m)).unwrap_or_else(|| panic!("{m} missing: {text:?}"));
+    for cell in 0..2u32 {
+        let mut prev = None;
+        for row in 0..3u32 {
+            let at = first(&format!("w{cell}r{row}"));
+            if let Some(p) = prev {
+                assert!(at > p, "cell {cell} contiguous: {text:?}");
+            }
+            prev = Some(at);
+        }
+        if cell > 0 {
+            assert!(first(&format!("w{cell}r0")) > first(&format!("w{}r2", cell - 1)), "column {cell} after column {}: {text:?}", cell - 1);
+        }
+    }
+}
+
+/// A right-to-left table row keeps its row: block order reads columns left first, which is the
+/// wrong direction for right-to-left text, so the merge is left alone there.
+#[test]
+fn a_right_to_left_table_row_stays_on_its_row() {
+    let mut v = Vec::new();
+    for row in 0..3u32 {
+        let y = 40.0 + row as f32 * 12.6;
+        v.push(em_box(&format!("א{row}"), 40.0, y, 140.0, y + 11.0));
+        v.push(em_box(&format!("ש{row}"), 149.0, y, 249.0, y + 11.0));
+    }
+    let text = layout(v).plain_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text:?}");
+    for (row, line) in lines.iter().enumerate() {
+        assert!(line.contains(&format!("א{row}")) && line.contains(&format!("ש{row}")), "row {row}: {text:?}");
+    }
+}
+
+/// A form row whose value is short still reads across: a value column about four and a half
+/// heights wide is no prose column.
+#[test]
+fn a_form_row_with_a_short_value_still_reads_across() {
+    let mut v = Vec::new();
+    for row in 0..3u32 {
+        let y = 40.0 + row as f32 * 20.0;
+        v.push(em_box(&format!("L{row}"), 40.0, y, 130.0, y + 11.0));
+        v.push(em_box(&format!("V{row}"), 139.0, y, 189.0, y + 11.0));
+    }
+    let text = layout(v).plain_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text:?}");
+    for (row, line) in lines.iter().enumerate() {
+        assert!(line.contains(&format!("L{row}")) && line.contains(&format!("V{row}")), "row {row}: {text:?}");
+    }
+}
+
+/// Many words merging on one baseline: the merge pass scans neighbours only for the pair it
+/// tests, so its work stays linear in the words rather than precomputing every segment's list.
+#[test]
+fn merging_many_words_on_one_line_stays_bounded() {
+    // 1500 words drawn right to left: each is its own segment, so every pass merges one pair.
+    let mut v = Vec::new();
+    for i in (0..1500u32).rev() {
+        let x = 10.0 + i as f32 * 36.0;
+        v.push(em_box(&format!("w{}", i % 10), x, 10.0, x + 30.0, 20.0));
+    }
+    let before = super::layout::neighbour_scans();
+    let text = layout(v).plain_text();
+    let scans = super::layout::neighbour_scans() - before;
+    // Two scans per pass, one pass per merge: precomputing every segment's list per pass
+    // would be about 1500 per pass.
+    assert!(scans <= 2 * 1500, "{scans} neighbour scans");
+    // Uniform 6 pt gaps: no gap stands out as a word gap, so the words run together in x order.
+    assert!(text.starts_with("w0w1w2w3") && text.len() == 3000, "{} chars", text.len());
+}
+
+/// A segment that never merges (a lone heading) must not pay neighbour scans against every
+/// segment on other baselines: the same-baseline test comes before `stacked_in_columns`, so
+/// only pairs that could merge are scanned.
+#[test]
+fn merging_fragments_on_several_lines_stays_bounded() {
+    let mut v = Vec::new();
+    // One segment alone on its baseline: it never merges with anything.
+    v.push(em_box("H", 10.0, 10.0, 40.0, 20.0));
+    // Three lines of 100 out-of-order fragments each: every pass merges one pair.
+    for line in 0..3u32 {
+        let y = 60.0 + line as f32 * 30.0;
+        for i in (0..100u32).rev() {
+            let x = 10.0 + i as f32 * 36.0;
+            v.push(em_box(&format!("w{}", i % 10), x, y, x + 30.0, y + 10.0));
+        }
+    }
+    let before = super::layout::neighbour_scans();
+    let text = layout(v).plain_text();
+    let scans = super::layout::neighbour_scans() - before;
+    // Two scans per merge at most; the lone heading must cost none against other baselines.
+    assert!(scans <= 2 * 350, "{scans} neighbour scans");
+    assert!(text.contains('H') && text.contains("w0"), "{}", text.len());
+}
+
 /// Two cells two heights apart (closer than [`CELL_GAP`]) copy the same whichever is drawn first:
 /// drawn left to right they were always one run, and the right cell drawn first now joins it too.
 #[test]
