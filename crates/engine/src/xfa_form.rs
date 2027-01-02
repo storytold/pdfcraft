@@ -248,9 +248,10 @@ pub(crate) fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// After an import replaced the XFA data: a laid-out form is laid out again from it, then its
-/// calculations run, and the fields take the data's values.
-pub(crate) fn xfa_after_import(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+/// After the XFA data changed outside the fields (an import, a picture): a laid-out form is
+/// laid out again from the data (then, when `calculate`, its calculations run), and the
+/// fields take the data's values.
+pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
@@ -264,7 +265,7 @@ pub(crate) fn xfa_after_import(doc: &mut pdfcraft_cos::Document, cx: &mut EditCt
             relaid: false,
             instances_removed: &mut cx.xfa_instances_removed,
         };
-        let r = guard(|| xfa::on_data_replaced(doc, &tpl, &mut run))
+        let r = guard(|| xfa::on_data_replaced(doc, &tpl, calculate, &mut run))
             .unwrap_or_else(|m| Err(format!("laying the form out again failed unexpectedly ({m})")));
         cx.xfa_datasets = run.datasets;
         cx.xfa_ran_away |= run.ran_away;
@@ -284,7 +285,7 @@ pub(crate) fn xfa_after_import(doc: &mut pdfcraft_cos::Document, cx: &mut EditCt
     }
     // Not laid out again (a static form, or scripts off): fields the data no longer holds are
     // emptied, so the data replaced is the data shown.
-    if cx.xfa.is_none() {
+    if cx.xfa.is_none() && calculate {
         let tpl = pdfcraft_xfa::template_of(doc).ok();
         let DataTakers { editable, by_object, withheld } = data_takers(doc, tpl.as_ref(), xfa_field_data(doc));
         let apart: std::collections::HashSet<pdfcraft_cos::ObjRef> = by_object.iter().chain(&withheld).map(|f| f.obj).collect();
@@ -410,34 +411,6 @@ fn set_bound_values(doc: &mut pdfcraft_cos::Document, values: Vec<(pdfcraft_cos:
     Ok(changes.into_iter().zip(results).filter(|(_, r)| r.is_ok()).map(|(c, _)| c.name).collect())
 }
 
-/// The values of the form's fields by SOM path, for [`restore_values`].
-pub(crate) fn values_by_som(doc: &pdfcraft_cos::Document) -> std::collections::HashMap<String, Vec<String>> {
-    pdfcraft_forms::fields(doc).into_iter().map(|f| (field_som(doc, f.obj, &f.name), f.value)).collect()
-}
-
-/// Give the fields of a form laid out again the `values` they had where the data gave others.
-/// Returns a warning for each field that no longer takes its value.
-pub(crate) fn restore_values(
-    doc: &mut pdfcraft_cos::Document,
-    values: &std::collections::HashMap<String, Vec<String>>,
-) -> Result<Vec<String>, String> {
-    if values.is_empty() {
-        return Ok(Vec::new());
-    }
-    let changes: Vec<pdfcraft_forms::FieldChange> = pdfcraft_forms::fields(doc)
-        .into_iter()
-        .filter_map(|f| {
-            let value = values.get(&field_som(doc, f.obj, &f.name)).filter(|value| **value != f.value)?.clone();
-            Some(pdfcraft_forms::FieldChange { name: f.name, object: Some(f.obj), value: Some(value), bound: true, ..Default::default() })
-        })
-        .collect();
-    let results = pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
-    let refused = |(change, result): (&pdfcraft_forms::FieldChange, Result<_, pdfcraft_forms::FormError>)| {
-        result.err().map(|e| format!("{}: its value was lost when the form was laid out again: {e}", change.name))
-    };
-    Ok(changes.iter().zip(results).filter_map(refused).collect())
-}
-
 /// The change that gives `field` the `value` of its data node, whether it is read-only or not.
 fn bound_change(field: &pdfcraft_forms::Field, value: &FieldValue) -> Option<pdfcraft_forms::FieldChange> {
     let on_state = || field.widgets.iter().find_map(|w| w.on_state.clone()).unwrap_or_else(|| "1".into());
@@ -549,73 +522,6 @@ fn field_som(doc: &pdfcraft_cos::Document, obj: pdfcraft_cos::ObjRef, name: &str
         .and_then(|d| d.get(pdfcraft_xfa::SOM_KEY).map(|o| doc.resolve(o)))
         .and_then(|o| o.as_string().map(|s| s.to_text()))
         .unwrap_or_else(|| name.to_string())
-}
-
-/// A picture chosen for an image field: its file, and the image and size its icon draws.
-pub(crate) struct XfaPicture<'a> {
-    pub(crate) content_type: &'a str,
-    pub(crate) bytes: &'a [u8],
-    pub(crate) icon: pdfcraft_cos::ObjRef,
-    pub(crate) size: (u32, u32),
-}
-
-/// Keep the picture of the image field `name` (`object`: that one, else the first so named) in
-/// the data, and show it in the fields that share it.
-pub(crate) fn share_xfa_picture(
-    doc: &mut pdfcraft_cos::Document,
-    cx: &mut EditCtx,
-    name: &str,
-    object: Option<pdfcraft_cos::ObjRef>,
-    picture: &XfaPicture<'_>,
-) -> Result<(), EditError> {
-    let chosen = object.or_else(|| pdfcraft_forms::fields(doc).into_iter().find(|f| f.name == name).map(|f| f.obj));
-    let som = chosen.map_or_else(|| name.to_string(), |object| field_som(doc, object, name));
-    let tpl = cx.xfa.clone().or_else(|| cx.xfa_bindings.clone());
-    let path = match tpl.as_deref() {
-        Some(tpl) => pdfcraft_xfa::bound_path(tpl, pdfcraft_xfa::datasets_of(doc).as_ref(), &som),
-        None => pdfcraft_xfa::som_to_path(&som),
-    };
-    write_xfa_picture(doc, cx, name, &path, picture)?;
-    for (copy, object) in tpl.map(|tpl| shared_image_fields(doc, &tpl, &som, &path)).unwrap_or_default() {
-        pdfcraft_forms::set_button_icon_target(doc, &copy, Some(object), picture.icon, picture.size)?;
-    }
-    Ok(())
-}
-
-/// Write the picture of the image field `name` into its data node at `path`.
-fn write_xfa_picture(
-    doc: &mut pdfcraft_cos::Document,
-    cx: &mut EditCtx,
-    name: &str,
-    path: &pdfcraft_xfa::DataPath,
-    picture: &XfaPicture<'_>,
-) -> Result<(), EditError> {
-    let report = pdfcraft_xfa::write_data_image(doc, path, picture.content_type, picture.bytes, cx.xfa_datasets)
-        .map_err(|e| EditError::Write(e.to_string()))?;
-    if !report.written && report.warnings.is_empty() {
-        return Err(EditError::Write(format!("{name}: the picture could not be written into the form's data")));
-    }
-    cx.xfa_picture_chosen |= report.written;
-    cx.xfa_datasets = report.stream.or(cx.xfa_datasets);
-    cx.xfa_out.errors.extend(report.warnings);
-    Ok(())
-}
-
-/// The image fields that show the picture at `path`, which the one at `som` shares with them.
-fn shared_image_fields(
-    doc: &pdfcraft_cos::Document,
-    tpl: &pdfcraft_xfa::model::Template,
-    som: &str,
-    path: &pdfcraft_xfa::DataPath,
-) -> Vec<(String, pdfcraft_cos::ObjRef)> {
-    let Some(bind) = pdfcraft_xfa::shared_bind_at(tpl, som, path) else { return Vec::new() };
-    let data = pdfcraft_xfa::datasets_of(doc);
-    let shares = |field: &pdfcraft_forms::Field| {
-        let som = field_som(doc, field.obj, &field.name);
-        pdfcraft_xfa::bound_path(tpl, data.as_ref(), &som) == *path && pdfcraft_xfa::shared_bind_at(tpl, &som, path).as_ref() == Some(&bind)
-    };
-    let is_image = |field: &pdfcraft_forms::Field| field.button == Some(pdfcraft_forms::af::ButtonAction::ImportIcon);
-    pdfcraft_forms::fields(doc).into_iter().filter(|field| is_image(field) && shares(field)).map(|field| (field.name, field.obj)).collect()
 }
 
 /// The data that says which node each global field binds to ([`pdfcraft_xfa::bound_path`]);

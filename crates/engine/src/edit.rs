@@ -7,7 +7,7 @@ use crate::{
     ImageEdit, InitialView, Label, LineEnding, LinkAction, LinkStyle, MarkFile, MarkKind, Markup, NewAnnotation, NewField, NoteIcon, ObjectTarget,
     PageBox, PrinterMarks, Protection, ReviewState, Rgb, ScaleRequest, Shape, Standard, Style, TabOrder, TransitionSpec, Watermark, a11y, copy_image,
     decode_data_file, embed_image, field_table, fit_picture, image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa,
-    unrestricted, xfa, xfa_after_import,
+    unrestricted, xfa, xfa_after_data_change,
 };
 
 mod labels;
@@ -15,7 +15,7 @@ mod run;
 mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
-pub(crate) use run::{EditCtx, check_permission, comments_without_permission, has_comments, keep_comments, run_edit};
+pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
 /// Edits that can be applied to a document. Page indices are 0-based.

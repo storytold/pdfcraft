@@ -205,13 +205,12 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
                 }
             }
             Op::Picture(path, content_type, base64) => {
-                let (mut parent, mut n) = (data, data);
+                let mut node = Some(data);
                 for (name, idx) in path.iter() {
                     let want = xml_name(name);
-                    let found = n.children().filter(|c| c.is_element() && c.tag_name().name() == want).nth(*idx);
-                    let Some(child) = found else { return Merged::Unchanged };
-                    (parent, n) = (n, child);
+                    node = node.and_then(|n| n.children().filter(|c| c.is_element() && c.tag_name().name() == want).nth(*idx));
                 }
+                let Some(n) = node else { return Merged::Unchanged };
                 if n.children().any(|c| c.is_element()) {
                     // A data group, not a leaf: a picture would wipe what's under it.
                     skipped(warnings, STRUCTURED, &path.iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join("."));
@@ -219,8 +218,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
                 }
                 let name = qname(src, &n.range()).unwrap_or("value").to_string();
                 let (ct, _) = escape(content_type);
-                // Not a prefix the node itself declares: its start tag is replaced.
-                let attr = match xfa_prefix(parent) {
+                let attr = match xfa_prefix(n) {
                     Some(p) => format!("{p}:contentType=\"{ct}\""),
                     None => format!("xmlns:xfa=\"{XFA_DATA_NS}\" xfa:contentType=\"{ct}\""),
                 };
