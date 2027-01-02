@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfcraft_engine::{CopyOf, Session, ocr, optimize};
+use pdfcraft_engine::{CopyOf, RedactPattern, Session, ocr, optimize};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, failed};
@@ -16,6 +16,7 @@ const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 struct Recipe<'a> {
     steps: Vec<&'a str>,
+    redact_pattern: Option<RedactPattern>,
     images: optimize::ImageSettings,
     mono: optimize::MonoSettings,
     ocr: ocr::OcrSettings,
@@ -29,12 +30,21 @@ impl<'a> Recipe<'a> {
     fn parse(auto: &Automation, args: &'a Args) -> Result<Self> {
         let steps = args.strs("steps")?;
         if steps.is_empty() || steps.len() > 3 {
-            return Err(Args::wrong("steps", "one to three unique steps: convert, ocr, optimize"));
+            return Err(Args::wrong("steps", "one to three unique steps: convert, ocr, optimize, or redact alone"));
         }
+        let redact_pattern = match (steps.as_slice(), args.opt_str("redact_pattern")?) {
+            (["redact"], Some(pattern)) => {
+                Some(RedactPattern::from_id(pattern).ok_or_else(|| Args::wrong("redact_pattern", "a Search & Redact pattern"))?)
+            }
+            (["redact"], None) => return Err(Args::wrong("redact_pattern", "a Search & Redact pattern for the redact step")),
+            (_, Some(_)) => return Err(Args::wrong("steps", "redact alone when using redact_pattern")),
+            (_, None) => None,
+        };
         let mut seen = HashSet::new();
         for (i, step) in steps.iter().enumerate() {
-            if !matches!(*step, "convert" | "ocr" | "optimize") || !seen.insert(*step) || (*step == "convert" && i != 0) {
-                return Err(Args::wrong("steps", "unique convert/ocr/optimize steps, with convert first when present"));
+            let valid = matches!(*step, "convert" | "ocr" | "optimize") || (*step == "redact" && redact_pattern.is_some());
+            if !valid || !seen.insert(*step) || (*step == "convert" && i != 0) {
+                return Err(Args::wrong("steps", "unique convert/ocr/optimize steps, with convert first when present, or redact alone"));
             }
         }
         for (keys, step) in [(&["ppi", "quality"][..], "optimize"), (&["dpi", "language", "skip_text_pages"][..], "ocr")] {
@@ -64,7 +74,33 @@ impl<'a> Recipe<'a> {
         if args.opt_num("dpi")?.is_some_and(|dpi| !(72.0..=600.0).contains(&dpi)) {
             return Err(Args::wrong("dpi", "72 to 600"));
         }
-        Ok(Self { steps, images, mono, ocr: auto.ocr_settings(args)?, javascript: auto.session.javascript() })
+        Ok(Self { steps, redact_pattern, images, mono, ocr: auto.ocr_settings(args)?, javascript: auto.session.javascript() })
+    }
+
+    /// Use the same mark and apply operations as an interactive script. Applying consumes
+    /// every pending mark, so refuse files that already have marks awaiting review.
+    fn redact(&self, name: &str, bytes: Arc<Vec<u8>>, pattern: RedactPattern) -> Result<(Arc<Vec<u8>>, Vec<Value>)> {
+        let mut auto = Automation::new();
+        auto.session.set_javascript(self.javascript);
+        let id = auto.session.open(name, None, bytes, None).map_err(failed)?;
+        let doc = json!({"doc": id.0});
+        let args = Args(&doc);
+        if auto.doc(&args)?.redaction_marks() != 0 {
+            return Err(failed("review the existing redaction marks before running a batch"));
+        }
+        let marks = auto.redact_mark(&Args(&json!({"doc":id.0,"pattern":pattern.id()})))?;
+        let result = auto.redact_apply(&args)?;
+        if result["marks_pending"] != 0 || result["applied"] != marks["marked"] {
+            return Err(failed("some redaction marks were not applied"));
+        }
+        if result["still_holding"]["total"] != 0 || result["still_holding"]["unsearched"] != false {
+            return Err(failed("removed text may remain elsewhere in the document; review and sanitize it individually"));
+        }
+        let output = auto.session.save_full_bytes(id).map_err(failed)?;
+        auto.session.check_save(id, &output).map_err(failed)?;
+        let entry = json!({"step":"redact", "pattern":pattern.id(), "applied":result["applied"],
+                           "pages_marked":marks["pages_marked"], "identification":result["identification"]});
+        Ok((output, vec![entry]))
     }
 
     fn accepts(&self, path: &Path) -> bool {
@@ -77,8 +113,6 @@ impl<'a> Recipe<'a> {
     fn process(&self, path: &Path) -> Result<(Arc<Vec<u8>>, Vec<Value>)> {
         // A fresh session per file bounds retained document state and never touches caller tabs.
         // It keeps the caller's JavaScript preference, set before any open runs open-time scripts.
-        let mut session = Session::new();
-        session.set_javascript(self.javascript);
         let mut input = Vec::new();
         std::fs::File::open(path).map_err(failed)?.take(MAX_INPUT + 1).read_to_end(&mut input).map_err(failed)?;
         if input.len() as u64 > MAX_INPUT {
@@ -86,6 +120,11 @@ impl<'a> Recipe<'a> {
         }
         let name = path.file_name().and_then(std::ffi::OsStr::to_str).ok_or_else(|| failed("input name is not UTF-8"))?;
         let mut bytes = Arc::new(input);
+        if let Some(pattern) = self.redact_pattern {
+            return self.redact(name, bytes, pattern).map_err(|e| failed(format!("redact: {e}")));
+        }
+        let mut session = Session::new();
+        session.set_javascript(self.javascript);
         let mut log = Vec::new();
         for step in &self.steps {
             let before = bytes.len();
@@ -490,6 +529,7 @@ mod tests {
     fn batch_log_names_failed_file_step_and_reason() {
         let recipe = Recipe {
             steps: vec!["optimize"],
+            redact_pattern: None,
             images: optimize::ImageSettings::REDUCE,
             mono: optimize::MonoSettings::REDUCE,
             ocr: ocr::OcrSettings::default(),

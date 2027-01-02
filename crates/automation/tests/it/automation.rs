@@ -53,6 +53,10 @@ fn fixture_with(n: usize, catalog: &str) -> Vec<u8> {
         let body = format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1);
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
     }
+    pdf_from_objects(objs)
+}
+
+fn pdf_from_objects(objs: Vec<Vec<u8>>) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -68,6 +72,35 @@ fn fixture_with(n: usize, catalog: &str) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+#[test]
+fn redaction_refuses_incomplete_text_before_marking_or_writing_a_copy() {
+    let dir = workdir("incomplete-redaction");
+    // The second page has an unreadable content stream. Even a match on the
+    // first page must not be reported as a successful document-wide search.
+    let content = "BT /F1 14 Tf 20 150 Td (a@example.org) Tj ET";
+    let bytes = pdf_from_objects(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Filter /DCTDecode /Length 4 >>\nstream\nBAD!\nendstream".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    std::fs::write(dir.join("deep.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"deep.pdf"}))["doc"].as_u64().unwrap();
+    let error = err(&mut a, "redact_mark", json!({"doc":doc,"find":"example"}));
+    assert!(error.to_string().contains("incomplete on page 2"), "{error}");
+    assert_eq!(a.session().docs().iter().find(|d| d.id.0 == doc).unwrap().redaction_marks(), 0);
+    let report = ok(&mut a, "doc_batch", json!({"paths":["deep.pdf"],"steps":["redact"],"redact_pattern":"email","out_dir":"out"}));
+    assert_eq!(report["failed"], 1, "{report}");
+    assert!(report["files"][0]["error"].as_str().unwrap().contains("incomplete on page 2"), "{report}");
+    assert!(!dir.join("out/deep.pdf").exists());
+    // An explicitly selected, completely extracted page is still searchable.
+    assert_eq!(ok(&mut a, "redact_mark", json!({"doc":doc,"page":1,"pattern":"email"}))["marked"], 1);
 }
 
 fn remote_link_pdf(file: &str, destination: Option<&str>) -> Vec<u8> {

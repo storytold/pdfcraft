@@ -123,6 +123,9 @@ impl Automation {
             };
             matched_words = needles.iter().map(|w| (w.clone(), 0)).collect();
             let texts = self.page_texts(id, &pages)?;
+            if let Some((&page, _)) = pages.iter().zip(&texts).find(|(_, text)| text.truncated) {
+                return Err(failed(format!("text extraction was incomplete on page {}. No redaction marks were added", page + 1)));
+            }
             let info = self.doc(a)?.info.clone();
             for (&p, text) in pages.iter().zip(&texts) {
                 let hits: Vec<(Option<usize>, _)> = match (&user_re, pattern) {
