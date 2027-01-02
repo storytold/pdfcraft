@@ -119,4 +119,6 @@ mod raised_row_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod text_colour_tests;
+#[cfg(test)]
 mod text_rise_tests;
