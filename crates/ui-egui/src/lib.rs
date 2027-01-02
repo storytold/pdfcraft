@@ -834,6 +834,8 @@ pub struct PdfCraftApp {
     pub marks_draft: marks_ui::MarksDraft,
     /// The Update dialogs' preview page without the marks they replace.
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
+    /// Add 3D model: the picked model waiting for its box, or its open window.
+    pub(crate) model3d: tools::model3d_ui::Model3dFlow,
     /// An attachment's Edit description dialog, and what it was opened for.
     pub(crate) attachment_description: Option<(craft::ui::dialog::DialogId, dialogs::attachment_description::AttachmentOpen)>,
     /// The document the Scale pages dialog was opened over.

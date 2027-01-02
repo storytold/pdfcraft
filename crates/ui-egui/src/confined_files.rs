@@ -258,6 +258,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    // A file's size is a read of the path: refused outside the agent folders, and answered inside them.
+    #[test]
+    fn the_size_of_a_file_follows_the_agent_folders() {
+        let base = temp("size");
+        let (inside, outside) = (base.join("agents"), base.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(inside.join("a.bin"), b"12345").unwrap();
+        std::fs::write(outside.join("b.bin"), b"12345").unwrap();
+        let files = ConfinedFiles::new(Arc::new(NoPickFiles::default()));
+        let allowed = inside.clone();
+        let guard: agent_scope::Guard =
+            Arc::new(move |path, _| if path.starts_with(&allowed) { Ok(()) } else { Err(format!("outside: {}", path.display())) });
+        agent_scope::confine(Some(&guard), || {
+            assert_eq!(files.read_metadata(&inside.join("a.bin")).unwrap(), (true, 5));
+            assert!(files.read_metadata(&outside.join("b.bin")).is_err(), "a size outside the folders is refused");
+        });
+        assert_eq!(files.read_metadata(&outside.join("b.bin")).unwrap(), (true, 5), "nothing in force: as before");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     /// A Save request as the save flow builds it: the folder (when known) and a suggested name.
     fn save_request(directory: Option<&Path>, name: &str) -> PickRequest {
         PickRequest { directory: directory.map(Path::to_path_buf), ..PickRequest::save("document.save-as").file_name(name) }

@@ -439,6 +439,7 @@ impl PdfCraftApp {
                     "edit-text" => QuickTool::EditText,
                     "link" => QuickTool::Link,
                     "sign" => QuickTool::SignArea { certify: false },
+                    "model3d" => QuickTool::Model3d,
                     "marquee-zoom" => QuickTool::MarqueeZoom,
                     "snapshot" => QuickTool::Snapshot,
                     "column-select" => QuickTool::ColumnSelect,

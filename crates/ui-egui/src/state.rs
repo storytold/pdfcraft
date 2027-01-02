@@ -90,6 +90,8 @@ pub enum QuickTool {
     SignArea {
         certify: bool,
     },
+    /// Add 3D model: drag the box the model fills, then name it in the window that opens.
+    Model3d,
     /// View ▸ Zoom ▸ Marquee Zoom.
     MarqueeZoom,
     /// Edit ▸ Take a Snapshot.

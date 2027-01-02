@@ -1130,10 +1130,20 @@ fn finish_sign_requests(
     }
     // A signature rectangle was drawn, or an empty signature field clicked.
     let drawn = app.views[index].session.sign.drawn.take();
-    if let (Some((page, rect)), QuickTool::SignArea { certify }) = (drawn, tool) {
-        tool = QuickTool::Select;
-        app.quick_tool = tool;
-        app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
+    match (drawn, tool) {
+        (Some((page, rect)), QuickTool::SignArea { certify }) => {
+            tool = QuickTool::Select;
+            app.quick_tool = tool;
+            app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
+        }
+        (Some((page, rect)), QuickTool::Model3d) => {
+            tool = QuickTool::Select;
+            app.quick_tool = tool;
+            app.model3d_drawn(ctx, app.views[index].id, page, rect);
+            // A box too small keeps the tool on.
+            tool = app.quick_tool;
+        }
+        _ => {}
     }
     if let Some(field) = app.views[index].session.sign.field.take() {
         // A signed field, or a read-only one the signer would refuse, opens its entry in the

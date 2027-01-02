@@ -11,6 +11,7 @@ pub mod fill_sign;
 pub mod forms_ui;
 pub(super) mod link_ui;
 pub(super) mod measure_ui;
+pub(super) mod model3d_ui;
 pub(super) mod object_ui;
 pub mod prepare;
 pub(super) mod redact_ui;

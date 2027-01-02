@@ -24,6 +24,7 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("badge-check"),
     icon!("book-open"),
     icon!("bookmark-plus"),
+    icon!("box"),
     icon!("braces"),
     icon!("check-circle-2"),
     icon!("chevrons-down"),

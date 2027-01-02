@@ -17,8 +17,8 @@ const LEAST_SIDE: f32 = 8.0;
 pub(crate) struct SignAreaTool<'a> {
     /// The session's drag, kept from the press to the release.
     drag: &'a mut PageBoxDrag,
-    /// Certify (DocMDP) rather than sign: names the command that takes the same numbers.
-    certify: bool,
+    /// The command that takes the same numbers, named for the tool path.
+    command: &'static str,
     placed: &'a [PlacedPage],
     /// The view's rotation, in degrees clockwise.
     rotation: u16,
@@ -27,10 +27,9 @@ pub(crate) struct SignAreaTool<'a> {
 }
 
 impl<'a> SignAreaTool<'a> {
-    /// A tool over the placed pages that draws the area for a certification when `certify`, for a
-    /// signature otherwise, with its rectangle in `drag`.
-    pub(crate) fn new(certify: bool, drag: &'a mut PageBoxDrag, placed: &'a [PlacedPage], rotation: u16, info: &'a DocInfo) -> Self {
-        Self { drag, certify, placed, rotation, info, drawn: None }
+    /// A tool over the placed pages that draws a rectangle for `command`, with its rectangle in `drag`.
+    pub(crate) fn new(command: &'static str, drag: &'a mut PageBoxDrag, placed: &'a [PlacedPage], rotation: u16, info: &'a DocInfo) -> Self {
+        Self { drag, command, placed, rotation, info, drawn: None }
     }
 
     /// The (page, user-space rectangle) a drag finished with since the last call, once.
@@ -88,6 +87,6 @@ impl CanvasTool for SignAreaTool<'_> {
     }
 
     fn command_form(&self) -> ToolPath {
-        ToolPath::Command(if self.certify { "the Certify command" } else { "the Digitally Sign command" })
+        ToolPath::Command(self.command)
     }
 }
