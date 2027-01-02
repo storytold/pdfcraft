@@ -50,6 +50,7 @@ craft-rtf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0"
 # Shared Base64 encoder; use the existing RTF revision to reuse its codepage dependency.
 craft-mime = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-csv = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+craft-metafile = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-xml = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-tiff = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
@@ -92,6 +93,7 @@ pdfcraft-preflight = { path = "crates/preflight", version = "0.24.0" }
 pdfcraft-export = { path = "crates/export", version = "0.24.0" }
 pdfcraft-edit = { path = "crates/edit", version = "0.24.0" }
 pdfcraft-create = { path = "crates/create", version = "0.24.0" }
+pdfcraft-emf-import = { path = "crates/emf-import", version = "0.24.0" }
 pdfcraft-forms = { path = "crates/forms", version = "0.24.0" }
 pdfcraft-xfa = { path = "crates/xfa", version = "0.24.0" }
 pdfcraft-render = { path = "crates/render", version = "0.24.0" }

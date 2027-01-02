@@ -15,6 +15,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MovePages { .. }
         | Edit::ReversePages { .. }
         | Edit::InsertBlankPage { .. }
+        | Edit::InsertEmfPage { .. }
         | Edit::DuplicatePages { .. }
         | Edit::SpawnTemplate { .. }
         | Edit::SetTemplateHidden { .. }
@@ -141,6 +142,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
+        | Edit::PlaceEmf { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
         | Edit::DeleteObjects { .. }
@@ -678,6 +680,33 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+/// The longest side of a page an EMF drawing may make, in points: PDF 1.x viewers' limit.
+const EMF_PAGE_MAX_SIDE: f64 = 14400.0;
+/// The shortest side of a page an EMF drawing may make, in points.
+const EMF_PAGE_MIN_SIDE: f64 = 3.0;
+
+/// Add a blank page the size of `emf` at `at`, then `place` the drawing on it in the page's own box.
+/// A drawing over 14400 points on a side is scaled down to fit that; one under 3 points is refused.
+/// A failure of `place` leaves the new page in `doc`: the caller's working copy is discarded on error.
+pub(crate) fn insert_emf_page(
+    doc: &mut pdfcraft_cos::Document,
+    at: usize,
+    emf: &pdfcraft_emf_import::ImportedEmf,
+    place: impl FnOnce(&mut pdfcraft_cos::Document, usize, [f64; 4]) -> Result<(), EditError>,
+) -> Result<(), EditError> {
+    let (w, h) = emf.size_pt();
+    let k = (EMF_PAGE_MAX_SIDE / w.max(h)).min(1.0);
+    let (w, h) = (w * k, h * k);
+    if !(w >= EMF_PAGE_MIN_SIDE && h >= EMF_PAGE_MIN_SIDE) {
+        return Err(EditError::Invalid(format!(
+            "the drawing is {w:.1} by {h:.1} points; a page must be at least {EMF_PAGE_MIN_SIDE} points on each side"
+        )));
+    }
+    let at = at.min(pdfcraft_model::pages(doc).len());
+    pdfcraft_organize::insert_blank_page(doc, at, w, h)?;
+    place(doc, at, [0.0, 0.0, w, h])
+}
+
 /// Unembed fonts; an error when a name matches no font or nothing can be unembedded. The programs
 /// go only on a full rewrite, so the document asks for one.
 fn unembed_fonts(
@@ -707,6 +736,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::ReversePages { pages } => pdfcraft_organize::reverse_pages(doc, pages)?,
         Edit::InsertBlankPage { at, width, height } => {
             pdfcraft_organize::insert_blank_page(doc, *at, *width, *height)?;
+        }
+        Edit::InsertEmfPage { at, name, bytes } => {
+            let emf = crate::pictures::import_emf(name, bytes)?;
+            insert_emf_page(doc, *at, &emf, |doc, at, rect| {
+                pdfcraft_emf_import::place_emf(doc, at, Some(rect), &emf).map(|_| ()).map_err(EditError::from)
+            })?;
         }
         Edit::SetInfo { key, value } => pdfcraft_organize::set_info(doc, key, value)?,
         Edit::DuplicatePages { pages, at } => {
@@ -1226,6 +1261,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 }
             };
             pdfcraft_edit::add_content(doc, *page, &AddedContent::Image(pdfcraft_edit::AddedImage::new(rect, image)))?;
+        }
+        Edit::PlaceEmf { page, rect, name, bytes } => {
+            let emf = crate::pictures::import_emf(name, bytes)?;
+            pdfcraft_emf_import::place_emf(doc, *page, *rect, &emf)?;
         }
         Edit::UpdateContent { page, index, content } => pdfcraft_edit::update_content(doc, *page, *index, content)?,
         Edit::DeleteContent { page, index } => pdfcraft_edit::delete_content(doc, *page, *index)?,

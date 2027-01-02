@@ -81,6 +81,7 @@ fn edits_pages(edit: &Edit) -> bool {
         | Edit::MovePages { .. }
         | Edit::ReversePages { .. }
         | Edit::InsertBlankPage { .. }
+        | Edit::InsertEmfPage { .. }
         | Edit::DuplicatePages { .. }
         | Edit::SpawnTemplate { .. }
         | Edit::SetTemplateHidden { .. }
@@ -885,6 +886,7 @@ impl Session {
                 e,
                 Edit::AddText { .. }
                     | Edit::AddImage { .. }
+                    | Edit::PlaceEmf { .. }
                     | Edit::UpdateContent { .. }
                     | Edit::DeleteContent { .. }
                     | Edit::ReplaceImage { .. }

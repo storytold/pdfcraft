@@ -12,6 +12,20 @@ fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
+/// `out` with what the drawing in `bytes` was not carried exactly added to its `warnings`.
+pub(crate) fn with_emf_warning(mut out: Value, bytes: &[u8]) -> Value {
+    let summary = pdfcraft_engine::emf_import_summary(bytes);
+    if !summary.is_empty() {
+        let line = format!("EMF drawing, {summary}");
+        if let Some(list) = out.get_mut("warnings").and_then(Value::as_array_mut) {
+            list.push(json!(line));
+        } else if let Some(map) = out.as_object_mut() {
+            map.insert("warnings".into(), json!([line]));
+        }
+    }
+    out
+}
+
 /// Top-left view rect [x0 y0 x1 y1] ↔ display space [x0 y0 x1 y1] (y up).
 fn to_display(r: [f64; 4], ph: f64) -> [f64; 4] {
     [r[0].min(r[2]), ph - r[1].max(r[3]), r[0].max(r[2]), ph - r[1].min(r[3])]
@@ -24,8 +38,8 @@ fn to_view(r: [f64; 4], ph: f64) -> [f64; 4] {
 pub(crate) fn rect_arg(a: &Args, key: &str) -> Result<Option<[f64; 4]>> {
     a.get(key)
         .map(|v| {
-            let r: Vec<f64> = v.as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            <[f64; 4]>::try_from(r).map_err(|_| bad(format!("{key} must be 4 numbers")))
+            let r: Option<Vec<f64>> = v.as_array().and_then(|x| x.iter().map(Value::as_f64).collect());
+            r.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| bad(format!("{key} must be 4 numbers")))
         })
         .transpose()
 }
@@ -201,6 +215,20 @@ impl Automation {
         out["index"] = json!(mine.len());
         out["rect"] = json!(mine.last().map(|x| to_view(x.content.rect(), ph)));
         Ok(out)
+    }
+
+    /// An EMF drawing as vector page content, in `rect` (points from the top-left of the page) or
+    /// centred at its natural size.
+    pub(crate) fn page_add_emf(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let ph = self.doc(a)?.info.pages[page].height as f64;
+        let path = self.resolve(a.str("path")?, false)?;
+        let bytes = crate::read_input_within(&path, pdfcraft_engine::EMF_MAX_INPUT_BYTES as u64)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let rect = rect_arg(a, "rect")?.map(|r| to_display(r, ph));
+        let bytes = std::sync::Arc::new(bytes);
+        let out = self.apply(a, Edit::PlaceEmf { page, rect, name, bytes: bytes.clone() })?;
+        Ok(with_emf_warning(out, &bytes))
     }
 
     fn item(&self, a: &Args) -> Result<(usize, usize, AddedContent, f64)> {
