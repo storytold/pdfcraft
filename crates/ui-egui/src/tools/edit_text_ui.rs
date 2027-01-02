@@ -371,6 +371,11 @@ impl Default for Extras {
 }
 
 impl LineEditor {
+    /// Whether a PDF path clip may hide part of a rewritten paragraph.
+    pub(crate) fn path_clipped(&self) -> bool {
+        self.source.as_ref().is_some_and(|(block, _)| block.path_clipped)
+    }
+
     /// What Format text's font list shows: the chosen page font, a standard family picked
     /// instead, or the paragraph's own font (its `/BaseFont` without the subset tag).
     pub(crate) fn font_shown(&self, sources: &[(String, String)]) -> String {

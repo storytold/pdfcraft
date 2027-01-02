@@ -34,6 +34,11 @@ moved because an earlier row wrapped, are rewritten, and formatting a selection 
 only the rows it covers. Changing the whole paragraph's formatting, width or position rewrites
 every row.
 
+A paragraph drawn under an explicit PDF path clip shows a warning in **Format text**
+before applying edits. Added rows or moved text outside a retained clip may be
+invisible even if the inline editor shows them. This is separate from text whose
+glyphs define the clipping mask, which cannot be edited.
+
 Add Text also opens existing text when it is clicked; a blank-space click starts a new item.
 Both text tools retype an added text item with one click. Draft boxes grow to the page edge
 before wrapping, and the saved item uses that width. A single visual source row grows across font/style boundaries;
