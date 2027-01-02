@@ -9,6 +9,8 @@ pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
     pub(crate) icons: Vec<(super::JsObject, u64)>,
+    /// The link snapshot objects returned during this invocation, against its cumulative cap.
+    pub(crate) link_objects: usize,
     pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,
     pub(crate) field_keys: std::collections::HashSet<(String, Option<u64>, u64)>,
     pub(crate) changed: BTreeSet<usize>,

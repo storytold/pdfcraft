@@ -3664,6 +3664,21 @@ fn doc_of(objs: &[String]) -> Document {
 }
 
 #[test]
+fn link_metadata_keeps_array_positions_and_resolves_indirect_widths() {
+    let doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Subtype /Link /Rect [0 null 0 10 10] >>".into(),
+        "<< /Subtype /Link /Rect [0 0 10 10] /BS << /W 6 0 R >> >>".into(),
+        "3".into(),
+    ]);
+    let links = links::metadata(&doc, 2, 2).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].style.width, 3.0);
+}
+
+#[test]
 fn link_listing_skips_repeated_refs_and_caps_web_address_text() {
     // One link referenced 1000 times, and 300 small links sharing one 64 KiB address.
     let annots = format!("{}{}", " 4 0 R".repeat(1000), "<< /Subtype /Link /Rect [0 0 1 1] /A 5 0 R >>".repeat(300));
@@ -3678,6 +3693,12 @@ fn link_listing_skips_repeated_refs_and_caps_web_address_text() {
     let all = links::list(&doc);
     assert_eq!(all.iter().filter(|l| l.obj == Some(ObjRef::new(4, 0))).count(), 1);
     assert_eq!(all.len(), 301, "every distinct link is still listed");
+    let metadata = links::metadata(&doc, 1300, 301).unwrap();
+    assert_eq!(metadata.len(), 301);
+    assert_eq!(metadata[0].rect, all[0].rect);
+    assert_eq!(metadata[0].style, all[0].style);
+    assert!(links::metadata(&doc, 1299, 301).is_err(), "entry limits must refuse a partial snapshot");
+    assert!(links::metadata(&doc, 1300, 300).is_err(), "result limits must refuse a partial snapshot");
     let kept: usize = all.iter().map(|l| if let links::LinkAction::Uri(u) = &l.action { u.len() } else { 0 }).sum();
     assert!(kept <= links::MAX_URI_BYTES, "{kept} bytes of web addresses kept");
     assert!(matches!(&all[0].action, links::LinkAction::Uri(u) if u.len() == 64 << 10));

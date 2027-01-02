@@ -270,6 +270,7 @@ pub(crate) fn run_in_context(
         event_name: String::new(),
         fields,
         icons,
+        link_objects: 0,
         objects,
         field_keys,
         changed: BTreeSet::new(),
