@@ -321,6 +321,33 @@ fn check_mail_layer(text: &str) -> Result<(), BlockedLink> {
     Ok(())
 }
 
+/// The address to hand to the system's email handler for `url`, or `None` when it isn't a `mailto:`
+/// address. Windows copies the address into the command line registered for the email app, where a
+/// quote would end the argument and let a document add options of its own. So every character that
+/// RFC 3986 doesn't allow in an address (quotes, spaces, backslashes, non-ASCII letters, a `%` that
+/// starts no escape) is percent-encoded. The email app decodes them, so the message stays the same.
+pub fn mail_handler_address(url: &str) -> Option<String> {
+    use std::fmt::Write as _;
+    let (scheme, rest) = url.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("mailto") {
+        return None;
+    }
+    let mut address = String::from("mailto:");
+    for (i, b) in rest.bytes().enumerate() {
+        let allowed = if b == b'%' {
+            rest.as_bytes().get(i + 1..i + 3).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        } else {
+            b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=".contains(&b)
+        };
+        if allowed {
+            address.push(char::from(b));
+        } else {
+            let _ = write!(address, "%{b:02X}");
+        }
+    }
+    Some(address)
+}
+
 /// Decode `%XX` escapes. A `%` not followed by two hex digits is kept as it is.
 fn percent_decode(s: &[u8]) -> Vec<u8> {
     let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16)).and_then(|d| u8::try_from(d).ok());

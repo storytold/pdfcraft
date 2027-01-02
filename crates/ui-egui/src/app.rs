@@ -401,6 +401,7 @@ impl PdfCraftApp {
             window_frame: None,
             #[cfg(target_os = "windows")]
             raise_window: None,
+            open_mail: None,
             startup_time: None,
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
