@@ -16459,6 +16459,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('go').buttonAlignY = 0;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
@@ -18077,6 +18078,59 @@ fn multiselect_calculation_matches_explicit_script_and_saved_result() {
     let bytes = s.save_bytes(id).unwrap();
     let reopened = s.open("again.pdf", None, bytes, None).unwrap();
     assert_eq!(s.get(reopened).unwrap().form.iter().find(|f| f.name == "sum").unwrap().value, ["2"]);
+}
+
+#[test]
+fn scripted_button_alignment_moves_icons_and_preserves_the_other_axis_per_widget() {
+    // Original synthetic form. The wide widget shares its fit dictionary with another field.
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 7 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".to_vec(),
+        b"<< /FT /Btn /Ff 65536 /T (go) /Kids [5 0 R 6 0 R] >>".to_vec(),
+        b"<< /Subtype /Widget /Parent 4 0 R /Rect [0 0 60 20] /MK << /I 8 0 R /IF 9 0 R >> >>".to_vec(),
+        b"<< /Subtype /Widget /Parent 4 0 R /Rect [80 0 100 60] /MK << /I 8 0 R >> >>".to_vec(),
+        b"<< /Subtype /Widget /FT /Btn /Ff 65536 /T (other) /Rect [0 80 60 100] /MK << /IF 9 0 R >> >>".to_vec(),
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream".to_vec(),
+        b"<< /A [0.25 1] /FB true >>".to_vec(),
+    ]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("icons.pdf", None, Arc::new(bytes), None).unwrap();
+    let script = "var b=getField('go'); b.buttonAlignY=b.buttonAlignY; b.buttonAlignX=100; [b.buttonAlignX,b.buttonAlignY].join(',')";
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("100,100"));
+    let saved = s.save_bytes(id).unwrap();
+    let icon_translation = |doc: &pdfcraft_cos::Document, widget| {
+        let ops = normal_appearance(doc, widget);
+        let mut matrix = ops.split_once(" cm /Icon Do").unwrap().0.split_whitespace().rev();
+        let y = matrix.next().unwrap().parse::<f64>().unwrap();
+        let x = matrix.next().unwrap().parse::<f64>().unwrap();
+        (x, y)
+    };
+    let after = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let (x, y) = icon_translation(&after, 5);
+    assert!(x > 30.0 && y.abs() < 0.01, "right aligned, using the full bounds");
+    assert!(icon_translation(&after, 6).1 > 30.0, "top aligned even though widget zero already was");
+    let read = "var b=getField('go'); [b.buttonAlignX,b.buttonAlignY,getField('other').buttonAlignX].join(',')";
+    s.undo(id).unwrap();
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("25,100,25"));
+    let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("100,100,25"));
+    assert_eq!(s.run_javascript(reopened, "getField('go').buttonAlignX=0", None).unwrap().error, None);
+    let left = pdfcraft_cos::Document::open(s.save_bytes(reopened).unwrap()).unwrap();
+    assert!(icon_translation(&left, 5).0 < x);
+    assert_eq!(icon_translation(&left, 6), icon_translation(&after, 6));
+}
+
+#[test]
+fn scripted_button_alignment_rejects_bad_percentages_and_text_fields() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    for script in ["getField('go').buttonAlignX=101", "getField('go').buttonAlignY=NaN", "getField('qty').buttonAlignX=0"] {
+        assert!(s.run_javascript(id, script, None).unwrap().error.is_some(), "{script}");
+    }
+    assert!(!s.get(id).unwrap().dirty);
 }
 
 /// Real mixed widgets converge even when buttonSetIcon repeats widget zero's existing icon.
