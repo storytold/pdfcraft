@@ -268,24 +268,45 @@ impl Session {
         }
     }
 
-    /// The certificates trusted for signing.
+    /// The whole trust store: roots, signers, timestamp authorities and loaded trust lists.
+    pub fn trust(&self) -> &TrustStore {
+        &self.trust
+    }
+
+    /// The certificates trusted as roots (trust anchors): each vouches for the certificates it
+    /// may issue, and is a trusted timestamp authority when issued for time stamping.
     pub fn trusted_certificates(&self) -> &[pdfcraft_sign::Certificate] {
         &self.trust.certs
+    }
+
+    /// The certificates trusted as signers only: each trusts the signatures made with exactly
+    /// that certificate, and vouches for nothing else (#6758).
+    pub fn trusted_signers(&self) -> &[pdfcraft_sign::Certificate] {
+        &self.trust.signers
+    }
+
+    /// The certificates trusted as timestamp authorities only: each makes the timestamps signed
+    /// with exactly that certificate trusted time, and is trusted for nothing else (#6786).
+    pub fn trusted_tsas(&self) -> &[pdfcraft_sign::Certificate] {
+        &self.trust.tsas
     }
 
     /// Change the trust store, revalidate every open document's signatures, and rebuild its
     /// display copy and renderer to match (working file untouched, generation/dirty unchanged:
     /// trust alone is not an edit). This happens once, however many changes `change` makes:
     /// revalidating runs chain building and signature verification for every signature, against
-    /// every certificate of every trust list.
+    /// every certificate of every trust list. A signer or timestamp-authority entry for a
+    /// certificate that is also a root is dropped ([`TrustStore::collapse_into_roots`]).
     pub fn update_trust(&mut self, change: impl FnOnce(&mut TrustStore)) {
         let mut trust = (*self.trust).clone();
         change(&mut trust);
+        trust.collapse_into_roots();
         self.trust = Arc::new(trust);
         self.revalidate_signatures();
     }
 
-    /// Replace the trusted certificates (see [`Session::update_trust`]).
+    /// Replace the trusted roots, keeping the trusted signers, timestamp authorities and trust
+    /// lists (see [`Session::update_trust`]).
     pub fn set_trusted_certificates(&mut self, certs: Vec<pdfcraft_sign::Certificate>) {
         self.update_trust(|trust| trust.certs = certs);
     }

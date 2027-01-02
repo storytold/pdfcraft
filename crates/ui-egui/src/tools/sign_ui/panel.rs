@@ -86,7 +86,11 @@ fn head_look(s: &SignatureInfo) -> (IconId, Tone) {
 pub enum PanelAction {
     Validate,
     GoTo(usize),
+    /// Trust a signer, as a signer only (#6758).
     Trust(Box<Certificate>),
+    /// Trust a document timestamp's authority, for timestamps only (#6786): trusted as a signer
+    /// it would leave the timestamp Unknown.
+    TrustTsa(Box<Certificate>),
     ViewSigned {
         len: usize,
         revision: usize,
@@ -158,11 +162,23 @@ pub(super) fn children(s: &SignatureInfo) -> Vec<Child> {
         Some(p) => Child::Page(p),
         None => Child::Pair("Field", s.field.clone()),
     });
-    // Trust only the signer shown above. The Certificate Viewer handles trust in an issuer.
+    // Trust exactly the signer shown above (s.certificate), not the chain top the document
+    // embedded, and as a signer only: it vouches for no certificate it issued (#6758). Trusting an
+    // issuer or root is a separate, explicit step in the Certificate Viewer's Trust tab, which
+    // names that certificate. A document timestamp's certificate is its authority's, so it is
+    // trusted for timestamps only (#6786), and only when it is issued for time stamping: trusting
+    // any other would change nothing.
     if let Some(c) = &s.certificate
         && s.status == SignatureStatus::Unknown
+        && (!s.doc_timestamp || c.may_timestamp())
     {
-        lines.push(Child::Button(tl!("Add to trusted certificates").into(), PanelAction::Trust(Box::new(c.clone()))));
+        let c = Box::new(c.clone());
+        let (label, trust) = if s.doc_timestamp {
+            (tl!("Trust for timestamps"), PanelAction::TrustTsa(c))
+        } else {
+            (tl!("Add to trusted certificates"), PanelAction::Trust(c))
+        };
+        lines.push(Child::Button(label.into(), trust));
     }
     lines.push(Child::Button(tl!("View signed version").into(), PanelAction::ViewSigned { len: s.signed_len, revision: s.revision }));
     if let Some(c) = &s.certificate {
