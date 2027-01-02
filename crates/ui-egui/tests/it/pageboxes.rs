@@ -636,7 +636,7 @@ fn switching_to_trim_under_millimetres_stores_the_trim_in_points() {
         assert!((pending_margin(&h, key).unwrap() - want).abs() < 1e-6, "{key} starts at the trim edge");
     }
     // 25.4 mm is one inch: 72 points off the left edge.
-    type_margin(&mut h, "Left", "25.4");
+    type_margin(&mut h, "Left", &crate::support::typed_decimal(25.4, 1));
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(!boxes_open(&h));
