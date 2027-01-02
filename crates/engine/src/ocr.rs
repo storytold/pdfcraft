@@ -466,8 +466,8 @@ fn tesseract_version(program: &str) -> Option<String> {
 /// starts no process (the PATH search only looks at files), so a path here says where the
 /// engine looks, not that a program answers there; [`engines_status`], which reports it, does
 /// run the cached `--list-langs` probe and a cached `--version`. `None` when nothing is
-/// configured and the PATH holds no `tesseract` (or, on the web, when there is no process to
-/// run).
+/// configured and neither the PATH nor (on Windows) the Tesseract install folder under the
+/// program folders holds a `tesseract` (or, on the web, when there is no process to run).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tesseract_program_path(configured: Option<&str>) -> Option<String> {
     match configured {
