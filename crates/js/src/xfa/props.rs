@@ -208,8 +208,32 @@ fn schema(tag: &str) -> Option<Schema> {
         "calculate" => schema_of(&[], &[("extras", 1), ("message", 1), ("script", 1)]),
         // p. 782: any number of texts.
         "message" => schema_of(&[], &[("text", MAX_MULTI)]),
-        // p. 863, p. 808, p. 872, p. 837, p. 827
-        "text" | "picture" | "toolTip" | "speak" | "script" => holds_text(),
+        // p. 863, p. 808, p. 872, p. 837
+        "text" | "picture" | "toolTip" | "speak" => holds_text(),
+        // pp. 827-828: its text is the script; "application/x-formcalc" is the language when
+        // `contentType` is left out.
+        "script" => Schema {
+            attrs: &[("contentType", "application/x-formcalc"), ("runAt", "client")],
+            props: &[],
+            one_of: &[],
+            one_of_default: None,
+            content: true,
+        },
+        // pp. 703-707: what an event does is one of these (a handler with none does nothing);
+        // `activity` and `listen` default to the first of their values.
+        "event" => Schema {
+            attrs: &[("activity", "click"), ("listen", "refOnly")],
+            props: &[("extras", 1)],
+            one_of: &["encryptData", "execute", "script", "signData", "submit"],
+            one_of_default: None,
+            content: false,
+        },
+        // pp. 858-861
+        "submit" => schema_of(&[("embedPDF", "0"), ("format", "xdp"), ("xdpContent", "datasets pdf xfdf")], &[("encrypt", 1)]),
+        // pp. 722-723
+        "execute" => schema_of(&[("executeType", "import"), ("runAt", "client")], &[]),
+        // pp. 830-831
+        "signData" => schema_of(&[("operation", "sign")], &[("filter", 1), ("manifest", 1)]),
         // A value's content elements and a list's entries hold their value as text (p. 882,
         // p. 758); a rich text's is its words.
         "integer" | "decimal" | "float" | "date" | "time" | "dateTime" | "boolean" | "exData" => holds_text(),
@@ -621,6 +645,44 @@ fn named_child(h: &XHost, node: usize, path: &str, name: &str) -> Option<String>
     named.first().map(|p| (*p).clone())
 }
 
+/// The path of node `node`'s `<event>` named `name` (Designer names them `event__click`), which a
+/// script reaches by name (`this.event__click.submit.target`, XFA 3.3 p. 703: "An identifier
+/// that may be used to identify this element in script expressions").
+pub(crate) fn named_event(h: &XHost, node: usize, name: &str) -> Option<String> {
+    named_child(h, node, "", name).filter(|p| tag_of(p) == "event")
+}
+
+/// One handler `execEvent` runs: its script's text and whether it is FormCalc.
+pub(crate) struct Handler {
+    pub(crate) script: String,
+    pub(crate) formcalc: bool,
+}
+
+/// The handlers of node `node` for `activity`, in template order, as `execEvent(activity)` runs
+/// them: `calculate` and `validate` are the object's calculation and validation scripts (p. 641,
+/// p. 880); any other activity, the scripts of its `<event>`s for that activity (p. 703) that
+/// listen to the object itself (`ref` left out or `$`; one naming another object, `$layout` or
+/// `$host` comes from elsewhere). An event whose handler is no script (a `submit`, an `execute`)
+/// has nothing to run. What this run wrote to the scripts or the events is read as written.
+pub(crate) fn handlers(h: &XHost, node: usize, activity: &str) -> Vec<Handler> {
+    let script = |path: &str| {
+        let text = content(h, node, path);
+        let formcalc = !attr(h, node, path, "contentType").unwrap_or_default().to_ascii_lowercase().contains("javascript");
+        (!text.trim().is_empty()).then_some(Handler { script: text, formcalc })
+    };
+    if matches!(activity, "calculate" | "validate") {
+        return script(&join(&join("", activity, 0), "script", 0)).into_iter().collect();
+    }
+    reachable_children(h, node, "")
+        .into_iter()
+        .filter(|(_, p)| p.tag == "event")
+        .filter(|(path, _)| attr(h, node, path, "activity").as_deref() == Some(activity))
+        .filter(|(path, _)| attr(h, node, path, "ref").is_none_or(|r| matches!(r.trim(), "" | "$")))
+        .filter(|(path, _)| one_of_child(h, node, path).as_deref() == Some("script"))
+        .filter_map(|(path, _)| script(&join(&path, "script", 0)))
+        .collect()
+}
+
 /// Whether anything under `path` has a `name` attribute, in the template or as a script set it:
 /// only then is a key looked up as a child's name.
 fn has_named_children(h: &XHost, node: usize, path: &str) -> bool {
@@ -718,9 +780,9 @@ pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usi
         // `#border` names the property by its class (XFA 3.3 p. 96), past a child named `border`.
         let by_class = first.starts_with('#');
         let first = first.strip_prefix('#').unwrap_or(first);
-        // Only an object's properties start the rest (the parser's property tags): the
-        // prefix is resolved only then.
-        if !(NODE_PROPS.contains(&first) || first == "value") {
+        // Only an object's properties start the rest (the parser's property tags, and its
+        // `#event`s, XFA 3.3 p. 703): the prefix is resolved only then.
+        if !(NODE_PROPS.contains(&first) || first == "value" || (by_class && first == "event")) {
             continue;
         }
         let nodes = if head.is_empty() { vec![from] } else { super::resolve_som(h, from, &head.join(".")) };
@@ -747,6 +809,39 @@ pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usi
             .collect();
         // Children alone are no property: the expression names nodes, as `resolve_som` finds them.
         if found.iter().any(|(_, p)| !p.is_empty()) {
+            return found;
+        }
+    }
+    Vec::new()
+}
+
+/// A SOM expression from node `from` that runs into an `<event>` by its name (`event__click`,
+/// `form1.b.event__click.submit`, XFA 3.3 p. 703): the objects the longest leading part names,
+/// the event of that name of each (a child of that name comes first, and then names no event),
+/// and the properties the rest names from it, as (node, path). Asked only for an expression that
+/// names no object and no property otherwise; empty past [`super::model::MAX_DEPTH`] steps.
+pub(crate) fn resolve_named_events(h: &XHost, from: usize, expr: &str) -> Vec<(usize, String)> {
+    let segs: Vec<&str> = expr.trim().split('.').collect();
+    if segs.len() > super::model::MAX_DEPTH {
+        return Vec::new();
+    }
+    for i in (0..segs.len()).rev() {
+        let (Some(head), Some(first), Some(rest)) = (segs.get(..i), segs.get(i), segs.get(i.saturating_add(1)..)) else { continue };
+        let name = first.trim();
+        let name = name.split('[').next().unwrap_or(name).trim();
+        if name.is_empty() || name.starts_with('#') || name.starts_with('$') {
+            continue;
+        }
+        let nodes = if head.is_empty() { vec![from] } else { super::resolve_som(h, from, &head.join(".")) };
+        let rest = rest.join(".");
+        let found: Vec<(usize, String)> = nodes
+            .into_iter()
+            .filter(|&n| super::child_named(h, n, name).is_none())
+            .filter_map(|n| named_event(h, n, name).map(|p| (n, p)))
+            .flat_map(|(n, p)| if rest.is_empty() { vec![p] } else { resolve(h, n, &p, &rest) }.into_iter().map(move |p| (n, p)))
+            .take(MAX_RESOLVED)
+            .collect();
+        if !found.is_empty() {
             return found;
         }
     }
@@ -1059,6 +1154,11 @@ pub(crate) fn prop_object(ctx: &mut Context, node: usize, path: &str) -> JsResul
         .build();
     let proxy = JsProxy::builder(target).get(prop_get).set(prop_set).has(prop_has).build(ctx)?;
     Ok(proxy.into())
+}
+
+/// The node a node method's binding ([`node_ref`]) stands for.
+pub(crate) fn node_of(r: &JsObject, ctx: &mut Context) -> JsResult<usize> {
+    prop_ref(r, ctx).map(|(node, _)| node)
 }
 
 /// The node and path a property object (or its Proxy target) stands for.
