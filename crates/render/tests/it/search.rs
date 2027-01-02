@@ -449,6 +449,9 @@ fn the_query_of_copied_lines_finds_the_copied_text() {
     for range in [0..9, 9..15, 3..9] {
         let query = query_of_lines(&text.text_of(range.clone()));
         assert!(text.find(&query).iter().any(|hit| hit.start <= range.start && range.end <= hit.end), "{query}");
+        let selected = text.query_of_glyphs(&range.clone().collect::<Vec<_>>());
+        assert_eq!(selected, query);
+        assert!(text.find(&selected).iter().any(|hit| hit.start <= range.start && range.end <= hit.end), "{selected}");
     }
     // A soft hyphen at a line end runs on, with or without a visible character after it.
     assert_eq!(query_of_lines("Mitar\u{AD}\nbeiter"), "Mitar\u{AD}beiter");
@@ -459,6 +462,96 @@ fn the_query_of_copied_lines_finds_the_copied_text() {
     assert_eq!(query_of_lines("exam-\nple\n\n  two \t words "), "exam- ple two words");
     assert_eq!(query_of_lines("装置\nabc"), "装置 abc");
     assert_eq!(query_of_lines(" \n "), "");
+}
+
+/// A variation selector at a wrapped line end picks a variant of the preceding character:
+/// the copied selection should generate the same search query as the page's text matcher.
+#[test]
+fn copied_lines_keep_the_word_join_after_a_variation_selector() {
+    use pdfcraft_render::text::query_of_lines;
+
+    for selector in ['\u{FE00}', '\u{E0100}'] {
+        let first = format!("葛{selector}");
+        let query = format!("{first}飾区");
+        let text = laid_out(&[(10.0, 10.0, &first), (10.0, 25.0, "飾区")], 10.0);
+        let copied = text.text_of(0..text.glyphs.len());
+        assert_eq!(copied, format!("{first}\n飾区"));
+        assert_eq!(text.find(&query), vec![0..4], "the page search already joins these lines");
+        let selected = text.query_of_glyphs(&(0..text.glyphs.len()).collect::<Vec<_>>());
+        assert_eq!(selected, query, "U+{:04X} must not create a word gap", selector as u32);
+        assert_eq!(text.find(&selected), vec![0..4]);
+        // Plain copied text without the page geometry cannot establish a wrap.
+        assert_eq!(query_of_lines(&copied), format!("{first} 飾区"));
+
+        // An invisible glyph after a selector changes neither the base nor the geometry.
+        let first_invisible = format!("{first}\u{200B}");
+        let latin = format!("A{selector}");
+        for (left, right, expected) in [
+            (first_invisible.as_str(), "飾区", format!("{first_invisible}飾区")),
+            (first.as_str(), "abc", format!("{first} abc")),
+            (latin.as_str(), "B", format!("{latin} B")),
+        ] {
+            let text = laid_out(&[(10.0, 10.0, left), (10.0, 25.0, right)], 10.0);
+            let glyphs: Vec<_> = (0..text.glyphs.len()).collect();
+            assert_eq!(text.query_of_glyphs(&glyphs), expected);
+            assert!(!text.find(&expected).is_empty());
+        }
+    }
+    // A selector after a soft hyphen does not create a new hyphenation rule.
+    assert_eq!(query_of_lines("Mitar\u{AD}\u{FE00}\nbeiter"), "Mitar\u{AD}\u{FE00} beiter");
+    assert_eq!(query_of_lines("Mitar\u{AD}\u{200B}\nbeiter"), "Mitar\u{AD}\u{200B}beiter");
+    let soft = laid_out(&[(10.0, 10.0, "Mitar\u{AD}\u{200B}"), (10.0, 25.0, "beiter")], 10.0);
+    let glyphs: Vec<_> = (0..soft.glyphs.len()).collect();
+    assert_eq!(soft.query_of_glyphs(&glyphs), "Mitar\u{AD}\u{200B}beiter");
+    assert!(!soft.find(&soft.query_of_glyphs(&glyphs)).is_empty());
+}
+
+/// Selected text with an identical copied representation can have different page boundaries.
+#[test]
+fn copied_cjk_cells_and_wrapped_lines_have_distinct_queries() {
+    for selector in ['\u{FE00}', '\u{E0100}'] {
+        let first = format!("葛{selector}");
+        for (x, y, join) in [(10.0, 25.0, true), (200.0, 10.0, false), (200.0, 17.0, false)] {
+            let text = laid_out(&[(10.0, 10.0, &first), (x, y, "飾区")], 10.0);
+            let range = 0..text.glyphs.len();
+            let copied = text.text_of(range.clone());
+            assert_eq!(copied, format!("{first}\n飾区"));
+            let expected = if join { format!("{first}飾区") } else { format!("{first} 飾区") };
+            assert_eq!(text.find(&expected), Vec::from_iter([range.clone()]));
+            let query = text.query_of_glyphs(&range.clone().collect::<Vec<_>>());
+            assert_eq!(query, expected, "selector U+{:04X}, second line ({x}, {y})", selector as u32);
+            assert_eq!(text.find(&query), Vec::from_iter([range]));
+        }
+    }
+}
+
+/// An ActualText replacement can be one glyph with real whitespace, not a geometric wrap.
+#[test]
+fn the_query_of_a_multiline_glyph_preserves_the_internal_word_gap() {
+    for selector in ["", "\u{FE00}", "\u{E0100}"] {
+        for gap in ["\n", "\r\n", "\n\t "] {
+            let raw = format!("葛{selector}{gap}飾区");
+            let expected = format!("葛{selector} 飾区");
+            let text = page(&[&raw]);
+            assert_eq!(text.text_of(0..1), raw, "copy must keep the original replacement text");
+            assert_eq!(text.find(&expected), Vec::from_iter(Some(0..1)));
+            let query = text.query_of_glyphs(&[0]);
+            assert_eq!(query, expected, "one glyph with internal whitespace is not a wrap");
+            assert_eq!(text.find(&query), Vec::from_iter(Some(0..1)));
+        }
+    }
+}
+
+/// Explicit word gaps take precedence even when the lines have wrap geometry.
+#[test]
+fn the_query_of_glyphs_preserves_explicit_spaces() {
+    let first = "葛\u{FE00}";
+    let mut text = laid_out(&[(10.0, 10.0, first), (10.0, 25.0, "飾区")], 10.0);
+    text.space_before[2] = true;
+    let all: Vec<_> = (0..text.glyphs.len()).collect();
+    let query = text.query_of_glyphs(&all);
+    assert_eq!(query, format!("{first} 飾区"));
+    assert_eq!(text.find(&query), Vec::from_iter(Some(0..4)));
 }
 
 #[test]
@@ -533,6 +626,9 @@ fn a_word_divided_between_vertical_columns_is_found_in_both() {
     let back = columns(&[(40.0, 10.0, "装置の検知"), (55.0, 10.0, "機構です")], 10.0);
     assert!(back.find("検知機構").is_empty());
     assert_eq!(back.find("検知 機構"), vec![3..7]);
+    let selected: Vec<_> = (3..7).collect();
+    assert_eq!(text.query_of_glyphs(&selected), "検知機構");
+    assert_eq!(back.query_of_glyphs(&selected), "検知 機構");
 }
 
 /// A zero width space draws nothing and is skipped, but UAX #29 breaks words on both sides of it:

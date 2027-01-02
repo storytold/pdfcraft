@@ -110,9 +110,10 @@ pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words:
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
 }
 
-/// `text`'s lines and runs of white space as one line, a query for [`PageText::find`]: a line
-/// break is a single space, except where the page search reads none (between two Chinese or
-/// Japanese characters, after a soft hyphen), where a space would stop the query matching.
+/// Plain copied text's lines and runs of white space as one line, a query for [`PageText::find`].
+/// In the absence of page geometry, line breaks between Chinese or Japanese characters and
+/// after a soft hyphen are normally joined. Use [`PageText::query_of_glyphs`] for a page selection
+/// to distinguish wrapped lines from separate cells, including variation-selector endings.
 pub fn query_of_lines(text: &str) -> String {
     search::query_of_lines(text)
 }
@@ -133,6 +134,13 @@ pub struct PageText {
 impl PageText {
     pub fn is_empty(&self) -> bool {
         self.glyphs.is_empty()
+    }
+
+    /// A one-line search query of the selected glyphs in reading order. Line joins use
+    /// the page's actual layout, so separate cells are not mistaken for wrapped words.
+    /// Unlike copying, this does not retain line breaks.
+    pub fn query_of_glyphs(&self, glyphs: &[usize]) -> String {
+        search::query_of_glyphs(self, glyphs)
     }
 
     /// Text of glyphs `range` with spaces and line breaks reconstructed.

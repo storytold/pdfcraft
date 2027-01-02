@@ -127,6 +127,80 @@ fn find_for_a_selection_starts_at_the_selected_match() {
     assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((0, 4..7)));
 }
 
+/// Ctrl+F on a selection reads the page geometry rather than guessing from copied lines.
+#[test]
+fn find_for_a_cjk_selection_distinguishes_wraps_and_cells() {
+    for selector in ['\u{FE00}', '\u{E0100}'] {
+        let first = format!("葛{selector}");
+        for (x, y, join) in [(10.0, 25.0, true), (200.0, 10.0, false), (200.0, 17.0, false)] {
+            let mut glyphs = Vec::new();
+            for (left, top, fragment) in [(10.0, 10.0, first.as_str()), (x, y, "飾区")] {
+                for (i, c) in fragment.chars().enumerate() {
+                    let x0 = left + 10.0 * i as f32;
+                    let x1 = x0 + 10.0;
+                    let bottom = top + 10.0;
+                    glyphs.push(pdfcraft_render::TextGlyph {
+                        text: c.to_string(),
+                        rect: [x0, top, x1, bottom],
+                        quad: [[x0, bottom], [x1, bottom], [x1, top], [x0, top]],
+                        direction: [1.0, 0.0],
+                    });
+                }
+            }
+            let mut v = text_view("");
+            // A footer excluded by the selection stays out of the query, even though its
+            // glyph is inside the original reading-order range.
+            let footer = join && selector == '\u{FE00}';
+            if footer {
+                glyphs.push(pdfcraft_render::TextGlyph {
+                    text: "F".into(),
+                    rect: [10.0, 380.0, 20.0, 390.0],
+                    quad: [[10.0, 390.0], [20.0, 390.0], [20.0, 380.0], [10.0, 380.0]],
+                    direction: [1.0, 0.0],
+                });
+                v.session.selection_footer_percent = 10;
+            }
+            let text = pdfcraft_render::text::layout(glyphs);
+            let end = text.glyphs.len();
+            v.session.texts.insert(1, std::sync::Arc::new(text));
+            v.select_text(1, 0, end - 1);
+            let copied = format!("{first}\n飾区");
+            assert_eq!(v.selected_text().as_deref(), Some(copied.as_str()));
+            v.open_find_for_selection();
+            let f = v.find.as_ref().unwrap();
+            let expected = if join { format!("{first}飾区") } else { format!("{first} 飾区") };
+            assert_eq!(f.query, expected);
+            assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((1, 0..end - usize::from(footer))));
+        }
+    }
+}
+
+/// Ctrl+F on a multiline ActualText replacement must keep its internal whitespace as a word gap.
+#[test]
+fn find_for_a_multiline_actualtext_glyph_keeps_its_word_gap() {
+    for selector in ["", "\u{FE00}", "\u{E0100}"] {
+        let copied = format!("葛{selector}\n飾区");
+        let glyph = pdfcraft_render::TextGlyph {
+            text: copied.clone(),
+            rect: [10.0, 10.0, 40.0, 20.0],
+            quad: [[10.0, 20.0], [40.0, 20.0], [40.0, 10.0], [10.0, 10.0]],
+            direction: [1.0, 0.0],
+        };
+        let text = PageText { glyphs: vec![glyph], line_of: vec![0], space_before: vec![false], truncated: false };
+        let mut v = text_view("");
+        v.session.texts.insert(1, std::sync::Arc::new(text));
+        v.select_text(1, 0, 0);
+        // Verify that this exercises the page-geometry route, not the copied-text fallback.
+        assert_eq!(v.selected_glyphs().map(|(page, _, glyphs)| (page, glyphs)), Some((1, vec![0])));
+        assert_eq!(v.selected_text().as_deref(), Some(copied.as_str()));
+        v.open_find_for_selection();
+        let f = v.find.as_ref().unwrap();
+        assert_eq!(f.query, format!("葛{selector} 飾区"));
+        assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((1, 0..1)));
+        assert_eq!(v.selected_text().as_deref(), Some(copied.as_str()), "search does not modify Copy");
+    }
+}
+
 #[test]
 fn typed_zoom_percentages_parse() {
     for (typed, zoom) in [("150", 1.5), ("150%", 1.5), (" 62.5 % ", 0.625), ("6400%", 64.0)] {
