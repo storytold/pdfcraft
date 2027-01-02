@@ -436,8 +436,9 @@ fn date(s: &[char], i: usize) -> Option<usize> {
             return None;
         }
         let day = i + a + if s.get(i + a) == Some(&'.') { 1 } else { ordinal(s, i + a) };
-        // An ending spelled in letters ("th", "er") is not Italian; "1°" and a bare day are.
-        let italian = !s.get(i + a).is_some_and(|c| c.is_alphabetic());
+        // An ending spelled in letters ("th", "er") is not Italian; "1°", "1º" and a bare day are
+        // ("º", the masculine ordinal sign, counts as a letter for `is_alphabetic`).
+        let italian = matches!(s.get(i + a), Some('\u{b0}' | '\u{ba}')) || !s.get(i + a).is_some_and(|c| c.is_alphabetic());
         return month_and_year(s, day, italian).map(|end| end - i);
     }
     // "January 5, 2024" / "Jan. 5 2024" / "January 5th, 2024".
@@ -1264,6 +1265,8 @@ mod tests {
             "7 ott 2024",
             "2 genn. 2024",
             "12 gen 2024",
+            "1º gen 2024",
+            "1º-gen-2024",
         ] {
             assert_eq!(found(Pattern::Date, &format!("Born {date}, in Rome.")), [date]);
         }
