@@ -62,6 +62,8 @@ pub struct Print {
     pub print_paper_overridden: Option<bool>,
     /// JSON text: each printer's setup.
     pub print_printers: Option<String>,
+    /// Printers with per-printer `Print as image` compatibility mode enabled (#8527).
+    pub compat_as_image_printers: Option<Vec<String>>,
     pub duplex: Option<String>,
     pub grayscale: Option<bool>,
     pub collate: Option<bool>,
@@ -671,6 +673,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             print_paper_size: r.typed("print_paper_size"),
             print_paper_overridden: r.bool("print_paper_overridden"),
             print_printers: r.text("print_printers"),
+            compat_as_image_printers: r.list("compat_as_image_printers"),
             duplex: r.string("duplex"),
             grayscale: r.bool("grayscale"),
             collate: r.bool("collate"),
