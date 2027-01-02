@@ -2769,6 +2769,37 @@ fn a_value_on_the_same_grid_as_its_leader_stays_whole() {
     }
 }
 
+/// A glyph `w` wide and `h` high from (`x`, `y0`), for layouts built by hand.
+fn sized(t: &str, x: f32, y0: f32, w: f32, h: f32) -> TextGlyph {
+    TextGlyph { text: t.into(), rect: [x, y0, x + w, y0 + h], quad: [[x, y0], [x + w, y0], [x + w, y0 + h], [x, y0 + h]], direction: [1.0, 0.0] }
+}
+
+/// #5641: a single raised reference that starts exactly at a dot is not a value drawn over a leader, so it stays by the
+/// punctuation it follows.
+#[test]
+fn a_single_reference_starting_at_a_dot_is_not_a_value_over_a_leader() {
+    let word = |t: &str, x: f32| sized(t, x, 0.0, 6.0, 10.0);
+    let mut v: Vec<TextGlyph> = ["e", "n", "d"].iter().zip([0.0, 6.0, 12.0]).map(|(t, x)| word(t, x)).collect();
+    v.extend((0..4).map(|k| sized(".", 18.0 + k as f32, 0.0, 1.0, 10.0)));
+    v.extend(["N", "e", "x", "t"].iter().zip([24.0, 30.0, 36.0, 42.0]).map(|(t, x)| word(t, x)));
+    v.push(sized("3", 21.0, -1.0, 1.0, 8.0));
+    let text = layout(v).plain_text();
+    assert_eq!(text.split_whitespace().collect::<String>(), "end....3Next", "{text:?}");
+}
+
+/// #5641: a blank that only repeats a word gap is dropped only when the gap it repeats stays.
+#[test]
+fn a_separator_is_not_dropped_for_a_gap_that_ink_covers() {
+    let word = |s: &str, x: f32| s.chars().zip(0..).map(|(c, k)| sized(&c.to_string(), x + 6.0 * k as f32, 0.0, 6.0, 10.0)).collect::<Vec<_>>();
+    let mut v = word("hello", 0.0);
+    v.extend(word("world", 31.0));
+    v.push(sized(" ", 29.0, 0.0, 1.5, 10.0));
+    v.push(sized("!", 60.0, 0.0, 6.0, 10.0));
+    v.push(sized(" ", 30.0, 0.0, 1.0, 10.0));
+    let text = layout(v).plain_text();
+    assert!(text.contains("hello world"), "{text:?}");
+}
+
 /// A raised or lowered reference beside or over punctuation, a letter's edge or a space stays by its word (#5641 must
 /// not take it for a value drawn over a leader).
 #[test]

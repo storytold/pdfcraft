@@ -586,7 +586,7 @@ fn keep_taken_back_blanks(glyphs: &[&TextGlyph], placed: &mut [usize]) {
 /// drawn over the digits of an earlier run (a cover headline that overprints a number with spaces) would otherwise sort
 /// between the digits and show as spaces inside the number (#3172). Only other runs' ink counts: a blank its own run's
 /// letters overlap (kerned into a tight word gap) is that run's word break. A blank that stands in a gap is kept,
-/// unless its run is only blanks and another run has a blank there already (#5641). A
+/// unless its run is only blanks and another run has a blank there that stays (#5641). A
 /// forced word break on a removed blank moves to the next glyph of its run that is kept. Each blank costs two binary
 /// searches over the line's ink, and a blank that ink mostly covers then a scan of the glyphs that can reach it.
 fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
@@ -644,11 +644,13 @@ fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
         }
         sum
     };
-    // The blanks of the runs that have ink too, as disjoint intervals.
+    let overdrawn = |l: f32, r: f32, run: usize| covered(l, r) > 0.5 * (r - l) && covered_by_others(l, r, run) > 0.5 * (r - l);
+    // The blanks of the runs that have ink too and stay, as disjoint intervals: a blank that is removed separates nothing.
     let has_ink = |run: usize| sc.ends.get(run).is_some_and(|e| e.0 <= e.1);
     let word_gaps = &mut sc.word_gaps;
     word_gaps.clear();
-    word_gaps.extend(sc.owner.iter().filter(|&&(i, run)| blank(i) && has_ink(run)).map(|&(i, _)| (glyphs[i].rect[0], glyphs[i].rect[2])));
+    let gaps = sc.owner.iter().filter(|&&(i, run)| blank(i) && has_ink(run)).map(|&(i, run)| (glyphs[i].rect[0], glyphs[i].rect[2], run));
+    word_gaps.extend(gaps.filter(|&(l, r, run)| !(r - l > 0.0 && overdrawn(l, r, run))).map(|(l, r, _)| (l, r)));
     word_gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
     word_gaps.dedup_by(|cur, prev| {
         let overlaps = cur.0 <= prev.1;
@@ -660,8 +662,7 @@ fn drop_covered_blanks(glyphs: &[&TextGlyph], sc: &mut Scratch) {
     sc.merged.clear();
     for &(i, run) in &sc.owner {
         let (l, r) = (glyphs[i].rect[0], glyphs[i].rect[2]);
-        let overdrawn = || covered(l, r) > 0.5 * (r - l) && covered_by_others(l, r, run) > 0.5 * (r - l);
-        if blank(i) && r - l > 0.0 && ((!has_ink(run) && repeats(l, r)) || overdrawn()) {
+        if blank(i) && r - l > 0.0 && ((!has_ink(run) && repeats(l, r)) || overdrawn(l, r, run)) {
             sc.merged.push(i);
         }
     }
@@ -766,8 +767,9 @@ pub(super) fn collide(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, h: f
                 || (is_script_on(&glyphs[j].rect, hj, &glyphs[i].rect, hi) && may_kern(j, ri));
             let overlap = x1.min(glyphs[j].rect[2]) - x0(j);
             // A value drawn over a leader (#5641): each glyph starts between the first and the last ink glyph of the other
-            // run, those included, and the two glyphs share half the width of the narrower one.
-            let within = |i: usize, r: usize| sc.ends[r].0 <= x0(i) && x0(i) <= sc.ends[r].1;
+            // run, those included (a run whose ink starts at one x has no span), and the two glyphs share half the width of the
+            // narrower one.
+            let within = |i: usize, r: usize| sc.ends[r].0 < sc.ends[r].1 && sc.ends[r].0 <= x0(i) && x0(i) <= sc.ends[r].1;
             let half = 0.5 * (x1 - x0(i)).min(glyphs[j].rect[2] - x0(j));
             let ink = [i, j].iter().all(|&i| !glyphs[i].text.trim().is_empty());
             let crossed = ink && overlap > half && within(i, rj) && within(j, ri);
