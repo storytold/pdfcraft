@@ -1630,8 +1630,14 @@ pub(crate) fn on_changes(
             exited.push(som.clone());
         }
         for ev in r.events_of(&som, "validate") {
-            let Some(o) = r.run(&ev, &value)? else { continue };
-            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
+            // Validate the stored value after change and exit scripts. An empty field skips
+            // the entire script test (XFA 3.3 p. 396), including any side effects.
+            let Some(current) = r.fields().get(name).map(data_text) else { break };
+            if current.trim().is_empty() {
+                break;
+            }
+            let Some(o) = r.run(&ev, &current)? else { continue };
+            if o.result_bool == Some(false) || o.error.is_some() {
                 r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
             }
         }

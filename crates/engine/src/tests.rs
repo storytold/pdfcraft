@@ -9752,6 +9752,29 @@ fn xfa_data_no_field_binds_to_survives_an_edit_and_save() {
     assert!(doc.xfa_warnings.iter().any(|w| w.contains("structured content")));
 }
 
+#[test]
+fn xfa_validation_skips_empty_values_after_exit() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="code" w="2in" h="0.3in"><ui><textEdit/></ui>
+<event activity="exit"><script contentType="application/x-javascript">
+console.println("exit");
+if (this.rawValue == "clear") this.rawValue = "";
+</script></event>
+<validate><script contentType="application/x-javascript">console.println("checked"); false</script>
+<message><text name="scriptTest">Bad code</text></message></validate>
+</field></subform></template>"#;
+    let mut session = Session::new();
+    let id = session.open("code.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    for (input, checked) in [("bad", true), ("", false), ("clear", false), ("again", true)] {
+        session.apply(id, Edit::SetFieldValue { name: "code".into(), value: FieldValue::Text(input.into()) }).unwrap();
+        let out = session.take_js_output(id);
+        assert!(out.console.iter().any(|line| line == "exit"), "{input:?}: {out:?}");
+        assert_eq!(out.console.iter().any(|line| line == "checked"), checked, "{input:?}: {out:?}");
+        assert_eq!(out.alerts.iter().any(|a| a.text == "Bad code"), checked, "{input:?}: {out:?}");
+    }
+}
+
 /// An XFA form's choice lists, signature and picture fields open as their kinds of field, take
 /// values that scripts read, and are saved into the datasets.
 #[test]
