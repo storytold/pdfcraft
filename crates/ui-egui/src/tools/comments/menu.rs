@@ -302,7 +302,8 @@ pub(crate) fn pin_button(ui: &mut egui::Ui, prefs: &mut CommentPrefs) {
     prefs.pinned = pinned;
 }
 
-/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness. `selected_fill` is the fill
+/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity, thickness and corner
+/// rounding. `selected_fill` is the fill
 /// of the selected comment the tool made (`Some(None)`: it has none), which the fill row shows in place of the tool's
 /// default; `None` when there is no such comment.
 pub(crate) fn quick_bar_controls(
@@ -383,6 +384,14 @@ pub(crate) fn quick_bar_controls(
                 false
             },
         );
+    }
+    if tool == CommentTool::Highlight {
+        let mut round = style.round_corners;
+        let label = if round { tl!("Round corners: on") } else { tl!("Round corners") };
+        ToggleButton::new(label, Bind::bound(&mut round)).icon(IconId::new("circle")).icon_only().show(ui);
+        if round != style.round_corners {
+            prefs.set_round_corners(tool, round);
+        }
     }
     out
 }
