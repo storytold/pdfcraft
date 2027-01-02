@@ -881,3 +881,24 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
+
+#[test]
+fn calibrating_page_does_not_change_shared_viewport_array() {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /VP 5 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /VP 5 0 R >>")
+        .obj("[]");
+    let mut doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let at = [50.0, 50.0];
+    let original = scale_at(&doc, 1, at).unwrap();
+    set_scale(&mut doc, 0, [0.0, 0.0, 100.0, 100.0], "page one", &Scale::new(2.0, "mm", 2).unwrap()).unwrap();
+    close(scale_at(&doc, 0, at).unwrap().x, 2.0);
+    assert_eq!(scale_at(&doc, 1, at).unwrap(), original);
+    assert_eq!(scale_at(&doc, 0, [200.0, 200.0]).unwrap(), original);
+    set_scale(&mut doc, 1, [0.0, 0.0, 100.0, 100.0], "page two", &Scale::new(3.0, "m", 2).unwrap()).unwrap();
+    let reopened = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    close(scale_at(&reopened, 0, at).unwrap().x, 2.0);
+    close(scale_at(&reopened, 1, at).unwrap().x, 3.0);
+}
