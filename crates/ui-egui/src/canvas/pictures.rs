@@ -133,6 +133,7 @@ pub struct DocPages<'a> {
     info: Option<&'a DocInfo>,
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
+    dark: bool,
     rotation: u16,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
@@ -148,10 +149,30 @@ impl<'a> DocPages<'a> {
             info: document.map(|d| &d.info),
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
+            dark: false,
             rotation: 0,
             revisions: None,
             reports: None,
         }
+    }
+
+    /// Theme-based reading is a screen effect. A fixed palette is already
+    /// applied by the renderer and must never be inverted a second time.
+    #[must_use]
+    pub(crate) fn dark_mode(mut self, dark: bool) -> Self {
+        self.dark = dark && self.config.reading_colors.params.is_none();
+        self
+    }
+
+    /// Match the pending page to its eventual picture, including thumbnails.
+    pub(crate) fn paper(&self) -> Color32 {
+        if self.dark {
+            return Color32::BLACK;
+        }
+        self.config.reading_colors.params.map_or(Color32::WHITE, |p| {
+            let [r, g, b] = p.background;
+            Color32::from_rgb(r, g, b)
+        })
     }
 
     /// Shows the pages turned by the view's rotation (degrees clockwise).
@@ -178,7 +199,9 @@ impl<'a> DocPages<'a> {
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
         let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
+        let palette =
+            print.is_none().then_some((self.dark, self.config.reading_colors.params.map(|p| (p.text, p.background, p.only_black, p.line_art))));
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print, palette))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -206,6 +229,7 @@ impl<'a> DocPages<'a> {
         let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
+        let dark = self.dark && print.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
             if cancel.is_cancelled() {
                 return Err(LoadFailure::Missing);
@@ -239,9 +263,36 @@ impl<'a> DocPages<'a> {
             if size[0] == 0 || size[1] == 0 {
                 return Err(LoadFailure::Unreadable);
             }
-            let image = turned(texture_image(size, out.rgba), rotation);
+            let mut image = texture_image(size, out.rgba);
+            if dark {
+                darken_paper(&mut image);
+            }
+            let image = turned(image, rotation);
             Ok(LoadedPicture::Image(if print == Some(true) { grayscale(image) } else { image }))
         }))
+    }
+}
+
+/// Invert the neutral component of the composited page, then reduce chroma
+/// most for bright hues so white ink stays legible on scanned highlights.
+fn darken_paper(image: &mut ColorImage) {
+    for pixel in &mut image.pixels {
+        let [r, g, b, a] = pixel.to_array();
+        let min = r.min(g).min(b);
+        let max = r.max(g).max(b);
+        let base = a.saturating_sub(max);
+        if min == max {
+            *pixel = Color32::from_rgba_premultiplied(base, base, base, a);
+            continue;
+        }
+
+        // Rec. 709 luma weights scaled by 256. Normalizing by the channel range
+        // makes the factor independent of alpha. Reduce chroma by up to two
+        // thirds, scaling every channel equally about the new base to keep hue.
+        let luma = 54 * u32::from(r - min) + 183 * u32::from(g - min) + 19 * u32::from(b - min);
+        let scale = 256 - 2 * luma / (3 * u32::from(max - min));
+        let shift = |c| base + ((u32::from(c - min) * scale + 128) >> 8) as u8;
+        *pixel = Color32::from_rgba_premultiplied(shift(r), shift(g), shift(b), a);
     }
 }
 
@@ -372,6 +423,78 @@ mod tests {
         assert_eq!((after.width, after.height), (before.height, before.width));
         let request = ThumbRequest::for_cell(96.0, 1.0);
         assert_ne!(plain.revision(&0usize, &request), turned.revision(&0usize, &request));
+    }
+
+    #[test]
+    fn dark_pages_recolour_scanned_ink_and_paper_but_leave_print_unchanged() {
+        use craft::theme::{Rgba, contrast_ratio};
+        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
+
+        // A scan with black ink, yellow highlighter and white paper: unlike PDF text it has no
+        // solid paint for the renderer's manual reading palette to replace.
+        let mut pixels = vec![[255; 3]; 32 * 32];
+        pixels[..32 * 8].fill([0; 3]);
+        pixels[32 * 8..32 * 16].fill([255, 255, 0]);
+        let scan = Image::from_u8(32, 32, ChannelLayout::Rgb, pixels.into_flattened()).unwrap();
+        let png = encode(&scan, Format::Png, &EncodeOptions::default()).unwrap();
+        let mut session = Session::new();
+        let pdf = session.create_from_images(&[("scan.png".into(), png)]).unwrap();
+        let id = session.open_new("scan.pdf", pdf).unwrap();
+        let export = || pdfcraft_engine::export::Exporter::new(session.get(id).unwrap()).png(0, 72.0).unwrap();
+        let original_png = export();
+        let request = ThumbRequest::for_cell(64.0, 1.0);
+        let print = PrintPage { doc: id, page: 0, grayscale: false };
+        let light = DocPages::new(&session, id);
+        let dark = DocPages::new(&session, id).dark_mode(true);
+        assert_ne!(light.revision(&0, &request), dark.revision(&0, &request));
+        assert_eq!(light.revision(&print, &request), dark.revision(&print, &request));
+        let render = |job| {
+            let ThumbRender::Later(run) = job else { panic!("expected a page job") };
+            let Ok(LoadedPicture::Image(image)) = run(&craft::host::queue::Cancel::new()) else { panic!("expected an image") };
+            image
+        };
+        let original = render(light.render(&0, &request));
+        let reading = render(dark.render(&0, &request));
+        let preview = render(dark.render(&print, &request));
+        assert_eq!(original.pixels, preview.pixels);
+        assert_eq!(export(), original_png, "screen colours must not change an exported scan");
+        let ink = original.pixels.iter().position(|&c| c == Color32::BLACK).expect("black ink in the scan");
+        let paper = original.pixels.iter().position(|&c| c == Color32::WHITE).expect("white paper in the scan");
+        assert_eq!(reading.pixels[ink], Color32::WHITE);
+        assert_eq!(reading.pixels[paper], Color32::BLACK);
+        assert_eq!(reading.pixels[paper], dark.paper());
+        assert_eq!(session.reading_colors(id), Some(pdfcraft_render::ReadingColors::default()));
+        let yellow = original.pixels.iter().position(|&c| c == Color32::YELLOW).expect("yellow highlight in the scan");
+        let highlight = reading.pixels[yellow];
+        assert_eq!(highlight.r(), highlight.g());
+        assert!(highlight.g() > highlight.b(), "the highlight retains its yellow hue");
+        let contrast = contrast_ratio(Rgba::from(reading.pixels[ink]), Rgba::from(highlight));
+        assert!(contrast >= 4.5, "white ink on {highlight:?} has contrast {contrast}");
+    }
+
+    #[test]
+    fn dark_pages_keep_white_ink_legible_on_bright_scan_colours() {
+        use craft::theme::{Rgba, contrast_ratio};
+
+        let colours = vec![Color32::from_rgb(255, 176, 0), Color32::GREEN, Color32::from_rgb(0, 255, 255), Color32::from_rgb(240, 240, 64)];
+        let mut image = ColorImage::new([colours.len(), 1], colours);
+        darken_paper(&mut image);
+        for &background in &image.pixels {
+            assert!(contrast_ratio(Rgba::from(Color32::WHITE), Rgba::from(background)) >= 4.5, "{background:?}");
+        }
+        let orange = image.pixels[0];
+        assert!(orange.r() > orange.g() && orange.g() > orange.b(), "the orange highlight keeps its hue");
+    }
+
+    #[test]
+    fn dark_pages_keep_translucent_highlights_premultiplied() {
+        let mut image = ColorImage::new([3, 1], vec![Color32::TRANSPARENT, Color32::from_rgba_premultiplied(128, 128, 0, 128), Color32::YELLOW]);
+        darken_paper(&mut image);
+        assert_eq!(image.pixels[0], Color32::TRANSPARENT);
+        let half = image.pixels[1];
+        assert_eq!(half.a(), 128);
+        assert!(half.r() <= half.a() && half.r() == half.g() && half.g() > half.b());
+        assert!((u16::from(half.r()) * 2).abs_diff(u16::from(image.pixels[2].r())) <= 1);
     }
 
     #[test]

@@ -123,6 +123,16 @@ impl PdfCraftApp {
                 };
                 self.set_theme_preference(preference);
             }
+            ("reading_colors", _) => {
+                let fixed = match value {
+                    "theme" => None,
+                    "off" | "white-on-black" | "black-on-white" | "yellow-on-black" | "green-on-black" => {
+                        Some(pdfcraft_render::ReadingColors::parse(value, None, None, None, None)?)
+                    }
+                    _ => return Err("reading_colors must be theme, off, white-on-black, black-on-white, yellow-on-black or green-on-black".into()),
+                };
+                self.set_reading_preference(fixed);
+            }
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }

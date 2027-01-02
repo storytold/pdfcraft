@@ -20,6 +20,7 @@ pub(super) struct GridCx<'a> {
     pub session: &'a pdfcraft_engine::Session,
     pub zoom: &'a mut f64,
     pub invert_middle: bool,
+    pub dark: bool,
 }
 
 /// The tile actions in the order `ThumbnailEvent::Action::action` indexes them.
@@ -205,7 +206,7 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         view.organize = false;
     }
 
-    let pages = super::pictures::DocPages::new(cx.session, view.id);
+    let pages = super::pictures::DocPages::new(cx.session, view.id).dark_mode(cx.dark);
     let actions = [
         (IconId::new("rotate_ccw"), CommandRef::new("page.rotate_ccw")),
         (IconId::new("rotate_cw"), CommandRef::new("page.rotate")),
@@ -240,7 +241,7 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     // own selection stays empty until a click changes it.
     let seeded = view.selected.items.is_empty() && current < n;
     let mut shown = if seeded { Selection::new(vec![current], Some(current), Some(current)) } else { view.selected.clone() };
-    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut shown, current, DataColor::new(egui::Color32::WHITE))
+    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut shown, current, DataColor::new(pages.paper()))
         .id(id)
         .arrangement(ThumbnailArrangement::Organize)
         .editable(editable)
