@@ -680,14 +680,32 @@ export async function importEncryptedDigitalId(
   if (bundle.format !== 'pdfcraft-digital-id-v1') {
     throw new Error('Unsupported Digital ID backup format.');
   }
+  if (
+    typeof bundle.iterations !== 'number' ||
+    !Number.isInteger(bundle.iterations) ||
+    bundle.iterations < 10_000 ||
+    bundle.iterations > 600_000
+  ) {
+    throw new Error('Encrypted Digital ID backup has invalid KDF iteration count.');
+  }
   const subtle = getSubtle();
-  const salt = base64ToBytes(bundle.saltBase64);
-  const iv = base64ToBytes(bundle.ivBase64);
-  const ciphertext = base64ToBytes(bundle.ciphertextBase64);
+  let salt: Uint8Array;
+  let iv: Uint8Array;
+  let ciphertext: Uint8Array;
+  try {
+    salt = base64ToBytes(bundle.saltBase64);
+    iv = base64ToBytes(bundle.ivBase64);
+    ciphertext = base64ToBytes(bundle.ciphertextBase64);
+  } catch {
+    throw new Error('Encrypted Digital ID backup contains malformed base64 fields.');
+  }
+  if (salt.byteLength < 16 || iv.byteLength !== 12 || ciphertext.byteLength < 16) {
+    throw new Error('Encrypted Digital ID backup has invalid salt, IV, or ciphertext length.');
+  }
 
   const baseKey = await subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
   const wrapKey = await subtle.deriveKey(
-    { name: 'PBKDF2', salt: new Uint8Array(salt), iterations: Math.max(10_000, bundle.iterations), hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: new Uint8Array(salt), iterations: bundle.iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
     false,

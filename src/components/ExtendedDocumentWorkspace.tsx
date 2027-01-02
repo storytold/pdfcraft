@@ -56,7 +56,7 @@ import {
 
 interface ExtendedDocumentWorkspaceProps {
   docMeta: StoredDocMeta;
-  format: 'rtf' | 'odt' | 'ods' | 'odp' | 'epub' | 'xml' | 'json' | 'tsv';
+  format: 'rtf' | 'odt' | 'ods' | 'odp' | 'epub' | 'xml' | 'json' | 'tsv' | 'txt' | 'csv' | 'markdown' | 'html';
   onClose: () => void;
   onSaveExportedPdf: (name: string, bytes: Uint8Array) => Promise<void>;
   onOpenConverter: (doc: StoredDocMeta) => void;
@@ -191,6 +191,23 @@ export function ExtendedDocumentWorkspace({
           if (!cancelled) {
             setRawText(txt);
             setValidationLabel({ ok: true, text: `${rows.length} row(s) × ${rows[0]?.length ?? 0} col(s)` });
+          }
+        } else if (format === 'csv') {
+          const txt = decoder.decode(bytes);
+          const rows = txt.split(/\r?\n/).filter((l) => l.length > 0);
+          if (!cancelled) {
+            setRawText(txt);
+            setValidationLabel({ ok: true, text: `${rows.length} row(s)` });
+          }
+        } else if (format === 'txt' || format === 'markdown' || format === 'html') {
+          const txt = decoder.decode(bytes);
+          if (!cancelled) {
+            setRawText(txt);
+            const lines = txt.split(/\r?\n/).length;
+            setValidationLabel({
+              ok: true,
+              text: format === 'html' ? `Safe inert source (${lines} lines, scripts disabled)` : `${lines} line(s)`,
+            });
           }
         }
       } catch (err) {
@@ -632,9 +649,9 @@ export function ExtendedDocumentWorkspace({
               </div>
             )}
 
-            {/* XML / JSON Monospace View */}
-            {(format === 'xml' || format === 'json') && (
-              <pre className="overflow-x-auto rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-5 font-mono text-[12.5px] leading-relaxed text-[var(--pc-text)]">
+            {/* XML / JSON / HTML / Markdown / CSV / TXT Inert Preview */}
+            {(format === 'xml' || format === 'json' || format === 'html' || format === 'markdown' || format === 'csv' || format === 'txt') && (
+              <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-5 font-mono text-[12.5px] leading-relaxed text-[var(--pc-text)]">
                 {rawText}
               </pre>
             )}

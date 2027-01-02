@@ -1746,79 +1746,80 @@ export function PdfViewer({
             )
           )}
 
-          {/* Floating Page Jump & Zoom Indicator */}
-          {!readingMode && pdfDoc && (
-            <div className="no-print fixed right-4 bottom-[82px] z-20 flex items-center gap-1 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface)]/95 px-2 py-1 shadow-md backdrop-blur">
-              <button
-                type="button"
-                disabled={currentPage <= 0}
-                onClick={() => jumpToPage(currentPage - getPageStep(viewMode))}
-                className="p-1 text-[var(--pc-icon)] disabled:opacity-30"
-                aria-label="Previous page"
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const parsed = parseInt(pageJumpDraft, 10);
-                  if (!Number.isNaN(parsed)) {
-                    jumpToPage(parsed - 1);
-                  } else {
-                    setPageJumpDraft(String(currentPage + 1));
-                  }
-                }}
-                className="flex items-center gap-1"
-              >
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="Go to page"
-                  value={pageJumpDraft}
-                  onChange={(e) => setPageJumpDraft(e.target.value)}
-                  className="h-6 w-9 rounded bg-[var(--pc-surface-raised)] text-center tabular-nums text-[12px] font-medium text-[var(--pc-text)] focus:ring-1 focus:ring-[var(--pc-accent)] focus:outline-none"
-                />
-                <span className="tabular-nums text-[12px] text-[var(--pc-text-secondary)]">
-                  / {pageCount}
-                </span>
-              </form>
-              <button
-                type="button"
-                disabled={currentPage >= pageCount - 1}
-                onClick={() => jumpToPage(currentPage + getPageStep(viewMode))}
-                className="p-1 text-[var(--pc-icon)] disabled:opacity-30"
-                aria-label="Next page"
-              >
-                <ChevronRight size={16} />
-              </button>
-              <div className="mx-1 h-4 w-px bg-[var(--pc-divider)]" />
-              <button
-                type="button"
-                onClick={() => setZoom((z) => clampZoom(z - READER_LIMITS.zoomStep))}
-                className="p-1 text-[var(--pc-icon)]"
-                aria-label="Zoom out"
-              >
-                <Minus size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom(1)}
-                title="Reset zoom"
-                className="min-w-[40px] text-center tabular-nums text-[11px] font-medium text-[var(--pc-text)]"
-              >
-                {Math.round(zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => clampZoom(z + READER_LIMITS.zoomStep))}
-                className="p-1 text-[var(--pc-icon)]"
-                aria-label="Zoom in"
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-          )}
         </div>
+
+        {/* Floating Page Jump & Zoom Indicator */}
+        {!readingMode && pdfDoc && (
+          <div className="no-print absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface)]/95 px-2 py-1 shadow-md backdrop-blur">
+            <button
+              type="button"
+              disabled={currentPage <= 0}
+              onClick={() => jumpToPage(currentPage - getPageStep(viewMode))}
+              className="p-1 text-[var(--pc-icon)] disabled:opacity-30"
+              aria-label="Previous page"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = parseInt(pageJumpDraft, 10);
+                if (!Number.isNaN(parsed)) {
+                  jumpToPage(parsed - 1);
+                } else {
+                  setPageJumpDraft(String(currentPage + 1));
+                }
+              }}
+              className="flex items-center gap-1"
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="Go to page"
+                value={pageJumpDraft}
+                onChange={(e) => setPageJumpDraft(e.target.value)}
+                className="h-6 w-9 rounded bg-[var(--pc-surface-raised)] text-center tabular-nums text-[12px] font-medium text-[var(--pc-text)] focus:ring-1 focus:ring-[var(--pc-accent)] focus:outline-none"
+              />
+              <span className="tabular-nums text-[12px] text-[var(--pc-text-secondary)]">
+                / {pageCount}
+              </span>
+            </form>
+            <button
+              type="button"
+              disabled={currentPage >= pageCount - 1}
+              onClick={() => jumpToPage(currentPage + getPageStep(viewMode))}
+              className="p-1 text-[var(--pc-icon)] disabled:opacity-30"
+              aria-label="Next page"
+            >
+              <ChevronRight size={16} />
+            </button>
+            <div className="mx-1 h-4 w-px bg-[var(--pc-divider)]" />
+            <button
+              type="button"
+              onClick={() => setZoom((z) => clampZoom(z - READER_LIMITS.zoomStep))}
+              className="p-1 text-[var(--pc-icon)]"
+              aria-label="Zoom out"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              title="Reset zoom"
+              className="min-w-[40px] text-center tabular-nums text-[11px] font-medium text-[var(--pc-text)]"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => clampZoom(z + READER_LIMITS.zoomStep))}
+              className="p-1 text-[var(--pc-icon)]"
+              aria-label="Zoom in"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Contextual Selected Annotation Inspector */}

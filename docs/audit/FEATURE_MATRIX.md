@@ -362,4 +362,201 @@
 - Non-secure `http://` WebViews lack `crypto.subtle` and fall back to a non-cryptographic tag (`noncrypto-...`) for SHA-256 display; Android native builds always use real SHA-256.
 - Native Kotlin package names remain mixed across feature folders (`com.pdfcraft.feature.ocr`, `convert`, `pptx`, `scanner` vs `ai.storyteller.pdfcraft.*` vs `io.github.dikshant363.pdfcraft.*`) until Gradle unification.
 
+---
+
+## 21. On-Device AI Intelligence Platform — Design Gate (PC-021)
+
+**Location:** `docs/ai/AI_ARCHITECTURE.md`, `INFERENCE_ENGINE_EVALUATION.md`, `MODEL_COMPATIBILITY.md`, `MODEL_MANAGEMENT.md`, `LOCAL_RAG_ARCHITECTURE.md`, `DOCUMENT_INTELLIGENCE.md`, `DEVICE_RESOURCE_PROFILES.md`, `PRIVACY_AND_SECURITY.md`, `AI_BENCHMARKS.md`, `AI_IMPLEMENTATION_ROADMAP.md`  
+**Status:** **Design Complete — Production Inference NOT Implemented Yet** (awaiting owner approval before `PC-022`). Zero code/dependency changes made in PC-021; zero cloud AI; zero automatic model downloads.
+
+| Deliverable | Status | Notes |
+| :--- | :--- | :--- |
+| Engine evaluation & license register | **Complete (Design)** | Recommends `llama.cpp` (MIT, `arm64-v8a`, CPU NEON/dotprod/i8mm/KleidiAI, opt-in Vulkan/OpenCL) in isolated `:ai` process; rejects MediaPipe LLM (deprecated) & MLC compiled `.so` imports. |
+| Model & license matrix | **Complete (Design)** | Covers `Qwen3`, `Qwen2.5`, `Llama 3.2`, `Gemma 3`, `Phi-4-mini`, `SmolLM2`, embeddings (`multilingual-e5-small`, `nomic-embed-text-v1.5`, `bge-small-en-v1.5`, `all-MiniLM-L6-v2`, `EmbeddingGemma`), and optional rerankers. |
+| Manual SAF import, GGUF validator & lifecycle | **Complete (Design — PC-022)** | Reuses `PathGuard`, `Sha256Hasher`, `TempFileVault`; strictly blocks `.pt`/`.pth`/`.pkl`/`.so`. |
+| Local RAG, `sqlite-vec` + FTS5 & citations | **Complete (Design — PC-023)** | Strict `documentKey` isolation, `[S#]` citation verifier, evidence-or-abstain rule, deterministic math/diff guardrails. |
+| Device profiling, `:ai` isolation & threat model | **Complete (Design)** | Android 12+ RAM/thermal/battery profiles, untrusted-data prompt framing, log redaction, auto-backup exclusion. |
+| Production inference / RAG runtime | **Not Implemented** | Intentionally deferred until PC-021 approval and native Android/Rust toolchain access. |
+
+---
+
+## 22. Manual Offline AI Model Import & AI Model Hub (PC-022)
+
+**Location:** `src/ai/aiModelTypes.ts`, `src/ai/ggufValidator.ts`, `src/ai/modelCatalog.ts`, `src/ai/modelPipeline.ts`, `src/ai/aiModelStorageBridge.ts`, `src/components/AiModelHubModal.tsx`, `src/components/OfflineAiPanel.tsx`, `src/components/ToolsView.tsx`, `src/App.tsx`, `tests/aiModelManager.test.ts`, `apps/pdfcraft-android/android/core/ai-models/`, `docs/ai/PC-022_MODEL_MANAGER_AND_HUB.md`  
+**Status:** **Implemented & Verified on Web Companion** (zero new npm dependencies). Android Kotlin policy mirror written (`io.github.dikshant363.pdfcraft.ai.models`); Gradle execution & native `llama.cpp` token generation remain `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`core/ai-models/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Safe GGUF v2/v3 parser & executable blocker | `ggufValidator.ts` (`parseAndValidateGguf`) | `AiModelManagerPolicy.validateMagicBytes` / `validateFileName` | **Verified (Web) / Uncompiled (Android)** | Blocks ELF/MZ/DEX/ZIP/PT/pickle/`#!`/PDF, traversal, unsafe extensions, and overflowing tensor offsets. |
+| Shared validation/install pipeline | `validateAndInstallModelBytes` (`modelPipeline.ts`) | `storageKeyFor`, `IMPORT_HEADROOM_MULTIPLIER` | **Verified (Web) / Uncompiled (Android)** | Identical checks for manual import AND in-app downloads; SHA-256 constant-time verify & duplicate prevention. |
+| Manual import, lifecycle & health checks | `AiModelHubModal.tsx` (`Installed` tab) | `canActivate` | **Verified (Web)** | File picker, optional expected SHA-256, progress/cancel, activate, switch, replace, restore prev, health check, explicit delete confirm. |
+| AI Model Hub discovery, filters & compare | `modelCatalog.ts` (11 models), `Discover` & `Recommended` tabs | `ALLOWED_HOSTS`, `estimateRuntimeRamMb` | **Verified (Web)** | Search/filter/side-by-side compare (up to 3), device RAM+KV-cache profiling (`low-resource` / `balanced` / `performance`). |
+| Opt-in resumable download manager | `AIModelDownloadManager` (`Range`, cancel, retry) | `DownloadStatus`, `validateDownloadUrl` | **Verified (Web unit tests) / Uncompiled (Android)** | `networkDiscoveryEnabled` defaults strictly to **`false`**. Partial/corrupt downloads are never installed. |
+| Strict offline-first privacy & zero cloud AI | Default-off toggle, HTTPS allowlist, zero API tokens | `networkDiscoveryEnabled = false` | **Verified (Web)** | Downloading is the only optional network action; zero documents ever leave the device. |
+| Native `llama.cpp` inference execution | Metadata/registry management only | Deferred to `:ai` native process | **Not Implemented (CI/Device Req.)** | Disclosed honestly in UI (`OfflineAiPanel`) and `PC-022_MODEL_MANAGER_AND_HUB.md`. |
+
+---
+
+## 23. Offline AI Assistant (PC-023)
+
+**Location:** `src/ai/promptGuard.ts`, `src/ai/localRag.ts`, `src/ai/documentContextExtractor.ts`, `src/ai/assistantEngine.ts`, `src/components/OfflineAiPanel.tsx`, `src/components/PdfViewer.tsx`, `src/components/ToolsView.tsx`, `src/App.tsx`, `tests/offlineAiAssistant.test.ts`, `apps/pdfcraft-android/android/feature/assistant/`, `docs/ai/PC-023_OFFLINE_AI_ASSISTANT.md`, `docs/audit/PC-023_VERIFICATION_REPORT.md`  
+**Status:** **Verified (Web Companion — 163/163 tests pass, 594 assertions, 0 vulnerabilities, offline Chromium verified)** (zero new npm dependencies, zero external network calls). Android Kotlin policy mirror written (`io.github.dikshant363.pdfcraft.feature.assistant`); Gradle execution & native `llama.cpp` generation remain `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/assistant/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| All 14 local document tasks | `assistantEngine.ts`, `OfflineAiPanel.tsx` | Planned `:ai` engine binding | **Verified (Web)** | Ask, Summarize, Explain, Dates/Names, Tasks, Study Notes, Flashcards, Quiz, Translate (Hindi gloss `बजट` verified offline; honest neural limit), Compare, Sheet Data, Semantic Search, Draft, Suggest Redactions. |
+| Local embeddings, hybrid RAG & offline PDF fallback | `localRag.ts`, `documentContextExtractor.ts` | `filterChunksByDocumentKey`, `verifyCitations` | **Verified (Web) / Uncompiled (Android)** | Strict `documentKey` isolation (including `''`), `[S#]` citation verifier, context-token budgeting, PC-018 codec extraction (`.odt`/`.ods`/`.odp`/`.epub`/`.rtf`/`.xml`), and pure-JS PDF stream fallback when `pdf.worker.mjs` fails offline. |
+| Prompt-injection defense & framing | `promptGuard.ts` (nonce fences, sanitizer) | `detectPromptInjection`, `sanitizeUntrustedText` | **Verified (Web) / Uncompiled (Android)** | Neutralizes zero-width/bidi smuggling Unicode, `<|im_start|>`, `[INST]`, `<<SYS>>`, forged fences, override/exfil phrases, and `compare` diffs; surfaces amber warning banner. |
+| Streaming, cancel, model selection & responsive UI | `AbortSignal`, `onToken`, PC-022 selector | Planned `:ai` streaming bridge | **Verified (Web)** | Single DOM mount (`selectCount: 1`), `0` overflow at `1440×900` / `768×1024` / `390×844`, non-overlapping zoom pill (`absolute right-4 bottom-3`), capture-phase `Escape` priority. |
+| Zero auto-modification & full secret masking | Masked checklist + confirmation modal | `requiresUserConfirmationBeforeMutation` | **Verified (Web) / Uncompiled (Android)** | Full masking for `api-secret` (`••••••••`) & `password=...` (`password=••••••••`) with zero leaked tail; explicit `alertdialog` confirmation required. |
+| Offline-mode & privacy regression tests | `tests/offlineAiAssistant.test.ts` (14 tests) | `OfflineAssistantPolicyTest.kt` (5 tests) | **Verified (Web) / Uncompiled (Android)** | Asserts `fetchCalls === 0`, zero cross-doc leak, zero-width & diff injection caught, offline PDF fallback, full secret masking, cancellation. |
+
+**Known Limitations (PC-023):**
+- Web runtime executes deterministically from the active PC-022 model's context length/identity; real ARM64 GGUF neural generation & translation require native Android `llama.cpp` (`:ai`).
+- Cold-offline `pdf.worker.mjs` logs 1 `ERR_INTERNET_DISCONNECTED` in dev mode (AI extraction recovers via pure-JS fallback).
+- `AiModelHubModal` lacks `Escape` dismissal; `semantic-search` does not yet apply PC-006 `searchPrivacy` exclusions.
+- Home importer rejects raw `.txt` files (`is not supported yet`); PDF/Office/PC-018 formats import directly.
+
+---
+
+## 24. User-Managed Document Synchronization (PC-024)
+
+**Location:** `src/sync/syncTypes.ts`, `src/sync/syncSecurity.ts`, `src/sync/syncProviders.ts`, `src/sync/syncEngine.ts`, `src/sync/syncStorageBridge.ts`, `src/components/SyncManagerModal.tsx`, `src/components/ToolsView.tsx`, `src/components/SettingsView.tsx`, `src/App.tsx`, `tests/documentSync.test.ts`, `apps/pdfcraft-android/android/feature/sync/`, `docs/sync/PC-024_USER_MANAGED_SYNC.md`  
+**Status:** **Verified (Web Companion — 171/171 tests pass, 666 assertions, 0 new npm dependencies, live Chromium verified)** (`1440×900`, `768×1024`, `390×844`: `0` overflow, `0` console errors/warnings, `0` page errors, `0` external requests). Android Kotlin policy mirror written (`feature/sync/SyncEnginePolicy.kt`); Gradle/WorkManager/Keystore execution & live remote WebDAV/OAuth exchange remain `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/sync/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Local-only default & explicit upload authorization | `createDefaultSyncConfig()` (`enabled: false`, `uploadAuthorized: false`), `executeDocumentSync` | `canUpload` | **Verified (Web) / Uncompiled (Android)** | Zero mandatory cloud; refuses sync completely when disabled and blocks uploads unless explicitly authorized. |
+| AI model & Digital ID hard blocklist | `isForbiddenForSync()` | `isForbiddenForSync` | **Verified (Web) / Uncompiled (Android)** | Never syncs `.gguf`/`.ggml`/`.onnx`/`.rten`/`.safetensors`/`.pt`/`.traineddata`/`.pcocr`, `.p12`/`.pfx`/`.pem`/`.key`/`.pcvault`, or temp/journal files. |
+| Provider abstraction & auth flows | `LocalFolderSyncProvider`, `WebDavSyncProvider`, OAuth PKCE `S256` URL builders (`Google Drive`, `Dropbox`, `OneDrive`) | `SyncEnginePolicy.kt` | **Verified (Web) / Uncompiled (Android)** | Zero bundled client secrets; fixed draft provider selection (`providerDraft`) in `SyncManagerModal.tsx` so WebDAV/Nextcloud inputs show immediately before validation on Save. |
+| Upload, download, manual & optional scheduled sync | `syncEngine.ts`, `isScheduledSyncDue` | Planned WorkManager `UNMETERED` | **Verified (Web) / Uncompiled (Android)** | Verified live upload of `pc024_sync_test.pdf`; supports `manual`/`15m`/`1h`/`6h` + `wifiOnly` toggle. |
+| 3-way conflict detection, resolution & versioning | `planSyncOperations`, `resolveSyncConflict`, capped version snapshots (10/file) | `decideSyncAction` | **Verified (Web) / Uncompiled (Android)** | Never overwrites diverged docs silently; supports `keep-local`, `keep-remote`, and `keep-both` conflict sibling copies. |
+| Interrupted-sync recovery, retry & integrity check | Write-ahead `SyncJournalEntry`, bounded exponential retry, SHA-256 verification | `isValidHttpsRemote` | **Verified (Web) / Uncompiled (Android)** | Preserves journal on SHA-256 mismatch or `503` failure; handles WebDAV `If-Match` `412` as conflict; rejects XXE/DTD XML & cleartext HTTP/SSRF. |
+
+**Known Limitations (PC-024):**
+- Remote WebDAV servers accessed from a browser require CORS headers (native Android OkHttp has no CORS limitation).
+- Google Drive, Dropbox, and OneDrive adapters provide `S256` PKCE authorization URL contracts without bundled OAuth client secrets; live token exchange runs on native Android builds with a user/build-supplied public Client ID.
+- On Web, Local Folder sync uses an IndexedDB vault fallback when the OS `showDirectoryPicker` API is not used.
+
+---
+
+## 25. Local Backup & Recovery (PC-025)
+
+**Location:** `src/backup/backupTypes.ts`, `src/backup/backupCodec.ts`, `src/backup/backupStorageBridge.ts`, `src/components/BackupRecoveryModal.tsx`, `src/components/ToolsView.tsx`, `src/components/SettingsView.tsx`, `src/App.tsx`, `tests/backupAndRecovery.test.ts`, `apps/pdfcraft-android/android/feature/backup/`, `docs/backup/PC-025_BACKUP_AND_RECOVERY.md`, `docs/audit/PC-025_VERIFICATION_REPORT.md`  
+**Status:** **Verified (Web Companion — 177/177 tests pass, 741 assertions, 0 vulnerabilities, 0 new npm dependencies, offline Chromium verified)** (`1440×900`, `768×1024`, `390×844`: `0` overflow, `tabClip: 0`, `pageErrors: []`, `consoleErrors: []`, `externalReqs: []`). Android Kotlin policy mirror updated (`feature/backup/BackupRecoveryPolicy.kt`); Gradle/SAF/Keystore & Rust targets remain `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/backup/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| User-selected destination & SAF permissions | `pickSafLikeBackupDirectory`, `assertDestinationWritable` | `isDestinationWritable` | **Verified (Web) / Uncompiled (Android)** | Explicit `granted`/`revoked`/`needs_regrant`/`unavailable` states; local vault & `.pcbak` download fallbacks. Zero PdfCraft cloud. |
+| Granular scopes & optional model-file opt-in | `BackupScopeSelection`, `BackupRecoveryModal.tsx` | `isAllowedModelFile` | **Verified (Web) / Uncompiled (Android)** | Backs up documents, metadata/annotations/history/search index, settings, user-selected model metadata (default off), and optional model weights (strict explicit opt-in). |
+| Encrypted `.pcbak` archives & secret/exec blocklist | `createBackupArchive` (`PBKDF2-SHA256` 200k + `AES-256-GCM`) | `isBlockedFromBackup`, `isValidKdfIterations` | **Verified (Web) / Uncompiled (Android)** | Default-on encryption with AAD binding & strength meter; blocks `.p12`/`.pfx`/`.pem`/`.key`/`.pcvault`/executables. Ephemeral passphrases cleared on modal close. |
+| Integrity checks, partial corruption & versioning | `inspectBackupArchive` (`archiveSha256Hex`, CRC-32, `checksums.json` + manifest hashes) | `isValidEntryPath` | **Verified (Web) / Uncompiled (Android)** | Binds metadata/settings/model-metadata/annotation hashes directly in `manifest.json` so tampering is caught even without `checksums.json`; evicts pruned vault archive blobs. |
+| Restore preview, selective restore & conflict safety | `buildRestorePreview`, `executeSelectiveRestore`, `sanitizeJsonObject` | `canRestoreItem`, `isValidModelStorageKey`, `canRestoreModelFile` | **Verified (Web) / Uncompiled (Android)** | Defaults strictly to `keep-both` (`skip` for settings); `replace` blocked unless `explicitOverwriteConfirmed === true` (including model files); strips `__proto__`/`constructor`/`prototype`; merges `docsMeta` non-destructively; routes extended non-PDF formats safely. |
+| Interrupted operation recovery & responsive UI | Write-ahead `BackupJournalEntry`, `AbortSignal`, 4-tab modal | Planned WorkManager parity | **Verified (Web)** | Preserves untouched docs on cancel/failure; verified offline Chromium creation/decryption/restore and mobile `390px` tabs (`tabClip: 0`), `Escape` closes cleanly. |
+
+**Known Limitations (PC-025):**
+- Browser IndexedDB vault caps practical backup archives safely (512 MiB codec limit / 256 MiB model blob cap); multi-GB AI model file streaming runs via native Android `ContentResolver` + SAF.
+- When `showDirectoryPicker` is unavailable (non-Chromium / mobile browsers), Web falls back cleanly to local vault storage + portable `.pcbak` downloads.
+- In Vite dev mode, opening a newly restored PDF while cold-offline logs 1 `ERR_INTERNET_DISCONNECTED` for the lazy `pdf.worker.mjs` dynamic import (backup/restore itself works fully offline).
+
+---
+
+## 26. Professional PdfCraft Tools (PC-026)
+
+**Location:** `src/pro/proToolsTypes.ts`, `src/pro/proToolsEngine.ts`, `src/components/ProfessionalToolkitModal.tsx`, `src/components/ToolsView.tsx`, `src/App.tsx`, `tests/proToolkit.test.ts`, `apps/pdfcraft-android/android/feature/pro/`, `docs/pro/PC-026_PROFESSIONAL_TOOLS.md`  
+**Status:** **Verified (Web Companion — 7/7 PC-026 suites, 68 assertions; 177/177 prior suites pass across 20 files; 0 new npm dependencies; live Chromium verified)** (`1440×900`, `768×1024`, `390×844`: `overflow: false`, `dialogOverflow: false`, `closedOnEsc: true`, `pageErrors: []`, `consoleErrors: []`, `consoleWarnings: []`, `externalReqs: []`). Android Kotlin policy mirror written (`feature/pro/ProToolkitPolicy.kt` + test); Gradle/Android SDK and Rust targets remain `NOT RUNNABLE` here.
+
+| Capability | Web Implementation (`src/`) | Android Policy (`feature/pro/`) | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Organize (`Merge`, `Split`, `Batch rename`, `Images to PDF`) | `ProfessionalToolkitModal.tsx`, `planBatchRename`, `CombineModal` handoff | `validateSafeFileName` | **Verified (Web) / Uncompiled (Android)** | Safe filename validation, Windows reserved name & traversal blocking, collision auto-numbering, confirmation & `undoMap`. |
+| Optimize (`Compress`, `Batch convert`, `PDF to images`, `Watermarks`, `Page numbering`) | `applyProWatermarkCore`, `applyProPageNumbersCore`, modal handoffs | Planned Compose/Rust binding | **Verified (Web)** | WinAnsi-safe text, clamped size/opacity/angle/margin, optional `pageRange`, `skipFirstPage`. Copy-only save behavior. |
+| Metadata cleanup | `inspectPdfMetadataCore`, `cleanPdfMetadataCore` | Destructive confirmation gate | **Verified (Web) / Uncompiled (Android)** | Strips Info dict + trailer pointer, XMP `/Metadata`, `/PieceInfo`, JS/Launch, embedded files, optional `/Annots`; enforces `confirmedDestructive` and verifies `verifiedClean` on re-parse. |
+| Password protection & Local backup/restore | Reuses `encryptPdfWithPassword` (`.pcvault`) & `BackupRecoveryModal` handoff | Reuses PC-011 / PC-025 policies | **Verified (Web)** | Strength meter, ephemeral passwords cleared on close, zero silent overwrites. |
+| Verified irreversible redaction | `redactPdfContentCore` (`content-scrub` & `rasterize-pages`) | Redaction confirmation gate | **Verified (Web) / Uncompiled (Android)** | Enforces `confirmedIrreversible`. `content-scrub` rewrites literal `(...)` & hex `<...>` stream strings, `/Annots`, Info dict & XMP, then re-scans output (`verifiedClean`). `rasterize-pages` rebuilds in fresh `PDFDocument.create()` so zero orphaned objects survive. |
+| PDF/A check & best-effort prepare | `inspectPdfAComplianceCore`, `preparePdfABestEffortCore` | Honest PDF/A status mirror | **Verified (Web) / Uncompiled (Android)** | Audits encryption, JS/Launch, XMP `pdfaid`, `/OutputIntents`, font embedding, attachments. Strips JS/Launch & writes clean XMP `PDF/A-2b`; honestly keeps `canClaimFullCertification = false` (no veraPDF/full font subsetting in pure TS). |
+| Document comparison & Accessibility check | `DocumentCompareModal` handoff, `auditPdfAccessibilityCore` | Accessibility scoring mirror | **Verified (Web) / Uncompiled (Android)** | Weighted `0–100` structural audit (`/MarkInfo`, `/StructTreeRoot`, `/Lang`, `/Title`, scanned-page OCR hint, `/Alt`, `/Contents`/`/TU`, `/Outlines` on 4+ pages). |
+
+**Known Limitations (PC-026):**
+- Android Gradle (`java`/`javac`/`gradle`/`adb`) and Rust (`rustc`/`cargo`) toolchains are unavailable in this container (`NOT RUNNABLE`).
+- Pure-TypeScript PDF/A preparation does not run veraPDF validation or automatic font subset embedding, so `canClaimFullCertification` remains `false`.
+- Text-only `content-scrub` removes matching literal/hex stream strings, annotations, metadata, and raw bytes; image-embedded text on scanned pages requires `rasterize-pages` (or PC-020 OCR first).
+
+---
+
+## 27. Complete Security & Privacy Audit (PC-027)
+
+**Location:** `docs/audit/PC-027_SECURITY_PRIVACY_AUDIT.md`, `walkthrough.md`, `tests/securityAuditRegression.test.ts`, hardened modules in `src/sync/`, `src/docx/`, `src/formats/`, `src/ai/`, `src/security/`, `src/lib/pdfEngine.ts`, and Android Kotlin mirrors (`SyncEnginePolicy.kt`, `AiModelManagerPolicy.kt`, `OfflineAssistantPolicy.kt`)  
+**Status:** **Verified (Web Companion — 14 findings fixed, 16/16 new regression tests pass, `bun audit` 0 vulnerabilities across 179 packages, `compile_applet` & `lint_applet` pass)**
+
+| Audit Pillar | Result | Key Controls / Fixes Verified |
+| :--- | :--- | :--- |
+| Cloud AI / hidden downloads / unauthorized uploads | **Verified Clean** | Default-off AI discovery (`false`) and local-only sync (`enabled: false`, `uploadAuthorized: false`); hard blocklist for models, OCR packs, keys & `.pcvault`. |
+| Sync SSRF, redirects, integrity & OAuth PKCE | **Hardened & Verified** | IPv6-mapped IPv4, link-local, ULA, unspecified & trailing-dot blocking; `redirect: 'manual'`; constant-time `SHA-256` header check; `PROPFIND` safe decoding & byte caps; PKCE `state >= 16` & HTTPS/loopback redirects. |
+| Archive & format parsing (OPC, EPUB, ODF) | **Hardened & Verified** | Case-insensitive XML/XXE, EPUB DRM, and ODF manifest encryption lookups; single/double-quoted relationship & DRM attribute handling. |
+| AI model hub, GGUF validator & prompt guard | **Hardened & Verified** | URL credential/port/trailing-dot/`[::1]` blocking; post-redirect allowlist check; download byte caps; strict `.gguf` allowlist; crypto-random nonces & sanitized `refId`/`location`. |
+| Cryptography, Digital IDs & PDF engine | **Hardened & Verified** | PBKDF2 iteration & salt/IV/ciphertext bounds on ID import; constant-time AAD check & metadata bounds on `.pcvault`; removed silent CMS signer cert fallback; pure in-memory image data-URL parser (zero `fetch()` in `pdfEngine.ts`). |
+| Logs, secrets & dependency vulnerabilities | **Verified Clean** | `0` `console.*` calls in `src/`; expanded secret redaction (`X-API-Key`, `refresh_token`, `api_key`); `bun audit` 0 vulns (179 packages). |
+| Android Gradle & Rust CI checks | **`NOT RUNNABLE`** | Policy mirrors updated (`SyncEnginePolicy.kt`, `AiModelManagerPolicy.kt`, `OfflineAssistantPolicy.kt`); JDK/Gradle/Rust toolchains absent in this container. |
+
+---
+
+## 28. Complete Quality Assurance & Release Readiness (PC-028)
+
+**Location:** `docs/audit/PC-028_QUALITY_ASSURANCE_REPORT.md`, `tests/pc028QaMatrix.test.ts`, `tests/pc028PerformanceBench.ts`, defensive fix in `src/pptx/pptxCodec.ts`  
+**Status:** **Verified on Web Companion (`211/211` tests, `929` assertions across 23 files; `compile_applet` & `lint_applet` pass; live Chromium UI/a11y pass). Native Android/Rust/Hardware items remain honestly `NOT RUNNABLE` here.**
+
+| QA Area | Status | Actual Result |
+| :--- | :--- | :--- |
+| Document & format matrix (12 required types) | **PASS (Web)** | Complex PDF, `.pcvault` PDF, PAdES-B-B signed PDF, AcroForm PDF, DOCX (`100%`), XLSX (`100%`), PPTX (`100%`), CSV, Markdown, HTML, scanned OCR, and corrupted/malformed inputs all pass in `tests/pc028QaMatrix.test.ts`. |
+| Performance & memory benchmark | **MEASURED (Web/TS)** | Chromium startup `545 ms` DCL / `549 ms` load, `31.57 MiB` heap; 50-page PDF open `322.67 ms` (earlier run `111.27 ms`), DOCX→PDF `168.45 ms`, XLSX→PDF `102.18 ms`, PPTX→PDF `20.66 ms`, local RAG+guard `7.99 ms`. |
+| Live Accessibility & Responsive UI | **PASS (Web)** | `lang="en"`, `h1=1`, landmarks present, `32/32` buttons labeled, `2/2` inputs labeled, `2/2` images with `alt`, `0` console errors/warnings, `0` horizontal overflow at `1440×900`, `1024×768`, `768×1024`, `390×844`. |
+| Confirmed regression fixed | **FIXED** | Added `obj.name \|\| 'Picture'` fallback in `src/pptx/pptxCodec.ts:985` to prevent `escapeXml(undefined)` crash. |
+| Kotlin, Compose UI, Rust, FFI, Instrumentation, Device Matrix, native tok/s & battery | **`NOT RUNNABLE`** | `cargo`/`rustc`/`java`/`gradle`/`adb`/`kotlinc` absent in container; never marked as passed. |
+
+---
+
+## 29. Production Distribution Preparation (PC-029)
+
+**Location:** `docs/release/PC-029_PRODUCTION_DISTRIBUTION.md`, `docs/release/PLAY_STORE_AND_PRIVACY.md`, `docs/release/FDROID_RECIPE.yml`, `docs/release/RELEASE_CHECKLIST.md`, hardened `.gitignore`  
+**Status:** **Release Package Ready (Web Companion verified & checksummed; zero secrets committed; nothing published or uploaded). Native Android/Rust binaries remain `NOT RUNNABLE` here.**
+
+| Distribution Area | Status | Details |
+| :--- | :--- | :--- |
+| Distribution tracks | **Documented (3 tracks)** | Separate compliant processes for **Google Play Store** (`play`/`full`), **F-Droid** (`foss` — zero `INTERNET` permission, reproducible build recipe), and **GitHub Releases** (`github`/`foss` — signed artifacts + `SHA256SUMS.txt`). |
+| Web production artifact (`dist/`) | **Verified & Checksummed** | `npm run build` (`tsc --noEmit && vite build`) succeeded in `6.96s` with **0 errors**. Exact SHA-256 hashes recorded for all 12 output files in `PC-029_PRODUCTION_DISTRIBUTION.md`. |
+| Secret hygiene & publishing guard | **Verified Clean** | Repository scan found zero signing credentials (`*.jks`, `*.keystore`, `*.p12`, `*.pfx`, `*.pem`, `*.key`, `keystore.properties`, `local.properties`). `.gitignore` hardened to block keystores and binaries (`*.apk`, `*.aab`). No release was published or uploaded. |
+| Play Store privacy, Data Safety & permissions | **Drafted** | Listing copy, permissions justification matrix (zero broad storage permissions, `INTERNET` omitted in `foss`, pending `POST_NOTIFICATIONS` `SEC-03`), Data Safety declaration draft, and icon/screenshot checklist in `PLAY_STORE_AND_PRIVACY.md`. |
+| F-Droid reproducibility | **Drafted (CI-pending)** | `FDROID_RECIPE.yml` targets `io.github.dikshant363.pdfcraft` `0.18.0` (`versionCode: 1800`) with pinned Rust `1.95`, `SOURCE_DATE_EPOCH`, `--remap-path-prefix`, and `cargo ndk --release --locked` (placeholder commit SHA to pin on tag). |
+| Native Android `.aab`/`.apk`, Rust `.so`, signing & CI checks | **`NOT RUNNABLE`** | `app/build.gradle.kts` & `AndroidManifest.xml` live outside this companion repo; `cargo`/`rustc`/`java`/`gradle`/`adb` absent here. `uniffi` `MPL-2.0` `deny.toml` exception, `rsa` pre-release review, `SEC-03` manifest check, and 16 KB ELF alignment remain release-CI blockers. |
+
+---
+
+## 30. Complete Workstation Integration (PC-030)
+
+**Location:** `docs/release/PC-030_WORKSTATION_INTEGRATION_REPORT.md`, `src/components/AppErrorBoundary.tsx`, `tests/workstationIntegration.test.ts`, unified routing/saving/Escape/AI-panel wiring across `src/App.tsx`, `src/document/workspaceRouter.ts`, `src/library/localLibrary.ts`, `src/components/ExtendedDocumentWorkspace.tsx`, `src/components/SharedWorkspaceBar.tsx`, `src/components/AiModelHubModal.tsx`, `src/components/SettingsView.tsx`, and `src/components/HomeView.tsx`  
+**Status:** **Connected (Web Companion — all 19 areas unified, `218/218` tests & `1,066` assertions pass, `compile_applet` & `lint_applet` pass, live Chromium checks pass). Android/Rust modules remain honestly classified as Partially Connected (Staged) or Disconnected (External Repo).**
+
+| Integration Check | Result | Notes |
+| :--- | :--- | :--- |
+| Duplicate & dead code cleanup | **Connected & Cleaned** | Deleted unused `BottomNav.tsx`, `FilesView.tsx`, `SearchView.tsx`; removed unreachable `SettingsModal` mount in `App.tsx`; unified `inferFormatFromName` aliases, `extractSearchableText`, `storeDocumentByRoute`, and `getMimeTypeForFormat`. |
+| 19-format routing & picker `accept` | **Connected** | `App.tsx` uses `SUPPORTED_OPEN_ACCEPT`; `txt`, `csv`, `markdown`, and `html` route to safe inert `ExtendedDocumentWorkspace` preview instead of falling through to `<PdfViewer>`. |
+| Shared error handling & `Escape` lifecycle | **Connected** | Added local-only `AppErrorBoundary` in `main.tsx`; fixed `App.tsx` `Escape` ordering across all modals + `OfflineAiPanel`; added capture-phase `Escape` to `AiModelHubModal`. |
+| Cross-workspace AI, Settings & Tablet/Phone nav | **Connected** | Added `Assistant` toggle in `SharedWorkspaceBar` across all document types; linked AI Model Hub from `SettingsView` alongside Sync & Backup; fixed `HomeView` Quick tools wrapping at `768×1024`; accurate soft-delete copy. |
+| Local-only & zero accidental cloud | **Verified Clean** | Default-off AI discovery (`false`), default-off Sync (`enabled: false`, `uploadAuthorized: false`, `local-folder`), default-off content index (`false`), zero external runtime requests. |
+| Android Gradle app shell & native Rust `.so` | **Partially Connected / Disconnected** | Kotlin policies staged under `apps/pdfcraft-android/android/`; `app/build.gradle.kts`, `AndroidManifest.xml`, `MainActivity.kt`, and native toolchains live in the external release host (`NOT RUNNABLE` here). |
+
+---
+
+## 31. Final Product & Engineering Audit (PC-031)
+
+**Reports Created (`docs/audit/`):** `FINAL_PRODUCT_AUDIT.md`, `FINAL_TEST_REPORT.md`, `SECURITY_AND_PRIVACY_REPORT.md`, `RELEASE_READINESS.md`, `KNOWN_LIMITATIONS.md`, `NEXT_VERSION_ROADMAP.md`  
+**Verdict:** **Web Companion verified as a strong beta baseline (`218/218` tests, `1,066` assertions, `0` CVEs, `0` TS errors, `0` console errors, `0` outbound requests on load). Native Android / Play Store / F-Droid / GitHub Releases remain NOT PRODUCTION-READY (BLOCKED pending external Rust/Android repository, CI builds, compliance sign-offs, and device evidence). Nothing published or pushed.**
+
+| Audit Finding | Status | Details |
+| :--- | :--- | :--- |
+| Independent build, test & dependency rerun | **PASS (Web)** | `bun test` (`218/218`, `3.75s`), `bun run build` (`0` errors, `6.6M` `dist/` checksummed), `bun audit` (`0` vulns / `179` pkgs), live Chromium (`599 ms` DCL / `605 ms` load, `29.75 MiB` heap, `externalHosts: []`, `h1=1`, `0` unlabeled buttons). |
+| Security & privacy check | **0 Critical/High** | `0` DOM/eval sinks, `0` hardcoded secrets, `0` `console.*` calls, strict sandbox/ZIP/SSRF/prompt-guard controls. **Open hardening:** `0/11` curated AI model entries carry pinned `expectedSha256`; `modelPipeline.ts` lacks `redirect: 'manual'`; `syncSecurity.ts` has `noncrypto-*` fallback when `crypto.subtle` is absent. |
+| Capability, performance & governance gaps | **Documented** | `capabilities.ts` lists `nativeEditing: 'full'` on text formats while `ExtendedDocumentWorkspace.tsx` is read-only preview/export; single JS chunk `3,021.64 kB` (`800.37 kB` gzip) with zero `React.lazy`; 5 UI files >1,750 lines (`App.tsx` `2,341`); `ATTRIBUTION.toml` & `ATTRIBUTION.md` absent from this companion repo root. |
+| Native Android / Rust / Hardware / Interop gates | **BLOCKED (`NOT RUNNABLE`)** | `crates/`, `app/build.gradle.kts`, `AndroidManifest.xml`, `cargo`, `rustc`, `java`, `gradle`, `adb`, `kotlinc` absent here; cross-vendor Office/PDF-A/PAdES interop and real Indic OCR remain unexecuted. |
+
 

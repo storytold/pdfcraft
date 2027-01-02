@@ -426,18 +426,20 @@ export async function readOpcZip(
     if (isMacroPart(name)) {
       macroEntries.push(name);
     }
-    if (name.endsWith('.xml') || name.endsWith('.rels')) {
+    const lowerName = name.toLowerCase();
+    if (lowerName.endsWith('.xml') || lowerName.endsWith('.rels')) {
       const xml = decodeUtf8(data);
       assertSafeXml(xml, name);
-      if (name.endsWith('.rels')) {
+      if (lowerName.endsWith('.rels')) {
         const relTagRegex = /<Relationship\b([^>]*?)\/?>/gi;
         let m: RegExpExecArray | null;
         while ((m = relTagRegex.exec(xml)) !== null) {
           const attrs = m[1] ?? '';
-          if (/TargetMode\s*=\s*"External"/i.test(attrs)) {
-            const targetMatch = /Target\s*=\s*"([^"]+)"/i.exec(attrs);
-            if (targetMatch) {
-              externalTargets.push(unescapeXml(targetMatch[1]!));
+          if (/TargetMode\s*=\s*(?:"External"|'External')/i.test(attrs)) {
+            const targetMatch = /Target\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+            const rawTarget = targetMatch?.[1] ?? targetMatch?.[2];
+            if (rawTarget) {
+              externalTargets.push(unescapeXml(rawTarget));
             }
           }
         }

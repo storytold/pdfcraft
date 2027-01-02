@@ -263,11 +263,27 @@ export async function decryptPdfWithPassword(
     throw new Error('Encrypted PDF envelope has invalid KDF iteration count.');
   }
 
+  if (
+    typeof envelope.originalName !== 'string' ||
+    envelope.originalName.length > 256 ||
+    typeof envelope.permissionsRaw !== 'number' ||
+    !Number.isInteger(envelope.permissionsRaw) ||
+    typeof envelope.aadSha256Hex !== 'string' ||
+    !/^[a-fA-F0-9]{64}$/.test(envelope.aadSha256Hex)
+  ) {
+    throw new Error('Encrypted PDF envelope metadata fields are invalid.');
+  }
+
   const subtle = getSubtle();
   const aadStr = `${envelope.originalName}|${envelope.permissionsRaw}|${envelope.iterations}`;
   const aadBytes = new TextEncoder().encode(aadStr);
   const aadHash = bytesToHex(new Uint8Array(await subtle.digest('SHA-256', aadBytes)), true);
-  if (aadHash !== envelope.aadSha256Hex) {
+  const expectedAad = envelope.aadSha256Hex.toUpperCase();
+  let aadDiff = aadHash.length ^ expectedAad.length;
+  for (let i = 0; i < Math.min(aadHash.length, expectedAad.length); i++) {
+    aadDiff |= aadHash.charCodeAt(i) ^ expectedAad.charCodeAt(i);
+  }
+  if (aadDiff !== 0) {
     throw new Error('Envelope metadata integrity check failed (permissions or filename tampered).');
   }
 

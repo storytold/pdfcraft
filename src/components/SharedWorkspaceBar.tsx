@@ -11,6 +11,7 @@ import {
   Loader2,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
@@ -65,6 +66,8 @@ export interface SharedWorkspaceBarProps {
   onOpenCompare: (doc: StoredDocMeta) => void;
   onOpenInfo: (doc: StoredDocMeta) => void;
   onOpenJobs: () => void;
+  aiOpen?: boolean;
+  onToggleAi?: () => void;
 }
 
 /**
@@ -80,6 +83,8 @@ export function SharedWorkspaceBar({
   onOpenCompare,
   onOpenInfo,
   onOpenJobs,
+  aiOpen = false,
+  onToggleAi,
 }: SharedWorkspaceBarProps) {
   const activeFormat = resolveDocFormat(activeDoc);
   const route = getWorkspaceForFormat(activeFormat);
@@ -272,6 +277,23 @@ export function SharedWorkspaceBar({
           <FileDiff size={13} />
           <span className="hidden sm:inline">Compare</span>
         </button>
+
+        {onToggleAi && (
+          <button
+            type="button"
+            onClick={onToggleAi}
+            aria-pressed={aiOpen}
+            aria-label="Toggle local assistant panel"
+            className={`flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium whitespace-nowrap ${
+              aiOpen
+                ? 'bg-[var(--pc-accent-soft)] text-[var(--pc-accent)]'
+                : 'text-[var(--pc-text)] hover:bg-[var(--pc-pressed)]'
+            }`}
+          >
+            <Sparkles size={13} />
+            <span className="hidden sm:inline">Assistant</span>
+          </button>
+        )}
 
         <button
           type="button"

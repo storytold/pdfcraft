@@ -10,3 +10,13 @@ plan/
 # A craft-fonts checkout used as the optional CRAFT_FONTS_DIR build input (CI and releases put it here).
 /craft-fonts
 .claude/
+# Signing secrets and local machine configuration (never commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+local.properties
+*.apk
+*.aab
+

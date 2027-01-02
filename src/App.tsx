@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Sparkles, Upload } from 'lucide-react';
+import { Upload } from 'lucide-react';
 import type {
   AppPreferences,
   DocHistoryEvent,
@@ -18,6 +18,7 @@ import {
   loadHistoryEvents,
   loadPrefs,
   loadSearchIndex,
+  saveDocAnnotations,
   saveDocBytes,
   saveDocsMeta,
   saveHistoryEvents,
@@ -69,7 +70,6 @@ import {
   ExportModal,
   FileOptionsSheet,
   ProtectInfoModal,
-  SettingsModal,
 } from './components/ToolModals';
 import { DocumentScannerWorkspace } from './components/DocumentScannerWorkspace';
 import { OcrWorkspace } from './components/OcrWorkspace';
@@ -92,9 +92,17 @@ import {
 } from './components/SharedWorkspaceBar';
 import { UniversalConverterModal } from './components/UniversalConverterModal';
 import { ExtendedDocumentWorkspace } from './components/ExtendedDocumentWorkspace';
+import { AiModelHubModal } from './components/AiModelHubModal';
+import { SyncManagerModal } from './components/SyncManagerModal';
+import { BackupRecoveryModal } from './components/BackupRecoveryModal';
+import { ProfessionalToolkitModal } from './components/ProfessionalToolkitModal';
+import type { ProToolId } from './pro/proToolsTypes';
+import { loadAiModelState } from './ai/aiModelStorageBridge';
+import type { AIInstalledModelRecord } from './ai/aiModelTypes';
 import {
   InMemoryDocumentSource,
   OfficeDocumentAdapter,
+  SUPPORTED_OPEN_ACCEPT,
   classifyOpenError,
   getMimeTypeForFormat,
   sharedConversionQueue,
@@ -148,6 +156,47 @@ function normalizePrefs(raw: AppPreferences): AppPreferences {
   };
 }
 
+const TEXT_INDEX_DECODER = new TextDecoder('utf-8', { fatal: false });
+const INDEXABLE_TEXT_FORMATS = new Set(['txt', 'csv', 'markdown', 'html', 'tsv', 'xml', 'json']);
+
+async function extractSearchableText(fmt: string, bytes: Uint8Array): Promise<string> {
+  if (fmt === 'pdf') {
+    const pages = await extractPdfTexts(bytes);
+    return pages.join(' ');
+  }
+  if (fmt === 'docx') {
+    const parsed = await parseDocxBytes(bytes);
+    return extractDocxPlainText(parsed);
+  }
+  if (fmt === 'xlsx') {
+    const parsed = await parseXlsxBytes(bytes);
+    return extractWorkbookPlainText(parsed);
+  }
+  if (fmt === 'pptx') {
+    const parsed = await parsePptxBytes(bytes);
+    return extractPresentationPlainText(parsed);
+  }
+  if (INDEXABLE_TEXT_FORMATS.has(fmt)) {
+    return TEXT_INDEX_DECODER.decode(bytes).slice(0, 200_000);
+  }
+  return '';
+}
+
+const EXTENDED_WORKSPACE_FORMATS = new Set([
+  'rtf',
+  'odt',
+  'ods',
+  'odp',
+  'epub',
+  'xml',
+  'json',
+  'tsv',
+  'txt',
+  'csv',
+  'markdown',
+  'html',
+]);
+
 export default function App() {
   const [prefs, setPrefs] = useState<AppPreferences>(() => normalizePrefs(loadPrefs()));
   const [docs, setDocs] = useState<StoredDocMeta[]>(() => loadDocsMeta());
@@ -176,7 +225,6 @@ export default function App() {
   const dragDepthRef = useRef(0);
 
   // Modals & sheets
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createDocxOpen, setCreateDocxOpen] = useState(false);
   const [createXlsxOpen, setCreateXlsxOpen] = useState(false);
@@ -205,6 +253,25 @@ export default function App() {
     open: false,
     initialDoc: null,
   });
+  // PC-022 AI Model Hub state
+  const [modelHubOpen, setModelHubOpen] = useState(false);
+  const [syncManagerOpen, setSyncManagerOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [proToolkit, setProToolkit] = useState<{ open: boolean; tool: ProToolId }>({ open: false, tool: 'split' });
+  const [activeAiModel, setActiveAiModel] = useState<AIInstalledModelRecord | null>(null);
+  const [modelRefreshToken, setModelRefreshToken] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    loadAiModelState().then((st) => {
+      if (!active) return;
+      const found = st.models.find((m) => m.isActive && m.category === 'llm') ?? null;
+      setActiveAiModel(found);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const docsRef = useRef<StoredDocMeta[]>(docs);
   docsRef.current = docs;
@@ -291,34 +358,10 @@ export default function App() {
       let extracted = '';
       const fmt = doc.format || inferFormatFromName(doc.name);
       if (!isExcludedFromContentIndex(doc, privacy)) {
-        if (fmt === 'pdf') {
-          try {
-            const pages = await extractPdfTexts(bytes);
-            extracted = pages.join(' ');
-          } catch {
-            extracted = '';
-          }
-        } else if (fmt === 'docx') {
-          try {
-            const parsed = await parseDocxBytes(bytes);
-            extracted = extractDocxPlainText(parsed);
-          } catch {
-            extracted = '';
-          }
-        } else if (fmt === 'xlsx') {
-          try {
-            const parsed = await parseXlsxBytes(bytes);
-            extracted = extractWorkbookPlainText(parsed);
-          } catch {
-            extracted = '';
-          }
-        } else if (fmt === 'pptx') {
-          try {
-            const parsed = await parsePptxBytes(bytes);
-            extracted = extractPresentationPlainText(parsed);
-          } catch {
-            extracted = '';
-          }
+        try {
+          extracted = await extractSearchableText(fmt, bytes);
+        } catch {
+          extracted = '';
         }
       }
       const entry = buildSearchIndexEntry(doc, privacy, extracted);
@@ -542,6 +585,69 @@ export default function App() {
     [indexDocumentContentIfAllowed, prefs.searchPrivacy, recordEvent]
   );
 
+  const storeExtendedDoc = useCallback(
+    async (
+      name: string,
+      bytes: Uint8Array,
+      format: DocumentFormat,
+      openNow = false,
+      metaOverrides?: Partial<StoredDocMeta>
+    ): Promise<StoredDocMeta> => {
+      const id = createId();
+      await saveDocBytes(id, bytes);
+      const now = Date.now();
+      const meta = normalizeDocMeta({
+        id,
+        name,
+        size: bytes.byteLength,
+        pageCount: 1,
+        createdAt: now,
+        updatedAt: now,
+        openedAt: now,
+        starred: false,
+        favorite: false,
+        folder: 'Browser Storage',
+        localFolder: 'General',
+        format,
+        sourceKind: 'indexeddb',
+        permissionState: 'granted',
+        version: 1,
+        ...metaOverrides,
+      });
+      setDocs((prev) => [meta, ...prev]);
+      recordEvent(meta.id, meta.name, 'imported', `Imported ${format.toUpperCase()} document`);
+      void indexDocumentContentIfAllowed(meta, bytes, prefs.searchPrivacy);
+      if (openNow) setActiveDocId(meta.id);
+      return meta;
+    },
+    [indexDocumentContentIfAllowed, prefs.searchPrivacy, recordEvent]
+  );
+
+  const storeDocumentByRoute = useCallback(
+    async (
+      name: string,
+      bytes: Uint8Array,
+      openNow = false,
+      metaOverrides?: Partial<StoredDocMeta>
+    ): Promise<StoredDocMeta> => {
+      const route = resolveWorkspaceRoute(bytes, name);
+      if (route.workspace === 'docx-editor') {
+        return storeNewDocx(name, bytes, openNow, metaOverrides);
+      }
+      if (route.workspace === 'xlsx-editor') {
+        return storeNewXlsx(name, bytes, openNow, metaOverrides);
+      }
+      if (route.workspace === 'pptx-editor') {
+        return storeNewPptx(name, bytes, openNow, metaOverrides);
+      }
+      if (route.workspace === 'extended-preview') {
+        return storeExtendedDoc(name, bytes, route.format, openNow, metaOverrides);
+      }
+      return storeNewPdf(name, bytes, openNow ? 'open' : undefined, metaOverrides);
+    },
+    [storeExtendedDoc, storeNewDocx, storeNewPdf, storeNewPptx, storeNewXlsx]
+  );
+
   const openDoc = useCallback(
     (doc: StoredDocMeta, tool?: FileToolAction) => {
       if (!canAccessDocumentBytes(doc)) {
@@ -629,30 +735,8 @@ export default function App() {
             workingDocs.push(created);
             openedCount++;
           } else if (route.workspace === 'extended-preview') {
-            const extMeta = normalizeDocMeta({
-              id: createId(),
-              name: finalName,
-              size: bytes.byteLength,
-              pageCount: 1,
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-              openedAt: Date.now(),
-              starred: false,
-              favorite: false,
-              folder: 'Browser Storage',
-              localFolder: 'General',
-              format: route.format,
-              sourceKind: 'indexeddb',
-              permissionState: 'granted',
-              version: 1,
-            });
-            await saveDocBytes(extMeta.id, bytes);
+            const extMeta = await storeExtendedDoc(finalName, bytes, route.format, makeActive);
             workingDocs.push(extMeta);
-            setDocs((prev) => [extMeta, ...prev]);
-            if (makeActive) {
-              setActiveDocId(extMeta.id);
-            }
-            recordEvent(extMeta.id, extMeta.name, 'imported', `Imported ${route.format.toUpperCase()} document`);
             openedCount++;
           } else if (route.workspace === 'pdf-viewer') {
             const created = await storeNewPdf(finalName, bytes, makeActive ? tool : undefined);
@@ -698,7 +782,7 @@ export default function App() {
         setIsImporting(false);
       }
     },
-    [docs, showToast, storeNewDocx, storeNewPdf, storeNewPptx, storeNewXlsx]
+    [docs, showToast, storeExtendedDoc, storeNewDocx, storeNewPdf, storeNewPptx, storeNewXlsx]
   );
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -766,7 +850,13 @@ export default function App() {
         else if (historyTarget.open) setHistoryTarget({ open: false, doc: null });
         else if (privacyModalOpen) setPrivacyModalOpen(false);
         else if (batchMoveIds) setBatchMoveIds(null);
-        else if (settingsOpen) setSettingsOpen(false);
+        else if (modelHubOpen) {
+          setModelHubOpen(false);
+          setModelRefreshToken((n) => n + 1);
+        } else if (syncManagerOpen) setSyncManagerOpen(false);
+        else if (backupOpen) setBackupOpen(false);
+        else if (proToolkit.open) setProToolkit((s) => ({ ...s, open: false }));
+        else if (ocrState.open) setOcrState({ open: false, initialDoc: null });
         else if (createOpen) setCreateOpen(false);
         else if (createDocxOpen) setCreateDocxOpen(false);
         else if (createXlsxOpen) setCreateXlsxOpen(false);
@@ -784,6 +874,7 @@ export default function App() {
         else if (converterState.open) setConverterState({ open: false, initialDoc: null });
         else if (jobsDrawerOpen) setJobsDrawerOpen(false);
         else if (protectDoc) setProtectDoc(null);
+        else if (aiOpen) setAiOpen(false);
         else if (activeDocId) setActiveDocId(null);
         return;
       }
@@ -813,6 +904,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeDocId,
+    aiOpen,
+    backupOpen,
     batchMoveIds,
     combineOpen,
     compareDoc,
@@ -830,11 +923,14 @@ export default function App() {
     infoDoc,
     jobsDrawerOpen,
     menuDoc,
+    modelHubOpen,
+    ocrState.open,
     organizeDoc,
     privacyModalOpen,
+    proToolkit.open,
     protectDoc,
     scanOpen,
-    settingsOpen,
+    syncManagerOpen,
     triggerBrowse,
   ]);
 
@@ -1079,16 +1175,8 @@ export default function App() {
           showToast('Document bytes unavailable to share.');
           return;
         }
-        const mime =
-          doc.format === 'docx'
-            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-            : doc.format === 'xlsx'
-              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-              : doc.format === 'pptx'
-                ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-                : doc.format === 'txt'
-                  ? 'text/plain'
-                  : 'application/pdf';
+        const route = resolveWorkspaceRoute(bytes, doc.name);
+        const mime = getMimeTypeForFormat(route.format);
         const file = new File([bytes.slice()], doc.name, { type: mime });
         if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [file] })) {
           await navigator.share({ title: doc.name, files: [file] });
@@ -1207,23 +1295,11 @@ export default function App() {
         if (doc.deletedAt) continue;
         let text = '';
         const fmt = doc.format || inferFormatFromName(doc.name);
-        if (!isExcludedFromContentIndex(doc, prefs.searchPrivacy) && (fmt === 'pdf' || fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx')) {
+        if (!isExcludedFromContentIndex(doc, prefs.searchPrivacy)) {
           const bytes = await loadDocBytes(doc.id);
           if (bytes) {
             try {
-              if (fmt === 'pdf') {
-                const pages = await extractPdfTexts(bytes);
-                text = pages.join(' ');
-              } else if (fmt === 'docx') {
-                const parsed = await parseDocxBytes(bytes);
-                text = extractDocxPlainText(parsed);
-              } else if (fmt === 'xlsx') {
-                const parsed = await parseXlsxBytes(bytes);
-                text = extractWorkbookPlainText(parsed);
-              } else {
-                const parsed = await parsePptxBytes(bytes);
-                text = extractPresentationPlainText(parsed);
-              }
+              text = await extractSearchableText(fmt, bytes);
               if (text) indexedCount += 1;
             } catch {
               text = '';
@@ -1233,7 +1309,7 @@ export default function App() {
         nextIndex[doc.id] = buildSearchIndexEntry(doc, prefs.searchPrivacy, text);
       }
       setSearchIndex(nextIndex);
-      recordEvent('library', 'Local library', 'indexed', `${indexedCount} PDFs indexed`);
+      recordEvent('library', 'Local library', 'indexed', `${indexedCount} documents indexed`);
       showToast(`Indexed ${indexedCount} ${indexedCount === 1 ? 'document' : 'documents'} locally`);
     } finally {
       setIsIndexing(false);
@@ -1297,7 +1373,7 @@ export default function App() {
       <input
         ref={pdfInputRef}
         type="file"
-        accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        accept={SUPPORTED_OPEN_ACCEPT}
         multiple
         className="hidden"
         onChange={handleFilePicked}
@@ -1319,6 +1395,8 @@ export default function App() {
               activeDoc={activeDoc}
               libraryDocs={activeDocs}
               jobs={conversionJobs}
+              aiOpen={aiOpen}
+              onToggleAi={() => setAiOpen((v) => !v)}
               onSwitchDoc={(doc) => openDoc(doc)}
               onStartConvert={(doc, target) => handleStartBackgroundConvert(doc, target)}
               onOpenCompare={(doc) => setCompareDoc(doc)}
@@ -1326,6 +1404,30 @@ export default function App() {
               onOpenJobs={() => setJobsDrawerOpen(true)}
             />
           );
+          const aiDrawer = aiOpen ? (
+            <OfflineAiPanel
+              width={aiWidth}
+              onWidthChange={setAiWidth}
+              onClose={() => setAiOpen(false)}
+              activeDoc={activeDoc}
+              allDocs={activeDocs}
+              totalDocs={activeDocs.length}
+              onOpenDocuments={() => {
+                setActiveDocId(null);
+                setHomeTab('documents');
+              }}
+              onOpenFile={() => triggerBrowse('open')}
+              activeModelName={activeAiModel?.displayName ?? null}
+              activeModelMeta={
+                activeAiModel
+                  ? `${activeAiModel.architecture} · ${activeAiModel.quantization}`
+                  : null
+              }
+              onOpenModelHub={() => setModelHubOpen(true)}
+              onToast={showToast}
+              modelRefreshToken={modelRefreshToken}
+            />
+          ) : null;
           const saveExportedPdf = async (name: string, bytes: Uint8Array) => {
             await storeNewPdf(name, bytes, undefined, {
               folder: activeDoc.folder,
@@ -1340,7 +1442,15 @@ export default function App() {
             await saveDocBytes(targetDoc.id, bytes);
             let pageCount = targetDoc.pageCount;
             try {
-              if (activeFormat === 'xlsx') {
+              if (activeFormat === 'docx') {
+                const parsed = await parseDocxBytes(bytes);
+                const stats = computeDocxStats(parsed);
+                pageCount = Math.max(
+                  1,
+                  Math.ceil(stats.words / 350),
+                  parsed.blocks.filter((b) => b.kind === 'pageBreak').length + 1
+                );
+              } else if (activeFormat === 'xlsx') {
                 pageCount = Math.max(1, (await parseXlsxBytes(bytes)).sheets.length);
               } else if (activeFormat === 'pptx') {
                 pageCount = Math.max(1, (await parsePptxBytes(bytes)).slides.length);
@@ -1381,6 +1491,7 @@ export default function App() {
                     onSaveExportedPdf={saveExportedPdf}
                     onShowToast={showToast}
                   />
+                  {aiDrawer}
                 </div>
               </div>
             );
@@ -1406,6 +1517,7 @@ export default function App() {
                     onSaveExportedPdf={saveExportedPdf}
                     onShowToast={showToast}
                   />
+                  {aiDrawer}
                 </div>
               </div>
             );
@@ -1431,33 +1543,40 @@ export default function App() {
                     onSaveExportedPdf={saveExportedPdf}
                     onShowToast={showToast}
                   />
+                  {aiDrawer}
                 </div>
               </div>
             );
           }
 
-          if (
-            activeFormat === 'rtf' ||
-            activeFormat === 'odt' ||
-            activeFormat === 'ods' ||
-            activeFormat === 'odp' ||
-            activeFormat === 'epub' ||
-            activeFormat === 'xml' ||
-            activeFormat === 'json' ||
-            activeFormat === 'tsv'
-          ) {
+          if (EXTENDED_WORKSPACE_FORMATS.has(activeFormat)) {
             return (
               <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                 {sharedBar}
                 <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                   <ExtendedDocumentWorkspace
                     docMeta={activeDoc}
-                    format={activeFormat}
+                    format={
+                      activeFormat as
+                        | 'rtf'
+                        | 'odt'
+                        | 'ods'
+                        | 'odp'
+                        | 'epub'
+                        | 'xml'
+                        | 'json'
+                        | 'tsv'
+                        | 'txt'
+                        | 'csv'
+                        | 'markdown'
+                        | 'html'
+                    }
                     onClose={() => setActiveDocId(null)}
                     onSaveExportedPdf={saveExportedPdf}
                     onOpenConverter={(d) => setConverterState({ open: true, initialDoc: d })}
                     onShowToast={showToast}
                   />
+                  {aiDrawer}
                 </div>
               </div>
             );
@@ -1469,49 +1588,26 @@ export default function App() {
               <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
                   <PdfViewer
-              doc={activeDoc}
-              initialTool={viewerInitialTool}
-              initialReadAloud={viewerReadAloud}
-              prefs={prefs}
-              onUpdatePrefs={updatePrefs}
-              onClose={() => setActiveDocId(null)}
-              onOpenOrganize={() => setOrganizeDoc(activeDoc)}
-              onOpenCrop={(page) => setCropState({ doc: activeDoc, page })}
-              onOpenCompress={() => setCompressDoc(activeDoc)}
-              onOpenExport={() => setExportDoc(activeDoc)}
-              onOpenEditWorkspace={(page) => setEditWorkspaceState({ doc: activeDoc, page })}
-              onImportSampleForm={async (bytes, name) => {
-                await storeNewPdf(name, bytes, 'open');
-                showToast(`Opened ${name}`);
-              }}
-              onShowToast={showToast}
-              refreshToken={refreshToken}
-            />
-            <button
-              type="button"
-              onClick={() => setAiOpen((v) => !v)}
-              aria-pressed={aiOpen}
-              aria-label="Toggle local assistant panel"
-              className="no-print absolute right-4 bottom-[136px] z-20 hidden h-10 items-center gap-1.5 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface)]/95 px-3.5 text-[12.5px] font-semibold text-[var(--pc-accent)] shadow-md backdrop-blur hover:bg-[var(--pc-surface-raised)] lg:flex"
-            >
-              <Sparkles size={15} />
-              <span>Assistant</span>
-            </button>
-          </div>
-          {aiOpen && (
-            <OfflineAiPanel
-              width={aiWidth}
-              onWidthChange={setAiWidth}
-              onClose={() => setAiOpen(false)}
-              activeDoc={activeDoc}
-              totalDocs={activeDocs.length}
-              onOpenDocuments={() => {
-                setActiveDocId(null);
-                setHomeTab('documents');
-              }}
-              onOpenFile={() => triggerBrowse('open')}
-            />
-          )}
+                    doc={activeDoc}
+                    initialTool={viewerInitialTool}
+                    initialReadAloud={viewerReadAloud}
+                    prefs={prefs}
+                    onUpdatePrefs={updatePrefs}
+                    onClose={() => setActiveDocId(null)}
+                    onOpenOrganize={() => setOrganizeDoc(activeDoc)}
+                    onOpenCrop={(page) => setCropState({ doc: activeDoc, page })}
+                    onOpenCompress={() => setCompressDoc(activeDoc)}
+                    onOpenExport={() => setExportDoc(activeDoc)}
+                    onOpenEditWorkspace={(page) => setEditWorkspaceState({ doc: activeDoc, page })}
+                    onImportSampleForm={async (bytes, name) => {
+                      await storeNewPdf(name, bytes, 'open');
+                      showToast(`Opened ${name}`);
+                    }}
+                    onShowToast={showToast}
+                    refreshToken={refreshToken}
+                  />
+                </div>
+                {aiDrawer}
               </div>
             </div>
           );
@@ -1657,6 +1753,11 @@ export default function App() {
                   setCombineInitialIds(undefined);
                   setCombineOpen(true);
                 }}
+                onOpenModelHub={() => setModelHubOpen(true)}
+                onOpenAssistant={() => setAiOpen(true)}
+                onOpenSync={() => setSyncManagerOpen(true)}
+                onOpenBackup={() => setBackupOpen(true)}
+                onOpenProToolkit={(tool = 'split') => setProToolkit({ open: true, tool })}
               />
             )}
 
@@ -1666,6 +1767,9 @@ export default function App() {
                 docs={activeDocs}
                 onUpdate={updatePrefs}
                 onClearLibrary={handleClearRecent}
+                onOpenModelHub={() => setModelHubOpen(true)}
+                onOpenSync={() => setSyncManagerOpen(true)}
+                onOpenBackup={() => setBackupOpen(true)}
               />
             )}
           </main>
@@ -1676,9 +1780,19 @@ export default function App() {
               onWidthChange={setAiWidth}
               onClose={() => setAiOpen(false)}
               activeDoc={activeDoc}
+              allDocs={activeDocs}
               totalDocs={activeDocs.length}
               onOpenDocuments={() => setHomeTab('documents')}
               onOpenFile={() => triggerBrowse('open')}
+              activeModelName={activeAiModel?.displayName ?? null}
+              activeModelMeta={
+                activeAiModel
+                  ? `${activeAiModel.architecture} · ${activeAiModel.quantization}`
+                  : null
+              }
+              onOpenModelHub={() => setModelHubOpen(true)}
+              onToast={showToast}
+              modelRefreshToken={modelRefreshToken}
             />
           )}
 
@@ -1720,7 +1834,7 @@ export default function App() {
                 showToast('Could not read document bytes to copy.');
                 return;
               }
-              const copy = await storeNewPdf(name, bytes, undefined, {
+              const copy = await storeDocumentByRoute(name, bytes, false, {
                 folder: collection,
                 localFolder,
                 tags: doc.tags ? [...doc.tags] : [],
@@ -1822,13 +1936,6 @@ export default function App() {
       )}
 
       {/* Existing Modals & Sheets (preserved) */}
-      {settingsOpen && (
-        <SettingsModal
-          prefs={prefs}
-          onUpdate={updatePrefs}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
       {createOpen && (
         <CreatePdfModal
           onClose={() => setCreateOpen(false)}
@@ -2053,6 +2160,169 @@ export default function App() {
           docsRef.current = [saved, ...docsRef.current];
           recordEvent(saved.id, saved.name, 'exported', `Preserved ${format.toUpperCase()} copy from ${sourceName}`);
         }}
+      />
+
+      <AiModelHubModal
+        open={modelHubOpen}
+        onClose={() => {
+          setModelHubOpen(false);
+          setModelRefreshToken((n) => n + 1);
+        }}
+        onActiveModelChange={setActiveAiModel}
+        onToast={showToast}
+      />
+
+      <SyncManagerModal
+        open={syncManagerOpen}
+        onClose={() => setSyncManagerOpen(false)}
+        docs={activeDocs}
+        onSaveSyncedFile={async ({ fileName, bytes, existingDocId }) => {
+          if (existingDocId) {
+            await saveDocBytes(existingDocId, bytes);
+            const now = Date.now();
+            const existing = docsRef.current.find((d) => d.id === existingDocId);
+            const updated: StoredDocMeta | null = existing
+              ? { ...existing, size: bytes.byteLength, updatedAt: now, version: (existing.version ?? 1) + 1 }
+              : null;
+            setDocs((prev) =>
+              prev.map((d) =>
+                d.id === existingDocId
+                  ? { ...d, size: bytes.byteLength, updatedAt: now, version: (d.version ?? 1) + 1 }
+                  : d
+              )
+            );
+            if (updated) void indexDocumentContentIfAllowed(updated, bytes, prefs.searchPrivacy);
+            setRefreshToken((n) => n + 1);
+            return { docId: existingDocId, name: fileName };
+          }
+          const saved = await storeDocumentByRoute(fileName, bytes, false);
+          docsRef.current = [saved, ...docsRef.current];
+          return { docId: saved.id, name: saved.name };
+        }}
+        onToast={showToast}
+      />
+
+      <BackupRecoveryModal
+        open={backupOpen}
+        onClose={() => setBackupOpen(false)}
+        docs={activeDocs}
+        prefs={prefs}
+        onSaveRestoredDocument={async ({ fileName, bytes, existingDocId, annotations }) => {
+          if (existingDocId) {
+            await saveDocBytes(existingDocId, bytes);
+            if (annotations) await saveDocAnnotations(existingDocId, annotations);
+            const now = Date.now();
+            setDocs((prev) =>
+              prev.map((d) =>
+                d.id === existingDocId ? { ...d, size: bytes.byteLength, updatedAt: now } : d
+              )
+            );
+            setRefreshToken((n) => n + 1);
+            return { docId: existingDocId, name: fileName };
+          }
+          const saved = await storeDocumentByRoute(fileName, bytes, false);
+          if (annotations) await saveDocAnnotations(saved.id, annotations);
+          docsRef.current = [saved, ...docsRef.current];
+          recordEvent(saved.id, saved.name, 'restored', 'Restored from local backup (.pcbak)');
+          return { docId: saved.id, name: saved.name };
+        }}
+        onMergeLibraryMetadata={({ docsMeta, history, searchIndex: incomingIdx }) => {
+          if (docsMeta.length > 0) {
+            const byId = new Map<string, StoredDocMeta>();
+            const byName = new Map<string, StoredDocMeta>();
+            for (const m of docsMeta) {
+              if (m && typeof m.id === 'string') byId.set(m.id, m);
+              if (m && typeof m.name === 'string') byName.set(m.name.toLowerCase(), m);
+            }
+            setDocs((prev) =>
+              prev.map((d) => {
+                const match = byId.get(d.id) ?? byName.get(d.name.toLowerCase());
+                if (!match) return d;
+                const existingTags = Array.isArray(d.tags) ? d.tags : [];
+                const incomingTags = Array.isArray(match.tags) ? match.tags : [];
+                const mergedTags = Array.from(new Set([...existingTags, ...incomingTags]));
+                return {
+                  ...d,
+                  tags: mergedTags,
+                  starred: d.starred || Boolean(match.starred),
+                  favorite: d.favorite || Boolean(match.favorite),
+                  localFolder: d.localFolder && d.localFolder !== 'General'
+                    ? d.localFolder
+                    : (match.localFolder || d.localFolder),
+                };
+              })
+            );
+            const incomingFolders = new Set(docsMeta.map((m) => m.localFolder).filter((f): f is string => Boolean(f)));
+            const incomingTagsAll = new Set(docsMeta.flatMap((m) => (Array.isArray(m.tags) ? m.tags : [])));
+            if (incomingFolders.size > 0 || incomingTagsAll.size > 0) {
+              setPrefs((p) => ({
+                ...p,
+                localFolders: Array.from(new Set([...(p.localFolders ?? []), ...incomingFolders])),
+                tags: Array.from(new Set([...(p.tags ?? []), ...incomingTagsAll])),
+              }));
+            }
+          }
+          if (history.length > 0) {
+            setHistoryEvents((prev) => {
+              const seen = new Set(prev.map((e) => e.id));
+              const merged = [...prev, ...history.filter((e) => !seen.has(e.id))]
+                .sort((a, b) => b.timestamp - a.timestamp)
+                .slice(0, 250);
+              return merged;
+            });
+          }
+          if (Object.keys(incomingIdx).length > 0) {
+            setSearchIndex((prev) => ({ ...incomingIdx, ...prev }));
+          }
+        }}
+        onRestorePreferences={(restored) => {
+          updatePrefs(restored);
+        }}
+        onToast={showToast}
+      />
+
+      <ProfessionalToolkitModal
+        open={proToolkit.open}
+        initialTool={proToolkit.tool}
+        docs={activeDocs}
+        onClose={() => setProToolkit((s) => ({ ...s, open: false }))}
+        onSaveNewPdf={async (fileName, bytes, note) => {
+          const saved = await storeNewPdf(fileName, bytes);
+          docsRef.current = [saved, ...docsRef.current];
+          recordEvent(saved.id, saved.name, 'imported', note);
+          return { docId: saved.id, name: saved.name };
+        }}
+        onRenameDocuments={(renames) => {
+          const map = new Map(renames.map((r) => [r.docId, r.newName]));
+          const now = Date.now();
+          setDocs((prev) =>
+            prev.map((d) => {
+              const nextName = map.get(d.id);
+              return nextName ? { ...d, name: nextName, updatedAt: now } : d;
+            })
+          );
+          for (const r of renames) {
+            recordEvent(r.docId, r.newName, 'renamed', 'Batch renamed in Professional Toolkit');
+          }
+        }}
+        onOpenMerge={() => {
+          setCombineInitialIds(undefined);
+          setCombineOpen(true);
+        }}
+        onOpenCompress={(docId) => {
+          const target = activeDocs.find((d) => d.id === docId) ?? activeDocs.find((d) => d.format === 'pdf');
+          if (target) setCompressDoc(target);
+          else showToast('Import a PDF first to compress.');
+        }}
+        onOpenBatchConvert={() => setConverterState({ open: true, initialDoc: null })}
+        onOpenCompare={() => {
+          const target = activeDocs[0] ?? null;
+          if (target) setCompareDoc(target);
+          else showToast('Import two documents to compare.');
+        }}
+        onOpenBackup={() => setBackupOpen(true)}
+        onOpenOcr={() => setOcrState({ open: true, initialDoc: null })}
+        onToast={showToast}
       />
 
       {/* Toast */}

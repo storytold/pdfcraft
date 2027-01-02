@@ -47,7 +47,7 @@ export interface UnifiedSavePlan {
 }
 
 export const SUPPORTED_OPEN_ACCEPT =
-  '.pdf,.docx,.xlsx,.pptx,.rtf,.odt,.ods,.odp,.epub,.xml,.json,.tsv,.png,.jpg,.jpeg,.webp,' +
+  '.pdf,.docx,.xlsx,.pptx,.rtf,.odt,.ods,.odp,.epub,.xml,.json,.tsv,.csv,.md,.markdown,.txt,.log,.html,.htm,.png,.jpg,.jpeg,.webp,' +
   'application/pdf,' +
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document,' +
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,' +
@@ -57,6 +57,7 @@ export const SUPPORTED_OPEN_ACCEPT =
   'application/vnd.oasis.opendocument.spreadsheet,' +
   'application/vnd.oasis.opendocument.presentation,' +
   'application/epub+zip,application/xml,text/xml,application/json,text/tab-separated-values,' +
+  'text/csv,text/markdown,text/plain,text/html,' +
   'image/png,image/jpeg,image/webp';
 
 export function inferFormatFromFileName(name: string): DocumentFormat {
@@ -104,6 +105,10 @@ export function getWorkspaceForFormat(format: DocumentFormat): {
     case 'xml':
     case 'json':
     case 'tsv':
+    case 'txt':
+    case 'csv':
+    case 'markdown':
+    case 'html':
       return { workspace: 'extended-preview', label: `${format.toUpperCase()} Preview & Export`, preservesNativeStructure: true };
     case 'png':
     case 'jpg':

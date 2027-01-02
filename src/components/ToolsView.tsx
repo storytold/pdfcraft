@@ -1,20 +1,30 @@
 import { useState } from 'react';
 import {
+  Accessibility,
+  ArchiveRestore,
+  Briefcase,
   Camera,
   Combine,
+  Cpu,
   Crop,
+  Eraser,
   FileArchive,
+  FileBadge2,
   FileLock2,
   FileOutput,
   FilePenLine,
   FilePlus2,
   FileSearch,
+  FolderSync,
   LayoutGrid,
   MessageSquareText,
+  ShieldAlert,
   Signature,
+  Sparkles,
   Volume2,
 } from 'lucide-react';
 import type { FileToolAction, ToolCategory } from '../types';
+import type { ProToolId } from '../pro/proToolsTypes';
 import { ToolHues, tileTint } from '../theme';
 
 interface ToolsViewProps {
@@ -24,6 +34,11 @@ interface ToolsViewProps {
   onOpenScan: () => void;
   onOpenOcr: () => void;
   onOpenCombine: () => void;
+  onOpenModelHub?: () => void;
+  onOpenAssistant?: () => void;
+  onOpenSync?: () => void;
+  onOpenBackup?: () => void;
+  onOpenProToolkit?: (initialTool?: ProToolId) => void;
 }
 
 const CATEGORIES: ToolCategory[] = ['All', 'Read', 'Create', 'Edit', 'Convert'];
@@ -40,6 +55,11 @@ export function ToolsView({
   onOpenScan,
   onOpenOcr,
   onOpenCombine,
+  onOpenModelHub,
+  onOpenAssistant,
+  onOpenSync,
+  onOpenBackup,
+  onOpenProToolkit,
 }: ToolsViewProps) {
   const [cat, setCat] = useState<ToolCategory>('All');
 
@@ -92,6 +112,98 @@ export function ToolsView({
       cats: ['Create', 'Convert'] as ToolCategory[],
       onClick: onOpenOcr,
     },
+    ...(onOpenAssistant
+      ? [
+          {
+            name: 'Local AI Assistant',
+            about: 'Ask, summarize, quiz & review locally',
+            Icon: Sparkles,
+            hue: ToolHues.sign,
+            cats: [] as ToolCategory[],
+            onClick: onOpenAssistant,
+          },
+        ]
+      : []),
+    ...(onOpenModelHub
+      ? [
+          {
+            name: 'AI Model Hub',
+            about: 'Import, verify & manage offline GGUF models',
+            Icon: Cpu,
+            hue: ToolHues.read,
+            cats: [] as ToolCategory[],
+            onClick: onOpenModelHub,
+          },
+        ]
+      : []),
+    ...(onOpenSync
+      ? [
+          {
+            name: 'Document Sync',
+            about: 'Configure your own folder or WebDAV sync',
+            Icon: FolderSync,
+            hue: ToolHues.create,
+            cats: [] as ToolCategory[],
+            onClick: onOpenSync,
+          },
+        ]
+      : []),
+    ...(onOpenBackup
+      ? [
+          {
+            name: 'Backup & Recovery',
+            about: 'Encrypted local backups & selective restore',
+            Icon: ArchiveRestore,
+            hue: ToolHues.protect,
+            cats: [] as ToolCategory[],
+            onClick: onOpenBackup,
+          },
+        ]
+      : []),
+    ...(onOpenProToolkit
+      ? [
+          {
+            name: 'Professional Toolkit',
+            about: '16 pro tools: split, rename, watermark, redact & audit',
+            Icon: Briefcase,
+            hue: ToolHues.edit,
+            cats: ['Edit', 'Convert'] as ToolCategory[],
+            onClick: () => onOpenProToolkit('split'),
+          },
+          {
+            name: 'Verified Redaction',
+            about: 'Irreversibly scrub content & verify removal',
+            Icon: ShieldAlert,
+            hue: ToolHues.protect,
+            cats: ['Edit'] as ToolCategory[],
+            onClick: () => onOpenProToolkit('redact'),
+          },
+          {
+            name: 'Metadata Cleanup',
+            about: 'Strip author, Info dict, XMP & hidden JS',
+            Icon: Eraser,
+            hue: ToolHues.crop,
+            cats: ['Edit'] as ToolCategory[],
+            onClick: () => onOpenProToolkit('metadata-clean'),
+          },
+          {
+            name: 'Accessibility Check',
+            about: 'Inspect tags, language, title & OCR needs',
+            Icon: Accessibility,
+            hue: ToolHues.read,
+            cats: ['Read'] as ToolCategory[],
+            onClick: () => onOpenProToolkit('accessibility'),
+          },
+          {
+            name: 'PDF/A Check',
+            about: 'Honest ISO 19005-2 audit & preparation',
+            Icon: FileBadge2,
+            hue: ToolHues.export,
+            cats: ['Convert'] as ToolCategory[],
+            onClick: () => onOpenProToolkit('pdfa'),
+          },
+        ]
+      : []),
     {
       name: 'Combine files',
       about: 'Join several files into one PDF',

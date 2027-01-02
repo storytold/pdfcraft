@@ -121,8 +121,11 @@ export function inferFormatFromName(filename: string): string {
   const dot = filename.lastIndexOf('.');
   if (dot === -1 || dot === filename.length - 1) return 'pdf';
   const ext = filename.slice(dot + 1).toLowerCase();
-  if (ext === 'md') return 'markdown';
+  if (ext === 'md' || ext === 'markdown') return 'markdown';
   if (ext === 'jpeg') return 'jpg';
+  if (ext === 'htm') return 'html';
+  if (ext === 'tab') return 'tsv';
+  if (ext === 'log') return 'txt';
   return ext;
 }
 

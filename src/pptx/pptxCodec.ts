@@ -982,7 +982,7 @@ function serializeObjectXml(
     const descr = obj.altText ? ` descr="${escapeXml(obj.altText)}"` : '';
     return `<p:pic>
   <p:nvPicPr>
-    <p:cNvPr id="${numericId}" name="${escapeXml(obj.name)}"${descr}/>
+    <p:cNvPr id="${numericId}" name="${escapeXml(obj.name || 'Picture')}"${descr}/>
     <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
     <p:nvPr/>
   </p:nvPicPr>

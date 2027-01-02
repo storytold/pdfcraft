@@ -128,8 +128,18 @@ function extractInlineOdfText(xmlFragment: string): string {
   );
 }
 
+function getEntryCaseInsensitive(entries: Map<string, Uint8Array>, target: string): Uint8Array | undefined {
+  const exact = entries.get(target);
+  if (exact) return exact;
+  const lowerTarget = target.toLowerCase();
+  for (const [k, v] of entries.entries()) {
+    if (k.toLowerCase() === lowerTarget) return v;
+  }
+  return undefined;
+}
+
 function parseOdfMetadata(entries: Map<string, Uint8Array>, fallbackTitle: string): OdfMetadata {
-  const metaBytes = entries.get('meta.xml');
+  const metaBytes = getEntryCaseInsensitive(entries, 'meta.xml');
   if (!metaBytes) return { title: fallbackTitle };
   const xml = decodeUtf8(metaBytes);
   const titleMatch = /<dc:title[^>]*>([\s\S]*?)<\/dc:title>/i.exec(xml);
@@ -143,7 +153,7 @@ function parseOdfMetadata(entries: Map<string, Uint8Array>, fallbackTitle: strin
 }
 
 function assertUnencryptedOdfManifest(entries: Map<string, Uint8Array>): void {
-  const manifestBytes = entries.get('META-INF/manifest.xml');
+  const manifestBytes = getEntryCaseInsensitive(entries, 'META-INF/manifest.xml');
   if (!manifestBytes) return;
   const manifestXml = decodeUtf8(manifestBytes);
   if (/<\s*(?:manifest:)?encryption-data\b/i.test(manifestXml)) {
@@ -338,7 +348,7 @@ function buildMetaXml(meta: OdfMetadata): string {
 export async function parseOdtBytes(bytes: Uint8Array, fallbackTitle = 'Document'): Promise<OdtDocument> {
   const { entries } = await readOpcZip(bytes);
   assertUnencryptedOdfManifest(entries);
-  const contentBytes = entries.get('content.xml');
+  const contentBytes = getEntryCaseInsensitive(entries, 'content.xml');
   if (!contentBytes) throw new Error('ODT archive is missing required content.xml.');
   const contentXml = decodeUtf8(contentBytes);
   const warnings: string[] = [];
@@ -529,7 +539,7 @@ export async function exportOdtToPdf(
 export async function parseOdsBytes(bytes: Uint8Array, fallbackTitle = 'Workbook'): Promise<OdsWorkbook> {
   const { entries } = await readOpcZip(bytes);
   assertUnencryptedOdfManifest(entries);
-  const contentBytes = entries.get('content.xml');
+  const contentBytes = getEntryCaseInsensitive(entries, 'content.xml');
   if (!contentBytes) throw new Error('ODS archive is missing required content.xml.');
   const contentXml = decodeUtf8(contentBytes);
   const warnings: string[] = [];
@@ -746,7 +756,7 @@ export async function exportOdsToPdf(
 export async function parseOdpBytes(bytes: Uint8Array, fallbackTitle = 'Presentation'): Promise<OdpPresentation> {
   const { entries } = await readOpcZip(bytes);
   assertUnencryptedOdfManifest(entries);
-  const contentBytes = entries.get('content.xml');
+  const contentBytes = getEntryCaseInsensitive(entries, 'content.xml');
   if (!contentBytes) throw new Error('ODP archive is missing required content.xml.');
   const contentXml = decodeUtf8(contentBytes);
   const warnings: string[] = [];

@@ -298,7 +298,7 @@ export function HomeView({
             <div className="flex items-center justify-between">
               <h3 className="text-[16px] font-semibold text-[var(--pc-label)]">Quick tools</h3>
             </div>
-            <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1">
+            <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible">
               {toolShelf.map(({ label, Icon, hue, action }) => (
                 <button
                   key={label}

@@ -121,14 +121,24 @@ function stripXhtmlToText(xhtml: string): { title: string; text: string; strippe
   return { title, text: lines.join('\n'), strippedActive };
 }
 
+function getEntryCaseInsensitive(entries: Map<string, Uint8Array>, target: string): Uint8Array | undefined {
+  const exact = entries.get(target);
+  if (exact) return exact;
+  const lowerTarget = target.toLowerCase();
+  for (const [k, v] of entries.entries()) {
+    if (k.toLowerCase() === lowerTarget) return v;
+  }
+  return undefined;
+}
+
 function assertNoContentDrm(entries: Map<string, Uint8Array>): string[] {
   const warnings: string[] = [];
-  const encBytes = entries.get('META-INF/encryption.xml');
+  const encBytes = getEntryCaseInsensitive(entries, 'META-INF/encryption.xml');
   if (!encBytes) return warnings;
   const encXml = decodeUtf8(encBytes);
   const blocks = encXml.match(/<(?:enc:)?EncryptedData\b[\s\S]*?<\/(?:enc:)?EncryptedData>/gi) ?? [];
   for (const blk of blocks) {
-    const uriMatch = /CipherReference\b[^>]*URI="([^"]+)"/i.exec(blk);
+    const uriMatch = /CipherReference\b[^>]*URI=["']([^"']+)["']/i.exec(blk);
     const uri = uriMatch?.[1] ?? '';
     const isFontObfuscation =
       /idpf\.org\/2008\/embedding|ns\.adobe\.com\/pdf\/enc#RC/i.test(blk) ||
@@ -164,7 +174,7 @@ export async function parseEpubBytes(bytes: Uint8Array, fallbackTitle = 'Book'):
   const { entries } = await readOpcZip(bytes);
   const warnings = assertNoContentDrm(entries);
 
-  const containerBytes = entries.get('META-INF/container.xml');
+  const containerBytes = getEntryCaseInsensitive(entries, 'META-INF/container.xml');
   if (!containerBytes) {
     throw new Error('EPUB archive is missing META-INF/container.xml.');
   }
@@ -176,7 +186,7 @@ export async function parseEpubBytes(bytes: Uint8Array, fallbackTitle = 'Book'):
   }
 
   const normalizedOpf = validateOpcEntryPath(opfPath);
-  const opfBytes = entries.get(normalizedOpf);
+  const opfBytes = getEntryCaseInsensitive(entries, normalizedOpf);
   if (!opfBytes) {
     throw new Error(`EPUB OPF package "${normalizedOpf}" is missing from the archive.`);
   }
@@ -227,7 +237,7 @@ export async function parseEpubBytes(bytes: Uint8Array, fallbackTitle = 'Book'):
       warnings.push(`Skipped unsafe chapter path "${item.href}".`);
       continue;
     }
-    const chBytes = entries.get(resolved);
+    const chBytes = getEntryCaseInsensitive(entries, resolved);
     if (!chBytes) {
       warnings.push(`Missing spine chapter "${resolved}".`);
       continue;

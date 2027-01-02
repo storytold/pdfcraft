@@ -188,11 +188,17 @@ export async function createPdfFromText(
 }
 
 async function dataUrlToBytes(dataUrl: string): Promise<{ bytes: Uint8Array; isPng: boolean }> {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
-  const buf = await blob.arrayBuffer();
-  const isPng = blob.type.includes('png') || dataUrl.startsWith('data:image/png');
-  return { bytes: new Uint8Array(buf), isPng };
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) {
+    throw new PdfEngineError('INVALID_INPUT', 'Only base64-encoded image data URLs are permitted.');
+  }
+  const mime = match[1].toLowerCase();
+  const raw = atob(match[2].replace(/\s+/g, ''));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return { bytes, isPng: mime === 'image/png' };
 }
 
 export async function createPdfFromImages(

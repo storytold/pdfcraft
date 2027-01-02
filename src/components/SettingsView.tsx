@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Keyboard, Moon, ShieldCheck, Sun, Monitor, Trash2 } from 'lucide-react';
+import { ArchiveRestore, Cpu, FolderSync, Keyboard, Moon, ShieldCheck, Sun, Monitor, Trash2 } from 'lucide-react';
 import type { AppPreferences, StoredDocMeta, ThemeChoice } from '../types';
 import { formatBytes } from '../theme';
 
@@ -8,6 +8,9 @@ interface SettingsViewProps {
   docs: StoredDocMeta[];
   onUpdate: (patch: Partial<AppPreferences>) => void;
   onClearLibrary: () => void;
+  onOpenModelHub?: () => void;
+  onOpenSync?: () => void;
+  onOpenBackup?: () => void;
 }
 
 const THEME_OPTIONS: Array<{ id: ThemeChoice; label: string; Icon: typeof Sun }> = [
@@ -24,7 +27,7 @@ const SHORTCUTS = [
   { keys: 'Esc', desc: 'Close active viewer or open dialog' },
 ];
 
-export function SettingsView({ prefs, docs, onUpdate, onClearLibrary }: SettingsViewProps) {
+export function SettingsView({ prefs, docs, onUpdate, onClearLibrary, onOpenModelHub, onOpenSync, onOpenBackup }: SettingsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const totalBytes = useMemo(() => docs.reduce((s, d) => s + (d.size || 0), 0), [docs]);
 
@@ -194,6 +197,81 @@ export function SettingsView({ prefs, docs, onUpdate, onClearLibrary }: Settings
               </div>
             </div>
           </section>
+
+          {onOpenModelHub && (
+            <section className="rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <Cpu size={20} className="mt-0.5 shrink-0 text-[var(--pc-accent)]" />
+                  <div>
+                    <h2 className="text-[15.5px] font-semibold text-[var(--pc-label)]">
+                      Local AI Model Hub
+                    </h2>
+                    <p className="mt-1 text-[13px] leading-relaxed text-[var(--pc-text-secondary)]">
+                      Import, inspect, verify SHA-256, activate, or remove offline GGUF models. Discovery downloads remain off by default.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenModelHub}
+                  className="min-h-[42px] shrink-0 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface-raised)] px-4 text-[13px] font-semibold text-[var(--pc-accent)] hover:bg-[var(--pc-accent-soft)]"
+                >
+                  Manage models
+                </button>
+              </div>
+            </section>
+          )}
+
+          {onOpenSync && (
+            <section className="rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <FolderSync size={20} className="mt-0.5 shrink-0 text-[var(--pc-accent)]" />
+                  <div>
+                    <h2 className="text-[15.5px] font-semibold text-[var(--pc-label)]">
+                      User-managed document sync
+                    </h2>
+                    <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--pc-text-secondary)]">
+                      Disabled by default (local-only). Optionally connect a local folder (SAF / Syncthing) or your own HTTPS WebDAV / Nextcloud server. AI models are never synced.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSync}
+                  className="min-h-[42px] shrink-0 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface-raised)] px-4 text-[13px] font-semibold text-[var(--pc-accent)] hover:bg-[var(--pc-accent-soft)]"
+                >
+                  Manage sync
+                </button>
+              </div>
+            </section>
+          )}
+
+          {onOpenBackup && (
+            <section className="rounded-2xl border border-[var(--pc-divider)] bg-[var(--pc-surface)] p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <ArchiveRestore size={20} className="mt-0.5 shrink-0 text-[var(--pc-accent)]" />
+                  <div>
+                    <h2 className="text-[15.5px] font-semibold text-[var(--pc-label)]">
+                      Backup &amp; recovery
+                    </h2>
+                    <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--pc-text-secondary)]">
+                      Create encrypted local backups (.pcbak), verify SHA-256 integrity, preview contents, and selectively restore without silently overwriting current documents.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenBackup}
+                  className="min-h-[42px] shrink-0 rounded-full border border-[var(--pc-divider)] bg-[var(--pc-surface-raised)] px-4 text-[13px] font-semibold text-[var(--pc-accent)] hover:bg-[var(--pc-accent-soft)]"
+                >
+                  Manage backups
+                </button>
+              </div>
+            </section>
+          )}
         </div>
       </div>
 
@@ -210,7 +288,8 @@ export function SettingsView({ prefs, docs, onUpdate, onClearLibrary }: Settings
               Clear local library?
             </h3>
             <p className="mt-2 text-[14px] text-[var(--pc-text-secondary)]">
-              This removes all locally saved PDFs and annotations from browser storage.
+              This moves all active documents to Recently deleted so you can recover or permanently
+              remove them later.
             </p>
             <div className="mt-6 flex justify-end gap-2">
               <button

@@ -1,0 +1,55 @@
+# F-Droid Metadata Recipe DRAFT (PC-029)
+# Submit to fdroiddata ONLY after native Android CI, reproducible build checks,
+# license gate (uniffi MPL-2.0 / rsa review), and owner approval are complete.
+
+Categories:
+  - Office
+  - Reading
+License: MIT OR Apache-2.0
+AuthorName: ArtCraft Team & PdfCraft Contributors
+SourceCode: https://github.com/dikshant363/pdfcraft-android
+IssueTracker: https://github.com/dikshant363/pdfcraft-android/issues
+Changelog: https://github.com/dikshant363/pdfcraft-android/releases
+
+AutoName: PdfCraft
+Summary: Offline-first PDF reader, editor, Office suite, scanner, and local AI toolkit
+Description: |-
+  PdfCraft is a privacy-first, offline document suite for Android 12+.
+  Read, edit, annotate, fill forms, sign, redact, scan, run local OCR, convert
+  between PDF/Office/Markdown/HTML/CSV/ODF/EPUB formats, and optionally run
+  fully on-device GGUF AI models you import yourself.
+
+  The F-Droid (foss) build omits the INTERNET permission completely, contains
+  zero analytics, zero trackers, zero ads, and never downloads AI models
+  automatically.
+
+RepoType: git
+Repo: https://github.com/dikshant363/pdfcraft-android.git
+
+Builds:
+  - versionName: 0.18.0
+    versionCode: 1800
+    # Replace with exact immutable release tag commit SHA before submitting:
+    commit: REPLACE_WITH_RELEASE_TAG_COMMIT_SHA
+    subdir: apps/pdfcraft-android/android/app
+    gradle:
+      - foss
+    prebuild:
+      - export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+      - export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$(pwd)=/src"
+      # Verify pinned Cargo.lock & zero proprietary dependencies before compiling:
+      - cargo --version # Expected pinned 1.95
+    build:
+      - export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+      - cargo ndk -t arm64-v8a -t x86_64 -o src/main/jniLibs build --release --locked
+    srclibs: []
+    rm: []
+    # Reproducibility notes:
+    # - Keep gradle.properties: org.gradle.caching=false, reproducible archive order
+    # - Verify 16 KB ELF LOAD alignment on all built .so files with readelf -lW
+    # - Verify merged foss AndroidManifest.xml omits android.permission.INTERNET
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.18.0
+CurrentVersionCode: 1800

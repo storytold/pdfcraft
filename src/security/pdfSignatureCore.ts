@@ -248,10 +248,11 @@ export function parseCmsSignedData(cmsDer: Uint8Array): ParsedCmsSignedData {
         return false;
       }
     });
-    if (matchIdx >= 0) {
-      signerCertDer = allCertDers[matchIdx];
-      orderedCertDers = [signerCertDer, ...allCertDers.filter((_, i) => i !== matchIdx)];
+    if (matchIdx < 0) {
+      throw new Error('CMS SignerInfo IssuerAndSerialNumber does not match any embedded certificate.');
     }
+    signerCertDer = allCertDers[matchIdx];
+    orderedCertDers = [signerCertDer, ...allCertDers.filter((_, i) => i !== matchIdx)];
   }
 
   let sIdx = 2; // skip version, sid
