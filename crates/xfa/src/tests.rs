@@ -2336,6 +2336,23 @@ fn a_bound_non_interactive_check_box_registers_its_data_for_redraw() {
     assert_eq!(texts(&form.pages[0]).join("").trim(), "Yes");
 }
 
+#[test]
+fn a_non_interactive_check_box_draws_what_its_data_says_not_its_default() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="agree" access="nonInteractive" w="1in" h="0.3in"><ui><checkButton/></ui>
+  <items><text>Yes</text><text>No</text></items><value><text>DEFAULT</text></value></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>DATA</form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    for (element, expected) in [("", "DEFAULT"), ("<agree/>", ""), ("<agree>No</agree>", ""), ("<agree>Yes</agree>", "Yes")] {
+        let data = parse_datasets(&xml.replace("DATA", element)).unwrap();
+        let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+        assert_eq!(texts(&form.pages[0]).join("").trim(), expected, "{element}");
+    }
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]

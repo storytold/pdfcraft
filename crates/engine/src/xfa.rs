@@ -810,7 +810,10 @@ impl<'a, 'b> Runner<'a, 'b> {
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+        // A script may also have made the field non-interactive after the template was read.
+        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path)
+            || pdfcraft_xfa::path_is_drawn(self.tpl, &path)
+            || self.ov.access.get(som).is_some_and(|a| a == "nonInteractive");
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
