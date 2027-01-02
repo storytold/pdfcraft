@@ -18,6 +18,7 @@ pub(crate) struct HNode {
     pub(crate) numeric: bool,
     pub(crate) presence: Arc<str>,
     pub(crate) access: Arc<str>,
+    pub(crate) position: [Option<String>; 2],
     pub(crate) repeatable: bool,
     pub(crate) occur_min: usize,
     pub(crate) occur_max: Option<usize>,
@@ -50,6 +51,15 @@ pub(crate) fn forget_base() {
     BASE.with(|b| b.borrow_mut().take());
 }
 
+impl HNode {
+    pub(crate) fn coordinate(&self, key: &str) -> &str {
+        self.position[usize::from(key == "y")]
+            .as_deref()
+            .or_else(|| self.props.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()))
+            .unwrap_or("0in")
+    }
+}
+
 /// `root` flattened under a synthetic `form` node (index 0).
 fn flattened(root: &XfaNode) -> Vec<HNode> {
     let mut nodes = vec![HNode {
@@ -58,6 +68,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         kind: XfaKind::Form,
         value: String::new(),
         numeric: false,
+        position: Default::default(),
         presence: "visible".into(),
         access: "open".into(),
         repeatable: false,
@@ -227,8 +238,7 @@ impl XHost {
         self.room(bytes)
     }
 
-    /// Set the presence or access of node `i` to what `e` (a [`XfaEffect::SetPresence`] or
-    /// [`XfaEffect::SetAccess`]) says, in the snapshot only when the effect is kept.
+    /// Update presence, access or position in the snapshot only when the effect is kept.
     pub(crate) fn set_state(&mut self, i: usize, e: XfaEffect) {
         if !self.reserve(&e, payload(&e)) {
             return;
@@ -237,6 +247,7 @@ impl XHost {
             match &e {
                 XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
                 XfaEffect::SetAccess { access, .. } => n.access = access.as_str().into(),
+                XfaEffect::SetCoordinate { vertical, value, .. } => n.position[usize::from(*vertical)] = Some(value.clone()),
                 _ => {}
             }
         }
@@ -393,6 +404,7 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         kind: n.kind.unwrap_or(XfaKind::Subform),
         value: n.value.clone(),
         numeric: n.numeric,
+        position: n.position.clone(),
         presence: if n.presence.is_empty() { "visible".into() } else { n.presence.as_str().into() },
         access: if n.access.is_empty() { "open".into() } else { n.access.as_str().into() },
         repeatable: n.repeatable,

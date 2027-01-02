@@ -10322,6 +10322,44 @@ fn saves_and_reopens(s: &mut Session, id: DocId, pages: usize) {
     s.close(again);
 }
 
+#[test]
+fn xfa_positioned_field_moves_with_script_coordinates_and_reopens_there() {
+    // A positioned pair inside the shared test form, moved by its existing button.
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"<field name="hello""#,
+            r#"<subform name="panel" layout="position" w="5in" h="1.5in">
+            <field name="mover" x="5pt" y="6pt" w="1in" h="15pt"><ui><textEdit/></ui></field>
+            <field name="fixed" x="4in" w="1in" h="15pt"><ui><textEdit/></ui></field>
+            </subform><field name="hello""#,
+        )
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"
+            var f=panel.mover; var start=f.getAttribute('x'); f.x='10pt'; f.y='1cm'; f.x='1in';
+            xfa.host.messageBox(start+' to '+f.x+' / '+f.y);"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("move.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let rect = |s: &Session, id| field_place(s, id, "mover").1.unwrap();
+    let before = rect(&s, id);
+    let fixed = field_place(&s, id, "fixed");
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert_eq!(out.error, None);
+    let after = rect(&s, id);
+    assert!(after[0] > before[0] && after[1] < before[1], "{before:?} to {after:?}");
+    assert_eq!(out.alerts[0].text, "5pt to 1in / 1cm");
+    assert_eq!(field_place(&s, id, "fixed"), fixed);
+    s.undo(id).unwrap();
+    assert_eq!(rect(&s, id), before);
+    s.redo(id).unwrap();
+    let bytes = s.save_bytes(id).unwrap();
+    let again = s.open("moved.pdf", None, bytes, None).unwrap();
+    assert_eq!(rect(&s, again), after);
+    let next = s.run_javascript(again, "", Some("hello")).unwrap();
+    assert_eq!(next.alerts[0].text, "1in to 1in / 1cm");
+}
+
 /// A check box's change script that shows a hidden section lays the form out onto a second
 /// page: the view's pages and fields are rebuilt, the file saves and reopens, undo and redo
 /// rebuild them too, and hiding the section again takes the page away.

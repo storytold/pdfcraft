@@ -46,6 +46,8 @@ pub struct FormNode {
     pub numeric: bool,
     pub presence: String,
     pub access: String,
+    /// Field position overrides (x and y), in the units the script supplied.
+    pub position: [Option<String>; 2],
     pub repeatable: bool,
     pub occur_min: usize,
     pub occur_max: Option<usize>,
@@ -94,11 +96,21 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    pub x: BTreeMap<String, String>,
+    pub y: BTreeMap<String, String>,
 }
 
 impl Overrides {
+    fn position_field(&self, field: &mut Field, som: &str) {
+        for (map, coord) in [(&self.x, &mut field.common.x), (&self.y, &mut field.common.y)] {
+            if let Some(v) = map.get(som).filter(|v| v.len() <= 64).and_then(|v| crate::measure(v)) {
+                *coord = Some(v);
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.x.is_empty() && self.y.is_empty()
     }
 }
 
@@ -134,7 +146,7 @@ pub fn overrides(doc: &Document) -> Overrides {
     let Some((_, acro)) = acroform(doc) else { return out };
     let Some(o) = acro.get(OVERRIDES_KEY).map(|o| doc.resolve(o)) else { return out };
     let Some(d) = o.as_dict() else { return out };
-    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access)] {
+    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access), (b"X", &mut out.x), (b"Y", &mut out.y)] {
         if let Some(m) = d.get(which).map(|m| doc.resolve(m))
             && let Some(m) = m.as_dict()
         {
@@ -156,7 +168,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
         acro.remove(OVERRIDES_KEY);
     } else {
         let mut d = Dict::new();
-        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access)] {
+        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access), ("X", &ov.x), ("Y", &ov.y)] {
             if map.is_empty() {
                 continue;
             }
@@ -300,6 +312,7 @@ impl<'a> Walker<'a> {
             numeric: f.numeric,
             presence: self.presence(Some("field"), &som, f.common.presence),
             access: self.access(&som, f.access),
+            position: [&self.ov.x, &self.ov.y].map(|map| map.get(&som).filter(|v| v.len() <= 64 && crate::measure(v).is_some()).cloned()),
             repeatable: false,
             occur_min: 1,
             occur_max: Some(1),
@@ -407,6 +420,7 @@ impl<'a> Walker<'a> {
                             occur_max: sf.occur.max,
                             index,
                             children,
+                            position: Default::default(),
                             display_picture: None,
                             props: Arc::clone(&sf.common.props),
                         });
@@ -647,6 +661,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 apply_overrides_to(&mut a.children, &som, ov, depth + 1);
             }
             Node::Field(f) => {
+                ov.position_field(f, &som);
                 if let Some(p) = presence {
                     f.common.presence = p;
                 }
@@ -672,6 +687,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 let fsibs = SomIndices::of(&fields);
                 for (fi, f) in g.fields.iter_mut().enumerate() {
                     let fsom = child_som(&som, f.common.name.as_deref().or(Some("field")), fsibs.at(fi));
+                    ov.position_field(f, &fsom);
                     if let Some(p) = ov.presence.get(&fsom) {
                         f.common.presence = Presence::parse(Some(p));
                     }

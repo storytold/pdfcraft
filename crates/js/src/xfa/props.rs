@@ -64,7 +64,7 @@ pub(crate) const MAX_COPIED: usize = 8 << 20;
 /// A node's members read from its properties: `mandatory`, the validation messages and the
 /// colour shorthands, members of a field or draw that forms use in place of the property paths.
 pub(crate) const NODE_MEMBERS: &[&str] =
-    &["mandatory", "validationMessage", "formatMessage", "mandatoryMessage", "fillColor", "fontColor", "borderColor"];
+    &["x", "y", "mandatory", "validationMessage", "formatMessage", "mandatoryMessage", "fillColor", "fontColor", "borderColor"];
 
 // Choices for captions and items, each decided in one place:
 // - which `<items>` a field's `items` reaches when it has a shown and a saved list:
@@ -1370,6 +1370,7 @@ pub(crate) fn get_attribute(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &m
             (Some(n), "name") => n.name.to_string(),
             (Some(n), "presence") => n.presence.to_string(),
             (Some(n), "access") => n.access.to_string(),
+            (Some(n), "x" | "y") if n.kind == XfaKind::Field => n.coordinate(&name).to_string(),
             _ => template_attrs(&h, node, &path).iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).unwrap_or_default(),
         }
     } else {
