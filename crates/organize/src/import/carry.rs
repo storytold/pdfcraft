@@ -175,13 +175,10 @@ fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut 
 
 /// Write `nodes` as one level under `parent`: each bookmark is created, then its children, depth first
 /// and in order, so the object numbers come out as they always did. Returns the level's first and last
-/// item and how many items it has (`None` when it is empty).
-pub(super) fn write_outline_level(
-    dst: &mut Document,
-    parent: ObjRef,
-    nodes: &[OutlineNode],
-) -> Result<Option<(ObjRef, ObjRef, usize)>, OrganizeError> {
+/// item and how many items are visible in this level and its open descendants (`None` when it is empty).
+pub(super) fn write_outline_level(dst: &mut Document, parent: ObjRef, nodes: &[OutlineNode]) -> Result<Option<(ObjRef, ObjRef, i64)>, OrganizeError> {
     let mut made: Vec<ObjRef> = Vec::new();
+    let mut visible = 0i64;
     for node in nodes {
         let new = dst.add(Object::Null);
         let mut d = Dict::new();
@@ -202,17 +199,25 @@ pub(super) fn write_outline_level(
             d.set(b"Prev".to_vec(), Object::Ref(*prev));
             dst.update_dict(*prev, |p| p.set(b"Next".to_vec(), Object::Ref(new)))?;
         }
+        visible = visible.saturating_add(1);
         if let Some((f, l, n)) = write_outline_level(dst, new, &node.children)? {
             d.set(b"First".to_vec(), Object::Ref(f));
             d.set(b"Last".to_vec(), Object::Ref(l));
-            // Keep the source's open/closed state.
-            d.set(b"Count".to_vec(), Object::Int(if node.open { n as i64 } else { -(n as i64) }));
+            // Keep the source's open/closed state (§12.3.3: open items count their visible
+            // descendants, closed items the negative of what opening them would show).
+            let count = if node.open {
+                visible = visible.saturating_add(n);
+                n
+            } else {
+                -n
+            };
+            d.set(b"Count".to_vec(), Object::Int(count));
         }
         dst.set(new, Object::Dict(d));
         made.push(new);
     }
     Ok(match (made.first(), made.last()) {
-        (Some(first), Some(last)) => Some((*first, *last, made.len())),
+        (Some(first), Some(last)) => Some((*first, *last, visible)),
         _ => None,
     })
 }
@@ -240,7 +245,7 @@ pub(super) fn add_outline(doc: &mut Document, marks: &[Mark]) -> Result<(), Orga
         if let Some((f, l, n)) = write_outline_level(doc, *r, &mark.outline)? {
             d.set(b"First".to_vec(), Object::Ref(f));
             d.set(b"Last".to_vec(), Object::Ref(l));
-            d.set(b"Count".to_vec(), Object::Int(-(n as i64))); // collapsed
+            d.set(b"Count".to_vec(), Object::Int(-n)); // collapsed
         }
         doc.set(*r, Object::Dict(d));
     }
