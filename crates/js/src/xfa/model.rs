@@ -126,6 +126,8 @@ pub enum XfaEffect {
     /// `app.execMenuItem("ShowHide…")`: show or hide a side panel.
     ShowPanel(crate::Panel),
     Print,
+    /// Show or hide the JavaScript console, keeping its input and history.
+    ConsoleVisible(bool),
     SaveAs,
     LaunchUrl(String),
     SetFocus(String),
@@ -247,6 +249,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
         XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
         XfaEffect::Print
+        | XfaEffect::ConsoleVisible(_)
         | XfaEffect::SaveAs
         | XfaEffect::Beep
         | XfaEffect::Recalculate

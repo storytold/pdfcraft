@@ -14921,6 +14921,37 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("show a side panel")), "{:?}", out.console);
 }
 
+#[test]
+fn console_visibility_needs_a_deliberate_action() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = "console.show(); console.println('progress'); console.hide();";
+    let button = s.run_javascript(id, script, Some("go")).unwrap();
+    assert_eq!(button.console, ["progress"]);
+    assert_eq!(button.requests, [js::Request::ConsoleVisible(true), js::Request::ConsoleVisible(false)]);
+    s.apply(id, Edit::SetFieldScript { name: "qty".into(), event: "validate".into(), script: Some(script.into()) }).unwrap();
+    s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.requests.is_empty() && out.console.iter().any(|line| line.contains("console")), "{out:?}");
+
+    let xml = pdfcraft_xfa::fixtures::fields_template("").replace(
+        r#"<field name="summary""#,
+        r#"<field name="debug" w="2in" h="20pt"><ui><button/></ui>
+        <event activity="click"><script contentType="application/x-javascript">console.show(); console.hide();</script></event>
+        <event activity="exit"><script contentType="application/x-javascript">console.hide();</script></event></field>
+        <field name="summary""#,
+    );
+    let form = s.open("debug.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    s.take_js_output(form);
+    let event = |activity: &str| Edit::XfaEvent { som: "form[0].page1[0].debug[0]".into(), activity: activity.into() };
+    s.apply(form, event("click")).unwrap();
+    assert_eq!(s.take_js_output(form).requests, button.requests);
+    s.apply(form, event("exit")).unwrap();
+    let out = s.take_js_output(form);
+    assert!(out.requests.is_empty() && out.console.iter().any(|line| line.contains("console")), "{out:?}");
+}
+
 /// A validate script that asks for Save As and a side panel gets neither, with a console note
 /// for each; a button's script may still open Save As.
 #[test]
