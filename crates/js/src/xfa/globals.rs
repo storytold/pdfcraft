@@ -149,9 +149,11 @@ fn console_println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     Ok(JsValue::undefined())
 }
 
-/// `xfa.host.response(…)` and `app.response(…)`: always return `null`, as for a canceled dialog.
-fn response(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::null())
+/// Read every argument before borrowing the host. A getter can itself ask a question.
+fn response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let prompt = crate::interaction::text_prompt(args, ctx)?;
+    let answer = host(ctx)?.borrow_mut().response(prompt).map_err(super::error)?;
+    Ok(answer.as_deref().map_or_else(JsValue::null, s))
 }
 
 /// `xfa.layout.page(…)`: the current page, 1-based, whatever the argument.

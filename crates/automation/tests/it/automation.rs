@@ -14004,6 +14004,38 @@ fn xfa_scripts_run_for_buttons_and_field_changes_through_tools() {
     assert_eq!(r["alerts"], json!([{ "message": "Hello 4", "title": null, "icon": "error", "buttons": "ok" }]));
 }
 
+#[test]
+fn js_run_answers_an_xfa_text_prompt_in_order_with_message_boxes() {
+    let dir = workdir("xfa-text");
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"
+            var first = xfa.host.response("Quantity");
+            var ok = app.alert("Apply?", 2, 2);
+            var second = app.response({cQuestion:"Extra"});
+            if (ok == 4) qty.rawValue = 10 * Number(first) + Number(second);
+        "#,
+        )
+        .replace(
+            r#"$host.messageBox("FormCalc")"#,
+            r#"var x = $host.response("Quantity")
+            if (x == null) then qty = 9 else qty = x endif"#,
+        );
+    std::fs::write(dir.join("order.pdf"), pdfcraft_xfa::fixtures::shell(&tpl)).unwrap();
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let doc = ok(&mut a, "doc_open", json!({"path":"order.pdf"}))["doc"].clone();
+    let mut click = |field: &str, answers: Value| {
+        let r = ok(&mut a, "js_run", json!({"doc":doc,"field":field,"script":"","answers":answers}));
+        assert!(r["error"].is_null(), "{r}");
+        let fields = ok(&mut a, "form_fields", json!({"doc":doc}));
+        fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "qty").unwrap()["value"].clone()
+    };
+    assert_eq!(click("hello", json!(["11", "4", "5"])), "115");
+    assert_eq!(click("legacy", json!(["23"])), "23");
+    assert_eq!(click("legacy", json!([null])), "9");
+}
+
 /// An XFA button that asks Yes or No branches on the answer `js_run` gives, in JavaScript and
 /// FormCalc alike, and without one takes the No branch (#4291).
 #[test]

@@ -126,6 +126,10 @@ pub(crate) fn popup_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
 }
 /// Read named or positional input parameters and return bounded text or null on cancellation.
 pub(crate) fn response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(ask(text_prompt(args, ctx)?)?.map_or_else(JsValue::null, |v| s(&v)))
+}
+
+pub(crate) fn text_prompt(args: &[JsValue], ctx: &mut Context) -> JsResult<Prompt> {
     let a = arg(args, 0);
     let (question, title, default, password, label) = if let Some(o) = a.as_object() {
         (
@@ -144,7 +148,7 @@ pub(crate) fn response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
             response_text(&arg(args, 4), ctx)?,
         )
     };
-    Ok(ask(Prompt::Text { question, title, default, password, label })?.map_or_else(JsValue::null, |v| s(&v)))
+    Ok(Prompt::Text { question, title, default, password, label })
 }
 
 #[cfg(test)]

@@ -11419,6 +11419,29 @@ fn an_xfa_click_started_in_the_app_asks_and_waits_for_each_answer() {
     assert_eq!(qty(&s, id), ["1"]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn xfa_text_prompt_waits_before_committing_and_can_be_undone() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"qty = $host.response("Quantity", "Order", "5", 0)"#);
+    let mut s = Session::new();
+    let id = s.open("quantity.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let before = qty(&s, id);
+    let pending = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Text { question, title, default, password, .. }, reply) = next_event(&pending) else {
+        panic!("expected a text prompt")
+    };
+    assert_eq!((question.as_str(), title.as_str(), default.as_str(), password), ("Quantity", "Order", "5", false));
+    assert_eq!(qty(&s, id), before);
+    reply.send(Some("17".into())).unwrap();
+    let out = answer_click(&mut s, pending, &[], &[]).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(qty(&s, id), ["17"]);
+    s.undo(id).unwrap();
+    assert_eq!(qty(&s, id), before);
+}
+
 /// A document changed while its XFA click waits for an answer doesn't take the click.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
