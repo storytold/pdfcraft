@@ -389,8 +389,22 @@ impl PageText {
                 // The glyphs in the rectangle, within what mapping it to a turned view and back rounds.
                 let slack = 0.05;
                 let inside =
-                    |g: &&TextGlyph| g.rect[0] >= r[0] - slack && g.rect[1] >= r[1] - slack && g.rect[2] <= r[2] + slack && g.rect[3] <= r[3] + slack;
-                let to = self.glyphs.iter().filter(inside).map(down).fold([0.0, 0.0], |sum, d| [sum[0] + d[0], sum[1] + d[1]]);
+                    |g: &TextGlyph| g.rect[0] >= r[0] - slack && g.rect[1] >= r[1] - slack && g.rect[2] <= r[2] + slack && g.rect[3] <= r[3] + slack;
+                // A rectangle is the box of glyphs of one line. Small text can lie in the box of a large
+                // turned word without being the text it marks, so the line that fills the box counts.
+                let mut lines: Vec<(u32, [f32; 4], [f32; 2])> = Vec::new();
+                for (g, &line) in self.glyphs.iter().zip(&self.line_of).filter(|(g, _)| inside(g)) {
+                    let d = down(g);
+                    match lines.iter_mut().find(|l| l.0 == line) {
+                        Some((_, rect, sum)) => {
+                            union(rect, &g.rect);
+                            *sum = [sum[0] + d[0], sum[1] + d[1]];
+                        }
+                        None => lines.push((line, g.rect, d)),
+                    }
+                }
+                let short = |l: &[f32; 4]| l.iter().zip(&r).map(|(a, b)| (a - b).abs()).sum::<f32>();
+                let to = lines.iter().min_by(|a, b| short(&a.1).total_cmp(&short(&b.1))).map_or([0.0, 0.0], |l| l.2);
                 let [tl, tr, bl, br] = [[quad[0], quad[1]], [quad[2], quad[3]], [quad[4], quad[5]], [quad[6], quad[7]]];
                 let corners = if upright(to) {
                     return quad;

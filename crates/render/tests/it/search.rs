@@ -743,6 +743,34 @@ fn markup_quads_of_sheared_text_run_along_its_line() {
     }
 }
 
+/// Small upright text inside the box of a large turned word doesn't turn the word's mark: the word
+/// keeps the quad it has without it, and the small text its own.
+#[test]
+fn markup_quads_of_a_large_turned_word_ignore_small_text_in_its_box() {
+    let page = PageInfo { width: 400.0, height: 400.0, label: "1".into(), crop: [0.0, 0.0, 400.0, 400.0], rotation: 0 };
+    let mut text = turned(&["TALL"], 60.0, 90.0, [0.0, 1.0]);
+    let rect = text.line_rects(0..4)[0];
+    let alone = text.markup_quads(&page, [rect]);
+    // Five lines of ten letters: together they are taller than the word's letters are wide.
+    let mut small = turned(&["ten little"; 5], 5.0, 8.0, [1.0, 0.0]);
+    let at = small.line_rects(0..10)[0];
+    let (dx, dy) = (rect[0] + 5.0 - at[0], rect[1] + 5.0 - at[1]);
+    for g in &mut small.glyphs {
+        g.rect = [g.rect[0] + dx, g.rect[1] + dy, g.rect[2] + dx, g.rect[3] + dy];
+        g.quad = g.quad.map(|[x, y]| [x + dx, y + dy]);
+    }
+    text.glyphs.extend(small.glyphs);
+    text.line_of.extend(small.line_of.iter().map(|l| l + 1));
+    text.space_before.extend(small.space_before);
+    let labels = text.line_rects(4..54);
+    for label in &labels {
+        assert!(label[0] >= rect[0] && label[1] >= rect[1] && label[2] <= rect[2] && label[3] <= rect[3], "{label:?} lies in {rect:?}");
+        assert_eq!(text.markup_quads(&page, [*label]), vec![page.view_rect_to_quad(*label)]);
+    }
+    assert_eq!(labels.len(), 5);
+    assert_eq!(text.markup_quads(&page, [rect]), alone);
+}
+
 /// Upright text keeps its order beside turned text, and right-to-left letters are not taken for
 /// upside-down ones: what counts is where the next line is.
 #[test]
