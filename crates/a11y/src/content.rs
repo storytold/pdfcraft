@@ -44,6 +44,31 @@ impl Scan {
     }
 }
 
+/// What the pages outside a check's page range hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherText {
+    None,
+    Found,
+    /// No text so far, but a page was read only in part.
+    Unread,
+}
+
+/// Look for text on the pages not in `list`, up to the first page with some.
+pub fn text_outside(doc: &Document, pages: &[Page], list: &[usize]) -> OtherText {
+    let list: HashSet<usize> = list.iter().copied().collect();
+    let mut found = OtherText::None;
+    for p in (0..pages.len()).filter(|p| !list.contains(p)) {
+        let scan = Scan::run(doc, pages, &[p]);
+        if scan.has_text {
+            return OtherText::Found;
+        }
+        if !scan.incomplete.is_empty() {
+            found = OtherText::Unread;
+        }
+    }
+    found
+}
+
 struct Walk<'a> {
     doc: &'a Document,
     scan: &'a mut Scan,
