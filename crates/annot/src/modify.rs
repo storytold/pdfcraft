@@ -1449,10 +1449,12 @@ fn callout_box_for_restyle(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
 }
 
 /// Recompute `/Rect`, `/RD` and `/CL` for a callout whose border width changes from `old_w` to
-/// `new_w`: the text box grows (or shrinks, when it still leaves a usable box) by `new_w - old_w`
-/// on every side so the thicker border goes around the text rather than clipping it, the arrow
-/// point and any knee keep their places, the box-side attachment moves with its edge, and `/Rect`
-/// takes in both the new text box and the leader line with room for the new line width and ending.
+/// `new_w`: the text box grows (or shrinks per axis while keeping at least 1 pt on each side) by
+/// `new_w - old_w` on every side so the thicker border goes around the text rather than clipping
+/// it, the arrow point and any knee keep their places while clear of the new text box (or lay out
+/// again from the box edge if growth would swallow them), the box-side attachment moves with its
+/// edge, and `/Rect` takes in both the new text box and the leader line with room for the new line
+/// width and ending.
 fn callout_for_width(doc: &Document, d: &Dict, old_w: f64, new_w: f64) -> Option<([f64; 4], [f64; 4], Vec<f64>)> {
     let by = new_w - old_w;
     if !by.is_finite() || by == 0.0 {
@@ -1463,25 +1465,45 @@ fn callout_for_width(doc: &Document, d: &Dict, old_w: f64, new_w: f64) -> Option
     let (&end, mid) = rest.split_last()?;
     let knee = mid.first().copied();
     let old_tb = callout_box_for_restyle(doc, d)?;
-    let grown = grow(old_tb, by);
-    let tb = if finite(&grown) && grown[2] - grown[0] >= 1.0 && grown[3] - grown[1] >= 1.0 { grown } else { old_tb };
+    let sx = by.max(-((old_tb[2] - old_tb[0] - 1.0) / 2.0));
+    let sy = by.max(-((old_tb[3] - old_tb[1] - 1.0) / 2.0));
+    let tb = [old_tb[0] - sx, old_tb[1] - sy, old_tb[2] + sx, old_tb[3] + sy];
+    if !finite(&tb) || tb[2] - tb[0] < 1.0 - 1e-6 || tb[3] - tb[1] < 1.0 - 1e-6 {
+        return None;
+    }
     // Keep the attachment on the same side of the text box while leaving the arrow point and any
-    // user-positioned knee untouched.
+    // user-positioned knee untouched, unless growing the box reaches or crosses the knee / arrow
+    // point (or an off-edge end falls inside the grown box), in which case lay the leader out
+    // again as `place_text_box` does.
     let toward = knee.unwrap_or(start);
     let side = [callout_side(old_tb, toward), Side::Left, Side::Right, Side::Top, Side::Bottom].into_iter().find(|&s| on_side(old_tb, s, end));
-    let new_end = match side {
-        Some(Side::Left) => [tb[0], end[1].clamp(tb[1], tb[3])],
-        Some(Side::Right) => [tb[2], end[1].clamp(tb[1], tb[3])],
-        Some(Side::Top) => [end[0].clamp(tb[0], tb[2]), tb[3]],
-        Some(Side::Bottom) => [end[0].clamp(tb[0], tb[2]), tb[1]],
-        None => end,
+    let clear_of_box = match side {
+        Some(Side::Left) => toward[0] < tb[0] - 1.0,
+        Some(Side::Right) => toward[0] > tb[2] + 1.0,
+        Some(Side::Top) => toward[1] > tb[3] + 1.0,
+        Some(Side::Bottom) => toward[1] < tb[1] - 1.0,
+        None => end[0] < tb[0] || end[0] > tb[2] || end[1] < tb[1] || end[1] > tb[3],
     };
-    let lead: Vec<[f64; 2]> = std::iter::once(start).chain(knee).collect();
+    let (new_knee, new_end, relaid) = if clear_of_box {
+        let mapped_end = match side {
+            Some(Side::Left) => [tb[0], end[1].clamp(tb[1], tb[3])],
+            Some(Side::Right) => [tb[2], end[1].clamp(tb[1], tb[3])],
+            Some(Side::Top) => [end[0].clamp(tb[0], tb[2]), tb[3]],
+            Some(Side::Bottom) => [end[0].clamp(tb[0], tb[2]), tb[1]],
+            None => end,
+        };
+        (knee, mapped_end, false)
+    } else {
+        let k = callout_knee(tb, start);
+        let mapped_end = callout_attach(tb, if knee.is_some() { k } else { start });
+        (knee.map(|_| k), mapped_end, true)
+    };
+    let lead: Vec<[f64; 2]> = std::iter::once(start).chain(new_knee).collect();
     let lw = new_w.max(0.5);
     let pad = lw / 2.0 + appearance::arrow_size(lw) + 1.0;
     let lead_box = grow(bounds(lead.iter().copied())?, pad);
     let mut outer = [tb[0].min(lead_box[0]), tb[1].min(lead_box[1]), tb[2].max(lead_box[2]), tb[3].max(lead_box[3])];
-    if side.is_none() {
+    if side.is_none() && !relaid {
         let end_box = grow([new_end[0], new_end[1], new_end[0], new_end[1]], lw / 2.0 + 1.0);
         outer = [outer[0].min(end_box[0]), outer[1].min(end_box[1]), outer[2].max(end_box[2]), outer[3].max(end_box[3])];
     }

@@ -257,3 +257,60 @@ fn border_width_change_ignores_callout_line_unless_intent_is_callout() {
     let ys = tm_baselines(&stream);
     assert!(stream.contains("(Check this)") && ys.len() == 1 && ys[0] > tb[1] + 6.0, "text stays unclipped: {ys:?}");
 }
+
+#[test]
+fn large_callout_border_widening_relays_out_leader_and_shrinking_clamps_per_axis() {
+    let init_tb = [200.0, 682.0, 280.0, 700.0];
+    let knee = [188.0, 691.0];
+    let point = [140.0, 691.0];
+
+    // 1) Widening from 1 pt to 14 pt grows the left edge past x = 188 (to 187), so the leader
+    // lays out again instead of doubling back from inside the text box.
+    let mut doc = blank(1);
+    add_annotation(
+        &mut doc,
+        &NewAnnotation {
+            page: 0,
+            shape: Shape::Callout { rect: init_tb, knee, point, font_size: 10.0, ending: LineEnding::OpenArrow },
+            style: Style { width: 1.0, ..Style::default() },
+            contents: "Check this".into(),
+            author: "Ada".into(),
+        },
+        &meta("lg-1"),
+    )
+    .expect("adds callout");
+    set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(14.0), None), &meta("lg-2")).expect("widens to 14 pt");
+    let d = first_annot(&doc);
+    let (rect, rd, tb) = text_box_from_dict(&doc, &d);
+    assert!(rd.iter().all(|v| *v >= 0.0), "/RD non-negative: {rd:?}");
+    assert_rect_contains(rect, tb, "/Rect holds grown text box");
+    let cl = nums(&doc, &d, b"CL").expect("/CL");
+    assert_eq!(cl.len(), 6);
+    assert_point_near([cl[0], cl[1]], point, "arrow point preserved");
+    assert!(cl[2] < tb[0] - 1.0, "relaid knee sits outside grown left edge: knee={} tb={tb:?}", cl[2]);
+    assert!((cl[4] - tb[0]).abs() < 1e-6, "attachment sits on grown left edge: end={} tb={tb:?}", cl[4]);
+
+    // 2) Thinning a wide border on an 80x18 box clamps only the short y-axis to 1 pt while
+    // shrinking the wide x-axis normally (avoiding thick -> thin -> thick upward ratchet on x).
+    let mut doc_short = blank(1);
+    add_annotation(
+        &mut doc_short,
+        &NewAnnotation {
+            page: 0,
+            shape: Shape::Callout { rect: init_tb, knee, point, font_size: 10.0, ending: LineEnding::OpenArrow },
+            style: Style { width: 12.0, ..Style::default() },
+            contents: "Check this".into(),
+            author: "Ada".into(),
+        },
+        &meta("cl-1"),
+    )
+    .expect("adds thick short callout");
+    set_style(&mut doc_short, 0, 0, StyleChange::new(None, None, Some(1.0), None), &meta("cl-2")).expect("thins to 1 pt");
+    let (_, rd_thin, tb_thin) = text_box_from_dict(&doc_short, &first_annot(&doc_short));
+    assert!(rd_thin.iter().all(|v| *v >= 0.0), "/RD non-negative: {rd_thin:?}");
+    assert!((tb_thin[2] - tb_thin[0] - 58.0).abs() < 1e-6, "x axis shrinks by 11 per side: {tb_thin:?}");
+    assert!((tb_thin[3] - tb_thin[1] - 1.0).abs() < 1e-6, "y axis clamps cleanly to 1 pt: {tb_thin:?}");
+    set_style(&mut doc_short, 0, 0, StyleChange::new(None, None, Some(12.0), None), &meta("cl-3")).expect("widens back to 12 pt");
+    let (_, _, tb_back) = text_box_from_dict(&doc_short, &first_annot(&doc_short));
+    assert!((tb_back[2] - tb_back[0] - 80.0).abs() < 1e-6, "x width returns to 80 without ratcheting: {tb_back:?}");
+}
