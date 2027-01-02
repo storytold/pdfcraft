@@ -92,16 +92,15 @@ impl Encoding {
             let Tok::Word(w) = t else { continue };
             let (range, map) = match *w {
                 b"begincodespacerange" => {
-                    while let (Some(Tok::Hex(lo)), Some(Tok::Hex(hi))) = (toks.get(i), toks.get(i + 1)) {
+                    while let Some(range) = next_entry::<2>(&toks, &mut i) {
                         step(1)?;
-                        if let (Some(lo), Some(hi)) = (lo, hi)
+                        if let [Tok::Hex(Some(lo)), Tok::Hex(Some(hi))] = range
                             && nearest
                             && lo.len() == hi.len()
                             && lo.len() <= 4
                         {
                             self.spaces.push((lo.clone(), hi.clone()));
                         }
-                        i += 2;
                     }
                     continue;
                 }
@@ -113,11 +112,14 @@ impl Encoding {
             };
             // Every code of a `.notdef` range has the same CID.
             let counts = *w == b"begincidrange";
-            while let Some(Tok::Hex(lo)) = toks.get(i) {
-                let (hi, cid) = if range { (toks.get(i + 1), toks.get(i + 2)) } else { (toks.get(i), toks.get(i + 1)) };
-                let (Some(Tok::Hex(hi)), Some(cid)) = (hi, cid.and_then(unsigned_number)) else { break };
-                i += if range { 3 } else { 2 };
-                let (Some(lo), Some(hi)) = (lo, hi) else { continue };
+            loop {
+                let entry = if range {
+                    next_entry::<3>(&toks, &mut i).map(|[lo, hi, cid]| (lo, hi, cid))
+                } else {
+                    next_entry::<2>(&toks, &mut i).map(|[code, cid]| (code, code, cid))
+                };
+                let Some((lo, hi, cid)) = entry else { break };
+                let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi)), Some(cid)) = (lo, hi, unsigned_number(cid)) else { continue };
                 let (first, last) = (code_of(lo), code_of(hi));
                 if first <= last {
                     step(usize::try_from(last - first).map_err(|_| ())?.saturating_add(1))?;
@@ -400,14 +402,30 @@ pub(super) fn code_of(b: &[u8]) -> u32 {
     b.iter().fold(0u32, |a, x| a.wrapping_shl(8) | u32::from(*x))
 }
 
-/// An unsigned decimal CMap operand, saturating at the largest CID.
+/// An unsigned decimal CMap operand; `None` for any other token and for a number that a `u32` can't hold.
 fn unsigned_number(token: &Tok<'_>) -> Option<u32> {
     let Tok::Word(word) = token else { return None };
-    let word = word.strip_prefix(b"+").unwrap_or(word);
-    if word.is_empty() || !word.iter().all(u8::is_ascii_digit) {
+    std::str::from_utf8(word).ok()?.parse().ok()
+}
+
+/// The `N` tokens of the next entry of a CMap section, usable or not, with `at` moved past them. `None`
+/// where the section ends: at an operator that starts or ends a section, which `at` doesn't pass, or at
+/// the end of the program.
+fn next_entry<'t, 'a, const N: usize>(toks: &'t [Tok<'a>], at: &mut usize) -> Option<&'t [Tok<'a>; N]> {
+    let entry = toks.get(*at..)?.first_chunk::<N>()?;
+    if entry.iter().any(Tok::is_section_boundary) {
         return None;
     }
-    Some(word.iter().fold(0u32, |n, digit| n.saturating_mul(10).saturating_add(u32::from(digit - b'0'))))
+    *at += N;
+    Some(entry)
+}
+
+/// [`next_entry`] of a ToUnicode CMap, after any numbers before it: they belong to no entry.
+fn next_text_entry<'t, 'a, const N: usize>(toks: &'t [Tok<'a>], at: &mut usize) -> Option<&'t [Tok<'a>; N]> {
+    while toks.get(*at).is_some_and(|t| unsigned_number(t).is_some()) {
+        *at += 1;
+    }
+    next_entry(toks, at)
 }
 
 /// The embedded CMap `cmap` and those it uses, nearest first. `Err` when one of the streams can't be
@@ -456,16 +474,11 @@ fn to_unicode(doc: &Document, cmap: &Object, composite: bool, ctx: &Ctx) -> Resu
 /// `bfchar` / `bfrange` entries of a ToUnicode CMap, and the code length of its codespace.
 /// `None` when the CMap is bigger than [`MAX_CMAP_ENTRIES`] entries or its steps bring `work`, which
 /// the CMaps of a font share, past [`MAX_CMAP_WORK`]: a map that is cut short would read as "no such
-/// code". An entry with a string that isn't whole bytes of hex digits is left out. An unclosed
-/// array can end at `endbfrange`; if that boundary is also missing, return `None`.
+/// code". An entry with a string that isn't whole bytes of hex digits, or with another token in the
+/// place of a string, is left out. An unclosed array can end at `endbfrange`; if that boundary is also
+/// missing, return `None`.
 pub(super) fn parse_cmap(data: &[u8], work: &mut usize) -> Option<(HashMap<u32, String>, Option<usize>)> {
-    let mut toks: Vec<_> = CmapLexer::new(data).collect();
-    // A stray number between the entries has no meaning here. One in an array stands for a code.
-    let mut in_array = false;
-    toks.retain(|t| {
-        in_array = *t == Tok::Open || in_array && *t != Tok::Close && !t.is_section_boundary();
-        in_array || unsigned_number(t).is_none()
-    });
+    let toks: Vec<_> = CmapLexer::new(data).collect();
     let mut map: HashMap<u32, String> = HashMap::new();
     let mut width = None;
     // Every step is paid for, whether or not it grows the map (a range may rewrite the same
@@ -480,28 +493,33 @@ pub(super) fn parse_cmap(data: &[u8], work: &mut usize) -> Option<(HashMap<u32, 
         let Tok::Word(w) = t else { continue };
         match *w {
             b"begincodespacerange" => {
-                if let Some(Tok::Hex(Some(h))) = toks.get(i) {
-                    width = Some(h.len());
+                // The first range that can be read gives the length.
+                while let Some(range) = next_text_entry::<2>(&toks, &mut i) {
+                    if let [Tok::Hex(Some(lo)), Tok::Hex(Some(_))] = range {
+                        width = Some(lo.len());
+                        break;
+                    }
                 }
             }
             b"beginbfchar" => {
-                while let (Some(Tok::Hex(src)), Some(Tok::Hex(dst))) = (toks.get(i), toks.get(i + 1)) {
+                while let Some(entry) = next_text_entry::<2>(&toks, &mut i) {
                     step(1)?;
-                    if let (Some(src), Some(dst)) = (src, dst) {
+                    if let [Tok::Hex(Some(src)), Tok::Hex(Some(dst))] = entry {
                         map.insert(code_of(src), utf16_text(dst));
                     }
                     if map.len() > MAX_CMAP_ENTRIES {
                         return None;
                     }
-                    i += 2;
                 }
             }
             b"beginbfrange" => {
-                while let (Some(Tok::Hex(lo)), Some(Tok::Hex(hi))) = (toks.get(i), toks.get(i + 1)) {
-                    let bounds = lo.as_deref().zip(hi.as_deref()).map(|(lo, hi)| (code_of(lo), code_of(hi)));
-                    match toks.get(i + 2) {
-                        Some(Tok::Open) => {
-                            i += 3;
+                while let Some([lo, hi, dst]) = next_text_entry::<3>(&toks, &mut i) {
+                    let bounds = match (lo, hi) {
+                        (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) => Some((code_of(lo), code_of(hi))),
+                        _ => None,
+                    };
+                    match dst {
+                        Tok::Open => {
                             let mut k = 0u32;
                             loop {
                                 let t = toks.get(i)?;
@@ -528,9 +546,8 @@ pub(super) fn parse_cmap(data: &[u8], work: &mut usize) -> Option<(HashMap<u32, 
                                 i += 1;
                             }
                         }
-                        Some(Tok::Hex(dst)) => {
-                            i += 3;
-                            let (Some((lo, hi)), Some(dst)) = (bounds, dst) else { continue };
+                        Tok::Hex(Some(dst)) => {
+                            let Some((lo, hi)) = bounds else { continue };
                             let span = hi.saturating_sub(lo).min(0xFFFF);
                             let base = utf16_text(dst);
                             step(usize::try_from(span).ok()?.saturating_add(1))?;
@@ -545,7 +562,7 @@ pub(super) fn parse_cmap(data: &[u8], work: &mut usize) -> Option<(HashMap<u32, 
                                 return None;
                             }
                         }
-                        _ => break,
+                        _ => {}
                     }
                 }
             }
@@ -962,13 +979,62 @@ mod tests {
             ("beginbfrange <0001> <0001> <004> <0002> <0003> <0042> endbfrange", "BC"),
             ("beginbfrange <000> <0001> [<0041>] <0002> <0003> <0042> endbfrange", "BC"),
             ("beginbfrange <0001> <0003> [<0041> <004> <0043>] <0004> <0004> <0044> endbfrange", "ACD"),
+            // A name or a number in the place of a string.
+            ("beginbfchar <0001> /A <0002> <0042> endbfchar", "B"),
+            ("beginbfchar <0001> 65 <0002> <0042> endbfchar", "B"),
+            ("beginbfrange <0001> <0001> /A <0002> <0003> <0042> endbfrange", "BC"),
+            ("beginbfrange <0001> <0001> 65 <0002> <0003> <0042> endbfrange", "BC"),
+            ("beginbfrange <0001> /A <0041> <0002> <0003> <0042> endbfrange", "BC"),
+            // Numbers between the entries.
+            ("beginbfchar 7 <0001> <0041> 7 +7 <0002> <0042> endbfchar", "AB"),
+            // A section without its end, or that ends within an entry.
+            ("beginbfchar <0001> <0041> 1 beginbfrange <0002> <0003> <0042> endbfrange", "ABC"),
+            ("beginbfchar <0001> endbfchar beginbfchar <0002> <0042> endbfchar", "B"),
         ] {
             assert_eq!(read("Type0", own, Object::Null, &shown).as_deref(), Ok(text), "{own}");
+        }
+        for bad in ["<0> <FF>", "<0000> /A"] {
+            let own = format!("begincodespacerange {bad} <00> <FF> endcodespacerange beginbfchar <22> <0058> endbfchar");
+            assert_eq!(read("Type0", &own, Object::Null, &[0x22, 0x22]).as_deref(), Ok("XX"), "{own}");
         }
         let mut encoding = Encoding::default();
         let cids = b"begincidchar <000> 1 <0002> 2 endcidchar begincidrange <000> <0003> 1 <0004> <0004> 4 endcidrange";
         assert_eq!(encoding.add(cids, |_| Ok(())), Ok(()));
         assert_eq!([2, 3, 4].map(|code| encoding.cid(code, 2)), [2, 0, 4]);
+    }
+
+    /// An entry of an encoding with a bad CID or code leaves its code with CID 0 and the entries after it
+    /// in place, so the proof and the editor give each code the same width.
+    #[test]
+    fn a_bad_entry_of_an_encoding_moves_no_width_to_another_code() {
+        let shown = [0, 0x41, 0, 0x42, 0, 0x43];
+        for own in [
+            "begincidchar <0041> 65 <0042> -1 <0043> 67 endcidchar",
+            "begincidchar <0041> 65 <0042> /A <0043> 67 endcidchar",
+            "begincidchar <0041> 65 <0042> 4294967296 <0043> 67 endcidchar",
+            "begincidchar <0041> 65 /A 66 <0043> 67 endcidchar",
+            "begincidrange <0041> <0041> 65 <0042> <0042> -1 <0043> <0043> 67 endcidrange",
+            "begincidrange <0041> <0041> 65 <0042> /A 66 <0043> <0043> 67 endcidrange",
+            "beginnotdefchar <0041> 65 <0042> -1 <0043> 67 endnotdefchar",
+            "beginnotdefrange <0041> <0041> 65 <0042> <0042> -1 <0043> <0043> 67 endnotdefrange",
+            "begincodespacerange <00> /A <0000> <FFFF> endcodespacerange begincidchar <0041> 65 <0043> 67 endcidchar",
+        ] {
+            let doc = Document::new_empty();
+            let widths = |list: &[i64]| Object::Array(list.iter().map(|w| Object::Int(*w)).collect());
+            let mut descendant = Dict::new();
+            descendant.set(b"W".to_vec(), Object::Array(vec![Object::Int(0), widths(&[100]), Object::Int(65), widths(&[650, 660, 670])]));
+            let mut font = Dict::new();
+            font.set(b"Subtype".to_vec(), Object::name("Type0"));
+            font.set(b"Encoding".to_vec(), program(own));
+            font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(descendant)]));
+            let ctx = Ctx::new(Default::default());
+            let proof = Font::new(&doc, &font, &ctx)
+                .and_then(|f| Ok(f.dec.split(&shown, &ctx)?.iter().map(|s| (f.width(s.cid) * 1000.0).round()).collect::<Vec<_>>()));
+            assert_eq!(proof, Ok(vec![650.0, 100.0, 670.0]), "{own}");
+            let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, &font);
+            let editor: Vec<_> = metrics.codes(&shown).into_iter().map(|(code, _)| (metrics.width(code) * 1000.0).round()).collect();
+            assert_eq!(editor, [650.0, 100.0, 670.0], "{own}");
+        }
     }
 
     #[test]
