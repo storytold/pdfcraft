@@ -126,6 +126,9 @@ impl PdfCraftApp {
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }
+            ("show_tab_close_buttons", _) => {
+                self.show_tab_close_buttons = value.parse::<bool>().map_err(|_| "show_tab_close_buttons must be true or false")?;
+            }
             ("rulers", _) => {
                 self.show_rulers = match value {
                     "on" => true,
