@@ -2578,6 +2578,67 @@ fn the_active_tab_stands_out_from_the_title_bar() {
     }
 }
 
+/// What the last pass painted around `rect`: the inks of its texts and the colours of its boxes, fills and edges.
+fn painted_around(h: &Harness<'static, PdfCraftApp>, rect: egui::Rect) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
+    fn collect(shape: &egui::Shape, rect: egui::Rect, out: &mut (Vec<egui::Color32>, Vec<egui::Color32>)) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, rect, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|inner| collect(&inner.shape, rect, out)),
+            egui::Shape::Text(t) if rect.contains(t.visual_bounding_rect().center()) => {
+                let ink = t.galley.job.sections.first().map_or(t.fallback_color, |s| s.format.color);
+                let ink = if ink == egui::Color32::PLACEHOLDER { t.fallback_color } else { ink };
+                out.0.push(t.override_text_color.unwrap_or(ink));
+            }
+            egui::Shape::Rect(r) if rect.expand(4.0).contains_rect(r.rect) && r.rect.contains(rect.center()) => {
+                out.1.extend([r.fill, r.stroke.color].into_iter().filter(|c| c.a() > 0));
+            }
+            _ => {}
+        }
+    }
+    let mut out = (Vec::new(), Vec::new());
+    for clipped in &h.output().shapes {
+        collect(&clipped.shape, rect, &mut out);
+    }
+    out
+}
+
+/// #9224: the title of an open menu is tinted, its text in the ink of the closed ones. The tint alone is too faint to
+/// find by keyboard, so the menu row with the focus and the palette row Enter runs each show a mark that stands out.
+#[test]
+fn open_menus_are_quiet_and_the_keyboards_row_stands_out() {
+    use egui::accesskit::Role;
+    for (choice, mode) in [(craft::theme::ModeChoice::Light, craft::theme::Mode::Light), (craft::theme::ModeChoice::Dark, craft::theme::Mode::Dark)] {
+        let mut h = harness(move |app| app.set_theme_preference(choice));
+        let card = resolved_colors(mode).surface.panel;
+        let stands_out = |h: &Harness<'static, PdfCraftApp>, rect| {
+            painted_around(h, rect).1.into_iter().any(|c| craft::theme::contrast_ratio(craft::theme::Rgba::from(c), card) >= 3.0)
+        };
+        let title = |h: &Harness<'static, PdfCraftApp>, name: &str| painted_around(h, h.get_by_role_and_label(Role::MenuItem, name).rect());
+
+        h.get_by_role_and_label(Role::MenuItem, "View").click();
+        h.run_steps(4);
+        let ((open_ink, open_fill), (closed_ink, closed_fill)) = (title(&h, "View"), title(&h, "Window"));
+        assert!(!closed_ink.is_empty(), "{mode:?}: the title's text is found");
+        assert_ne!(open_fill, closed_fill, "{mode:?}: the open title is marked");
+        assert_eq!(open_ink, closed_ink, "{mode:?}: the open title keeps the ink of the others");
+
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(4);
+        let row = h.get_by(|n| n.is_focused() && n.role() == Role::MenuItem).rect();
+        assert!(stands_out(&h, row), "{mode:?}: the menu row the keyboard is on");
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        h.state_mut().palette_open = true;
+        h.run_steps(4);
+        // It opens with its first row active.
+        let row = h.query_all_by_role(Role::ListBoxOption).next().expect("the palette lists commands").rect();
+        assert!(stands_out(&h, row), "{mode:?}: the palette row Enter runs");
+    }
+}
+
 fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
