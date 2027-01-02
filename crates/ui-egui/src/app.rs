@@ -44,7 +44,7 @@ mod window;
 #[cfg(target_os = "macos")]
 pub(crate) use metal_fullscreen::MetalFullscreen;
 
-pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
+pub(crate) use clipboard::{CopyText, Mark, MarkCover, ObjectClipMark, TextFields, copy_refused, print_refused};
 pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
@@ -509,6 +509,8 @@ impl PdfCraftApp {
             scan_clean_run: None,
             page_clipboard: None,
             comment_clipboard: None,
+            comment_clip_written: None,
+            own_clip_writes: 0,
             object_clipboard: None,
             object_clip_mark: Default::default(),
             last_snapshot: None,

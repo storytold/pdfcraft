@@ -127,6 +127,13 @@ pub struct CommentClip {
     pub count: usize,
 }
 
+/// What the last Copy comments put on the system clipboard: its readable text (as pasting compares it) and its XFDF.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WrittenComments {
+    pub text: String,
+    pub xfdf: String,
+}
+
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
 #[derive(Clone)]
 pub struct PageClip {
@@ -187,9 +194,12 @@ pub(crate) enum CopyPage {
 pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
+    mark: Option<crate::app::Mark>,
+    /// Why a mark's page gave no text.
+    refused: Option<crate::app::CopyText>,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
-    password: Option<std::sync::Arc<str>>,
+    config: pdfcraft_render::RenderConfig,
     /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
     /// text taken so far, and the renderer the pages so far were read with.
     next: usize,
@@ -200,6 +210,8 @@ pub(crate) struct DocumentCopyJob {
 /// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
 pub(crate) enum CopyStep {
     Done(String),
+    /// A mark's text (empty when nothing lay under it), or why its page gave none; the copy says so either way.
+    Marked(Result<String, crate::app::CopyText>),
     More(Box<DocumentCopyJob>),
 }
 
@@ -216,9 +228,11 @@ impl DocumentCopyJob {
         DocumentCopyJob {
             pages,
             span: None,
+            mark: None,
+            refused: None,
             bottoms,
             bytes: doc.bytes.clone(),
-            password: doc.password.as_deref().map(std::sync::Arc::from),
+            config: pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() },
             next: 0,
             out: String::new(),
             renderer: None,
@@ -235,6 +249,33 @@ impl DocumentCopyJob {
             }
         }
         job.span = Some(span);
+        job
+    }
+
+    /// The job with its document's file gone, so its pages cannot be read.
+    #[cfg(test)]
+    pub(crate) fn without_file(mut self) -> Self {
+        self.bytes = std::sync::Arc::new(Vec::new());
+        self
+    }
+
+    /// A copy of the text under `mark`: the mark's page as [`Self::of`] takes it, every other skipped.
+    pub(crate) fn of_mark(
+        v: &DocView,
+        doc: &pdfcraft_engine::Document,
+        mark: crate::app::Mark,
+        config: pdfcraft_render::RenderConfig,
+    ) -> DocumentCopyJob {
+        let mut job = DocumentCopyJob::of(v, doc);
+        // Read an uncached mark through the same displayed document and settings as its page text layer.
+        job.bytes = doc.display.clone();
+        job.config = config;
+        for (page, p) in job.pages.iter_mut().enumerate() {
+            if page != mark.page {
+                *p = CopyPage::Skip;
+            }
+        }
+        job.mark = Some(mark);
         job
     }
 
@@ -258,11 +299,8 @@ impl DocumentCopyJob {
                 CopyPage::Read(t) => self.part(page, &t),
                 CopyPage::ToRead => {
                     read += 1;
-                    let (bytes, password) = (&self.bytes, &self.password);
-                    let r = self.renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(bytes.clone(), config)
-                    });
+                    let (bytes, config) = (&self.bytes, &self.config);
+                    let r = self.renderer.get_or_insert_with(|| pdfcraft_render::PageRenderer::new(bytes.clone(), config.clone()));
                     let req = pdfcraft_render::RenderRequest {
                         page,
                         kind: pdfcraft_render::RequestKind::Text,
@@ -271,7 +309,11 @@ impl DocumentCopyJob {
                         tag: 0,
                         preview: false,
                     };
-                    r.render(req).text.map(|t| self.part(page, &t)).unwrap_or_default()
+                    let read = r.render(req).text;
+                    if read.is_none() && self.mark.is_some() {
+                        self.refused = Some(crate::app::CopyText::Unreadable);
+                    }
+                    read.map(|t| self.part(page, &t)).unwrap_or_default()
                 }
                 CopyPage::Skip => String::new(),
             };
@@ -282,11 +324,22 @@ impl DocumentCopyJob {
                 self.out.push_str(&text);
             }
         }
-        Some(CopyStep::Done(self.out))
+        Some(if self.mark.is_some() { CopyStep::Marked(self.refused.map_or(Ok(self.out), Err)) } else { CopyStep::Done(self.out) })
     }
 
     /// The glyphs taken from `page`: all of them, or the part a selection covers.
-    fn part(&self, page: usize, t: &pdfcraft_render::PageText) -> String {
+    fn part(&mut self, page: usize, t: &pdfcraft_render::PageText) -> String {
+        if let Some(mark) = &self.mark {
+            if t.truncated {
+                self.refused.get_or_insert(crate::app::CopyText::Unreadable);
+                return String::new();
+            }
+            if !t.mark_in_budget(&mark.quads) {
+                self.refused.get_or_insert(crate::app::CopyText::TooLarge);
+                return String::new();
+            }
+            return t.text_in_quads(&mark.info, &mark.quads);
+        }
         let range = match self.span {
             Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
             None => 0..t.glyphs.len(),

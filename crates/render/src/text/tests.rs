@@ -4494,3 +4494,108 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// A 400 x 400 page with `crop` and `/Rotate` `rotate` drawing `ops` in Helvetica as /F1, read as the app reads it.
+fn turned_page(rotate: i64, crop: [i64; 4], ops: &str) -> (PageText, crate::PageInfo) {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut doc = Document::with_version("1.7");
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let content = doc.add_object(Stream::new(dictionary! {}, ops.as_bytes().to_vec()));
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages,
+        "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(400), Object::Integer(400)],
+        "CropBox" => crop.map(Object::Integer).to_vec(),
+        "Rotate" => rotate,
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        "Contents" => content,
+    });
+    doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1 }.into());
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+    let text = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    let (w, h) = ((crop[2] - crop[0]) as f32, (crop[3] - crop[1]) as f32);
+    let (width, height) = if rotate % 180 == 0 { (w, h) } else { (h, w) };
+    (text, crate::PageInfo { width, height, label: "1".into(), crop: crop.map(|c| c as f32), rotation: rotate as u16 })
+}
+
+/// The quad of a box (x0, y0, x1, y1) in user space.
+fn quad_of(b: [f32; 4]) -> [f32; 8] {
+    [b[0], b[3], b[2], b[3], b[0], b[1], b[2], b[1]]
+}
+
+const COLUMN_OPS: &str = "BT /F1 12 Tf 1 0 0 1 40 300 Tm (Left one runs down here) Tj 0 -16 Td (Left two runs down here) Tj \
+    0 -16 Td (Left three runs down here) Tj 0 -16 Td (Left four ends the column) Tj ET\n\
+    BT /F1 12 Tf 1 0 0 1 250 300 Tm (Right one starts over here) Tj 0 -16 Td (Right two goes on down) Tj \
+    0 -16 Td (Right three goes on down) Tj 0 -16 Td (Right four ends the page) Tj ET\n";
+
+/// A mark that runs from the end of one column into the start of the next reads in the page's own order,
+/// the left column's lines first, not the right column's first line beside the left one's.
+#[test]
+fn a_mark_across_two_columns_reads_in_the_pages_order() {
+    let (t, page) = turned_page(0, [0, 0, 400, 400], COLUMN_OPS);
+    assert!(t.plain_text().starts_with("Left one") && t.plain_text().contains("Left four ends the column\nRight one"), "{:?}", t.plain_text());
+    // The last two lines of the left column and the first of the right (user y of a line: baseline 300, 284, 268, 252).
+    let marked = [quad_of([38.0, 262.0, 200.0, 294.0]), quad_of([248.0, 298.0, 390.0, 312.0])];
+    let got = t.text_in_quads(&page, &marked);
+    assert_eq!(got, "Left two runs down here\nLeft three runs down here\nRight one starts over here");
+    // Both columns whole: every line once, in the order plain text gives them.
+    let whole = [quad_of([38.0, 248.0, 200.0, 312.0]), quad_of([248.0, 248.0, 390.0, 312.0])];
+    assert_eq!(t.text_in_quads(&page, &whole), t.plain_text());
+}
+
+/// On every page rotation, with a crop box that does not start at the origin, a mark reads as the page's own text does:
+/// the word it covers alone, and both lines in plain-text order.
+#[test]
+fn a_mark_reads_in_plain_text_order_on_turned_pages_with_a_crop_offset() {
+    let ops = "BT /F1 12 Tf 1 0 0 1 100 300 Tm (Alpha beta gamma) Tj 1 0 0 1 100 270 Tm (Delta epsilon) Tj ET\n";
+    for rotate in [0, 90, 180, 270] {
+        let (t, page) = turned_page(rotate, [50, 40, 350, 340], ops);
+        let plain = t.plain_text();
+        assert_eq!(plain.split_whitespace().collect::<Vec<_>>().len(), 5, "rotate {rotate}: {plain:?}");
+        let both = [quad_of([98.0, 296.0, 260.0, 312.0]), quad_of([98.0, 266.0, 260.0, 282.0])];
+        assert_eq!(t.text_in_quads(&page, &both), plain, "rotate {rotate}");
+        let alpha = [quad_of([99.0, 296.0, 132.0, 312.0])];
+        assert_eq!(t.text_in_quads(&page, &alpha), "Alpha", "rotate {rotate}");
+        assert!(t.quads_cover_text(&page, &alpha), "rotate {rotate}");
+        // Off the text, on the page: nothing.
+        assert!(!t.quads_cover_text(&page, &[quad_of([60.0, 50.0, 100.0, 70.0])]), "rotate {rotate}");
+    }
+}
+
+/// A mark is read while its quads times the layer's glyphs stay within the work budget, and not at all past it, so a
+/// hostile /QuadPoints costs a bounded amount; a mark of many quads over a small layer still reads.
+#[test]
+fn a_mark_past_the_work_budget_is_not_read() {
+    let (t, page) = turned_page(0, [0, 0, 400, 400], "BT /F1 12 Tf 1 0 0 1 100 300 Tm (Alpha) Tj ET\n");
+    let away = quad_of([300.0, 10.0, 310.0, 20.0]);
+    let alpha = quad_of([99.0, 296.0, 132.0, 312.0]);
+    let fits = MAX_MARK_WORK / t.glyphs.len();
+    let mut marks = vec![away; fits - 1];
+    marks.push(alpha);
+    assert!(t.mark_in_budget(&marks) && fits > 1024, "a table-sized mark is within the budget");
+    assert_eq!(t.text_in_quads(&page, &marks), "Alpha");
+    assert!(t.quads_cover_text(&page, &marks));
+    marks.push(alpha);
+    assert!(!t.mark_in_budget(&marks));
+    assert_eq!(t.text_in_quads(&page, &marks), "", "past the budget nothing is read");
+    assert!(!t.quads_cover_text(&page, &marks));
+    assert!(t.glyphs_in_quads(&page, &marks).is_empty());
+    let nan = [f32::NAN; 8];
+    assert_eq!(t.text_in_quads(&page, &[nan, alpha]), "Alpha", "a quad with a non-finite corner is dropped");
+}
+
+/// A mark over blank glyphs covers no text, though the glyphs are there.
+#[test]
+fn a_mark_over_blank_glyphs_covers_no_text() {
+    let ops = "BT /F1 12 Tf 1 0 0 1 100 300 Tm (Alpha) Tj 1 0 0 1 100 270 Tm (   ) Tj ET\n";
+    let (t, page) = turned_page(0, [0, 0, 400, 400], ops);
+    let blank = [quad_of([98.0, 266.0, 140.0, 282.0])];
+    assert!(!t.glyphs_in_quads(&page, &blank).is_empty(), "the blank glyphs are in the layer");
+    assert!(!t.quads_cover_text(&page, &blank));
+    assert!(t.quads_cover_text(&page, &[quad_of([99.0, 296.0, 132.0, 312.0])]));
+    assert!(t.quads_cover_text(&page, &[blank[0], quad_of([99.0, 296.0, 132.0, 312.0])]));
+}

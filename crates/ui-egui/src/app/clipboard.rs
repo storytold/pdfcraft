@@ -1,9 +1,13 @@
 use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
-use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
+use craft::platform::clipboard::{CLIPBOARD_FAILED, ClipboardImage, Flavor, HTML, RGBA8, TEXT, Written};
 
 #[cfg(target_os = "linux")]
 mod wayland;
+
+mod comment_clip;
+mod marked;
+pub(crate) use marked::{CopyText, Mark, MarkCover, TextFields};
 
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 use crate::state::CopyStep;
@@ -104,14 +108,75 @@ impl PdfCraftApp {
     /// Writes `text` to the clipboard; says why when it can't. Silent when automation's input is
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
-        match self.clipboard.write_text(text) {
-            Ok(_) => true,
+        self.write_text(text).is_some()
+    }
+
+    fn write_text(&mut self, text: &str) -> Option<Written> {
+        self.write_flavors(&[Flavor::text(text)])
+    }
+
+    /// Only a write that reached the system clipboard replaces the remembered comment copy.
+    /// A failed or fenced write leaves its association and the count of actual writes intact.
+    pub(crate) fn wrote_to_clipboard<E>(&mut self, written: Result<Written, E>) -> Result<Written, E> {
+        if matches!(&written, Ok(Written::Written)) {
+            self.comment_clip_written = None;
+            self.own_clip_writes += 1;
+        }
+        written
+    }
+
+    /// Drops the remembered comment copy when a text field copied through egui's own output this frame.
+    fn forget_comments_after_field_copy(&mut self, ctx: &egui::Context) {
+        let copies =
+            ctx.output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))).count());
+        if copies > self.own_clip_writes {
+            self.comment_clip_written = None;
+        }
+        self.own_clip_writes = 0;
+    }
+
+    /// Writes `flavors` as one copy; says why when it can't.
+    pub(super) fn put_flavors(&mut self, flavors: &[Flavor]) -> bool {
+        self.write_flavors(flavors).is_some()
+    }
+
+    fn write_flavors(&mut self, flavors: &[Flavor]) -> Option<Written> {
+        let written = self.clipboard.write(flavors);
+        match self.wrote_to_clipboard(written) {
+            Ok(written) => Some(written),
             Err(e) => {
-                if let Some(t) = e.text() {
-                    self.notify(crate::i18n::platform_text(t));
-                }
-                false
+                let why = match e.text() {
+                    Some(text) => crate::i18n::platform_text(text),
+                    // The system's own words, in its language, inside the library's localized sentence.
+                    None => crate::i18n::fmt(&crate::i18n::platform_text(CLIPBOARD_FAILED), &[("error", &e.to_string())]),
+                };
+                self.notify(why);
+                None
             }
+        }
+    }
+
+    /// A note or marked-text write supersedes pending text only when it actually lands.
+    fn put_text_superseding(&mut self, text: &str) -> bool {
+        if matches!(self.write_text(text), Some(Written::Written)) {
+            self.cancel_text_copies();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Writes `image` to the clipboard. A write that lands supersedes a whole-document text copy
+    /// still being read; one that fails, or is fenced off from the user's clipboard, leaves it.
+    pub(crate) fn put_image(&mut self, image: &ClipboardImage) -> Result<(), String> {
+        let written = self.clipboard.write_image(image);
+        match self.wrote_to_clipboard(written) {
+            Ok(Written::Written) => {
+                self.cancel_text_copies();
+                Ok(())
+            }
+            Ok(Written::Fenced) => Ok(()),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -123,7 +188,7 @@ impl PdfCraftApp {
 
     /// Queues `job`, the copy of document `id`'s text: run whole on a lane, or a page read at a
     /// time when the app runs it itself ([`Self::drain_text_copies`]).
-    fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
+    pub(super) fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
         let reads = if self.text_copies_inline { 1 } else { usize::MAX };
         self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
     }
@@ -149,12 +214,14 @@ impl PdfCraftApp {
                     }
                     self.put_text(&text);
                 }
+                CopyStep::Marked(text) if wanted => self.put_marked(text.as_deref().map_err(|e| *e)),
                 CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
-                CopyStep::Done(_) | CopyStep::More(_) => {}
+                CopyStep::Done(_) | CopyStep::Marked(_) | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;
         self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
+        self.forget_comments_after_field_copy(ctx);
     }
 
     /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
@@ -179,8 +246,8 @@ impl PdfCraftApp {
         // same: its copy starts rather than copying the selected comments.
         let text_selected =
             self.views.get(i).is_some_and(|v| v.selection_waits_for_text().is_some() || v.selected_text().is_some_and(|t| !t.is_empty()));
-        if !text_selected && self.copy_selected_comments(i) {
-            return true;
+        if !text_selected && self.views.get(i).is_some_and(|v| !v.session.comments.selection().is_empty()) {
+            return self.copy_selected_comments(i);
         }
         if self.copy_selected_text(i) || self.copy_picked_image(i) {
             return true;
@@ -260,7 +327,11 @@ impl PdfCraftApp {
             self.paste_fields(i, text.as_deref());
             return;
         }
-        if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
+        let own_comments = if image.is_none() { self.own_comments(text.as_deref()) } else { None };
+        if self.quick_tool == QuickTool::EditText
+            && self.object_clipboard.is_some()
+            && self.pastes_objects(text.as_deref(), image.as_ref(), own_comments.is_some())
+        {
             self.paste_objects(ctx, i);
             return;
         }
@@ -282,9 +353,12 @@ impl PdfCraftApp {
                 self.last_copied_image = None;
                 self.last_copied_file = None;
             }
-            if self.paste_comment_text(ctx, i, text) {
+            if self.paste_comment_text(ctx, i, text, own_comments) {
                 return;
             }
+        } else if let Some(xfdf) = own_comments {
+            self.paste_comments(ctx, i, Some(xfdf), None);
+            return;
         }
         self.paste_image(ctx, page, None);
     }
@@ -346,7 +420,10 @@ impl PdfCraftApp {
 
     /// Whether Paste's `text` and `image` (what the clipboard holds, if anything) are the objects
     /// copied in Edit a PDF, rather than something copied since, here or in another application.
-    fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>) -> bool {
+    fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>, comments_held: bool) -> bool {
+        if comments_held {
+            return false;
+        }
         let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
             ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
             ObjectClipMark::None => !pdfcraft_engine::is_xfdf_comments(text),
@@ -386,15 +463,17 @@ impl PdfCraftApp {
         true
     }
 
-    /// A text pasted onto the canvas: XFDF with comments is pasted as comments. Copied comments
-    /// come from the system clipboard when it holds them, from the app's own only when it holds
-    /// nothing legible (a word copied in another app since is that word, not the comments copied
-    /// before it).
-    fn paste_comment_text(&mut self, ctx: &egui::Context, i: usize, text: String) -> bool {
-        if pdfcraft_engine::is_xfdf_comments(&text) {
+    /// A text pasted onto the canvas: a matching comment payload takes precedence over legacy XFDF text,
+    /// which may itself be the note of a copied comment. An explicit empty event retains the legacy in-app
+    /// paste route; whitespace-only text is still a delivered text, not an empty event.
+    fn paste_comment_text(&mut self, ctx: &egui::Context, i: usize, text: String, own: Option<String>) -> bool {
+        if let Some(xfdf) = own {
+            self.paste_comments(ctx, i, Some(xfdf), None);
+            true
+        } else if pdfcraft_engine::is_xfdf_comments(&text) {
             self.paste_comments(ctx, i, Some(text), None);
             true
-        } else if text.trim().is_empty() {
+        } else if text.is_empty() {
             if self.comment_clipboard.is_some() {
                 self.paste_comments(ctx, i, None, None);
                 true
@@ -407,8 +486,9 @@ impl PdfCraftApp {
     }
 
     /// Copy the selected comments of tab `i` as XFDF, each with its replies: into the app's
-    /// clipboard (for Paste in any tab or window) and onto the system clipboard as text. False
-    /// when nothing is selected.
+    /// clipboard (for Paste in any tab or window) and onto the system clipboard as readable text
+    /// with the XFDF beside it (see [`comment_clip`]). False when nothing is selected. A failed system write says why
+    /// and still keeps the copy for the app's own Paste comments.
     pub fn copy_selected_comments(&mut self, i: usize) -> bool {
         let Some(view) = self.views.get(i) else { return false };
         let keys = view.session.comments.selection();
@@ -419,7 +499,22 @@ impl PdfCraftApp {
         match self.session.export_comments(id, &keys) {
             Ok(xfdf) => {
                 self.cancel_text_copies();
-                self.put_text(&xfdf);
+                // A failed write leaves the system clipboard as it was, so the new comments are kept for the app's own
+                // Paste comments, and what the clipboard still holds stays the last copy that reached it. A fenced
+                // clipboard reports its dropped write as done, so it is not written to.
+                let fenced = self.clipboard.is_synthetic();
+                let readable = if fenced { comment_clip::ReadableCopy::default() } else { self.comments_readable(i, &keys) };
+                if !fenced && self.put_comments(&xfdf, readable.text.as_deref()) {
+                    if readable.left_out {
+                        self.notify_words_left_out();
+                    }
+                    self.comment_clip_written = readable
+                        .text
+                        .as_deref()
+                        .map(comment_clip::normal)
+                        .filter(|text| !text.is_empty())
+                        .map(|text| crate::state::WrittenComments { text, xfdf: xfdf.clone() });
+                }
                 self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
                 true
             }
@@ -529,7 +624,10 @@ impl PdfCraftApp {
             .filter(|html| !html.is_empty());
         // The HTML and its plain alternative go out as one set; where that fails the plain text
         // is written alone.
-        let rich = html.is_some_and(|html| self.clipboard.write(&[Flavor::new(HTML, html.into_bytes()), Flavor::text(&text)]).is_ok());
+        let rich = html.is_some_and(|html| {
+            let written = self.clipboard.write(&[Flavor::new(HTML, html.into_bytes()), Flavor::text(&text)]);
+            self.wrote_to_clipboard(written).is_ok()
+        });
         if !rich {
             self.put_text(&text);
         }
@@ -582,6 +680,78 @@ mod review_tests {
         app.offer_clip_content(&content);
         assert!(app.execute(&egui::Context::default(), "edit.paste"));
         app.session.get(app.views[0].id).unwrap().page_images(0).len()
+    }
+
+    fn written(text: &str) -> Option<crate::state::WrittenComments> {
+        Some(crate::state::WrittenComments { text: text.into(), xfdf: format!("xfdf of {text}") })
+    }
+
+    #[test]
+    fn a_write_to_the_clipboard_drops_the_remembered_comment_copy_and_a_failed_one_keeps_it() {
+        let (mut app, _) = app_with_clipboard();
+        app.comment_clip_written = written("Rectangle");
+        let failed: Result<Written, ()> = Err(());
+        assert!(app.wrote_to_clipboard(failed).is_err());
+        assert_eq!(app.comment_clip_written, written("Rectangle"));
+        assert!(app.put_text("Rectangle"));
+        assert_eq!(app.comment_clip_written, None);
+    }
+
+    #[test]
+    fn fenced_text_and_image_writes_keep_the_last_comment_copy() {
+        let (mut app, writes) = app_with_clipboard();
+        app.comment_clip_written = written("Rectangle");
+        app.clipboard.set_synthetic(true);
+        assert!(app.put_text("other text"));
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 255, 0, 255] };
+        assert!(app.put_image(&image).is_ok());
+        assert!(writes.lock().unwrap().is_empty(), "neither write reached the system clipboard");
+        assert_eq!(app.comment_clip_written, written("Rectangle"), "the previous comment still belongs to the clipboard");
+        assert_eq!(app.own_clip_writes, 0, "fenced writes must not mask text-field copies");
+
+        app.clipboard.set_synthetic(false);
+        assert!(app.put_image(&image).is_ok());
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert_eq!(app.comment_clip_written, None, "a successful write replaces the previous copy");
+        assert_eq!(app.own_clip_writes, 1);
+    }
+
+    #[test]
+    fn a_fenced_comment_copy_keeps_the_apps_paste_but_leaves_the_system_clipboard_and_its_last_copy_alone() {
+        let ctx = &egui::Context::default();
+        let (mut app, writes) = app_with_clipboard();
+        let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+        let style = pdfcraft_engine::Style::default_for(&shape);
+        let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
+        app.views[0].session.comments.select_only((0, 0));
+        app.comment_clipboard = None;
+        app.comment_clip_written = written("older text");
+        app.clipboard.set_synthetic(true);
+        assert!(app.copy_selected_comments(0));
+        assert!(app.comment_clipboard.is_some(), "Paste comments still has the copy");
+        assert_eq!(app.comment_clip_written, written("older text"), "the unchanged clipboard still holds the older copy");
+        assert!(writes.lock().unwrap().is_empty(), "a fenced copy writes nothing");
+    }
+
+    #[test]
+    fn a_text_fields_copy_drops_the_remembered_comment_text_but_the_apps_own_write_does_not() {
+        let (mut app, _) = app_with_clipboard();
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            app.comment_clip_written = written("Rectangle");
+            ui.ctx().copy_text("Rectangle".into());
+            app.forget_comments_after_field_copy(ui.ctx());
+            assert_eq!(app.comment_clip_written, None, "a copy the app did not write");
+            // The same pass holds that copy and the app's own write.
+            ui.ctx().copy_text("Rectangle".into());
+            app.own_clip_writes = 2;
+            app.comment_clip_written = written("Rectangle");
+            app.forget_comments_after_field_copy(ui.ctx());
+            assert_eq!(app.comment_clip_written, written("Rectangle"), "the app's own write");
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]
