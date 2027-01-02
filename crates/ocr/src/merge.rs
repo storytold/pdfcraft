@@ -1,9 +1,10 @@
-//! Combining engines. "ROVER" merges two engines' readings of one page: every primary word
-//! adopts the best-overlapping unused secondary word when their boxes agree enough (IoU, below);
-//! the higher confidence wins the text, box and confidence (a tie keeps the primary; against a
-//! primary of unknown confidence the secondary must reach [`UNKNOWN_CONFIDENCE_BAR`]) and the
-//! surviving word is named `"ROVER"`; secondary words nothing claimed are appended, keeping
-//! their own engine's name.
+//! Combining engines. "ROVER" merges two engines' readings of one page. Words of the two
+//! readings that cover the same ink ([`same_ink`]) are grouped, so a word one engine reads whole
+//! and the other splits in two (or boxes with different padding) forms one group, not two
+//! readings side by side. Each group keeps one engine's words: the higher confidence wins (a tie
+//! keeps the primary; against a primary of unknown confidence the secondary must reach
+//! [`UNKNOWN_CONFIDENCE_BAR`]) and the surviving words are named `"ROVER"`; secondary words
+//! that cover nothing the primary read are appended, keeping their own engine's name.
 
 use crate::{Line, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -66,6 +67,39 @@ pub fn iou(a: &[f32; 4], b: &[f32; 4]) -> f64 {
     inter / union
 }
 
+/// Whether two `[left, top, right, bottom]` boxes cover the same ink: they overlap by at least
+/// half the narrower box's width and half the shorter box's height. Unlike [`iou`] this does
+/// not punish a box padded differently (one engine boxes the glyphs, the other the line
+/// height) or a word the other engine split: a part lies inside the whole. Neighbours on a
+/// line that touch or overlap a little do not count. Disjoint, degenerate or NaN boxes are
+/// never the same ink.
+pub fn same_ink(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    // `f32::min`/`max` drop a NaN operand rather than propagate it, so check first.
+    if !a.iter().chain(b).all(|v| v.is_finite()) {
+        return false;
+    }
+    let along = a[2].min(b[2]) - a[0].max(b[0]);
+    let across = a[3].min(b[3]) - a[1].max(b[1]);
+    let narrower = (a[2] - a[0]).min(b[2] - b[0]);
+    let shorter = (a[3] - a[1]).min(b[3] - b[1]);
+    along > 0.0 && across > 0.0 && along >= 0.5 * narrower && across >= 0.5 * shorter
+}
+
+/// The confidence of a group of words: the mean of the confidences they report, weighted by
+/// their length in characters (a long word says more about the reading than a stray mark);
+/// `None` when none reports one. For a single word it is that word's own confidence.
+fn group_confidence<'a>(words: impl Iterator<Item = &'a Word>) -> Option<f32> {
+    let (mut sum, mut weight) = (0.0f64, 0.0f64);
+    for w in words {
+        if let Some(c) = w.confidence.filter(|c| c.is_finite()) {
+            let n = w.text.chars().count().max(1) as f64;
+            sum += c as f64 * n;
+            weight += n;
+        }
+    }
+    (weight > 0.0).then(|| (sum / weight) as f32)
+}
+
 /// The most primary×secondary word comparisons one ROVER merge will attempt. Known limit: a
 /// merge over this cap is skipped — the primary reading stands alone, and the skip is noted,
 /// never silent — so two enormous readings cannot turn the merge into quadratic work without
@@ -100,60 +134,115 @@ fn higher(a: Option<f32>, b: Option<f32>) -> bool {
     }
 }
 
-/// Merge the two engines' readings. Primary words keep their order and lines; a word is
-/// replaced by its overlapping secondary (IoU >= 0.5) only when that secondary is more
-/// confident, and either way the merged word's [`Word::source`] is `"ROVER"`. Secondary words
-/// no primary claimed are appended, in their own reading order and lines, under their own
-/// engine's name (`secondary_id`). Known limit: over [`ROVER_MAX_COMPARISONS`] comparisons
-/// (word counts multiplied) the primary reading is kept as is, unmerged; the strategy runner
-/// names that skip in a note.
+/// Merge the two engines' readings. Words of the two readings that cover the same ink
+/// ([`same_ink`]) form a group, transitively: a primary word the secondary split in two, or two
+/// primary words the secondary read as one, make one group. Each group keeps one engine's
+/// words, never both: the secondary's only when they are more confident (their
+/// [`group_confidence`] against the primary's, by the same rule as for single words), otherwise
+/// the primary's; the kept words are named `"ROVER"`. Winning secondary words take the place of
+/// the group's first primary word, in their own reading order. Primary words that cover nothing
+/// of the secondary's keep their order, line and name; secondary words that cover nothing of
+/// the primary's are appended, in their own reading order and lines, under their own engine's
+/// name (`secondary_id`). Known limit: over [`ROVER_MAX_COMPARISONS`] comparisons (word counts
+/// multiplied) the primary reading is kept as is, unmerged; the strategy runner names that skip
+/// in a note.
 pub fn rover_merge(primary: Vec<Line>, secondary: Vec<Line>, secondary_id: &str) -> Vec<Line> {
     if over_cap(&primary, &secondary) {
         return primary; // over the comparison cap: the primary stands alone
     }
-    let mut primary = primary;
-    // The secondary's words, marked `None` once a primary word claimed them, grouped by their
-    // own lines so the unclaimed ones can be appended in order.
-    let mut unused: Vec<Vec<Option<Word>>> = secondary.into_iter().map(|l| l.words.into_iter().map(Some).collect()).collect();
-    for line in &mut primary {
-        for word in &mut line.words {
-            // The best-overlapping unused secondary word, if any beats IoU 0.5.
-            let mut best: Option<(f64, usize, usize)> = None;
-            for (li, words) in unused.iter().enumerate() {
-                for (wi, slot) in words.iter().enumerate() {
-                    let Some(w) = slot else { continue };
-                    let score = iou(&word.rect, &w.rect);
-                    if score >= 0.5 && best.is_none_or(|(b, _, _)| score > b) {
-                        best = Some((score, li, wi));
-                    }
-                }
-            }
-            let Some((_, li, wi)) = best else { continue };
-            let claimed = unused.get_mut(li).and_then(|l| l.get_mut(wi)).and_then(|slot| slot.take());
-            let Some(claim) = claimed else { continue };
-            if higher(claim.confidence, word.confidence) {
-                *word = Word { source: "ROVER".into(), ..claim };
-            } else {
-                // Tie (or the primary wins): keep the primary's text, box and confidence, but
-                // record that this reading is the engines' agreed one.
-                word.source = "ROVER".into();
+    // Every word by a flat index: primary words first (0..np), then the secondary's.
+    let at =
+        |lines: &[Line]| -> Vec<(usize, usize)> { lines.iter().enumerate().flat_map(|(li, l)| (0..l.words.len()).map(move |wi| (li, wi))).collect() };
+    let (p_at, s_at) = (at(&primary), at(&secondary));
+    let np = p_at.len();
+    let p_word = |i: usize| &primary[p_at[i].0].words[p_at[i].1];
+    let s_word = |j: usize| &secondary[s_at[j].0].words[s_at[j].1];
+    // Union-find over both readings: an edge wherever a primary and a secondary word cover the
+    // same ink.
+    let mut parent: Vec<usize> = (0..np + s_at.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..np {
+        for j in 0..s_at.len() {
+            if same_ink(&p_word(i).rect, &s_word(j).rect) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, np + j));
+                parent[a] = b;
             }
         }
     }
-    // Append the secondary words nothing claimed, line by line, under their engine's name
+    // Each group's members, by root, in reading order: (primary indices, secondary indices).
+    let mut groups: Vec<(Vec<usize>, Vec<usize>)> = vec![(Vec::new(), Vec::new()); parent.len()];
+    for i in 0..parent.len() {
+        let r = root(&mut parent, i);
+        if i < np {
+            groups[r].0.push(i);
+        } else {
+            groups[r].1.push(i - np);
+        }
+    }
+    // Decide every two-sided group: which primary words stay (named ROVER), which are replaced,
+    // and which secondary words a group used up (placed, or outvoted and dropped).
+    let mut agreed = vec![false; np];
+    let mut replaced = vec![false; np];
+    let mut grouped = vec![false; s_at.len()];
+    let mut place_before: Vec<Vec<usize>> = vec![Vec::new(); np];
+    for (ps, ss) in groups {
+        let Some(&first) = ps.first() else { continue };
+        if ss.is_empty() {
+            continue;
+        }
+        ss.iter().for_each(|&j| grouped[j] = true);
+        if higher(group_confidence(ss.iter().map(|&j| s_word(j))), group_confidence(ps.iter().map(|&i| p_word(i)))) {
+            ps.iter().for_each(|&i| replaced[i] = true);
+            place_before[first] = ss;
+        } else {
+            // Tie (or the primary wins): keep the primary's text, boxes and confidences, but
+            // record that this reading is the engines' agreed one.
+            ps.iter().for_each(|&i| agreed[i] = true);
+        }
+    }
+    let mut secondary: Vec<Vec<Option<Word>>> = secondary.into_iter().map(|l| l.words.into_iter().map(Some).collect()).collect();
+    let mut merged = Vec::with_capacity(primary.len());
+    let mut i = 0;
+    for line in primary {
+        let mut words = Vec::with_capacity(line.words.len());
+        for mut word in line.words {
+            for &j in &place_before[i] {
+                if let Some(w) = secondary[s_at[j].0][s_at[j].1].take() {
+                    words.push(Word { source: "ROVER".into(), ..w });
+                }
+            }
+            if agreed[i] {
+                word.source = "ROVER".into();
+            }
+            if !replaced[i] {
+                words.push(word);
+            }
+            i += 1;
+        }
+        if !words.is_empty() {
+            merged.push(Line { words });
+        }
+    }
+    // Append the secondary words no group used, line by line, under their engine's name
     // (`secondary_id` backfills words that name no source of their own).
-    let mut merged = primary;
-    for line in unused {
-        let words: Vec<Word> = line
-            .into_iter()
-            .flatten()
-            .map(|mut w| {
+    let mut j = 0;
+    for line in secondary {
+        let mut words = Vec::new();
+        for slot in line {
+            if let Some(mut w) = slot.filter(|_| !grouped[j]) {
                 if w.source.is_empty() {
                     w.source = secondary_id.into();
                 }
-                w
-            })
-            .collect();
+                words.push(w);
+            }
+            j += 1;
+        }
         if !words.is_empty() {
             merged.push(Line { words });
         }
@@ -365,17 +454,131 @@ mod tests {
         assert_eq!(w[0].source, "ROVER");
     }
 
-    /// Boxes under the 0.5 IoU bar never merge, even when the secondary is more confident.
+    /// Neighbours that overlap by less than half the narrower box never merge, even when the
+    /// secondary is more confident: both are kept.
     #[test]
-    fn rover_below_half_iou_does_not_merge() {
+    fn rover_neighbours_that_barely_overlap_do_not_merge() {
         let primary = vec![Line { words: vec![Word::new("kept", [0.0, 0.0, 10.0, 10.0], "ocrs").with_confidence(50.0)] }];
-        // IoU 10·10 / (100 + 169 - 25) = 100/244 ≈ 0.41 < 0.5.
-        let secondary = vec![Line { words: vec![Word::new("other", [5.0, 0.0, 23.0, 20.0], "tesseract").with_confidence(99.0)] }];
+        // 3 of the narrower 10 wide: under half.
+        let secondary = vec![Line { words: vec![Word::new("other", [7.0, 0.0, 20.0, 10.0], "tesseract").with_confidence(99.0)] }];
         let merged = rover_merge(primary, secondary, "tesseract");
         let w = words(&merged);
         assert_eq!(w.len(), 2);
-        assert_eq!(w[0].text, "kept");
-        assert_eq!(w[0].source, "ocrs");
+        assert_eq!((w[0].text.as_str(), w[0].source.as_str()), ("kept", "ocrs"));
+        assert_eq!((w[1].text.as_str(), w[1].source.as_str()), ("other", "tesseract"));
+    }
+
+    #[test]
+    fn same_ink_takes_parts_and_padding_but_not_neighbours() {
+        let word = [0.0, 0.0, 30.0, 12.0];
+        assert!(same_ink(&word, &[1.0, 4.0, 29.0, 9.0]), "a glyph-tight box inside a line-height box");
+        assert!(iou(&word, &[1.0, 4.0, 29.0, 9.0]) < 0.5, "which IoU missed");
+        assert!(same_ink(&word, &[20.0, 2.0, 30.0, 10.0]), "the last part of a split word");
+        assert!(same_ink(&[20.0, 2.0, 30.0, 10.0], &word), "symmetric");
+        assert!(!same_ink(&word, &[25.0, 0.0, 50.0, 12.0]), "a neighbour overlapping 5 of 25");
+        assert!(!same_ink(&word, &[30.0, 0.0, 40.0, 12.0]), "touching");
+        assert!(!same_ink(&word, &[0.0, 11.0, 30.0, 23.0]), "the line below, overlapping one unit");
+        assert!(!same_ink(&word, &[f32::NAN, 0.0, 30.0, 12.0]), "NaN");
+        assert!(!same_ink(&word, &[5.0, 5.0, 5.0, 5.0]), "an empty box");
+    }
+
+    /// Glyph-tight against line-height boxes (IoU well under 0.5) are one reading, not two.
+    #[test]
+    fn rover_differently_padded_boxes_merge_into_one_word() {
+        let primary = vec![Line { words: vec![Word::new("Invoice", [0.0, 0.0, 30.0, 12.0], "ocrs")] }];
+        let secondary = vec![Line { words: vec![Word::new("Invoice", [1.0, 4.0, 29.0, 9.0], "tesseract").with_confidence(93.0)] }];
+        let merged = rover_merge(primary, secondary, "tesseract");
+        let w = words(&merged);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!((w[0].text.as_str(), w[0].rect, w[0].source.as_str()), ("Invoice", [1.0, 4.0, 29.0, 9.0], "ROVER"));
+    }
+
+    /// One primary word the secondary split in two: a confident secondary replaces it with its
+    /// two words, in the primary word's place in the line (no third, doubled reading).
+    #[test]
+    fn rover_a_split_word_is_replaced_in_place_by_the_confident_parts() {
+        let primary = vec![Line {
+            words: vec![
+                Word::new("Item", [0.0, 0.0, 20.0, 10.0], "ocrs"),
+                Word::new("AB-123-Parts", [25.0, 0.0, 100.0, 10.0], "ocrs"),
+                Word::new("Qty", [110.0, 0.0, 140.0, 10.0], "ocrs"),
+            ],
+        }];
+        let secondary = vec![Line {
+            words: vec![
+                Word::new("AB-123-", [25.0, 2.0, 70.0, 8.0], "tesseract").with_confidence(90.0),
+                Word::new("Parts", [72.0, 2.0, 100.0, 8.0], "tesseract").with_confidence(95.0),
+            ],
+        }];
+        let merged = rover_merge(primary, secondary, "tesseract");
+        assert_eq!(merged.len(), 1, "nothing appended: {merged:?}");
+        let got: Vec<(&str, &str)> = merged[0].words.iter().map(|w| (w.text.as_str(), w.source.as_str())).collect();
+        assert_eq!(got, [("Item", "ocrs"), ("AB-123-", "ROVER"), ("Parts", "ROVER"), ("Qty", "ocrs")]);
+    }
+
+    /// Two primary words the secondary read as one: the more confident side keeps its reading
+    /// and the other is dropped, whichever side has more words.
+    #[test]
+    fn rover_merged_words_keep_one_side_only() {
+        let primary = || {
+            vec![Line {
+                words: vec![
+                    Word::new("Lock", [0.0, 0.0, 30.0, 10.0], "ocrs").with_confidence(80.0),
+                    Word::new("Nut", [35.0, 0.0, 60.0, 10.0], "ocrs").with_confidence(80.0),
+                ],
+            }]
+        };
+        let secondary = |c: f32| vec![Line { words: vec![Word::new("LockNut", [0.0, 1.0, 60.0, 9.0], "tesseract").with_confidence(c)] }];
+        let merged = rover_merge(primary(), secondary(60.0), "tesseract");
+        let got: Vec<(&str, &str)> = words(&merged).iter().map(|w| (w.text.as_str(), w.source.as_str())).collect();
+        assert_eq!(got, [("Lock", "ROVER"), ("Nut", "ROVER")], "the weaker joined word is dropped, not appended");
+        let merged = rover_merge(primary(), secondary(90.0), "tesseract");
+        let got: Vec<(&str, &str)> = words(&merged).iter().map(|w| (w.text.as_str(), w.source.as_str())).collect();
+        assert_eq!(got, [("LockNut", "ROVER")], "the more confident joined word replaces both");
+    }
+
+    /// Against a primary of unknown confidence a group of secondary words needs the bar too,
+    /// measured as a mean weighted by length: a long confident word outweighs a stray mark.
+    #[test]
+    fn rover_group_confidence_is_weighted_by_length_against_the_bar() {
+        let primary = || vec![Line { words: vec![Word::new("Hex-Bolt", [0.0, 0.0, 100.0, 10.0], "ocrs")] }];
+        let secondary = |first: f32, dash: f32| {
+            vec![Line {
+                words: vec![
+                    Word::new("Hex", [0.0, 1.0, 40.0, 9.0], "tesseract").with_confidence(first),
+                    Word::new("-", [41.0, 4.0, 45.0, 6.0], "tesseract").with_confidence(dash),
+                    Word::new("Bolt", [46.0, 1.0, 100.0, 9.0], "tesseract").with_confidence(95.0),
+                ],
+            }]
+        };
+        // (3·95 + 1·10 + 4·95) / 8 = 84.4: the secondary wins though its plain mean is 66.7.
+        let merged = rover_merge(primary(), secondary(95.0, 10.0), "tesseract");
+        assert_eq!(words(&merged).iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hex", "-", "Bolt"]);
+        // (3·20 + 1·95 + 4·95) / 8 = 66.9: under the bar, the primary word stands alone.
+        let merged = rover_merge(primary(), secondary(20.0, 95.0), "tesseract");
+        let w = words(&merged);
+        assert_eq!(w.len(), 1, "the outvoted parts are dropped, not appended: {w:?}");
+        assert_eq!((w[0].text.as_str(), w[0].source.as_str()), ("Hex-Bolt", "ROVER"));
+    }
+
+    /// A group can chain across both readings (A covers x, x covers B, B covers y): it is still
+    /// one decision, and a secondary word that covers nothing elsewhere is still appended.
+    #[test]
+    fn rover_groups_chain_and_unrelated_words_are_still_appended() {
+        let primary = vec![Line { words: vec![Word::new("ab", [0.0, 0.0, 20.0, 10.0], "ocrs"), Word::new("cd", [20.0, 0.0, 40.0, 10.0], "ocrs")] }];
+        let secondary = vec![
+            Line {
+                words: vec![
+                    Word::new("a", [0.0, 0.0, 10.0, 10.0], "tesseract").with_confidence(90.0),
+                    Word::new("bc", [10.0, 0.0, 30.0, 10.0], "tesseract").with_confidence(90.0),
+                    Word::new("d", [30.0, 0.0, 40.0, 10.0], "tesseract").with_confidence(90.0),
+                ],
+            },
+            Line { words: vec![Word::new("far", [0.0, 50.0, 20.0, 60.0], "tesseract").with_confidence(40.0)] },
+        ];
+        let merged = rover_merge(primary, secondary, "tesseract");
+        let got: Vec<Vec<(&str, &str)>> = merged.iter().map(|l| l.words.iter().map(|w| (w.text.as_str(), w.source.as_str())).collect()).collect();
+        assert_eq!(got, [vec![("a", "ROVER"), ("bc", "ROVER"), ("d", "ROVER")], vec![("far", "tesseract")]]);
     }
 
     /// Merged words keep their line; the merge never panics on NaN boxes.
