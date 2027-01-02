@@ -45,7 +45,7 @@ pub struct Turned {
     pub about: (f64, f64),
     /// Quarter turns counter-clockwise, 1 to 3.
     pub quarters: u8,
-    /// Top and bottom of its box once turned.
+    /// Top and bottom of its box once turned, widened to what it holds outside that box.
     pub extent: (f64, f64),
     /// The draw as it stands before turning.
     pub items: Vec<Item>,
