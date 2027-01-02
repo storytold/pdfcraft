@@ -186,7 +186,7 @@ fn insert_file_bookmark(doc: &mut Document, mark: &Mark, after: usize) -> Result
     if let Some((f, l, n)) = write_outline_level(doc, item, &mark.outline)? {
         d.set(b"First".to_vec(), Object::Ref(f));
         d.set(b"Last".to_vec(), Object::Ref(l));
-        d.set(b"Count".to_vec(), Object::Int(-(n as i64))); // collapsed
+        d.set(b"Count".to_vec(), Object::Int(-n)); // collapsed
     }
     doc.set(item, Object::Dict(d));
     let mut top = crate::outline::children(doc, root);

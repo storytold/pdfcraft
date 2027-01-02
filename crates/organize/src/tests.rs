@@ -5749,6 +5749,91 @@ fn combining_some_pages_brings_only_their_bookmarks_and_no_attachments() {
     assert!(attachments(&all));
 }
 
+/// Combining, inserting, or extracting a document with nested bookmarks records ISO 32000-1
+/// §12.3.3 `/Count` values: open items count all visible descendants across levels, closed items
+/// record the negative of what opening them would show, and `/Outlines` counts visible items.
+#[test]
+fn combining_nested_bookmarks_counts_visible_descendants() {
+    let mut src = doc_a();
+    // Open -> open -> two leaves (3 visible descendants under Part 1; 2 under Chapter 1).
+    add_bookmark(&mut src, &[], 0, "Part 1", 0).unwrap();
+    add_bookmark(&mut src, &[0], 0, "Chapter 1", 0).unwrap();
+    add_bookmark(&mut src, &[0, 0], 0, "Section 1.1", 0).unwrap();
+    add_bookmark(&mut src, &[0, 0], 1, "Section 1.2", 1).unwrap();
+    // Open -> closed -> two leaves (1 visible descendant under Part 2; -2 under Chapter 2).
+    add_bookmark(&mut src, &[], 1, "Part 2", 1).unwrap();
+    add_bookmark(&mut src, &[1], 0, "Chapter 2", 1).unwrap();
+    add_bookmark(&mut src, &[1, 0], 0, "Section 2.1", 1).unwrap();
+    add_bookmark(&mut src, &[1, 0], 1, "Section 2.2", 2).unwrap();
+    set_bookmark_open(&mut src, &[1, 0], false).unwrap();
+    // Closed -> open -> one leaf (-2 under Part 3 because opening it shows Chapter 3 + Section 3.1).
+    add_bookmark(&mut src, &[], 2, "Part 3", 2).unwrap();
+    add_bookmark(&mut src, &[2], 0, "Chapter 3", 2).unwrap();
+    add_bookmark(&mut src, &[2, 0], 0, "Section 3.1", 2).unwrap();
+    set_bookmark_open(&mut src, &[2], false).unwrap();
+
+    let assert_nested_counts = |doc: &Document| {
+        let marks = bookmarks(doc);
+        let count_named = |title: &str| {
+            let item = marks.iter().find(|b| b.title == title).unwrap_or_else(|| panic!("missing bookmark {title}"));
+            count_of(doc, item.obj)
+        };
+        assert_eq!(count_named("Part 1"), Some(3));
+        assert_eq!(count_named("Chapter 1"), Some(2));
+        assert_eq!(count_named("Section 1.1"), None);
+        assert_eq!(count_named("Section 1.2"), None);
+        assert_eq!(count_named("Part 2"), Some(1));
+        assert_eq!(count_named("Chapter 2"), Some(-2));
+        assert_eq!(count_named("Section 2.1"), None);
+        assert_eq!(count_named("Section 2.2"), None);
+        assert_eq!(count_named("Part 3"), Some(-2));
+        assert_eq!(count_named("Chapter 3"), Some(1));
+        assert_eq!(count_named("Section 3.1"), None);
+    };
+
+    // Single combined source: collapsed file wrapper would reveal 4 + 2 + 1 = 7 items; root has 1.
+    let single = full_roundtrip(&combine(&[("Book", &src)]).unwrap());
+    let single_root = catalog(&single).reference(b"Outlines").unwrap();
+    assert_eq!(count_of(&single, single_root), Some(1));
+    assert_eq!(count_of(&single, bookmarks(&single)[0].obj), Some(-7));
+    assert_nested_counts(&single);
+
+    // Multiple combined sources and grouped runs: root counts top-level file bookmarks.
+    let multi = full_roundtrip(&combine(&[("Book", &src), ("Plain", &doc_b())]).unwrap());
+    let multi_root = catalog(&multi).reference(b"Outlines").unwrap();
+    assert_eq!(count_of(&multi, multi_root), Some(2));
+    assert_eq!(count_of(&multi, bookmarks(&multi).iter().find(|b| b.title == "Book").unwrap().obj), Some(-7));
+    assert_eq!(count_of(&multi, bookmarks(&multi).iter().find(|b| b.title == "Plain").unwrap().obj), None);
+    assert_nested_counts(&multi);
+
+    let grouped = full_roundtrip(
+        &combine_grouped(&[(0, "Book", &src, Some([0, 1].as_slice())), (1, "Plain", &doc_b(), None), (0, "Book", &src, Some([2].as_slice()))])
+            .unwrap(),
+    );
+    let grouped_root = catalog(&grouped).reference(b"Outlines").unwrap();
+    assert_eq!(count_of(&grouped, grouped_root), Some(2));
+    assert_eq!(count_of(&grouped, bookmarks(&grouped).iter().find(|b| b.title == "Book").unwrap().obj), Some(-7));
+    assert_nested_counts(&grouped);
+
+    // Insert Pages from File into a host that already has an open parent + child bookmark.
+    let mut host = open(fixture());
+    add_bookmark(&mut host, &[], 0, "Host Part", 0).unwrap();
+    add_bookmark(&mut host, &[0], 0, "Host Child", 0).unwrap();
+    insert_file_pages(&mut host, &src, "Book", &[0, 1, 2], 1, FieldConflicts::Rename).unwrap();
+    let host = full_roundtrip(&host);
+    let host_root = catalog(&host).reference(b"Outlines").unwrap();
+    assert_eq!(count_of(&host, host_root), Some(3));
+    assert_eq!(count_of(&host, bookmarks(&host).iter().find(|b| b.title == "Host Part").unwrap().obj), Some(1));
+    assert_eq!(count_of(&host, bookmarks(&host).iter().find(|b| b.title == "Book").unwrap().obj), Some(-7));
+    assert_nested_counts(&host);
+
+    // Extract Pages keeps the source's top-level open state under /Outlines (4 + 2 + 1 = 7).
+    let extracted = full_roundtrip(&extract_pages(&src, &[0, 1, 2]).unwrap());
+    let extracted_root = catalog(&extracted).reference(b"Outlines").unwrap();
+    assert_eq!(count_of(&extracted, extracted_root), Some(7));
+    assert_nested_counts(&extracted);
+}
+
 /// One signature widget listed in the /Annots of every page, the shape a signature placed on
 /// all pages has: deleting pages that list it, including the page its /P names, keeps the
 /// field in the form while a kept page still shows it, and moves /P to that page (as for any
