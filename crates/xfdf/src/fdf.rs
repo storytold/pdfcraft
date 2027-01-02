@@ -103,7 +103,7 @@ impl<'a> FdfCopy<'a> {
     /// The dictionary and every retained entry are charged before any owned copy is made.
     fn annotation_dict(&mut self, dict: &Dict) -> Result<Dict, DataError> {
         self.charge_value(0)?;
-        let stamp = dict.name(b"Subtype") == Some(b"Stamp".as_slice());
+        let stamp = dict.get(b"Subtype").is_some_and(|s| self.doc.resolve(s).as_name() == Some(b"Stamp"));
         let mut out = Dict::new();
         for (key, value) in dict.iter() {
             if fdf_annot_skip_key(key.as_slice(), stamp) {
@@ -272,7 +272,9 @@ pub fn export_fdf(doc: &Document, comments: bool, fields: bool, file: &str) -> R
                 for (ai, a) in values.iter().enumerate() {
                     let value = FdfValue::resolve(doc, a);
                     let Some(d) = value.object().as_dict() else { continue };
-                    if d.name(b"Subtype").is_some_and(|sub| SUBTYPES.iter().any(|(s, _)| s.as_bytes() == sub)) {
+                    if d.get(b"Subtype")
+                        .is_some_and(|o| doc.resolve(o).as_name().is_some_and(|sub| SUBTYPES.iter().any(|(s, _)| s.as_bytes() == sub)))
+                    {
                         if picked.len() >= MAX_FDF_OBJECTS {
                             return Err(DataError::ExportLimit("100,000 comments"));
                         }
