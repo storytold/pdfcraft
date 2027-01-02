@@ -6464,6 +6464,31 @@ fn appearances_draw_only_usable_quads() {
     }
 }
 
+/// Quads another program lists around the area (ISO 32000-2 Table 182), counterclockwise from the
+/// bottom edge or clockwise from the top one, draw as the same area in drawing order: an
+/// underline ran above the text, a strikeout shrank to a stub and a redaction outline crossed
+/// itself. The box widens over them by the same reach.
+#[test]
+fn appearances_draw_perimeter_order_quads_as_the_area() {
+    let [a, b, c, d, e, f, g, h] = QUAD;
+    let orders = [[e, f, g, h, c, d, a, b], [a, b, c, d, g, h, e, f]];
+    let shown_rect = |subtype: &str, quad: [f64; 8]| {
+        let points = quad.map(|v| v.to_string()).join(" ");
+        let annot = format!("<< /Type /Annot /Subtype /{subtype} /Rect [25 100 30 105] /C [1 0 0] /QuadPoints [{points}] >>");
+        let (_, display) = displayed(&[annot.as_bytes()]);
+        nums_of(&list(&display, 0)[0], b"Rect")
+    };
+    for subtype in ["Underline", "StrikeOut", "Squiggly", "Redact"] {
+        let expected = quad_appearance(subtype, reals(&QUAD)).unwrap();
+        for quad in orders {
+            assert_eq!(quad_appearance(subtype, reals(&quad)).as_deref(), Some(expected.as_str()), "{subtype} {quad:?}");
+            assert_eq!(shown_rect(subtype, quad), shown_rect(subtype, QUAD), "{subtype} {quad:?}");
+        }
+        // Opposite first corners name no edge for the text to run along: still drawn.
+        assert!(quad_appearance(subtype, reals(&[a, b, g, h, c, d, e, f])).is_some(), "{subtype}");
+    }
+}
+
 /// The comment list reads `/QuadPoints` by the rule redaction apply does: unusable quads are left
 /// out, not read as zeros, and an indirect number is followed.
 #[test]
