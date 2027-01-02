@@ -276,6 +276,8 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         }),
         value: n.value.clone(),
         numeric: n.numeric,
+        bound_text: n.bound_text,
+        data_spelling: n.data_spelling.clone(),
         presence: n.presence.clone(),
         access: n.access.clone(),
         repeatable: n.repeatable,
