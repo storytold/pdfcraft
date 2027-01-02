@@ -14,9 +14,7 @@ impl Automation {
         let doc = self.doc_to_copy(a)?;
         let id = doc.id;
         let page = self.page(a)?;
-        // Every element has to be a number: one skipped would move the others into its place.
-        let rect: Option<Vec<f64>> = a.get("rect").and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect());
-        let rect = rect.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
+        let rect = rect_arg(a)?;
         let path = self.resolve(a.str("path")?, true)?;
         // Another spelling (letter case, a link, a folder that is named and left again, though it
         // is not there) can name the same file.
@@ -51,4 +49,12 @@ impl Automation {
             "removed": hidden,
         }))
     }
+}
+
+/// `rect` as four numbers; anything else, such as a null or a string among them, is refused.
+fn rect_arg(a: &Args) -> Result<[f64; 4]> {
+    let bad = || ToolError::InvalidArgs("rect must be 4 numbers".into());
+    let items = a.get("rect").and_then(Value::as_array).ok_or_else(bad)?;
+    let r: Vec<f64> = items.iter().map(|v| v.as_f64().ok_or_else(bad)).collect::<Result<_>>()?;
+    <[f64; 4]>::try_from(r).map_err(|_| bad())
 }

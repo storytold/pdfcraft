@@ -23,6 +23,8 @@ pub enum AreaChoice {
     Print,
     /// Save the copied picture as a PNG file.
     Save,
+    /// Save the area as a one-page PDF with the rest of the page cut away.
+    SavePdf,
 }
 
 /// The Snapshot tool, built per pass over the placed pages. A drag reports the page and the
@@ -119,6 +121,9 @@ pub(crate) fn area_bar(
         }
         if craft::ui::buttons::Button::new(tl!("Save as image…")).show(ui).clicked() {
             choice = Some(AreaChoice::Save);
+        }
+        if craft::ui::buttons::Button::new(tl!("Save as PDF…")).show(ui).clicked() {
+            choice = Some(AreaChoice::SavePdf);
         }
     });
     choice

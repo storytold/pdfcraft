@@ -266,6 +266,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("comment.paste", "Paste comments", EDIT, None, Annotate, "clipboard-paste"),
     c("edit.column_select", "Column select", EDIT, None, Document, "text-select"),
     c("edit.snapshot", "Take a snapshot", EDIT, None, Copying, "camera"),
+    c("edit.snapshot_area_pdf", "Save snapshot area as PDF…", EDIT, None, Copying, "file-output"),
     c("view.full_screen", "Full screen mode", VIEW, Some(Shortcut::cmd("L")), Document, "maximize"),
     // The window fills the screen and keeps its menu bar and panels (#7954): F11, as in browsers
     // and most desktop apps. macOS keeps its own ⌃⌘F and green button, so F11 stays unbound there.
