@@ -5013,6 +5013,68 @@ fn attachment_description_changes_only_the_file_spec_and_can_be_cleared() {
 }
 
 #[test]
+fn same_text_attachment_keys_are_refused_by_text_and_preserved_when_deleting_another() {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let objs: [&[u8]; 9] = [
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R (B) 9 0 R] >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream",
+        b"<< /Type /Filespec /F (first.txt) /UF (first.txt) /EF << /F 4 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream",
+        b"<< /Type /Filespec /F (second.txt) /UF (second.txt) /EF << /F 6 0 R >> >>",
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nthird\nendstream",
+        b"<< /Type /Filespec /F (third.txt) /UF (third.txt) /EF << /F 8 0 R >> >>",
+    ];
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut doc = Document::open(Arc::new(out.clone())).unwrap();
+    assert!(delete_attachment(&mut doc, "A").is_err(), "ambiguous decoded key must be refused");
+    assert!(set_attachment_description(&mut doc, "A", Some("ambiguous")).is_err(), "ambiguous description edit must be refused");
+    assert_eq!(crate::attachments::entries(&doc).len(), 3, "refused edits must leave all attachments");
+
+    // Raw-byte description edit touches only <FEFF0041>, leaving (A) unchanged.
+    let utf16_a = [0xFE, 0xFF, 0x00, 0x41];
+    set_attachment_description_bytes(&mut doc, &utf16_a, Some("Second only")).unwrap();
+    let entries_after_desc = crate::attachments::entries(&doc);
+    let desc_of =
+        |d: &Document, obj: &Object| d.resolve(obj).as_dict().and_then(|s| s.get(b"Desc")).and_then(Object::as_string).map(PdfString::to_text);
+    assert_eq!(desc_of(&doc, &entries_after_desc[0].1), None, "(A) description stays unset");
+    assert_eq!(desc_of(&doc, &entries_after_desc[1].1).as_deref(), Some("Second only"), "<FEFF0041> description updated");
+
+    // Raw-byte delete removes only <FEFF0041>, leaving (A) and (B) intact.
+    delete_attachment_bytes(&mut doc, &utf16_a).unwrap();
+    let remaining: Vec<Vec<u8>> = crate::attachments::entries(&doc).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(remaining, vec![b"A".to_vec(), b"B".to_vec()]);
+    assert!(delete_attachment_bytes(&mut doc, &utf16_a).is_err(), "deleted raw key is now absent");
+
+    // Deleting an unrelated attachment (B) or adding (C) does not rename pre-existing <FEFF0041>.
+    let mut doc2 = Document::open(Arc::new(out)).unwrap();
+    delete_attachment(&mut doc2, "B").unwrap();
+    let raw_keys: Vec<Vec<u8>> = crate::attachments::entries(&doc2).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(raw_keys, vec![b"A".to_vec(), utf16_a.to_vec()], "deleting B must not rename <FEFF0041>");
+    add_attachment(&mut doc2, "C.txt", b"fourth", None, None, None).unwrap();
+    let raw_keys: Vec<Vec<u8>> = crate::attachments::entries(&doc2).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(raw_keys, vec![b"A".to_vec(), b"C.txt".to_vec(), utf16_a.to_vec()], "adding C must not rename <FEFF0041>");
+    // Deleting (A) by raw bytes leaves <FEFF0041> and (C.txt).
+    delete_attachment_bytes(&mut doc2, b"A").unwrap();
+    let raw_keys: Vec<Vec<u8>> = crate::attachments::entries(&doc2).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(raw_keys, vec![b"C.txt".to_vec(), utf16_a.to_vec()]);
+}
+
+#[test]
 fn rotate_repeated_indices_accumulate_from_the_current_page_value() {
     for level in 0..3 {
         for indices in [vec![0, 0], vec![0, 1, 0]] {

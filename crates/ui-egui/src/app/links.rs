@@ -75,7 +75,7 @@ impl PdfCraftApp {
         destination: pdfcraft_render::RemoteDestination,
     ) {
         let Some(d) = self.session.get(doc) else { return };
-        let Some(att) = d.info.attachments.iter().find(|a| a.source == source).cloned() else {
+        let Some(att) = source.find_in(&d.info.attachments).cloned() else {
             self.notify_fmt("This PDF uses the unsupported {s} action.", &[("s", "GoToE")]);
             return;
         };

@@ -61,9 +61,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
         empty_state(ui, "paperclip", tl!("This document has no attachments."));
         return result;
     }
-    // Only an attachment of the document itself can be deleted here.
+    // Only an attachment of the document itself with a valid string key can be edited/deleted here.
     let deletable = |a: &pdfcraft_render::Attachment| match &a.source {
-        pdfcraft_render::AttachmentSource::Document { key } if attachable => Some(key.clone()),
+        pdfcraft_render::AttachmentSource::Document { key, raw_key: Some(raw_key) } if attachable => Some((key.clone(), raw_key.clone())),
         _ => None,
     };
     let detail = |a: &pdfcraft_render::Attachment| {
@@ -117,9 +117,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
                 } else if *part == OPEN {
                     result.attachment = Some((*ai, true));
                 } else if *part == DELETE
-                    && let Some(key) = deletable(a)
+                    && let Some((key, raw_key)) = deletable(a)
                 {
-                    result.edit = Some(pdfcraft_engine::Edit::DeleteAttachment { key });
+                    result.edit = Some(pdfcraft_engine::Edit::DeleteAttachment { key, raw_key: Some(raw_key) });
                 }
             }
             CollectionEvent::ContextMenu(request) => {
@@ -147,22 +147,29 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
             Some(MENU_OPEN) => result.attachment = Some((ai, true)),
             Some(MENU_SAVE) => result.attachment = Some((ai, false)),
             Some(MENU_DESCRIBE) => {
-                if let Some(key) = key {
-                    describe = Some((doc.edit_generation(), key, a.name.clone(), a.description.clone().unwrap_or_default(), a.has_description));
+                if let Some((key, raw_key)) = key {
+                    describe = Some((
+                        doc.edit_generation(),
+                        key,
+                        Some(raw_key),
+                        a.name.clone(),
+                        a.description.clone().unwrap_or_default(),
+                        a.has_description,
+                    ));
                 }
             }
             Some(MENU_DELETE) => {
-                if let Some(key) = key {
-                    result.edit = Some(pdfcraft_engine::Edit::DeleteAttachment { key });
+                if let Some((key, raw_key)) = key {
+                    result.edit = Some(pdfcraft_engine::Edit::DeleteAttachment { key, raw_key: Some(raw_key) });
                 }
             }
             _ => {}
         }
     }
     // Opened once the panel's borrows of the document end: the dialog is the app's.
-    if let Some((generation, key, name, description, has_description)) = describe {
+    if let Some((generation, key, raw_key, name, description, has_description)) = describe {
         let ctx = ui.ctx().clone();
-        app.open_attachment_description(&ctx, id, generation, key, name, description, has_description);
+        app.open_attachment_description(&ctx, id, generation, key, raw_key, name, description, has_description);
     }
     result
 }

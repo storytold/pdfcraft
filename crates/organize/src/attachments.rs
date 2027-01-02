@@ -9,7 +9,7 @@ use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 pub use pdfcraft_model::mime_for_name;
 
 use crate::OrganizeError;
-use crate::import::{name_tree_entries, set_attachments, set_attachments_exact};
+use crate::import::{name_tree_entries, set_attachments_exact};
 
 /// The keys of the document-level attachments, in name-tree order.
 pub fn attachment_keys(doc: &Document) -> Vec<String> {
@@ -75,27 +75,73 @@ pub fn add_attachment(
     let spec = doc.add(spec);
 
     all.push((PdfString::text(&key).bytes, Object::Ref(spec)));
-    set_attachments(doc, all)?;
+    set_attachments_exact(doc, all)?;
     Ok(key)
 }
 
-/// Remove the document-level attachment whose name-tree key is `key`. The embedded stream is
-/// left for the writer's garbage collection, as with every other removal.
+/// Remove the document-level attachment whose decoded name-tree key is `key`. Refuses when more
+/// than one entry decodes to `key` (use [`delete_attachment_bytes`] to pick one by raw bytes).
+/// The embedded stream is left for the writer's garbage collection, as with every other removal.
 pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeError> {
     let mut all = entries(doc);
-    let before = all.len();
-    all.retain(|(k, _)| PdfString::literal(k.clone()).to_text() != key);
-    if all.len() == before {
+    let mut matches = all.iter().enumerate().filter(|(_, (k, _))| PdfString::literal(k.clone()).to_text() == key).map(|(i, _)| i);
+    let Some(index) = matches.next() else {
         return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
+    };
+    if matches.next().is_some() {
+        return Err(OrganizeError::Invalid(format!("more than one attachment has key {key}")));
     }
-    if all.is_empty() { clear_embedded_files(doc) } else { set_attachments(doc, all) }
+    all.remove(index);
+    if all.is_empty() { clear_embedded_files(doc) } else { set_attachments_exact(doc, all) }
+}
+
+/// Remove the document-level attachment whose raw name-tree key bytes are `raw_key`. The embedded
+/// stream is left for the writer's garbage collection, as with every other removal.
+pub fn delete_attachment_bytes(doc: &mut Document, raw_key: &[u8]) -> Result<(), OrganizeError> {
+    let mut all = entries(doc);
+    let Some(index) = all.iter().position(|(k, _)| k.as_slice() == raw_key) else {
+        let key = PdfString::literal(raw_key.to_vec()).to_text();
+        return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
+    };
+    all.remove(index);
+    if all.is_empty() { clear_embedded_files(doc) } else { set_attachments_exact(doc, all) }
 }
 
 /// Set or clear the description of a document-level attachment without replacing its file
-/// specification or embedded stream.
+/// specification or embedded stream. Refuses when more than one entry decodes to `key` (use
+/// [`set_attachment_description_bytes`] to pick one by raw bytes).
 pub fn set_attachment_description(doc: &mut Document, key: &str, description: Option<&str>) -> Result<(), OrganizeError> {
-    let mut all = entries(doc);
-    let Some((_, value)) = all.iter_mut().find(|(name, _)| PdfString::literal(name.clone()).to_text() == key) else {
+    let all = entries(doc);
+    let mut matches = all.iter().enumerate().filter(|(_, (name, _))| PdfString::literal(name.clone()).to_text() == key).map(|(i, _)| i);
+    let Some(index) = matches.next() else {
+        return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
+    };
+    if matches.next().is_some() {
+        return Err(OrganizeError::Invalid(format!("more than one attachment has key {key}")));
+    }
+    update_attachment_description(doc, all, index, key, description)
+}
+
+/// Set or clear the description of the document-level attachment whose raw name-tree key bytes
+/// are `raw_key`, without replacing its file specification or embedded stream.
+pub fn set_attachment_description_bytes(doc: &mut Document, raw_key: &[u8], description: Option<&str>) -> Result<(), OrganizeError> {
+    let all = entries(doc);
+    let Some(index) = all.iter().position(|(name, _)| name.as_slice() == raw_key) else {
+        let key = PdfString::literal(raw_key.to_vec()).to_text();
+        return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
+    };
+    let key = PdfString::literal(raw_key.to_vec()).to_text();
+    update_attachment_description(doc, all, index, &key, description)
+}
+
+fn update_attachment_description(
+    doc: &mut Document,
+    mut all: Vec<(Vec<u8>, Object)>,
+    index: usize,
+    key: &str,
+    description: Option<&str>,
+) -> Result<(), OrganizeError> {
+    let Some((_, value)) = all.get_mut(index) else {
         return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
     };
     let description = description.map(str::trim).filter(|s| !s.is_empty()).map(PdfString::text).map(Object::String);

@@ -12,6 +12,7 @@ pub(crate) struct AttachmentOpen {
     pub(crate) doc: DocId,
     pub(crate) generation: u64,
     pub(crate) key: String,
+    pub(crate) raw_key: Option<Vec<u8>>,
     pub(crate) has_description: bool,
 }
 
@@ -24,6 +25,7 @@ impl PdfCraftApp {
         doc: DocId,
         generation: u64,
         key: String,
+        raw_key: Option<Vec<u8>>,
         name: String,
         description: String,
         has_description: bool,
@@ -40,7 +42,7 @@ impl PdfCraftApp {
             .values(Bind::bound(fields))
         });
         let id: DialogId = self.dialogs.open(dialog);
-        self.attachment_description = Some((id, AttachmentOpen { doc, generation, key, has_description }));
+        self.attachment_description = Some((id, AttachmentOpen { doc, generation, key, raw_key, has_description }));
     }
 
     /// One pass over the description dialog: applies its answer, or cancels it when the document it was opened for
@@ -78,11 +80,20 @@ impl PdfCraftApp {
             doc.info
                 .attachments
                 .iter()
-                .find(|attachment| matches!(&attachment.source, pdfcraft_render::AttachmentSource::Document { key } if *key == open.key))
+                .find(|attachment| {
+                    matches!(
+                        &attachment.source,
+                        pdfcraft_render::AttachmentSource::Document { key, raw_key }
+                            if *key == open.key && *raw_key == open.raw_key
+                    )
+                })
                 .map(|attachment| attachment.description.as_deref().unwrap_or_default().trim().to_owned())
         });
         if current.is_some_and(|current| current != normalized || (normalized.is_empty() && open.has_description)) {
-            self.apply_edit(ctx, Edit::EditAttachmentDescription { key: open.key.clone(), description: Some(normalized) });
+            self.apply_edit(
+                ctx,
+                Edit::EditAttachmentDescription { key: open.key.clone(), raw_key: open.raw_key.clone(), description: Some(normalized) },
+            );
         }
     }
 }

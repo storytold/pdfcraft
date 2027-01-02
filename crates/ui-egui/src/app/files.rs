@@ -423,7 +423,7 @@ impl PdfCraftApp {
         // name-tree key, which an edit meanwhile can't shift as it can an index.
         let portfolio_initial =
             doc.info.portfolio.as_ref().and_then(|p| p.initial).and_then(|i| doc.info.attachments.get(i)).and_then(|a| match &a.source {
-                pdfcraft_render::AttachmentSource::Document { key } => Some(key.clone()),
+                source @ pdfcraft_render::AttachmentSource::Document { .. } => Some(source.clone()),
                 pdfcraft_render::AttachmentSource::Annotation { .. } => None,
             });
         let opens_with = if activate && self.right().is_none() && !self.right_panel_closed && opening_mode != Mode::Read {
@@ -569,7 +569,7 @@ impl PdfCraftApp {
                 let name = safe_file_name(&att.name, "attachment");
                 // Already open: the tab opened from this attachment of this document (its bytes
                 // may have grown since, as a form laid out on open appends its layout).
-                let origin = (doc, att.name.clone());
+                let origin = (doc, att.source.clone());
                 let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
                 if let Some(i) = open_in {
                     self.active = Some(i);
@@ -739,15 +739,10 @@ impl PdfCraftApp {
         self.set_right(Some(RightPanel::Attachments));
     }
 
-    /// Where in `doc`'s attachments now the file its name tree keys `key` is: an attachment
+    /// Where in `doc`'s attachments now the file its name tree keys `source` is: an attachment
     /// deleted since the portfolio opened moves it, or it is gone.
-    fn portfolio_attachment(&self, doc: DocId, key: &str) -> Option<usize> {
-        self.session
-            .get(doc)?
-            .info
-            .attachments
-            .iter()
-            .position(|a| matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key: k } if k == key))
+    fn portfolio_attachment(&self, doc: DocId, source: &pdfcraft_render::AttachmentSource) -> Option<usize> {
+        self.session.get(doc)?.info.attachments.iter().position(|a| a.source == *source)
     }
 
     /// Open portfolio `doc`'s attachment `index` in a tab of its own when its bytes are a PDF,

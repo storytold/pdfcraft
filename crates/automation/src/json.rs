@@ -167,10 +167,20 @@ pub(crate) fn document_attachment_keys(doc: &Document) -> Vec<String> {
         .attachments
         .iter()
         .filter_map(|x| match &x.source {
-            pdfcraft_render::AttachmentSource::Document { key } => Some(key.clone()),
+            pdfcraft_render::AttachmentSource::Document { key, .. } => Some(key.clone()),
             pdfcraft_render::AttachmentSource::Annotation { .. } => None,
         })
         .collect()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Bookmark rows in listing order as JSON: a row holds the rows that follow it on the page at the
@@ -358,7 +368,20 @@ pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
             "horizontal": t.horizontal, "inward": t.inward, "direction": t.direction, "scale": t.scale, "opaque": t.opaque,
             "display": t.display,
         })).collect::<Vec<_>>(),
-        "attachments": i.attachments.iter().map(|a| json!({ "name": a.name, "key": match &a.source { pdfcraft_render::AttachmentSource::Document { key } => Some(key), pdfcraft_render::AttachmentSource::Annotation { .. } => None }, "description": a.description, "size": a.size, "declared_size": a.declared_size })).collect::<Vec<_>>(),
+        "attachments": i.attachments.iter().map(|a| json!({
+            "name": a.name,
+            "key": match &a.source {
+                pdfcraft_render::AttachmentSource::Document { key, .. } => Some(key),
+                pdfcraft_render::AttachmentSource::Annotation { .. } => None,
+            },
+            "key_hex": match &a.source {
+                pdfcraft_render::AttachmentSource::Document { raw_key: Some(raw), .. } => Some(hex_encode(raw)),
+                _ => None,
+            },
+            "description": a.description,
+            "size": a.size,
+            "declared_size": a.declared_size,
+        })).collect::<Vec<_>>(),
         // A PDF portfolio (`/Collection`, ISO 32000-2 §7.11.6): its pages are a cover sheet and its
         // documents are `attachments`; `initial` names the one presented first, null for the cover.
         "portfolio": i.portfolio.as_ref().map(|p| json!({
@@ -465,7 +488,7 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
         pdfcraft_render::LinkTarget::EmbeddedGoTo { source, destination, new_window } => json!({
             "action": "GoToE",
             "embedded_file": match source {
-                pdfcraft_render::AttachmentSource::Document { key } => json!({ "name": key }),
+                pdfcraft_render::AttachmentSource::Document { key, .. } => json!({ "name": key }),
                 pdfcraft_render::AttachmentSource::Annotation { page, index } => json!({ "page": page1(*page), "annotation": index.saturating_add(1) }),
             },
             "destination": match destination {

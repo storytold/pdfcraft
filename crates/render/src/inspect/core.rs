@@ -372,10 +372,15 @@ impl<'a> Inspector<'a> {
         if let Some(names) = catalog.get(b"Names").ok().and_then(|o| self.dict(o)) {
             if let Some(ef) = names.get(b"EmbeddedFiles").ok().and_then(|o| self.dict(o)) {
                 let mut seen = HashSet::new();
-                for (name, spec) in self.name_tree(ef, &mut seen, 0, &mut text_budget) {
+                for (name, raw_key, spec) in self.name_tree(ef, &mut seen, 0, &mut text_budget) {
                     // The key is kept a second time when it is also the name.
                     let fallback = |budget: &mut usize| spend(name.as_bytes(), budget, |_| name.clone());
-                    info.attachments.push(self.attachment(spec, AttachmentSource::Document { key: name.clone() }, &mut text_budget, fallback));
+                    info.attachments.push(self.attachment(
+                        spec,
+                        AttachmentSource::Document { key: name.clone(), raw_key },
+                        &mut text_budget,
+                        fallback,
+                    ));
                 }
             }
             info.has_javascript |= names.get(b"JavaScript").is_ok();
@@ -436,7 +441,9 @@ impl<'a> Inspector<'a> {
         let initial = match collection.get(b"D").map(|o| self.resolve(o)) {
             Ok(Object::String(bytes, _)) => {
                 let name = text_string(bytes);
-                attachments.iter().position(|a| matches!(&a.source, AttachmentSource::Document { key } if *key == name))
+                attachments.iter().position(|a| matches!(&a.source, AttachmentSource::Document { raw_key: Some(raw), .. } if raw == bytes)).or_else(
+                    || attachments.iter().position(|a| matches!(&a.source, AttachmentSource::Document { key, raw_key: Some(_) } if *key == name)),
+                )
             }
             _ => None,
         };
@@ -563,6 +570,21 @@ pub(super) fn spend(bytes: &[u8], budget: &mut usize, convert: impl FnOnce(&[u8]
     // The conversion's work follows the raw length, even when the text it keeps is shorter.
     *budget = budget.saturating_sub(text.len().max(bytes.len()));
     Some(text)
+}
+
+/// Like [`spend`], keeping both the decoded text and the raw bytes when both fit in `budget`.
+pub(super) fn spend_key(bytes: &[u8], budget: &mut usize) -> Option<(String, Vec<u8>)> {
+    if bytes.len() > *budget {
+        return None;
+    }
+    let text = text_string(bytes);
+    let cost = bytes.len().saturating_add(text.len());
+    if cost > *budget {
+        *budget = budget.saturating_sub(bytes.len());
+        return None;
+    }
+    *budget -= cost;
+    Some((text, bytes.to_vec()))
 }
 
 pub(super) fn limited_pdf_string(bytes: &[u8], max_bytes: usize) -> Option<String> {

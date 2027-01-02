@@ -824,51 +824,15 @@ impl Automation {
                 json!({ "name": key, "document": out })
             }
             "attachment_delete" => {
-                let edit = Edit::DeleteAttachment { key: a.str("name")?.into() };
+                let (key, raw_key) = resolve_document_attachment(self.doc(&a)?, &a, true)?;
+                let edit = Edit::DeleteAttachment { key, raw_key };
                 self.apply(&a, edit)?
             }
             "doc_convert_colours" => self.convert_colours(&a)?,
             "doc_convert_spots" => self.convert_spots(&a)?,
             "attachment_edit" => {
-                let key = a.opt_str("key")?;
-                let name = a.opt_str("name")?;
-                if key.is_some() == name.is_some() {
-                    return Err(ToolError::InvalidArgs("provide exactly one of key or name".into()));
-                }
-                let keys: Vec<String> = self
-                    .doc(&a)?
-                    .info
-                    .attachments
-                    .iter()
-                    .filter_map(|attachment| match &attachment.source {
-                        pdfcraft_render::AttachmentSource::Document { key: attachment_key }
-                            if key.is_some_and(|key| key == attachment_key) || name.is_some_and(|name| name == attachment.name) =>
-                        {
-                            Some(attachment_key.clone())
-                        }
-                        pdfcraft_render::AttachmentSource::Document { .. } => None,
-                        pdfcraft_render::AttachmentSource::Annotation { .. } => None,
-                    })
-                    .collect();
-                let key = match keys.as_slice() {
-                    [key] => key.clone(),
-                    [] if key.is_some() => {
-                        return Err(ToolError::InvalidArgs(format!("there is no document attachment with key {:?}", key.unwrap_or_default())));
-                    }
-                    [] => {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "there is no document attachment named {:?}; use a name from doc_info",
-                            name.unwrap_or_default()
-                        )));
-                    }
-                    _ => {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "more than one document attachment is named {:?}; provide its key from doc_info",
-                            name.unwrap_or_default()
-                        )));
-                    }
-                };
-                let edit = Edit::EditAttachmentDescription { key, description: Some(a.str("description")?.into()) };
+                let (key, raw_key) = resolve_document_attachment(self.doc(&a)?, &a, false)?;
+                let edit = Edit::EditAttachmentDescription { key, raw_key, description: Some(a.str("description")?.into()) };
                 self.apply(&a, edit)?
             }
             "doc_remove_hidden" => self.doc_remove_hidden(&a)?,
@@ -1221,4 +1185,72 @@ impl Automation {
         out["skipped"] = json!(skipped);
         Ok(a11y::with_warnings(out, own.errors))
     }
+}
+
+/// Resolve a document-level attachment selector (`key_hex`, `key`, or `name`) to its decoded key
+/// and raw name-tree key bytes. When `name_matches_key` is true (`attachment_delete`), `name`
+/// matches either the displayed name or the decoded key so existing callers passing keys in
+/// `name` keep working; any selector matching more than one attachment is refused.
+fn resolve_document_attachment(doc: &pdfcraft_engine::Document, a: &Args, name_matches_key: bool) -> Result<(String, Option<Vec<u8>>)> {
+    let key_hex = a.opt_str("key_hex")?;
+    let key = a.opt_str("key")?;
+    let name = a.opt_str("name")?;
+    let given = usize::from(key_hex.is_some()) + usize::from(key.is_some()) + usize::from(name.is_some());
+    if given != 1 {
+        return Err(ToolError::InvalidArgs("provide exactly one of key_hex, key, or name".into()));
+    }
+    let raw_filter = key_hex.map(decode_key_hex).transpose()?;
+    let matches: Vec<(String, Option<Vec<u8>>)> = doc
+        .info
+        .attachments
+        .iter()
+        .filter_map(|attachment| match &attachment.source {
+            pdfcraft_render::AttachmentSource::Document { key: attachment_key, raw_key } => {
+                let hit = if let Some(raw) = &raw_filter {
+                    raw_key.as_deref() == Some(raw.as_slice())
+                } else if let Some(key) = key {
+                    key == attachment_key
+                } else if let Some(name) = name {
+                    name == attachment.name || (name_matches_key && name == attachment_key)
+                } else {
+                    false
+                };
+                hit.then(|| (attachment_key.clone(), raw_key.clone()))
+            }
+            pdfcraft_render::AttachmentSource::Annotation { .. } => None,
+        })
+        .collect();
+    match matches.as_slice() {
+        [(key, Some(raw_key))] => Ok((key.clone(), Some(raw_key.clone()))),
+        [(_, None)] => Err(ToolError::InvalidArgs("this attachment has no valid string key in /EmbeddedFiles and cannot be modified".into())),
+        [] if key_hex.is_some() => {
+            Err(ToolError::InvalidArgs(format!("there is no document attachment with key_hex {:?}", key_hex.unwrap_or_default())))
+        }
+        [] if key.is_some() => Err(ToolError::InvalidArgs(format!("there is no document attachment with key {:?}", key.unwrap_or_default()))),
+        [] => Err(ToolError::InvalidArgs(format!("there is no document attachment named {:?}; use a name from doc_info", name.unwrap_or_default()))),
+        _ if key_hex.is_some() => {
+            Err(ToolError::InvalidArgs(format!("more than one document attachment has key_hex {:?}", key_hex.unwrap_or_default())))
+        }
+        _ if key.is_some() => Err(ToolError::InvalidArgs(format!(
+            "more than one document attachment has key {:?}; provide its key_hex from doc_info",
+            key.unwrap_or_default()
+        ))),
+        _ => Err(ToolError::InvalidArgs(format!(
+            "more than one document attachment is named {:?}; provide its key or key_hex from doc_info",
+            name.unwrap_or_default()
+        ))),
+    }
+}
+
+fn decode_key_hex(hex: &str) -> Result<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ToolError::InvalidArgs(format!("invalid key_hex {hex:?}: expected an even number of hex digits")));
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
+    };
+    Ok(hex.as_bytes().chunks_exact(2).map(|p| (nibble(p[0]) << 4) | nibble(p[1])).collect())
 }

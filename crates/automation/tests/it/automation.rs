@@ -15827,6 +15827,106 @@ fn attachment_edit_resolves_the_listed_name_to_its_name_tree_key() {
 }
 
 #[test]
+fn attachment_delete_and_edit_distinguish_same_text_keys_via_key_hex() {
+    let dir = workdir("attachment-same-text-keys");
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R] >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
+4 0 obj << /Type /EmbeddedFile /Length 5 >> stream
+first
+endstream endobj
+5 0 obj << /Type /Filespec /F (same.txt) /UF (same.txt) /Desc (First) /EF << /F 4 0 R >> >> endobj
+6 0 obj << /Type /EmbeddedFile /Length 6 >> stream
+second
+endstream endobj
+7 0 obj << /Type /Filespec /F (same.txt) /UF (same.txt) /Desc (Second) /EF << /F 6 0 R >> >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    std::fs::write(dir.join("dup.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "dup.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "doc_info", json!({ "doc": doc }))["attachments"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert_eq!(listed[0]["key"], "A");
+    assert_eq!(listed[0]["key_hex"], "41");
+    assert_eq!(listed[1]["key"], "A");
+    assert_eq!(listed[1]["key_hex"], "feff0041");
+
+    // Ambiguous name or decoded key is refused for both delete and edit, leaving both intact.
+    assert!(matches!(
+        a.call("attachment_delete", &json!({ "doc": doc, "name": "A" })),
+        Err(ToolError::InvalidArgs(msg)) if msg.contains("more than one")
+    ));
+    assert!(matches!(
+        a.call("attachment_delete", &json!({ "doc": doc, "key": "A" })),
+        Err(ToolError::InvalidArgs(msg)) if msg.contains("more than one")
+    ));
+    assert!(matches!(
+        a.call("attachment_edit", &json!({ "doc": doc, "key": "A", "description": "x" })),
+        Err(ToolError::InvalidArgs(msg)) if msg.contains("more than one")
+    ));
+    assert!(matches!(a.call("attachment_delete", &json!({ "doc": doc, "key_hex": "zzz" })), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["attachments"].as_array().unwrap().len(), 2);
+
+    // key_hex edits only <FEFF0041>, leaving (A) untouched.
+    ok(&mut a, "attachment_edit", json!({ "doc": doc, "key_hex": "feff0041", "description": "Updated second" }));
+    let listed = ok(&mut a, "doc_info", json!({ "doc": doc }))["attachments"].clone();
+    assert_eq!(listed[0]["description"], "First");
+    assert_eq!(listed[1]["description"], "Updated second");
+
+    // key_hex deletes only <FEFF0041>, keeping (A) and its payload intact; undo brings both back.
+    ok(&mut a, "attachment_delete", json!({ "doc": doc, "key_hex": "feff0041" }));
+    let listed = ok(&mut a, "doc_info", json!({ "doc": doc }))["attachments"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["key_hex"], "41");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "after-delete.pdf", "full": true }));
+    let saved = std::fs::read(dir.join("after-delete.pdf")).unwrap();
+    let info = pdfcraft_render::inspect(std::sync::Arc::new(saved.clone()), None).unwrap();
+    assert_eq!(info.attachments.len(), 1);
+    assert_eq!(pdfcraft_render::attachment_data(&saved, None, &info.attachments[0]).as_deref(), Ok(&b"first"[..]));
+
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["attachments"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn attachment_delete_and_edit_refuse_malformed_non_string_keys() {
+    let dir = workdir("attachment-malformed-non-string-keys");
+    let malformed = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [() 5 0 R null 7 0 R] >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
+4 0 obj << /Type /EmbeddedFile /Length 5 >> stream
+empty
+endstream endobj
+5 0 obj << /Type /Filespec /F (empty.txt) /UF (empty.txt) /Desc (Empty desc) /EF << /F 4 0 R >> >> endobj
+6 0 obj << /Type /EmbeddedFile /Length 6 >> stream
+nonkey
+endstream endobj
+7 0 obj << /Type /Filespec /F (nonkey.txt) /UF (nonkey.txt) /EF << /F 6 0 R >> >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    std::fs::write(dir.join("malformed.pdf"), malformed).unwrap();
+    let mut a = auto(&dir);
+    let mdoc = ok(&mut a, "doc_open", json!({ "path": "malformed.pdf" }))["doc"].as_u64().unwrap();
+    assert!(matches!(
+        a.call("attachment_edit", &json!({ "doc": mdoc, "name": "nonkey.txt", "description": "bad" })),
+        Err(ToolError::InvalidArgs(msg)) if msg.contains("no valid string key")
+    ));
+    assert!(matches!(
+        a.call("attachment_delete", &json!({ "doc": mdoc, "name": "nonkey.txt" })),
+        Err(ToolError::InvalidArgs(msg)) if msg.contains("no valid string key")
+    ));
+    let listed = ok(&mut a, "doc_info", json!({ "doc": mdoc }))["attachments"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert_eq!(listed[0]["name"], "empty.txt");
+    assert_eq!(listed[0]["key_hex"], "");
+    assert_eq!(listed[0]["description"], "Empty desc");
+    assert!(listed[1]["key_hex"].is_null());
+}
+
+#[test]
 fn fdf_nested_comment_values_survive_export_import_and_save_through_tools() {
     use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, write_full};
     use std::sync::Arc;

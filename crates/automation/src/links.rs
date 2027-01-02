@@ -276,12 +276,8 @@ impl Automation {
     ) -> Result<Value> {
         let (name, bytes) = {
             let doc = self.doc(a)?;
-            let att = doc
-                .info
-                .attachments
-                .iter()
-                .find(|x| x.source == *attached)
-                .ok_or_else(|| failed("the file this GoToE link names is not attached to the document"))?;
+            let att =
+                attached.find_in(&doc.info.attachments).ok_or_else(|| failed("the file this GoToE link names is not attached to the document"))?;
             let bytes = pdfcraft_render::attachment_data(&doc.bytes, doc.password.as_deref(), att).map_err(failed)?;
             (att.name.clone(), bytes)
         };
