@@ -324,10 +324,15 @@ const MONTHS: [[&str; 12]; 5] = [
     ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
 ];
 
-/// Abbreviations that may end in a full stop: English and Turkish ("Oca.", "Şub", "Ağu").
-const MONTH_ABBREVIATIONS: [[&str; 12]; 2] = [
-    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
-    ["oca", "şub", "mar", "nis", "may", "haz", "tem", "ağu", "eyl", "eki", "kas", "ara"],
+/// Abbreviations that may end in a full stop, in the languages of [`MONTHS`] ("Sept.", "Ağu", "Okt.",
+/// "déc."), and the Austrian names of January and February. Italian "set" is left out: it is an
+/// English word too. Italian comes last: the month-first form leaves it out.
+const MONTH_ABBREVIATIONS: [&[&str]; 5] = [
+    &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"],
+    &["oca", "şub", "mar", "nis", "may", "haz", "tem", "ağu", "eyl", "eki", "kas", "ara"],
+    &["jän", "jänner", "feber", "febr", "mär", "mrz", "okt", "dez"],
+    &["janv", "févr", "fév", "avr", "juil", "juill", "déc"],
+    &["gen", "genn", "febbr", "mag", "magg", "giu", "lug", "ago", "sett", "ott", "dic"],
 ];
 
 /// One lowercase character for `c`, with Turkish dotted and dotless i the same as i, so
@@ -351,15 +356,15 @@ fn word_at(s: &[char], i: usize, name: &str) -> Option<usize> {
     (!s.get(i + n).is_some_and(|c| c.is_alphabetic())).then_some(n)
 }
 
-/// A month name or its abbreviation (optionally with a full stop) at `i`.
-fn month(s: &[char], i: usize) -> Option<usize> {
+/// A month name, or an abbreviation from `abbreviations` (optionally with a full stop), at `i`.
+fn month_in(s: &[char], i: usize, abbreviations: &[&[&str]]) -> Option<usize> {
     if word(i.checked_sub(1).and_then(|p| s.get(p))) {
         return None;
     }
     if let Some(n) = MONTHS.iter().flatten().filter_map(|m| word_at(s, i, m)).max() {
         return Some(n);
     }
-    let n = MONTH_ABBREVIATIONS.iter().flatten().find_map(|m| word_at(s, i, m))?;
+    let n = abbreviations.iter().copied().flatten().find_map(|m| word_at(s, i, m))?;
     Some(if s.get(i + n) == Some(&'.') { n + 1 } else { n })
 }
 
@@ -368,11 +373,52 @@ fn number(s: &[char], i: usize, min: usize, max: usize) -> Option<usize> {
     (n >= min && n <= max).then_some(n)
 }
 
+/// How many spaces stand at `i`.
+fn spaces(s: &[char], i: usize) -> usize {
+    s.iter().skip(i).take_while(|c| **c == ' ').count()
+}
+
+/// Characters the ending of a day's ordinal number covers at `i`: "5th", "1er", "1°"; 0 without one.
+fn ordinal(s: &[char], i: usize) -> usize {
+    if matches!(s.get(i), Some('\u{b0}' | '\u{ba}')) {
+        return 1;
+    }
+    ["st", "nd", "rd", "th", "er"].iter().find_map(|ending| word_at(s, i, ending)).unwrap_or(0)
+}
+
+/// Where the month name and the year after a day end, the day ending at `day`: " January 2024",
+/// " of January, 2024", "-Jan-2024", "/Jan/24". The Italian short names ("gen", "mag", "ago") are
+/// English words too, so they count only when `italian` is set: after a day written the Italian
+/// way, not after an English or French ending or an "of" ("Intel laptop 12th gen 2024").
+fn month_and_year(s: &[char], day: usize, italian: bool) -> Option<usize> {
+    let abbreviations = if italian { &MONTH_ABBREVIATIONS[..] } else { &MONTH_ABBREVIATIONS[..MONTH_ABBREVIATIONS.len() - 1] };
+    if let Some(sep @ ('-' | '/')) = s.get(day).copied() {
+        let k = day + 1 + month_in(s, day + 1, abbreviations)?;
+        if s.get(k) != Some(&sep) {
+            return None;
+        }
+        return number(s, k + 1, 4, 4).or_else(|| number(s, k + 1, 2, 2)).map(|y| k + 1 + y);
+    }
+    let gap = spaces(s, day);
+    if gap == 0 {
+        return None;
+    }
+    let mut k = day + gap;
+    let mut abbreviations = abbreviations;
+    if let Some(of) = word_at(s, k, "of") {
+        k += of + spaces(s, k + of);
+        abbreviations = &MONTH_ABBREVIATIONS[..MONTH_ABBREVIATIONS.len() - 1];
+    }
+    k += month_in(s, k, abbreviations)?;
+    k += usize::from(s.get(k) == Some(&','));
+    k += spaces(s, k);
+    number(s, k, 4, 4).map(|y| k + y)
+}
+
 fn date(s: &[char], i: usize) -> Option<usize> {
     if word(i.checked_sub(1).and_then(|p| s.get(p))) {
         return None;
     }
-    let spaces = |k: usize| s[k.min(s.len())..].iter().take_while(|c| **c == ' ').count();
     // Numeric: m/d/yy(yy), m-d-yyyy, d.m.yyyy, yyyy-mm-dd.
     if let Some(a) = number(s, i, 1, 4) {
         let sep = s.get(i + a).copied();
@@ -385,29 +431,27 @@ fn date(s: &[char], i: usize) -> Option<usize> {
         {
             return Some(a + b + c + 2);
         }
-        // "5 January 2024", "5 Ekim 2024", "5. Oktober 2024".
-        let day = i + a + usize::from(s.get(i + a) == Some(&'.'));
-        if a <= 2
-            && let k = day + spaces(day)
-            && k > day
-            && let Some(m) = month(s, k)
-        {
-            let k2 = k + m + spaces(k + m);
-            if let Some(y) = number(s, k2, 4, 4) {
-                return Some(k2 + y - i);
-            }
+        // "5 January 2024", "5 Ekim 2024", "5. Oktober 2024", "5th of January 2024", "05-Jan-2024".
+        if a > 2 {
+            return None;
         }
-        return None;
+        let day = i + a + if s.get(i + a) == Some(&'.') { 1 } else { ordinal(s, i + a) };
+        // An ending spelled in letters ("th", "er") is not Italian; "1°", "1º" and a bare day are
+        // ("º", the masculine ordinal sign, counts as a letter for `is_alphabetic`).
+        let italian = matches!(s.get(i + a), Some('\u{b0}' | '\u{ba}')) || !s.get(i + a).is_some_and(|c| c.is_alphabetic());
+        return month_and_year(s, day, italian).map(|end| end - i);
     }
-    // "January 5, 2024" / "Jan. 5 2024".
-    let m = month(s, i)?;
-    let k = i + m + spaces(i + m);
+    // "January 5, 2024" / "Jan. 5 2024" / "January 5th, 2024".
+    // Italian dates are written day first, and its short names ("gen", "mag", "ago") are English
+    // words too, so they do not start a date here: "Intel Core i7 gen 12 2024".
+    let m = month_in(s, i, &MONTH_ABBREVIATIONS[..MONTH_ABBREVIATIONS.len() - 1])?;
+    let k = i + m + spaces(s, i + m);
     let d = number(s, k, 1, 2)?;
-    let mut k2 = k + d;
+    let mut k2 = k + d + ordinal(s, k + d);
     if s.get(k2) == Some(&',') {
         k2 += 1;
     }
-    k2 += spaces(k2);
+    k2 += spaces(s, k2);
     let y = number(s, k2, 4, 4)?;
     Some(k2 + y - i)
 }
@@ -1196,6 +1240,38 @@ mod tests {
             found(Pattern::Date, "Due 10/01/2026, 2026-10-01, 1.10.26, March 5, 2024, Jan. 7 2025 and 5 June 2023; not 10/2026 or Mayday 12"),
             ["10/01/2026", "2026-10-01", "1.10.26", "March 5, 2024", "Jan. 7 2025", "5 June 2023"]
         );
+    }
+
+    #[test]
+    fn dates_as_people_write_them() {
+        for date in [
+            "Sept. 5, 2026",
+            "5 Sept 2026",
+            "September 5th, 2026",
+            "MAY 1ST 2026",
+            "22nd June 2023",
+            "5th of September 2026",
+            "5 January, 2024",
+            "05-Jan-2024",
+            "5-Sept-24",
+            "05/Jan/2024",
+            "1er mars 2024",
+            "12 déc. 2022",
+            "14 juill. 2024",
+            "3. Okt. 2025",
+            "3. Febr. 2025",
+            "6. Jänner 2024",
+            "1° gennaio 2024",
+            "7 ott 2024",
+            "2 genn. 2024",
+            "12 gen 2024",
+            "1º gen 2024",
+            "1º-gen-2024",
+        ] {
+            assert_eq!(found(Pattern::Date, &format!("Born {date}, in Rome.")), [date]);
+        }
+        let none = "5th May, 12 of 2024, 5th Avenue 2024, 05-Jan/2024, 05-Jan-202, 5than May 2024, Problem set 12 2024, 105th May 2024, Intel Core i7 gen 12 2024, mag 5 2024, Intel laptop 12th Gen 2024, 3rd of mag 2024, 5th-gen-2024";
+        assert_eq!(found(Pattern::Date, none), Vec::<String>::new());
     }
 
     #[test]
