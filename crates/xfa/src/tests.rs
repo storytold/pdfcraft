@@ -4357,6 +4357,38 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 }
 
 #[test]
+fn saved_validation_controls_required_fields_and_preserves_other_tests() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <field name="note" h="20pt" w="2in"><ui><textEdit/></ui><validate nullTest="error" formatTest="warning"/></field>
+        <exclGroup name="pick" h="20pt" w="2in"><field name="one" w="20pt" h="20pt"><ui><checkButton/></ui></field></exclGroup>
+        <field name="keep" h="20pt" w="2in"><ui><textEdit/></ui><validate nullTest="error"/></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+           <field name="note"><validate nullTest="warning"/></field>
+           <exclGroup name="pick"><validate nullTest="error"/></exclGroup>
+           <field name="keep"><validate nullTest="invalid"/></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let required = |xdp: &str| layout_xml(xdp).unwrap().pages.iter().flat_map(widgets).map(|w| w.required).collect::<Vec<_>>();
+    assert_eq!(required(&xml), [false, true, true]);
+    assert_eq!(required(&xml.replace("auto", "manual")), [true, false, true]);
+    let (tpl, _) = parse(&xml).unwrap();
+    let tree = form_tree(&tpl, None, &Overrides::default());
+    let attr = |som: &str, key: &str| {
+        let node = node_at(&tree.root, som).unwrap();
+        let validate = node.props.elements.iter().find(|p| p.tag == "validate").unwrap();
+        validate.attrs.iter().find(|(k, _)| k == key).unwrap().1.as_str()
+    };
+    assert_eq!(attr("form[0].note[0]", "nullTest"), "warning");
+    assert_eq!(attr("form[0].note[0]", "formatTest"), "warning");
+    assert_eq!(attr("form[0].pick[0]", "nullTest"), "error");
+}
+
+#[test]
 fn the_form_packet_restores_field_and_group_tooltips_for_widgets_and_scripts() {
     let xml = one_area_form(
         r#"layout="tb" restoreState="auto""#,

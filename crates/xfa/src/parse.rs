@@ -1540,6 +1540,14 @@ fn props_cost(props: &Props) -> (usize, usize) {
     total
 }
 
+fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
+    let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
+        list.push(Prop { tag: tag.into(), ..Default::default() });
+        list.len() - 1
+    });
+    &mut list[i]
+}
+
 /// A saved plain tooltip replaces the template text for the widget and for
 /// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
 /// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
@@ -1564,13 +1572,6 @@ fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<Strin
         *tooltip = None;
         return;
     }
-    fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
-        let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
-            list.push(Prop { tag: tag.into(), ..Default::default() });
-            list.len() - 1
-        });
-        &mut list[i]
-    }
     let text = (!text.is_empty()).then(|| text.to_string());
     let mut props = (*common.props).clone();
     let assist = property(&mut props.elements, "assist");
@@ -1583,9 +1584,35 @@ fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<Strin
     common.props = std::sync::Arc::new(props);
 }
 
-/// The saved tooltips of an exclusion group's fields (`saved`: the group's element), matched by
+/// Restore only the test for an empty value. A saved warning must clear
+/// Required but remain distinguishable from a disabled test in scripts.
+fn saved_validation(saved: XmlNode, common: &mut Common, required: &mut bool) {
+    let Some(test) = child(saved, "validate").and_then(|v| v.attribute("nullTest")).map(str::trim) else {
+        return;
+    };
+    if !matches!(test, "error" | "warning" | "disabled") {
+        return;
+    }
+    let mut props = (*common.props).clone();
+    let validate = property(&mut props.elements, "validate");
+    if let Some((_, value)) = validate.attrs.iter_mut().find(|(k, _)| k == "nullTest") {
+        *value = test.to_string();
+    } else if validate.attrs.len() < MAX_PROP_ATTRS {
+        validate.attrs.push(("nullTest".into(), test.into()));
+    } else {
+        return;
+    }
+    // Keep the flag and script snapshot in sync even at a property limit.
+    let (elements, bytes) = props_cost(&props);
+    if elements <= MAX_OBJECT_PROPS && bytes <= MAX_OBJECT_PROP_BYTES {
+        common.props = std::sync::Arc::new(props);
+        *required = test == "error";
+    }
+}
+
+/// Saved properties of an exclusion group's fields (`saved`: the group's element), matched by
 /// name and position among the same-named.
-fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
+fn saved_member_properties(saved: XmlNode, fields: &mut [Field]) {
     let mut by_name: std::collections::HashMap<&str, std::collections::VecDeque<XmlNode>> = std::collections::HashMap::new();
     for c in children(saved, "field") {
         if let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) {
@@ -1595,13 +1622,14 @@ fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
     for f in fields {
         if let Some(c) = f.common.name.as_deref().and_then(|n| by_name.get_mut(n)).and_then(|same| same.pop_front()) {
             saved_tooltip(c, &mut f.common, &mut f.tooltip);
+            saved_validation(c, &mut f.common, &mut f.required);
         }
     }
 }
 
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
-/// children `nodes` are) to the template: the `presence` and `access` a script gave an object
-/// before the form was saved, which is restored on opening. Objects are matched by
+/// children `nodes` are) to the template. With automatic restoration the saved tooltip
+/// and empty-value test also reach the generated widgets and scripts. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
 fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool) {
@@ -1645,6 +1673,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 }
                 if auto && c.tag_name().name() == "field" {
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
+                    saved_validation(c, &mut f.common, &mut f.required);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
@@ -1660,7 +1689,8 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
             Node::ExclGroup(g) => {
                 if auto && c.tag_name().name() == "exclGroup" {
                     saved_tooltip(c, &mut g.common, &mut g.tooltip);
-                    saved_member_tooltips(c, &mut g.fields);
+                    saved_validation(c, &mut g.common, &mut g.required);
+                    saved_member_properties(c, &mut g.fields);
                 }
                 if let Some(p) = presence {
                     g.common.presence = p;
