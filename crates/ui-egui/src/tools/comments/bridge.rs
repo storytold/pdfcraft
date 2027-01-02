@@ -384,7 +384,7 @@ pub(crate) fn tips(info: &DocInfo, prefs: &CommentPrefs, tool: QuickTool) -> Vec
 
 /// The one part for the comment under the screen point `pointer`, as `pick_at` finds it (so overlapping comments
 /// never meet the arena's nearest-centre rule). `tolerance` and `icon_side` are page units ([`PageMap::doc_len`] of
-/// the tool host's slop and icon side). Registers only under Select. With `on_link` (a link lies under the pointer) a
+/// the tool host's slop and icon side). Registers clicks under Select and on highlights under Highlight. With `on_link` (a link lies under the pointer) a
 /// highlight there takes only its right-click: a click on it follows the link, as production's did.
 // PLAN: `pointer` is a screen point (the sheet says `Option<Point>`): `page_at` finds its page.
 #[allow(clippy::too_many_arguments)]
@@ -447,7 +447,10 @@ pub(crate) fn parts(
     } else {
         PageLayer::MovableComment
     };
-    if tool != QuickTool::Select {
+    // A click can revisit an existing highlight. Pass drags through to text
+    // selection or area marking, including when they start on a highlight.
+    let revisit = tool == QuickTool::Comment(CommentTool::Highlight) && found.kind == AnnotationKind::Highlight;
+    if tool != QuickTool::Select && !revisit {
         return tip.map(|tip| vec![PagePart::new(owner, page, shape, layer).hover_only().tip_now(tip)]).unwrap_or_default();
     }
     let part = PagePart::new(owner, page, shape, layer).passes_drag().cursor(icon);
