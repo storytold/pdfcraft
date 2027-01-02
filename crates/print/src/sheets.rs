@@ -403,6 +403,10 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                 if nx.checked_mul(ny).is_none_or(|n| n > 1024) {
                     return Err(PrintError::Invalid("the poster would need more than 1024 sheets".into()));
                 }
+                // Every selected page adds its tiles: the whole job is bounded too, not only a page.
+                if sheets.len().saturating_add(nx * ny) > MAX_POSTER_SHEETS {
+                    return Err(PrintError::Invalid(format!("the poster would need more than {MAX_POSTER_SHEETS} sheets in all")));
+                }
                 // Tiles from the top-left, row by row.
                 for ty in 0..ny {
                     for tx in 0..nx {
@@ -429,6 +433,9 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
     }
     Ok(sheets)
 }
+
+/// Sheets one poster job may lay out in all, over every selected page.
+const MAX_POSTER_SHEETS: usize = 20_000;
 
 fn layout_labels(sizes: &[(f64, f64)], pages: &[usize], paper: (f64, f64), orientation: Orientation, settings: &Settings, flip: bool) -> Vec<Sheet> {
     let size = oriented(paper, orientation, false);

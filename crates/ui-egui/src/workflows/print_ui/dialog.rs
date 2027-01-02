@@ -279,11 +279,18 @@ impl PdfCraftApp {
 
         // The layout, once per pass; the sheet index is clamped here.
         let d = &mut self.print_draft;
-        let settings_result = d.settings(sizes.len(), &labels);
+        let mut settings_result = d.settings(sizes.len(), &labels);
         let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
-        let sheets = laid.and_then(Result::ok).unwrap_or_default();
+        let sheets = match laid {
+            Some(Ok(sheets)) => sheets,
+            Some(Err(error)) if !too_much_creep => {
+                settings_result = Err(error.to_string());
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
 
         let thumbs = Thumbnails::<PrintPage>::in_context(ctx, "print-preview", ThumbnailOptions::new().max_side(PREVIEW_MAX_SIDE as u32));

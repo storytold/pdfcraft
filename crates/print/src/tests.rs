@@ -374,6 +374,17 @@ fn huge_posters_are_refused_at_the_sheet_limit() {
     }
 }
 
+/// Each selected page adds its tiles: many pages of a large poster are bounded in all.
+#[test]
+fn a_poster_job_over_many_pages_is_refused_at_the_total_sheet_limit() {
+    let one = layout(&[(200.0, 300.0)], &settings(vec![0], Layout::Poster { scale: 7_900.0, overlap: 18.0, cut_marks: false })).unwrap().len();
+    assert!(one > 500 && one <= 1024, "{one} sheets for one page");
+    let many = settings(vec![0; 25], Layout::Poster { scale: 7_900.0, overlap: 18.0, cut_marks: false });
+    assert!(matches!(layout(&[(200.0, 300.0)], &many), Err(PrintError::Invalid(m)) if m.contains("in all")));
+    let few = settings(vec![0; 2], Layout::Poster { scale: 7_900.0, overlap: 18.0, cut_marks: false });
+    assert_eq!(layout(&[(200.0, 300.0)], &few).unwrap().len(), 2 * one);
+}
+
 #[test]
 fn imposed_pdf_has_the_sheets_and_honours_comments_and_forms() {
     let doc = fixture(3);
