@@ -120,7 +120,12 @@ impl Automation {
         let id = self.doc(a)?.id;
         let page = self.page(a)?;
         let clock = self.session.script_clock(id).unwrap_or(0.0);
-        let run = self.session.show_page(id, page, clock);
+        let visible = match a.get("visible") {
+            None => vec![page],
+            Some(Value::Array(pages)) if pages.is_empty() => Vec::new(),
+            Some(_) => self.pages(a, "visible")?,
+        };
+        let run = self.session.show_pages(id, page, &visible, clock);
         // What the actions showed or hid is in the document's view settings.
         self.renderers.remove(&id);
         Ok(self.script_run_json(id, &run))

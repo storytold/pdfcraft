@@ -1805,6 +1805,59 @@ mod revert_tests {
 }
 
 #[test]
+fn visibility_follows_page_objects_after_a_deletion() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 400 480] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        r"<< /Type /Annot /Subtype /Screen /Rect [20 0 180 40] /P 5 0 R /AA << /PV << /S /JavaScript /JS (console.println\('third'\);) >> >> >>",
+    ]);
+    let mut session = pdfcraft_engine::Session::new();
+    let id = session.open("visibility.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+    assert!(session.show_pages(id, 0, &[0, 1], 0.0).output.console.is_empty());
+    session.apply(id, pdfcraft_engine::Edit::DeletePages { pages: vec![1] }).unwrap();
+    assert_eq!(session.show_pages(id, 0, &[0, 1], 1.0).output.console, ["third"]);
+    assert!(session.show_pages(id, 0, &[0, 1], 2.0).output.console.is_empty());
+}
+
+/// An original two-page form whose second page records visibility in the field
+/// on the first. Resizing reveals part of page two without changing pages (#8683).
+#[test]
+fn a_partly_visible_page_runs_its_annotation_actions_without_becoming_current() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 400 480] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (state) /V (waiting) /Rect [20 300 180 340] /P 3 0 R >>",
+        r"<< /Type /Annot /Subtype /Screen /Rect [20 0 180 40] /P 4 0 R /AA <<
+           /PV << /S /JavaScript /JS (getField\('state'\).value='visible';) >>
+           /PI << /S /JavaScript /JS (getField\('state'\).value='hidden';) >> >> >>",
+    ]);
+    let mut h = harness_with_bytes("visibility.pdf", bytes);
+    h.state_mut().views[0].view.continuous = true;
+    h.run_steps(3);
+    assert_eq!(value(&h, "state"), ["waiting"]);
+    h.set_size(egui::vec2(1400.0, 1300.0));
+    h.run_steps(5);
+    assert_eq!(h.state().views[0].current(), 0);
+    assert!(h.state().views[0].session.placed.iter().any(|placed| placed.page == 1));
+    assert_eq!(value(&h, "state"), ["visible"]);
+    h.state_mut().views[0].organize = true;
+    h.run_steps(4);
+    assert_eq!(value(&h, "state"), ["hidden"]);
+    h.state_mut().views[0].organize = false;
+    h.run_steps(4);
+    assert_eq!(value(&h, "state"), ["visible"]);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(5);
+    assert_eq!(h.state().views[0].current(), 0);
+    assert_eq!(value(&h, "state"), ["hidden"]);
+}
+
+#[test]
 fn calculated_field_and_script_side_effect_on_another_page_re_render() {
     let mut h = harness();
     let ctx_h = h.ctx.clone();

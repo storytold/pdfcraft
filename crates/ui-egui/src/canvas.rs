@@ -187,6 +187,8 @@ pub struct DocView {
     pub spacing: Option<PageSpacing>,
     /// The document area on screen in the last pass (written by [`document_area_at`]).
     viewport: Rect,
+    /// The pages intersecting the viewport for the next script tick.
+    pub(crate) script_pages: Option<Vec<usize>>,
     /// The canvas view of the last pass (written by [`document_area_at`]), for the zoom field between frames.
     canvas: Option<CanvasView>,
     /// A latched or held middle-button scroll ran in the last pass (written by [`document_area_at`]).
@@ -670,6 +672,7 @@ impl DocView {
             textures: TextureStatistics::default(),
             spacing: None,
             viewport: Rect::NOTHING,
+            script_pages: None,
             canvas: None,
             middle_scrolling: false,
             organize: false,
@@ -2077,6 +2080,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // No dialog, close prompt or palette over the page: only then does page input count.
     let unobstructed = !app.modal_open() && !app.palette_open;
     if app.views[index].organize {
+        let pages = &mut app.views[index].script_pages;
+        if pages.as_ref().is_none_or(|v| !v.is_empty()) {
+            *pages = Some(Vec::new());
+            ui.ctx().request_repaint();
+        }
         let invert_middle = app.navigation_options().invert_middle;
         organize_grid(&mut app.views[index], doc, &mut organize::GridCx { ui, session: &app.session, zoom: &mut app.organize_zoom, invert_middle });
         return None;
@@ -2339,6 +2347,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.textures = out.textures;
     view.spacing = Some(out.spacing);
     view.viewport = rect;
+    // The page body places only pages in view. A facing page outside it can
+    // be a partner of a placed page without being placed itself.
+    // The script tick runs before layout, so wake it even if rendering is idle.
+    let visible = view.session.placed.iter().map(|p| p.page);
+    if view.script_pages.as_ref().is_none_or(|pages| !pages.iter().copied().eq(visible.clone())) {
+        let pages = view.script_pages.get_or_insert_default();
+        pages.clear();
+        pages.extend(visible);
+        ui.ctx().request_repaint();
+    }
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
     if let Some(outer) = ruler_outer {

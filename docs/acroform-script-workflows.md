@@ -117,12 +117,16 @@ shows such links as `{ "javascript": … }`.
 
 ## Page actions, timers and layers
 
-When the page being read changes (the active tab's current page), the close actions of the
-page it was at run, then the new page's open actions. When leaving a page, the annotations'
-`/PC` and `/PI` run in `/Annots` order before the page's own `/AA /C`. When entering a page,
-its own `/AA /O` runs before the annotations' `/PO` and `/PV` in the same order.
-The visible and invisible events still follow current-page changes. The scripts run in the
-document realm, so the functions and variables they define are there for buttons,
+When the active tab's current page changes, the old page's annotations run `/PC` before
+the page runs `/AA /C`. The new page runs `/AA /O` before its annotations run `/PO`.
+
+The annotations on each page also run `/PV` when any part of that page enters the viewport
+and `/PI` when the last part leaves. A second page can therefore start an animation while
+the first page is still current. When both events apply, each annotation runs `/PO` then
+`/PV` or `/PC` then `/PI`, in `/Annots` order. Closing a tab or document does not run extra
+`/C`, `/PC` or `/PI` actions.
+
+The scripts run in the document realm, so the functions and variables they define are there for buttons,
 the console and timers. This is how LaTeX `animate` animations start and stop.
 
 `app.setInterval`, `app.setTimeOut`, `app.clearInterval` and `app.clearTimeOut` keep up to 64
@@ -145,7 +149,11 @@ a page action or timer is one undoable edit.
 
 ## Automation
 
-`js_page` reads the document at a page and runs its page actions as the viewer does, and
+`js_page` reads the document at `page`. Pass `visible` to list all pages at least partly
+on screen, for example `"page": 1, "visible": [1, 2]`. Page numbers start at 1. Order and
+duplicates have no effect. Pass an empty list for no visible pages. If the list is omitted,
+only the current page is visible.
+
 `js_advance` moves the script clock on by `ms` (up to one hour) and runs the timers that fall
 due on the way (at most 6,000 runs per call). Both return the scripts' output, the pages to
 draw again, and when the next timer is due; `page_render` draws the fields as the scripts show

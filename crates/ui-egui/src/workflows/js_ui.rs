@@ -420,6 +420,11 @@ impl PdfCraftApp {
         let Some((i, id)) = self.active_ids() else { return };
         let now_ms = ctx.input(|input| input.time) * 1000.0;
         let page = self.views[i].current();
+        // Wait for the first placement. An empty viewport is meaningful only
+        // after layout, and the page's open actions must precede its timers.
+        if self.views[i].script_pages.is_none() {
+            return;
+        }
         let started = web_time::Instant::now();
         let mut within_frame = || started.elapsed() < TIMER_FRAME_BUDGET;
         // The page's actions, then its timers, if what the actions asked for left the viewer as it
@@ -438,7 +443,7 @@ impl PdfCraftApp {
             let run = if timers {
                 self.session.run_timers_while(id, now_ms, pdfcraft_engine::MAX_TIMER_RUNS, &mut within_frame)
             } else {
-                self.session.show_page(id, page, now_ms)
+                self.session.show_pages(id, page, self.views[i].script_pages.as_deref().unwrap_or_default(), now_ms)
             };
             if run.is_empty() {
                 continue;
