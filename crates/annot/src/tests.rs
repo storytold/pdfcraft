@@ -1270,6 +1270,78 @@ fn editing_a_text_box_refits_its_rectangle() {
     assert_eq!(r, [100.0, expected_box(692.0, 204.0, "Hi", 12.0, 2.0)[1], 304.0, 692.0]);
 }
 
+// Synthetic PDF assembled here from PDF dictionaries; all text is invented.
+#[test]
+fn editing_only_the_month_keeps_indentation_and_appearance_positions() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /Rect [45 600 325 700] /DA (0 g /Helv 12 Tf) /Contents (                Sample, 14/02/2030\\r\\rUnchanged heading\\r\\nUnchanged line) >>",
+    ]);
+    let original = list(&doc, 0)[0].clone();
+    let draft = summaries(&doc)[0].contents.as_deref().expect("text in the editor").replace("\r\n", "\n").replace('\r', "\n");
+    assert!(draft.starts_with("                Sample"));
+    let first = rect(&original);
+    // Build the reference appearance without re-fitting the authored rectangle.
+    set_appearance(&mut doc, ObjRef::new(4, 0)).unwrap();
+    let before = ap_content(&doc, &list(&doc, 0)[0]);
+    set_contents(&mut doc, 0, 0, &draft.replace("14/02/2030", "14/03/2030"), &meta("")).unwrap();
+    let saved = reopen(&doc);
+    let annotations = list(&saved, 0);
+    assert_eq!(rect(&annotations[0]), first);
+    let after = ap_content(&saved, &annotations[0]);
+    assert!(before.contains("14/02/2030"));
+    assert_eq!(after, before.replace("14/02/2030", "14/03/2030"));
+}
+
+#[test]
+fn an_equal_width_edit_grows_a_box_that_clips_a_wrapped_line() {
+    // Invented FreeText with two wrapped Courier lines in a box sized for one.
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /Rect [45 685 110 700] /DA (0 g /Cour 12 Tf) /BS << /W 0 >> /Contents (Comment #1) >>",
+    ]);
+    set_contents(&mut doc, 0, 0, "Comment #0", &meta("")).unwrap();
+    let saved = reopen(&doc);
+    let annotations = list(&saved, 0);
+    let bounds = rect(&annotations[0]);
+    let appearance = ap_content(&saved, &annotations[0]);
+    let last_line = appearance.lines().find(|line| line.ends_with("(#0) Tj")).expect("the wrapped second line");
+    let baseline: f64 = last_line.split_whitespace().nth(5).unwrap().parse().unwrap();
+    assert!(bounds[1] < 685.0 && baseline > bounds[1], "the changed digit fits inside the grown box");
+    assert_eq!([bounds[0], bounds[2], bounds[3]], [45.0, 110.0, 700.0], "width and top edge stay fixed");
+}
+
+// Synthetic rotated FreeText whose user-space width differs from its displayed width.
+#[test]
+fn a_rotated_edit_refits_when_displayed_wrapping_changes() {
+    // Text turned 90 degrees runs up the page, so its lines stack, and its box is refitted, across it.
+    let edited = |right: i64| {
+        let annot =
+            format!("<< /Type /Annot /Subtype /FreeText /Rect [45 600 {right} 624] /PCTextRotate 90 /DA (0 g /Cour 10 Tf) /Contents (aaa aaa) >>");
+        let mut doc = document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            annot.as_bytes(),
+        ]);
+        let old = rect(&list(&doc, 0)[0]);
+        set_contents(&mut doc, 0, 0, "aaaaa a", &meta("")).unwrap();
+        let new = rect(&list(&doc, 0)[0]);
+        assert!((new[3] - new[1] - (old[3] - old[1])).abs() < 0.01, "the displayed wrap width stays: {old:?} -> {new:?}");
+        (old[2] - old[0], new[2] - new[0])
+    };
+    let (old, new) = edited(75);
+    assert!(new > old, "the box grows when the displayed text wraps: {old} -> {new}");
+    // Across the page both texts would fit this box on one line, so only the displayed width shows the new wrapping.
+    let (old, roomy) = edited(105);
+    assert!(roomy < old, "the roomy box is refitted too: {old} -> {roomy}");
+    assert!((roomy - new).abs() < 0.01, "both boxes fit the same lines: {new} and {roomy}");
+}
+
 #[test]
 fn editing_a_callout_refits_the_box_and_keeps_the_leader() {
     let mut doc = fixture();

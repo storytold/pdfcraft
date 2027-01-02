@@ -79,6 +79,8 @@ pub(crate) struct PageToolCx<'a> {
     /// A pointer button is down this pass, filled from the body each run as `pages` is: a key waits for it to come
     /// up where the press held would then name another item.
     pub(crate) button_held: bool,
+    /// The dock is measuring the pane in this pass.
+    pub(crate) measuring: bool,
     /// Where the Pages panel was in the last pass, when it edits: Delete is the panel's with the pointer on it.
     pub(crate) pages_panel: Option<egui::Rect>,
     /// The pointer is on `pages_panel`, filled from the body each run as `pages` is: [`PageTool`] then leaves Delete to
@@ -174,6 +176,8 @@ pub(crate) struct PageTool<'a> {
     presenter_keys: Vec<(ToolKey, bool)>,
     /// Select with added content selected (Edit a PDF panel open): Delete removes it.
     content_delete: bool,
+    /// An on-page FreeText editor owns the keys while its draft is open.
+    editing_free_text: bool,
     button_held: bool,
     /// The pointer is on the Pages panel, whose Delete removes a page.
     over_pages_panel: bool,
@@ -306,6 +310,20 @@ pub(crate) fn page_tool<'a>(
     let map: &'a comments::PageMap<'a> = map_slot.insert(comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view));
     let selects_text = tool_selects_text(tool, cx.preparing);
     let content_delete = tool == QuickTool::Select && session.content.selected.is_some() && session.content.draft.is_none();
+    let mut editing_free_text = false;
+    if let Some(annotation) = session.comments.composer.as_ref().and_then(|draft| draft.free_text(cx.info)) {
+        let page = annotation.page;
+        editing_free_text = xforms.iter().find(|(placed, _)| *placed == page).is_some_and(|(_, xf)| {
+            let page_cx = comments::PageCx { page, xf, info: cx.info, prefs: cx.comment_prefs, allowed: cx.allowed, hidden: false };
+            cx.viewport.intersects(page_cx.frame_rect(annotation))
+        });
+        if !editing_free_text && !cx.measuring {
+            let key = (page, annotation.index);
+            if session.comments.is_selected(key) {
+                session.comments.toggle(key);
+            }
+        }
+    }
     let arm = match tool {
         // Prepare a form under the Select tool: the selection rectangle and the moves of fields are Prepare's.
         QuickTool::Select if cx.preparing => {
@@ -440,6 +458,7 @@ pub(crate) fn page_tool<'a>(
         presenting: cx.presenting,
         presenter_keys: Vec::new(),
         content_delete,
+        editing_free_text,
         button_held: cx.button_held,
         over_pages_panel: cx.over_pages_panel,
         delete_content: false,
@@ -661,6 +680,9 @@ impl CanvasTool for PageTool<'_> {
 
     /// The tool's claims; in full screen the presenter's page keys too.
     fn claims(&self) -> ToolClaims {
+        if self.editing_free_text {
+            return ToolClaims::default();
+        }
         let mut claims = self.tool().claims();
         if self.content_delete {
             claims = claims.deletes();
@@ -679,6 +701,9 @@ impl CanvasTool for PageTool<'_> {
     /// In full screen the presenter's keys and Enter are the presenter's, applied after the run; every other key is
     /// the tool's.
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        if self.editing_free_text {
+            return false;
+        }
         if self.presenting
             && match key {
                 ToolKey::Kept(chord) => presenter::PRESENT_KEYS.contains(chord),
