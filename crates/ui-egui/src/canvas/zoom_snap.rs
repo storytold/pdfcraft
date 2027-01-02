@@ -204,7 +204,7 @@ impl PdfCraftApp {
             // The print crate takes the area in display space, y up.
             d.area = Some((page, [x0.min(x1), height - y0.max(y1), x0.max(x1), height - y0.min(y1)]));
             d.which = crate::print_ui::Which::Area;
-            d.handling = crate::print_ui::Handling::Size;
+            d.set_handling(crate::print_ui::Handling::Size);
             d.sheet = 0;
         }
     }

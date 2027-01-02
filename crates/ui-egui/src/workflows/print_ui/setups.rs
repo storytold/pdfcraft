@@ -5,7 +5,8 @@
 //! opens.
 //!
 //! Copies, the pages to print (odd or even ones included), orientation and the Multiple /
-//! Booklet / Poster layouts stay one job's choices, as before.
+//! Booklet / Poster layouts stay one job's choices, as before. So does Label, unless it came with
+//! label stock picked from the Paper list.
 
 use super::{CUSTOM_SCALE, SizeMode, print::names, spool::Duplex};
 use crate::print_paper::is_paper_name;
@@ -22,6 +23,9 @@ const MAX_NAME_BYTES: usize = 1024;
 pub struct PrinterSetup {
     /// The paper's name: a standard size's canonical name, or a custom paper's (print.page-setup).
     pub paper: String,
+    /// Label stock was picked from the Paper list: Label comes back with it, and leaving Label
+    /// gives back `paper`.
+    pub label: bool,
     pub size: SizeMode,
     /// The percent `SizeMode::Custom` prints at.
     pub custom_scale: f64,
@@ -48,6 +52,7 @@ pub fn to_json(setups: &[(String, PrinterSetup)]) -> serde_json::Value {
             serde_json::json!({
                 "printer": printer,
                 "paper": s.paper,
+                "label": s.label,
                 "size": names::size_mode(s.size),
                 "custom_scale": s.custom_scale,
                 "duplex": names::duplex(s.duplex),
@@ -81,12 +86,10 @@ fn read_entry(entry: &serde_json::Value) -> Option<(String, PrinterSetup)> {
     let custom_scale = entry.get("custom_scale")?.as_f64().filter(|s| CUSTOM_SCALE.contains(s))?;
     let size = names::parse_size_mode(entry.get("size")?.as_str()?, custom_scale)?;
     let duplex = names::parse_duplex(entry.get("duplex")?.as_str()?)?;
-    // A file written before this was remembered has none: pages in order, as they printed then.
-    let reverse = match entry.get("reverse") {
-        None => false,
-        Some(v) => v.as_bool()?,
-    };
-    Some((printer.to_string(), PrinterSetup { paper, size, custom_scale, duplex, reverse }))
+    // A file written before these were remembered has none: pages in order and no Label, as they printed then.
+    let flag = |key: &str| entry.get(key).map_or(Some(false), serde_json::Value::as_bool);
+    let (label, reverse) = (flag("label")?, flag("reverse")?);
+    Some((printer.to_string(), PrinterSetup { paper, label, size, custom_scale, duplex, reverse }))
 }
 
 #[cfg(test)]
@@ -94,7 +97,7 @@ mod tests {
     use super::*;
 
     fn setup(paper: usize, size: SizeMode, duplex: Option<Duplex>) -> PrinterSetup {
-        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), size, custom_scale: 62.5, duplex, reverse: false }
+        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), label: false, size, custom_scale: 62.5, duplex, reverse: false }
     }
 
     #[test]
@@ -107,22 +110,26 @@ mod tests {
         record(&mut setups, "Shrinker", setup(1, SizeMode::Shrink, Some(Duplex::ShortEdge)));
         // A custom paper goes by the name it was given (print.page-setup).
         record(&mut setups, "Labeller", PrinterSetup { paper: "Label 4×6".into(), ..setup(0, SizeMode::Actual, None) });
+        // Label stock picked for a printer comes back with the Label layout.
+        record(&mut setups, "Shipping", PrinterSetup { label: true, ..setup(4, SizeMode::Fit, None) });
         assert_eq!(from_json(&to_json(&setups)), Some(setups));
     }
 
-    /// Settings saved before Reverse pages was remembered keep every printer's setup, with the pages
-    /// in order as they printed then; a value that isn't a yes or no is no setup at all.
+    /// Settings saved before Reverse pages and Label were remembered keep every printer's setup, with the
+    /// pages in order and no Label as they printed then; a value that isn't a yes or no is no setup at all.
     #[test]
-    fn a_file_from_before_reverse_was_remembered_still_reads() {
+    fn a_file_from_before_reverse_and_label_were_remembered_still_reads() {
         let old = serde_json::json!({"printer": "Label", "paper": "A4", "size": "actual", "custom_scale": 100.0, "duplex": "off"});
         let read = from_json(&serde_json::json!([old])).unwrap();
         assert_eq!(read.len(), 1, "the setup is kept");
-        assert!(!read[0].1.reverse);
+        assert!(!read[0].1.reverse && !read[0].1.label);
         assert_eq!(read[0].1.size, SizeMode::Actual);
         for bad in [serde_json::json!("yes"), serde_json::json!(1), serde_json::Value::Null] {
-            let mut entry = old.clone();
-            entry["reverse"] = bad;
-            assert_eq!(from_json(&serde_json::json!([entry])), Some(Vec::new()), "{entry}");
+            for key in ["reverse", "label"] {
+                let mut entry = old.clone();
+                entry[key] = bad.clone();
+                assert_eq!(from_json(&serde_json::json!([entry])), Some(Vec::new()), "{entry}");
+            }
         }
     }
 

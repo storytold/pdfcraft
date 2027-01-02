@@ -176,6 +176,18 @@ impl Rig {
         self.run_steps(4);
     }
 
+    /// Runs the host's jobs and frames until the printers and their papers are read, and no longer.
+    fn read_papers(&mut self) {
+        for _ in 0..50 {
+            if !self.pending() {
+                return;
+            }
+            self.jobs.run_all();
+            self.run_steps(1);
+        }
+        panic!("the printers' papers are read");
+    }
+
     /// Runs the host's jobs one at a time until the printer list has arrived, leaving the reads it
     /// starts pending.
     fn list(&mut self) {
@@ -1360,7 +1372,7 @@ fn paper_choice_survives_cancel_and_settings_restore() {
     restore(&mut app, &saved);
     // Grayscale is one of the preferences remembered across restarts (#2001); copies, pages and
     // orientation are this job's and are not saved.
-    let expected = pdfcraft_ui_egui::PrintDraft { paper: a4, grayscale: true, paper_overridden: true, ..Default::default() };
+    let expected = pdfcraft_ui_egui::PrintDraft { paper: a4, grayscale: true, paper_overridden: true, paper_picked: true, ..Default::default() };
     assert_eq!(app.print_draft, expected, "only the paper and the remembered preferences persist");
 
     // Default draft without override round-trips with paper_overridden remaining false.
@@ -1512,7 +1524,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
+    let setup = PrinterSetup { paper: "A3".into(), label: false, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -1565,10 +1577,10 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
     h.action("paper.match");
     assert_eq!(h.state().print_draft.paper_name(), "A form");
     assert!(h.state().print_draft.paper_overridden);
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), label: false, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false },
+    ));
     h.state_mut().print_draft.driver_settings_error = Some("A driver error".into());
     h.pick(Some("Printer B"));
     assert_ne!(h.state().print_draft.paper_name(), "A form");
@@ -1594,10 +1606,10 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
     // The user's later choice wins even while the remembered form's refresh is pending.
     h.pick(Some("Printer A"));
     h.settle();
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), label: false, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false },
+    ));
     h.pick(Some("Printer B"));
     h.set("paper", json!("A4"));
     h.settle();
@@ -1623,10 +1635,10 @@ fn remembered_driver_form_is_restored_after_its_catalog_arrives() {
     h.open();
     h.settle();
     h.set("paper", json!("A3"));
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: true }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), label: false, size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: true },
+    ));
     h.pick(Some("Printer B"));
     assert!(h.state().print_draft.papers_loading(), "the remembered form must wait for B's catalog despite A's override");
     h.settle();
@@ -2205,6 +2217,386 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// What the person does between two looks at the dialog in [`walk`].
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Chooses this printer, or Save as PDF.
+    To(&'static str),
+    Pdf,
+    /// Picks a paper from the Paper list.
+    Pick(&'static str),
+    /// Picks it in the driver's Page Setup.
+    PageSetup(&'static str),
+    /// Match page at 100%.
+    Match,
+    /// Adds the custom paper "Card", or takes the chosen one off the list.
+    Custom,
+    Remove,
+    /// Chooses a layout under Page Sizing & Handling.
+    Layout(&'static str),
+    /// Prints, and opens the dialog again.
+    Print,
+    /// Cancels, and opens the dialog again.
+    Cancel,
+    /// Cancels, and opens the dialog from Print area….
+    Area,
+    Restart,
+    /// After a restart only the slip printer is listed.
+    RestartOnSlips,
+    /// After a restart the office printer isn't listed.
+    RestartWithoutOffice,
+    /// As `RestartOnSlips`, on settings that don't say whether the paper was picked.
+    UpgradeOnSlips,
+}
+
+/// An app with an office printer that starts on A4, a label printer that starts on `label` and a slip printer that
+/// starts on a form only its driver has, of which `listed` are there, after printing nothing yet or as `saved`.
+fn printers_with_papers(label: spool::Paper, listed: &'static [&'static str], saved: Option<pdfcraft_ui_egui::settings::PdfCraftSettings>) -> Rig {
+    let mut h = saved.map_or_else(harness, harness_restarted);
+    h.state_mut().printer_source = Some(Arc::new(move || listed.iter().map(|name| printer(name, *name == listed[0])).collect()));
+    let papers = move |name: &str| -> Vec<spool::Paper> {
+        match name {
+            "Labels" => vec![label.clone()],
+            "Slips" => vec![("Slip".into(), (250.0, 400.0))],
+            _ => vec![("A4".into(), (595.28, 841.89)), ("Office form".into(), (400.0, 600.0)), ("Page".into(), (300.0, 400.0))],
+        }
+    };
+    h.state_mut().printer_papers_source = Some(Arc::new(papers.clone()));
+    h.state_mut().default_paper_source = Some(Arc::new(move |name| papers(name).first().cloned()));
+    h.open();
+    h.read_papers();
+    h
+}
+
+/// #9771: the paper one printer was last printed on is that printer's own, and so is label stock picked with its Label
+/// layout. The next printer shows and prints on its own default, or on what it was last printed on, however the dialog
+/// came to it; only a paper picked for this job goes along. Each row is a step and the paper chosen after it, behind
+/// its layout when that isn't Size.
+#[test]
+fn a_printers_paper_stays_with_that_printer() {
+    use Step::*;
+    let (stock, stock_size) = pdfcraft_engine::print::PAPERS[pdfcraft_engine::print::LABEL_PAPER];
+    let on_label = format!("Label: {stock}");
+    let on_label = on_label.as_str();
+    let (office, labels, slips) = (To("Office"), To("Labels"), To("Slips"));
+    // The label printer's own paper: a form only the driver has, and the standard 4 x 6 in under the driver's name.
+    for (label, own) in [(("Roll", (300.0, 500.0)), "Roll"), (("Shipping", stock_size), stock)] {
+        let table: &[&[(Step, &str)]] = &[
+            // Each printer printed on its default.
+            &[
+                (Print, "A4"),
+                (labels, own),
+                (office, "A4"),
+                (Cancel, "A4"),
+                (labels, own),
+                (Print, own),
+                (office, "A4"),
+                (Restart, own),
+                // The stock the Label layout holds is that job's, also when it is the printer's own paper.
+                (Layout("label"), on_label),
+                (Print, own),
+            ],
+            // Nothing printed yet: a paper picked for this job goes along.
+            &[(labels, own), (office, "A4"), (Pick("A3"), "A3"), (labels, "A3")],
+            // The office printer printed on a picked paper: it comes back there, and doesn't leave it.
+            &[
+                (Pick("A3"), "A3"),
+                (Print, "A3"),
+                (labels, own),
+                (office, "A3"),
+                (Pdf, "A3"),
+                (labels, own),
+                (Print, own),
+                (office, "A3"),
+                (RestartOnSlips, "Slip"),
+            ],
+            &[(Pick("A3"), "A3"), (Print, "A3"), (Restart, "A3"), (labels, own), (Pick("A3"), "A3"), (slips, "A3")],
+            &[(Pick("Office form"), "Office form"), (Print, "Office form"), (labels, own), (office, "Office form")],
+            &[(Print, "A4"), (Pick("A3"), "A3"), (labels, "A3"), (office, "A4")],
+            // The label printer printed on a picked paper.
+            &[(labels, own), (Pick("A6"), "A6"), (Print, "A6"), (office, "A4"), (Print, "A4"), (Restart, "A4"), (labels, "A6")],
+            // Label stock picked from the Paper list brings the Label layout each time, once printed on.
+            &[
+                (Pick(stock), on_label),
+                (Cancel, "A4"),
+                (Pick(stock), on_label),
+                (Layout("size"), "A4"),
+                (Pick(stock), on_label),
+                (Print, on_label),
+                (Print, on_label),
+                (Cancel, on_label),
+                (labels, own),
+                (Layout("booklet"), &format!("Booklet: {own}")),
+                (office, "Booklet: A4"),
+                (Cancel, on_label),
+                (Area, "A4"),
+                (Cancel, on_label),
+                (Pdf, "A4"),
+                (labels, own),
+                (office, on_label),
+                (Restart, on_label),
+                (Layout("size"), "A4"),
+                (Pick("A3"), "A3"),
+                (Cancel, "A3"),
+                (Print, "A3"),
+            ],
+            // Leaving Label for another paper forgets it, and the next printer doesn't get it after a restart.
+            &[(Pick(stock), on_label), (Print, on_label), (Layout("size"), "A4"), (Print, "A4")],
+            &[(Pick(stock), on_label), (Print, on_label), (RestartOnSlips, "Slip")],
+            // Over a form only the driver has, which is what leaving Label gives back.
+            &[(labels, own), (Pick(stock), on_label), (Print, on_label), (Restart, on_label), (Layout("size"), own)],
+            // Label stock picked for this job goes along, and the printer it is printed on keeps it.
+            &[
+                (labels, own),
+                (Pick(stock), on_label),
+                (slips, on_label),
+                (Cancel, "Slip"),
+                (Pick(stock), on_label),
+                (labels, on_label),
+                (Print, on_label),
+                (Layout("size"), own),
+                (slips, "Slip"),
+                (labels, on_label),
+            ],
+            &[
+                (Print, "A4"),
+                (labels, own),
+                (Pick("A6"), "A6"),
+                (Print, "A6"),
+                (Pick(stock), on_label),
+                (office, on_label),
+                (Pdf, on_label),
+                (labels, on_label),
+                (Print, on_label),
+                (office, "A4"),
+                (labels, on_label),
+                (Layout("size"), "A6"),
+            ],
+            &[(Print, "A4"), (labels, own), (Pick("A6"), "A6"), (Pick(stock), on_label), (office, on_label), (Print, on_label)],
+            // Chosen by itself, the Label layout and its stock are that job's; a paper picked under it is the printer's.
+            &[
+                (Layout("label"), on_label),
+                (Print, "A4"),
+                (labels, own),
+                (office, "A4"),
+                (Layout("label"), on_label),
+                (Pick("A5"), "Label: A5"),
+                (Print, "A5"),
+                (labels, own),
+                (office, "A5"),
+                (Layout("label"), on_label),
+                (RestartOnSlips, "Slip"),
+            ],
+            &[(Pick("A3"), "A3"), (Print, "A3"), (Layout("label"), on_label), (labels, on_label), (Layout("size"), own)],
+            // This job's label stays through a printer last printed on a label, which keeps its own.
+            &[
+                (labels, own),
+                (Pick(stock), on_label),
+                (Print, on_label),
+                (office, "A4"),
+                (Pick(stock), on_label),
+                (labels, on_label),
+                (office, on_label),
+                (slips, on_label),
+                (Cancel, "Slip"),
+                (Layout("label"), on_label),
+                (labels, on_label),
+                (slips, on_label),
+                (labels, on_label),
+                (Print, on_label),
+                (office, "A4"),
+                (labels, on_label),
+            ],
+        ];
+        // A standard default differs from the driver's form only in how it is found.
+        let journeys = if own == stock { &table[..1] } else { table };
+        walk(&(label.0.into(), label.1), journeys);
+    }
+}
+
+/// #9771: a paper picked by hand and not printed on yet is this job's, whatever its name: it goes along to another
+/// printer, stays after Cancel and a restart, and keeps the printer's own label away. One that nobody picked doesn't.
+#[test]
+fn a_paper_picked_by_hand_is_this_jobs() {
+    use Step::*;
+    let stock = pdfcraft_engine::print::PAPERS[pdfcraft_engine::print::LABEL_PAPER].0;
+    let on_label = format!("Label: {stock}");
+    let on_label = on_label.as_str();
+    let (office, labels, slips, own) = (To("Office"), To("Labels"), To("Slips"), "Roll");
+    let table: &[&[(Step, &str)]] = &[
+        // Also when another printer was last printed on the same one.
+        &[(Pick("A3"), "A3"), (Print, "A3"), (labels, own), (Pick("A3"), "A3"), (Cancel, "A3"), (RestartWithoutOffice, "A3"), (slips, "A3")],
+        &[(Print, "A4"), (labels, own), (Pick("A4"), "A4"), (Cancel, "A4"), (RestartWithoutOffice, "A4"), (slips, "A4")],
+        &[(Pick("A3"), "A3"), (Print, "A3"), (Pick("A4"), "A4"), (Pick("A3"), "A3"), (labels, "A3"), (office, "A3"), (labels, own)],
+        // Settings from before this was remembered go by the paper's name.
+        &[(Pick("A3"), "A3"), (Print, "A3"), (labels, own), (Pick("A3"), "A3"), (UpgradeOnSlips, "Slip")],
+        &[(Print, "A4"), (Pick("A3"), "A3"), (UpgradeOnSlips, "A3")],
+        // Picked in place of the printer's label, it stays, whether or not the label had replaced the same one.
+        &[(Pick(stock), on_label), (Print, on_label), (Pick("A4"), "Label: A4"), (Cancel, "A4"), (Cancel, "A4"), (labels, "A4")],
+        &[(Pick(stock), on_label), (Print, on_label), (Pick("A3"), "Label: A3"), (Cancel, "A3"), (Cancel, "A3"), (labels, "A3")],
+        &[(Pick("A3"), "A3"), (Pick(stock), on_label), (Print, on_label), (Pick("A3"), "Label: A3"), (Cancel, "A3"), (labels, "A3")],
+        &[(Pick("A3"), "A3"), (Pick(stock), on_label), (Print, on_label), (Pick("A4"), "Label: A4"), (Cancel, "A4"), (labels, "A4")],
+        &[(Pick(stock), on_label), (Print, on_label), (Area, "A4"), (Pick("A3"), "A3"), (Cancel, "A3")],
+        // Nobody picked a paper: the label comes back, and the paper under it stays with its printer.
+        &[(Pick(stock), on_label), (Print, on_label), (Layout("size"), "A4"), (Cancel, on_label), (Area, "A4"), (Cancel, on_label)],
+        &[(Pick(stock), on_label), (labels, on_label), (Cancel, own)],
+        &[(Pick(stock), on_label), (Cancel, "A4"), (RestartOnSlips, "Slip")],
+        // The label picked again after another paper is the last choice.
+        &[
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (Pick("A4"), "Label: A4"),
+            (Pick(stock), on_label),
+            (Cancel, on_label),
+            (Pick("A3"), "Label: A3"),
+            (Pick(stock), on_label),
+            (slips, on_label),
+            (Layout("size"), "A3"),
+        ],
+        // The other ways to pick a paper.
+        &[(PageSetup("A3"), "A3"), (Print, "A3"), (labels, own), (PageSetup("A3"), "A3"), (RestartWithoutOffice, "A3")],
+        &[(Print, "A4"), (Layout("label"), on_label), (PageSetup(stock), on_label), (slips, on_label), (Layout("size"), "Slip")],
+        &[(Match, "Page"), (Pick(stock), on_label), (Print, on_label), (Match, "Page"), (Cancel, "Page"), (labels, own)],
+        &[(Custom, "Card"), (Print, "Card"), (labels, own), (Pick("Card"), "Card"), (RestartWithoutOffice, "Card"), (slips, "Card")],
+        &[(Custom, "Card"), (Print, "Card"), (Remove, "US Letter"), (Cancel, "US Letter"), (labels, "US Letter")],
+        // Another paper picked under Label goes with that layout past a printer that has its own.
+        &[
+            (Print, "A4"),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("A5"), "Label: A5"),
+            (office, "Label: A5"),
+            (slips, "Label: A5"),
+            (Cancel, "A5"),
+        ],
+        // Also past one that was last printed on label stock.
+        &[
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("A5"), "Label: A5"),
+            (office, "Label: A5"),
+            (Layout("size"), "A5"),
+        ],
+        &[
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("Roll"), "Label: Roll"),
+            (office, on_label),
+            (Layout("size"), "A4"),
+        ],
+        // Also when that printer's own paper is the same one.
+        &[
+            (Pick("A5"), "A5"),
+            (Pick(stock), on_label),
+            (Print, on_label),
+            (labels, own),
+            (Layout("label"), on_label),
+            (Pick("A5"), "Label: A5"),
+            (office, "Label: A5"),
+            (Cancel, "A5"),
+            (labels, "A5"),
+        ],
+    ];
+    walk(&(own.into(), (300.0, 500.0)), table);
+}
+
+/// Takes the steps of each journey in an app of its own settings, on a label printer that starts on `label`.
+fn walk(label: &spool::Paper, journeys: &[&[(Step, &str)]]) {
+    use Step::*;
+    let fresh = |listed, saved| printers_with_papers(label.clone(), listed, saved);
+    let mut h = fresh(&["Office", "Labels", "Slips"], None);
+    let mut restarted = false;
+    for journey in journeys {
+        if std::mem::take(&mut restarted) {
+            h = fresh(&["Office", "Labels", "Slips"], None);
+        } else {
+            h.close();
+            h.state_mut().print_draft = Default::default();
+            h.open();
+            h.read_papers();
+        }
+        for (i, (step, expected)) in journey.iter().enumerate() {
+            let at = format!("{}: step {i} of {journey:?}", label.0);
+            match step {
+                To(name) => h.pick(Some(name)),
+                Pdf => h.pick(None),
+                Pick(name) => h.set("paper", json!(name)),
+                PageSetup(name) => {
+                    let (name, size) = pdfcraft_engine::print::PAPERS[paper(name)];
+                    h.state_mut().print_draft.apply_driver_paper(name.into(), size);
+                    h.run_steps(2);
+                }
+                Match => h.action("paper.match"),
+                Custom => {
+                    let unit = h.state().print_draft.units.per_point();
+                    h.action("custom");
+                    h.add_custom("Card", 320.0 * unit, 520.0 * unit);
+                }
+                Remove => h.action("paper.remove"),
+                Layout(name) => h.set("handling", json!(name)),
+                Print => {
+                    let size = h.state().print_draft.paper_size();
+                    let printed = print_sheet(&mut h);
+                    assert!((printed.0 - size.0).abs() < 0.01 && (printed.1 - size.1).abs() < 0.01, "{at}: {printed:?} printed, {size:?} shown");
+                    h.open();
+                }
+                Cancel => {
+                    h.close();
+                    h.open();
+                }
+                Area => {
+                    h.close();
+                    assert!(h.execute("edit.snapshot"));
+                    h.state_mut().views[0].session.area_pick = Some((0, [10.0, 130.0, 150.0, 170.0]));
+                    h.run_steps(2);
+                    h.get_by_label("Print area…").click();
+                    h.run_steps(4);
+                    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+                }
+                Restart | RestartOnSlips | RestartWithoutOffice | UpgradeOnSlips => {
+                    let mut saved = h.state().settings_snapshot();
+                    if matches!(step, UpgradeOnSlips) {
+                        saved.print.print_paper_picked = None;
+                    }
+                    let listed: &[&str] = match step {
+                        Restart => &["Office", "Labels", "Slips"],
+                        RestartWithoutOffice => &["Labels", "Slips"],
+                        _ => &["Slips"],
+                    };
+                    restarted = true;
+                    h = fresh(listed, Some(saved));
+                }
+            }
+            h.read_papers();
+            let d = &h.state().print_draft;
+            let shown = match d.handling {
+                pdfcraft_ui_egui::PrintHandling::Size => d.paper_name(),
+                layout => format!("{layout:?}: {}", d.paper_name()),
+            };
+            assert_eq!(shown, *expected, "{at}");
+        }
+    }
+}
+
+/// Prints from the open dialog and gives the size of the first sheet the spooler got.
+fn print_sheet(h: &mut Rig) -> (f64, f64) {
+    let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let log = sent.clone();
+    h.state_mut().spooler = Some(Arc::new(move |pdf: &[u8], _job: &spool::Job| {
+        log.lock().unwrap().push(pdf.to_vec());
+        Ok(String::new())
+    }));
+    h.ok();
+    h.jobs.run_all();
+    let pdf = sent.lock().unwrap().pop().expect("the job reached the spooler");
+    let doc = pdfcraft_cos::Document::open(Arc::new(pdf)).unwrap();
+    pdfcraft_model::pages(&doc)[0].display_size(&doc)
 }
 
 /// #3377: Ctrl+P, Enter prints. The dialog opens on the default printer with its settings ready, and Enter (with
