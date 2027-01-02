@@ -14614,6 +14614,24 @@ fn a_later_field_script_reads_the_highlight_an_earlier_one_set() {
     assert_eq!(value(&s, id, "seen"), ["false"], "the button's own change reaches the calculations");
 }
 
+#[test]
+fn a_masked_xfa_text_edit_keeps_only_the_slots_in_the_field_and_saved_data() {
+    let tpl = pdfcraft_xfa::fixtures::date_alternatives_template().replace("<textEdit/>", "<textEdit/><picture>text{A9A 9A9}</picture>");
+    let mut s = Session::new();
+    let id = s.open("codes.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let mut fill = |input: &str, expected: &str| {
+        s.apply(id, Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text(input.into()) }).unwrap();
+        assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "name").unwrap().value, [expected]);
+        let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].name[0]")), Some(expected));
+    };
+    fill("B2C 3D4", "B2C3D4");
+    for other in ["B2C-3D4", "B2C 3D", "B2C 3D4x", "B2C 33D", "B2C3D4"] {
+        fill(other, other);
+    }
+}
+
 /// A date typed in another of an XFA date field's edit patterns is kept in its first: yymmdd and
 /// yyyymd are rewritten as yyyymmdd, and the data holds the date. Text none of them reads is kept
 /// as typed, in the field and the data, as another viewer keeps it.

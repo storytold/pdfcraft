@@ -1033,7 +1033,9 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
     // The root subform is the path's first segment.
     let (first, rest) = path.split_first()?;
     if live.root.name != first.0 || live.root.index != first.1 {
-        return Some(false);
+        // A master field is addressable in the template but outside the
+        // root subform walk. Rebuild the live form to refresh every copy.
+        return None;
     }
     if rest.is_empty() {
         return None;

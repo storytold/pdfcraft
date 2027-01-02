@@ -1,5 +1,5 @@
-//! Picture clauses that list alternatives (`date{YYYYMMDD}|date{YYMMDD}`): a date may be typed
-//! by any of them, and is shown, and kept in the field, by the first.
+//! Edit pictures for laid-out fields. Dates can be typed in alternative
+//! patterns. A text mask separates the stored characters from punctuation.
 
 use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
 use crate::layout::date_pattern;
@@ -26,6 +26,38 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
     out
 }
 
+/// The replacement for typed input before validators and calculations run.
+/// No replacement means the input stays as typed, including on a mismatch.
+pub fn typed_edit(tpl: &Template, som: &str, text: &str) -> Option<String> {
+    let f = template_field(tpl, som)?;
+    let picture = f.picture.as_deref()?;
+    match f.ui {
+        Ui::TextEdit if !f.numeric => unmask_text(picture, text),
+        Ui::DateTimeEdit => date_edit(picture, text),
+        _ => None,
+    }
+}
+
+/// A single fixed text clause. Consume one character per slot or literal,
+/// keeping only the slots. Never apply a partial or unsupported pattern.
+fn unmask_text(picture: &str, text: &str) -> Option<String> {
+    let mask = picture.strip_prefix("text{")?.strip_suffix('}')?;
+    let mut input = text.chars();
+    let mut value = String::new();
+    for token in mask.chars() {
+        let c = input.next()?;
+        match token {
+            'A' if c.is_alphabetic() => value.push(c),
+            '9' if c.is_ascii_digit() => value.push(c),
+            'O' | '0' if c.is_alphanumeric() => value.push(c),
+            'X' => value.push(c),
+            ' ' | '-' | '.' | '/' | '(' | ')' if token == c => {}
+            _ => return None,
+        }
+    }
+    (input.next().is_none() && !value.is_empty() && value != text).then_some(value)
+}
+
 /// `text` typed into the date field at `som` by one of its edit picture's alternatives after the
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the
@@ -37,7 +69,10 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     if f.ui != Ui::DateTimeEdit {
         return None;
     }
-    let picture = f.picture.as_deref()?;
+    date_edit(f.picture.as_deref()?, text)
+}
+
+fn date_edit(picture: &str, text: &str) -> Option<String> {
     let reads = |pattern: &str| pattern_to_iso(text, pattern).filter(|iso| iso_to_pattern(iso, pattern).eq_ignore_ascii_case(text.trim()));
     let mut alts = alternatives(picture).into_iter();
     let first = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some()).map(|a| date_pattern(Some(a)))?;
@@ -105,6 +140,28 @@ mod tests {
         assert_eq!(typed_date(&tpl, "form[0].bare[0]", "20261018"), None);
         assert_eq!(typed_date(&tpl, "form[0].mixed[0]", "261018").as_deref(), Some("20261018"));
         assert_eq!(typed_date(&tpl, "form[0].mixed[0]", "20261018"), None);
+    }
+
+    #[test]
+    fn edits_on_repeated_master_pages_use_the_page_areas_text_mask() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
+          <pageSet><pageArea name="master"><contentArea w="7in" h="9in"/>
+            <field name="stamp" w="2in" h="0.3in"><ui><textEdit/><picture>text{A9A 9A9}</picture></ui></field>
+          </pageArea></pageSet>
+          <field name="stamp" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+        </subform></template>"#;
+        let (tpl, _) = crate::parse(xml).unwrap();
+        assert_eq!(typed_edit(&tpl, "master[1].stamp[0]", "B2C 3D4").as_deref(), Some("B2C3D4"));
+        assert_eq!(typed_edit(&tpl, "form[0].stamp[0]", "B2C 3D4"), None);
+    }
+
+    #[test]
+    fn text_edit_masks_count_characters_and_leave_unsupported_clauses_intact() {
+        assert_eq!(unmask_text("text{(AO) X-09}", "(É2) /-B7").as_deref(), Some("É2/B7"));
+        for picture in ["text{A-9}|text{A 9}", "text{A*9}", "text{A-9} trailing", "num{A-9}"] {
+            assert_eq!(unmask_text(picture, "Q-7"), None);
+        }
+        assert_eq!(unmask_text("text{---}", "---"), None);
     }
 
     #[test]

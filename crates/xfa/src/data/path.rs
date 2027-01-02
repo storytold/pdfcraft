@@ -179,12 +179,7 @@ pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
 /// is only `match="global"`, kept as written and not resolved). Fields share a data node only
 /// when their data paths and these references are equal.
 pub fn shared_bind(tpl: &Template, som: &str) -> Option<Option<String>> {
-    let segments = som_to_path(som);
-    let field = match page_area_object(tpl, &segments) {
-        Some(target) => target,
-        None => template_object(tpl, som),
-    };
-    match field {
+    match template_object(tpl, som) {
         Some(Node::Field(f)) if f.data_shared => Some(f.data_ref.clone()),
         _ => None,
     }
@@ -259,7 +254,8 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     let path = som_to_path(som);
     let ((root, _), rest) = path.split_first()?;
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
-        return None;
+        // Master content starts at its page area, with a separate instance per page.
+        return page_area_object(tpl, &path).flatten();
     }
     let ((last, last_index), inner) = rest.split_last()?;
     let mut children: &[Node] = &tpl.root.children;

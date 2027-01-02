@@ -962,7 +962,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             // the field's format reads it more loosely (`18OCT16` in a `YYYYMMDD|DDMMMYY` field is
             // the 18th of October 2016, not a day of 2018).
             let laid_out = pdfcraft_xfa::xfa_shape(doc).is_some_and(|s| s.laid_out);
-            let typed = if laid_out { xfa::typed_date(doc, cx.xfa.as_deref(), name, value) } else { None };
+            // The same edit step strips literal separators from matching text masks.
+            let typed = if laid_out { xfa::typed_edit(doc, cx.xfa.as_deref(), name, value) } else { None };
             set(doc, typed.as_ref().unwrap_or(value))?;
         }
         Edit::ApplyScriptChanges { changes } => match cx.js.as_mut() {
