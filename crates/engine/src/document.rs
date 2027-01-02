@@ -85,6 +85,9 @@ pub struct Document {
     /// name, and a content-only refresh keeps `info` from before an edit that may have added or
     /// embedded fonts. The list is read on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
+    /// The view choice (file default, shown) of layers that left the list through a delete or merge,
+    /// so undoing the edit brings each back as the user had it.
+    pub(crate) gone_layer_views: Vec<((u32, u16), bool, bool)>,
     /// XFA forms: what was approximated, rewritten or could not be written to the XFA data
     /// (also in `info.warnings`, kept there when the document is re-read).
     pub xfa_warnings: Vec<String>,
