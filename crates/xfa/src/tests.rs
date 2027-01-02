@@ -5855,6 +5855,43 @@ fn data_sizes_the_drawn_text_and_the_font_a_script_reads() {
     assert!(font.attrs.iter().any(|(key, value)| key == "size" && value == "12pt"));
 }
 
+#[test]
+fn data_sizes_reach_group_members_and_master_page_content() {
+    let set = |target: &str| format!(r#"<font size="9pt"/><value><text>t</text></value><setProperty ref="$data.style.size" target="{target}"/>"#);
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        &format!(
+            r#"<exclGroup name="g" layout="lr-tb"><field name="m" w="1in" h="0.3in"><ui><checkButton/></ui><font size="9pt"/>
+<setProperty ref="$data.style.size" target="font.size"/></field></exclGroup>
+<subform name="inner"><pageSet><pageArea name="inner_page"><draw x="0" y="0" w="1in" h="0.3in">{}</draw></pageArea></pageSet></subform>"#,
+            set("font.size")
+        ),
+    )
+    .replace(
+        "<medium short=\"8.5in\" long=\"11in\"/></pageArea>",
+        &format!("<medium short=\"8.5in\" long=\"11in\"/><draw name=\"head\" x=\"0\" y=\"0\" w=\"1in\" h=\"0.3in\">{}</draw></pageArea>", set("font.size")),
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><style><size>18pt</size></style></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let sized = |c: &Common| {
+        (
+            c.font.size,
+            c.props.elements.iter().find(|p| p.tag == "font").and_then(|f| f.attrs.iter().find(|(k, _)| k == "size")).map(|(_, v)| v.clone()),
+        )
+    };
+    let want = (Some(18.0), Some("18pt".to_string()));
+    let g = tpl.root.children.iter().find_map(|n| if let Node::ExclGroup(g) = n { Some(g) } else { None }).unwrap();
+    assert_eq!(sized(&g.fields[0].common), want);
+    let Some(Node::Draw(d)) = tpl.root.page_set.as_ref().unwrap().areas[0].items.first() else { panic!("no master-page draw") };
+    assert_eq!(sized(&d.common), want);
+    let inner = tpl.root.children.iter().find_map(|n| if let Node::Subform(s) = n { Some(s) } else { None }).unwrap();
+    let Some(Node::Draw(d)) = inner.page_set.as_ref().unwrap().areas[0].items.first() else { panic!("no nested master-page draw") };
+    assert_eq!(sized(&d.common), want);
+}
+
 /// A label that fits its box but is written with trailing spaces stays on one line and measures
 /// as tall as without them; text wider than the box still wraps.
 #[test]

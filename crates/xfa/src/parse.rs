@@ -1459,27 +1459,35 @@ fn data_size(mut node: XmlNode, reference: &str, visits: &mut usize) -> Option<(
 /// Apply the initial font.size snapshot before restoring saved state.
 fn data_font_sizes(nodes: &mut [Node], data: XmlNode, visits: &mut usize) {
     for n in nodes {
-        let common = match n {
-            Node::Subform(s) => {
-                data_font_sizes(&mut s.children, data, visits);
-                continue;
-            }
-            Node::Area(a) => {
-                data_font_sizes(&mut a.children, data, visits);
-                continue;
-            }
-            Node::Field(f) => &mut f.common,
-            Node::Draw(d) => &mut d.common,
-            Node::ExclGroup(_) => continue,
-        };
-        let Some(reference) = common.font_size_ref.take() else { continue };
-        let Some((size, value)) = data_size(data, &reference, visits) else { continue };
-        if let Some(font) = std::sync::Arc::make_mut(&mut common.props).elements.iter_mut().find(|p| p.tag == "font")
-            && let Some((_, attr)) = font.attrs.iter_mut().find(|(k, _)| k == "size")
-        {
-            *attr = value;
-            common.font.size = Some(size);
+        match n {
+            Node::Subform(s) => data_font_sizes_in_subform(s, data, visits),
+            Node::Area(a) => data_font_sizes(&mut a.children, data, visits),
+            Node::Field(f) => data_font_size(&mut f.common, data, visits),
+            Node::Draw(d) => data_font_size(&mut d.common, data, visits),
+            Node::ExclGroup(g) => g.fields.iter_mut().for_each(|f| data_font_size(&mut f.common, data, visits)),
         }
+    }
+}
+
+/// A subform's children and the objects of its master pages.
+fn data_font_sizes_in_subform(s: &mut Subform, data: XmlNode, visits: &mut usize) {
+    data_font_sizes(&mut s.children, data, visits);
+    if let Some(ps) = &mut s.page_set {
+        for a in &mut ps.areas {
+            data_font_sizes(&mut a.items, data, visits);
+        }
+    }
+}
+
+/// Resolve one object's `font.size` reference, when it has a font size to replace.
+fn data_font_size(common: &mut Common, data: XmlNode, visits: &mut usize) {
+    let Some(reference) = common.font_size_ref.take() else { return };
+    let Some((size, value)) = data_size(data, &reference, visits) else { return };
+    if let Some(font) = std::sync::Arc::make_mut(&mut common.props).elements.iter_mut().find(|p| p.tag == "font")
+        && let Some((_, attr)) = font.attrs.iter_mut().find(|(k, _)| k == "size")
+    {
+        *attr = value;
+        common.font.size = Some(size);
     }
 }
 
@@ -1542,7 +1550,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         && let Some(data) = children(packet, "data").find(|n| n.tag_name().namespace() == packet.tag_name().namespace())
     {
         let mut visits = MAX_NODES as usize;
-        data_font_sizes(&mut root_sf.children, data, &mut visits);
+        data_font_sizes_in_subform(&mut root_sf, data, &mut visits);
         if visits == 0 {
             warnings.push("Some XFA font sizes were left unchanged because the data lookup limit was reached".into());
         }
