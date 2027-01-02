@@ -2148,6 +2148,221 @@ fn inserting_a_file_brings_its_bookmarks_under_one_named_after_it() {
     assert!(!catalog(&host).contains(b"Outlines"));
 }
 
+/// A bookmark to a web address or another file still opens it after its file is combined or inserted.
+/// Nothing else comes with it: no page its action names, no embedded file, no script.
+#[test]
+fn combined_and_inserted_bookmarks_keep_their_web_and_file_actions() {
+    let src = outline_with(&[
+        "<< /Title (Site) /Parent 3 0 R /Next 6 0 R /Dest null /A 10 0 R >>",
+        "<< /Title (Annex) /Parent 3 0 R /Next 7 0 R /A << /S /GoToR /F 12 0 R /D [1 /Fit] >> >>",
+        "<< /Title (Stray) /Parent 3 0 R /Next 8 0 R /A << /S /GoToR /F (other.pdf) /D [4 0 R /Fit] /Extra 4 0 R >> >>",
+        "<< /Title (Script) /Parent 3 0 R /Next 9 0 R /A 11 0 R >>",
+        "<< /Title (Here) /Parent 3 0 R /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+        "<< /S /URI /URI (https://example.com/) /Next 11 0 R >>",
+        "<< /S /JavaScript /JS (app.alert\\(1\\)) >>",
+        "<< /Type /Filespec /F (annex.pdf) /EF << /F 4 0 R >> >>",
+    ]);
+    let mut host = open(fixture());
+    insert_file_pages(&mut host, &src, "S", &[0], 1, FieldConflicts::Rename).unwrap();
+    let combined = combine(&[("S", &src)]).unwrap();
+    let grouped = crate::combine_grouped(&[(0, "S", &src, None)]).unwrap();
+    for out in [full_roundtrip(&combined), full_roundtrip(&grouped), save_and_reopen(&host)] {
+        let marks = bookmarks(&out);
+        let action = |title: &str| {
+            let item = out.get(marks.iter().find(|b| b.title == title).unwrap().obj);
+            item.as_dict().unwrap().get(b"A").map(|a| out.resolve(a).as_dict().cloned().unwrap())
+        };
+        let site = action("Site").expect("the web address stays");
+        assert_eq!(site.get(b"URI").and_then(|u| u.as_string()).map(|u| u.to_text()).as_deref(), Some("https://example.com/"));
+        assert!(!site.contains(b"Next"), "the script chained after it doesn't come along");
+        let annex = action("Annex").expect("the link to the other file stays");
+        assert!(annex.contains(b"D"), "with its place there");
+        let file = annex.get(b"F").and_then(|f| f.as_dict()).expect("its file is named");
+        assert!(!file.contains(b"EF"), "an embedded file stays behind");
+        assert_eq!(file.get(b"F").and_then(|f| f.as_string()).map(|f| f.to_text()).as_deref(), Some("annex.pdf"));
+        let stray = action("Stray").expect("a link to a file with an unusable place stays");
+        assert!(stray.contains(b"F") && !stray.contains(b"D"));
+        assert!(action("Script").is_none());
+        let page_objects = out.scan_objects().filter(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page"))).count();
+        assert_eq!(page_objects, page_count(&out).unwrap(), "no page came along with an action");
+        assert!(marks.iter().find(|b| b.title == "Here").unwrap().page.is_some(), "a bookmark to a page still goes there");
+    }
+}
+
+/// A bookmark's action is left out without an address or file name, and its place in the other file
+/// without a page number, a known type and that type's numbers. A file system marker on the action
+/// stays, so a web file is not taken for a local one.
+#[test]
+fn combined_bookmarks_leave_out_unusable_actions_and_places() {
+    let out_of = |action: &str| {
+        let src = outline_with(&[&format!("<< /Title (A) /Parent 3 0 R /A << {action} >> >>")]);
+        let out = full_roundtrip(&combine(&[("S", &src)]).unwrap());
+        let mark = bookmarks(&out).into_iter().find(|b| b.title == "A").unwrap();
+        let item = out.get(mark.obj);
+        item.as_dict().unwrap().get(b"A").map(|a| out.resolve(a).as_dict().cloned().unwrap())
+    };
+    for action in [
+        "/S /URI",
+        "/S /URI /URI ()",
+        "/S /URI /URI 7",
+        "/S /GoToR",
+        "/S /GoToR /F ()",
+        "/S /GoToR /F 7",
+        "/S /GoToR /F << >>",
+        "/S /GoToR /F << /UF () /F /name >>",
+    ] {
+        assert!(out_of(action).is_none(), "{action}");
+    }
+    assert!(out_of("/S /GoToR /F << /UF (a.pdf) >>").is_some());
+
+    let place = |d: &str| out_of(&format!("/S /GoToR /F (a.pdf) /D {d}")).expect("the file link stays").get(b"D").cloned();
+    for d in [
+        "true",
+        "null",
+        "()",
+        "[]",
+        "[1]",
+        "[null /Fit]",
+        "[true /Fit]",
+        "[-1 /Fit]",
+        "[1 /Nowhere]",
+        "[1 /XYZ (x) 0 0]",
+        "[1 /FitR 0 0 9]",
+        "[1 /FitR 0 0 null 9]",
+    ] {
+        assert_eq!(place(d), None, "{d}");
+    }
+    let view = |page: i64, kind: &str, numbers: &[Object]| Object::Array([&[Object::Int(page), Object::name(kind)][..], numbers].concat());
+    for (d, kept) in [
+        ("(intro)", Object::String(pdfcraft_cos::PdfString::text("intro"))),
+        ("/intro", Object::name("intro")),
+        ("[0 /Fit]", view(0, "Fit", &[])),
+        ("[1 /XYZ null null 0]", view(1, "XYZ", &[Object::Null, Object::Null, Object::Int(0)])),
+        ("[2 /XYZ 20 30 1.5 7]", view(2, "XYZ", &[Object::Int(20), Object::Int(30), Object::Real(1.5)])),
+        ("[1 /FitH]", view(1, "FitH", &[])),
+        ("[1 /FitBV 2.5]", view(1, "FitBV", &[Object::Real(2.5)])),
+        ("[1 /FitR 1 2 8 9]", view(1, "FitR", &[1, 2, 8, 9].map(Object::Int))),
+    ] {
+        assert_eq!(place(d), Some(kept), "{d}");
+    }
+
+    let web = out_of("/S /GoToR /FS /URL /F (a.pdf)").expect("kept as it was");
+    assert_eq!(web.name(b"FS"), Some(b"URL".as_slice()));
+}
+
+/// Bookmarks that share one long address, which the file holds once, don't each bring a copy of it
+/// without end: the first ones keep it, and the others keep their titles.
+#[test]
+fn bookmarks_that_share_a_long_address_do_not_multiply_it() {
+    const COUNT: usize = 40;
+    // The bookmarks are objects 5 and up, and the address follows them.
+    let mut items: Vec<String> = (0..COUNT)
+        .map(|i| {
+            let next = if i + 1 < COUNT { format!("/Next {} 0 R", i + 6) } else { String::new() };
+            format!("<< /Title (Same) /Parent 3 0 R {next} /A << /S /URI /URI {} 0 R >> >>", COUNT + 5)
+        })
+        .collect();
+    items.push(format!("(https://example.com/{})", "a".repeat(1 << 20)));
+    let src = outline_with(&items.iter().map(String::as_str).collect::<Vec<_>>());
+    let out = combine(&[("S", &src)]).unwrap();
+    let marks: Vec<_> = bookmarks(&out).into_iter().filter(|b| b.title == "Same").collect();
+    assert_eq!(marks.len(), COUNT);
+    let linked = marks.iter().filter(|b| out.get(b.obj).as_dict().is_some_and(|d| d.contains(b"A"))).count();
+    // Each copy holds the address and the action's type name: 4 MiB hold three of them, not a fourth.
+    assert_eq!(linked, 3, "{linked} copies of the address");
+}
+
+/// An action whose text does not fit is left out whole, and does not use up what is left for the
+/// bookmarks after it; one that stays behind for its type, or for having no address or file name,
+/// costs nothing either.
+#[test]
+fn a_bookmark_action_too_long_to_copy_does_not_stop_the_later_ones() {
+    // Object 14 is a string that does not fit, object 15 one that does, but only a few times over.
+    let actions = [
+        ("Long", "/S /URI /URI 14 0 R"),
+        ("Named", "/S /Named /N 14 0 R /URI 14 0 R"),
+        ("File", "/S /GoToR /F 14 0 R"),
+        ("Marked", "/S /URI /FS 14 0 R /URI (https://example.com/)"),
+        ("Spec", "/S /GoToR /F << /UF 14 0 R /F (a.pdf) >>"),
+        ("NoFile", "/S /GoToR /URI 15 0 R"),
+        ("NoName", "/S /GoToR /F << /FS 15 0 R >>"),
+        ("NoAddress", "/S /URI /FS 15 0 R"),
+        ("Short", "/S /URI /URI (https://example.com/)"),
+    ];
+    let mut items: Vec<String> = actions
+        .iter()
+        .enumerate()
+        .map(|(i, (title, action))| {
+            let next = if i + 1 < actions.len() { format!("/Next {} 0 R", i + 6) } else { String::new() };
+            format!("<< /Title ({title}) /Parent 3 0 R {next} /A << {action} >> >>")
+        })
+        .collect();
+    items.push(format!("({})", "a".repeat(5 << 20)));
+    items.push(format!("({})", "a".repeat(3 << 20)));
+    let src = outline_with(&items.iter().map(String::as_str).collect::<Vec<_>>());
+    let out = combine(&[("S", &src)]).unwrap();
+    let marks = bookmarks(&out);
+    for (title, _) in actions {
+        let mark = marks.iter().find(|b| b.title == title).unwrap();
+        assert_eq!(out.get(mark.obj).as_dict().is_some_and(|d| d.contains(b"A")), title == "Short", "{title}");
+    }
+}
+
+/// A link to a place in another file that can be used, but whose text does not fit, is left out whole,
+/// and not opened at the file's default view. A place that can't be used takes none of the room.
+#[test]
+fn a_place_that_does_not_fit_leaves_the_whole_link_out() {
+    // Object 8 is a string of 3.5 MiB, which is no place that can be used where it is the page number,
+    // and object 9 one of 1.5 MiB.
+    let src = outline_with(&[
+        "<< /Title (Invalid) /Parent 3 0 R /Next 6 0 R /A << /S /GoToR /F (a.pdf) /D [8 0 R /Fit] >> >>",
+        "<< /Title (Big) /Parent 3 0 R /Next 7 0 R /A << /S /URI /URI 9 0 R >> >>",
+        "<< /Title (Place) /Parent 3 0 R /A << /S /GoToR /F (a.pdf) /D 8 0 R >> >>",
+        &format!("({})", "a".repeat(7 << 19)),
+        &format!("({})", "a".repeat(3 << 19)),
+    ]);
+    let out = combine(&[("S", &src)]).unwrap();
+    let marks = bookmarks(&out);
+    let action = |title: &str| {
+        let item = out.get(marks.iter().find(|b| b.title == title).unwrap().obj);
+        item.as_dict().unwrap().get(b"A").map(|a| out.resolve(a).as_dict().cloned().unwrap())
+    };
+    let invalid = action("Invalid").expect("the file link stays");
+    assert!(invalid.contains(b"F") && !invalid.contains(b"D"));
+    assert!(action("Big").is_some(), "what the unusable place did not take is left");
+    assert!(action("Place").is_none(), "the file is not opened at another place than the source's");
+}
+
+/// The room for the text of bookmark actions goes to the actions that stay: a bookmark that is left
+/// out, because its page was not copied, takes none of it. Extract Pages keeps no bookmark actions.
+#[test]
+fn bookmarks_left_out_take_no_room_and_extract_pages_keeps_no_actions() {
+    // Objects 9 and 10 are two long strings, each over half of the room.
+    let long = format!("({})", "a".repeat(3 << 20));
+    let items = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 300 400] >>".to_string(),
+        "<< /Type /Outlines /First 6 0 R /Count 3 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Title (Left out) /Parent 3 0 R /Next 7 0 R /A << /S /URI /URI 9 0 R >> >>".to_string(),
+        "<< /Title (Parent) /Parent 3 0 R /First 8 0 R /Last 8 0 R /Count 1 /A << /S /URI /URI 10 0 R >> >>".to_string(),
+        "<< /Title (Child) /Parent 7 0 R /Dest [4 0 R /Fit] >>".to_string(),
+        long.clone(),
+        long,
+    ];
+    let src = open(build(&items, "/Root 1 0 R"));
+    let has_action = |out: &Document| {
+        let mark = bookmarks(out).into_iter().find(|b| b.title == "Parent").expect("kept for its child");
+        out.get(mark.obj).as_dict().is_some_and(|d| d.contains(b"A"))
+    };
+    assert!(!bookmarks(&extract_pages(&src, &[0]).unwrap()).iter().any(|b| b.title == "Left out"));
+    assert!(!has_action(&extract_pages(&src, &[0]).unwrap()));
+    assert!(!has_action(&extract_pages(&src, &[0, 1]).unwrap()));
+    let some = crate::combine_grouped(&[(0, "S", &src, Some(&[0]))]).unwrap();
+    assert!(has_action(&some), "the bookmark left out took none of the room");
+}
+
 /// Bookmarks say where on their page they go, through every kind of destination: explicit,
 /// named (resolved), and a GoTo action's.
 #[test]
