@@ -136,6 +136,11 @@ fn text_without_a_largest_block_keeps_its_order() {
     let body = || vec![paragraph("First.", 460.0, 12.0), paragraph("Second.", 400.0, 12.0), paragraph("Third.", 340.0, 12.1)];
     assert_eq!(order(&slide(body())), ["First.", "Second.", "Third."]);
 
+    // Sizes on both sides of a rounding step are as close as any others.
+    let mut close = body();
+    (close[1].size, close[2].size) = (12.24, 12.26);
+    assert_eq!(order(&slide(close)), ["First.", "Second.", "Third."]);
+
     // One larger block is the title, and two of them are headings that stay over their text.
     let mut one = body();
     one.insert(1, paragraph("Heading", 430.0, 20.0));

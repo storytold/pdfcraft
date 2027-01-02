@@ -126,11 +126,10 @@ fn pptx_table(shape_id: u32, t: &Table, x: f64, y: f64, content_w: f64) -> (Shap
 /// The block that is a slide's title: the largest text of the page. Where several blocks share the
 /// largest size none of them stands out as the title, and the text keeps its order.
 fn title_of(blocks: &[Block], consumed: &[bool]) -> Option<usize> {
-    // Sizes are told apart by half points, as for the body size.
-    let size = |b: &Block| (b.size * 2.0).round() as i64;
     let text = || blocks.iter().enumerate().filter(|(i, b)| !consumed.get(*i).copied().unwrap_or(false) && !b.text.trim().is_empty());
-    let largest = text().map(|(_, b)| size(b)).max()?;
-    let mut titles = text().filter(|(_, b)| size(b) == largest).map(|(i, _)| i);
+    let largest = text().map(|(_, b)| b.size).max_by(f64::total_cmp)?;
+    // Sizes within half a point of the largest count as the same size.
+    let mut titles = text().filter(|(_, b)| largest - b.size <= 0.5).map(|(i, _)| i);
     titles.next().filter(|_| titles.next().is_none())
 }
 
