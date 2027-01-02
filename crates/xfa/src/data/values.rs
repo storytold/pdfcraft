@@ -291,7 +291,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Text(t) if let Some(mask) = static_text_mask(doc, tpl, f, &som) => {
                 // A form may already store the separators. Leave that spelling
                 // intact when another field is edited.
-                if data().as_ref().and_then(|d| d.text_at(&path)) == Some(t.as_str()) {
+                if data().as_ref().and_then(|d| d.value_at(&path)).as_deref() == Some(t.as_str()) {
                     t.clone()
                 } else {
                     text_slots(mask, t, false).unwrap_or_else(|| t.clone())
