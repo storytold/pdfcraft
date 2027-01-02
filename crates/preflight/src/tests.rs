@@ -176,8 +176,30 @@ fn convert_keeps_the_earlier_metadata_when_problems_remain() {
         convert(&mut doc, Level::A2b).unwrap();
         let root = doc.root().unwrap();
         assert_eq!(doc.get(root).as_dict().and_then(|c| c.get(b"Metadata")).cloned(), Some(Object::Ref(ObjRef::new(8, 0))));
+        assert_eq!(metadata(&doc).as_deref(), Some(packet));
         assert_eq!(declared(&doc).pdfa, None);
     }
+}
+
+/// The metadata a conversion replaces doesn't keep the file from conforming: here its title is plain
+/// text, where PDF/A asks for a language alternative.
+#[test]
+fn convert_is_not_held_back_by_the_metadata_it_replaces() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Report</dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            metadata_obj.as_str(),
+        ],
+        "",
+    );
+    assert!(clauses(&verify(&doc, Level::A2b)).contains(&"6.6.2.3.1"));
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    assert_eq!(declared(&doc).pdfa, Some((2, "B".into())));
 }
 
 /// Issue #6845, the control: with its fonts embedded the same page converts and is identified as
