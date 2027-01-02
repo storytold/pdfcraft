@@ -811,6 +811,8 @@ impl ReviewState {
 // ── building ────────────────────────────────────────────────────────────────────────────────
 
 /// Annotation flags (§12.5.3).
+pub(crate) const FLAG_INVISIBLE: i64 = 1;
+
 pub(crate) const FLAG_PRINT: i64 = 4;
 
 pub(crate) const FLAG_NO_ZOOM: i64 = 8;
