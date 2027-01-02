@@ -219,15 +219,22 @@ impl CliEdit {
         }
     }
 
-    fn into_edit(self, pages: &[pdfcraft_render::PageInfo]) -> pdfcraft_engine::Edit {
+    fn into_edit(self, pages: &[pdfcraft_render::PageInfo]) -> Result<pdfcraft_engine::Edit, String> {
         match self {
-            Self::Direct(edit) => *edit,
+            Self::Direct(edit) => Ok(*edit),
             Self::InsertBlank { at } => {
                 // Default to the displayed size of the neighbouring page (as `page_insert_blank`
                 // does); US Letter for empty documents (#12074).
                 let near = pages.get(at.saturating_sub(1)).or(pages.first());
                 let (width, height) = near.map_or((612.0, 792.0), |p| (f64::from(p.width), f64::from(p.height)));
-                pdfcraft_engine::Edit::InsertBlankPage { at, width, height }
+                // Enforce the same 1..=14400 pt bounds as `page_insert_blank`: a neighbouring
+                // page scaled by `/UserUnit` can display larger than a raw `/MediaBox` allows.
+                if !(1.0..=14400.0).contains(&width) || !(1.0..=14400.0).contains(&height) {
+                    return Err(format!(
+                        "--insert-blank: the neighbouring page is {width} × {height} pt; a blank page must be between 1 and 14400 points on each side"
+                    ));
+                }
+                Ok(pdfcraft_engine::Edit::InsertBlankPage { at, width, height })
             }
         }
     }
@@ -324,7 +331,7 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
         if let Some((option, bad)) = pending.listed_pages().and_then(|(option, pages)| pages.iter().find(|p| **p >= n).map(|p| (option, *p))) {
             return Err(format!("{option}: page {} does not exist; after the earlier options the document has {n} pages", bad + 1).into());
         }
-        let edit = pending.into_edit(session.get(id).map_or(&[], |d| d.info.pages.as_slice()));
+        let edit = pending.into_edit(session.get(id).map_or(&[], |d| d.info.pages.as_slice()))?;
         session.apply(id, edit).map_err(|e| e.to_string())?;
     }
     let bytes = if full { session.save_full_bytes(id) } else { session.save_bytes(id) }.map_err(|e| e.to_string())?;

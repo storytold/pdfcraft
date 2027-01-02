@@ -446,3 +446,54 @@ fn insert_blank_matches_neighbouring_page_size() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(page_sizes(&mixed_out), [(595.0, 842.0), (595.0, 842.0)]);
 }
+
+/// A one-page PDF with `/MediaBox [0 0 w h]` and `/UserUnit user_unit`.
+fn fixture_with_user_unit(w: u32, h: u32, user_unit: u32) -> Vec<u8> {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /UserUnit {user_unit} >>").into_bytes(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// `--insert-blank` refuses a neighbouring page whose displayed size (after `/UserUnit`) exceeds
+/// the 1–14400 pt page size bounds enforced by `page_insert_blank`, and writes no output file.
+#[test]
+fn insert_blank_rejects_oversized_neighbouring_page() {
+    for (label, w, h, user_unit, pos) in [("wide", 400, 200, 50, "2"), ("tall", 200, 400, 50, "1")] {
+        let bytes = fixture_with_user_unit(w, h, user_unit);
+        let inspected = pdfcraft_render::inspect(std::sync::Arc::new(bytes.clone()), None).unwrap();
+        assert_eq!(
+            (inspected.pages[0].width, inspected.pages[0].height),
+            ((w * user_unit) as f32, (h * user_unit) as f32),
+            "{label}: fixture must expose its /UserUnit-scaled size"
+        );
+        let input = tmp("blank-oversized", &format!("{label}-in.pdf"));
+        let output = tmp("blank-oversized", &format!("{label}-out.pdf"));
+        std::fs::write(&input, &bytes).unwrap();
+        let out =
+            Command::new(BIN).args(["edit", input.to_str().unwrap(), "--out", output.to_str().unwrap(), "--insert-blank", pos]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: must fail cleanly");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--insert-blank") && stderr.contains("1 and 14400"),
+            "{label}: stderr must report the --insert-blank size limit, got: {stderr}"
+        );
+        assert!(!output.exists(), "{label}: no output may be written for a rejected --insert-blank");
+    }
+}
