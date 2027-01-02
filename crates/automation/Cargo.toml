@@ -44,5 +44,10 @@ pdfcraft-model = { workspace = true }
 pdfcraft-testkit = { workspace = true }
 pdfcraft-xfa = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already in the graph (engine, platform): a confined file is opened below its root's folder
+# (paths::open_below).
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 rustix = { version = "1", features = ["fs"] }

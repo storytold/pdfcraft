@@ -45,10 +45,11 @@ impl Automation {
     /// file is tried first so naming one doesn't read every installed profile.
     fn printer_profile(&self, name: &str) -> Result<PrinterProfile> {
         let file = self.resolve_for(name, crate::file_access::Access::Read, true);
+        let open = |path: &std::path::Path| self.open_input(path, crate::file_access::Access::Read);
         if let Ok(path) = &file
             && path.is_file()
         {
-            return PrinterProfile::read(path).map_err(bad);
+            return PrinterProfile::read_with(path, open).map_err(bad);
         }
         let installed = match self.installed_profiles() {
             Ok(list) => list,
@@ -56,7 +57,7 @@ impl Automation {
             Err(e) => return Err(file.err().unwrap_or(e)),
         };
         if let Some(p) = colour::find_installed(&installed, name) {
-            return PrinterProfile::read(&p.path).map_err(failed);
+            return PrinterProfile::read_with(&p.path, open).map_err(failed);
         }
         file?;
         Err(bad(format!("color_profile {name:?} is neither an installed profile (print_color_profiles) nor an ICC file")))

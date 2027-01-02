@@ -45,6 +45,12 @@ impl PrinterProfile {
     /// regular file (links followed) is refused before it is opened: opening a FIFO or a device
     /// can wait forever.
     pub fn read(path: &Path) -> Result<PrinterProfile, String> {
+        Self::read_with(path, |path| std::fs::File::open(path))
+    }
+
+    /// [`read`](Self::read) with the file opened by `open`: automation confined to a folder opens it
+    /// there.
+    pub fn read_with(path: &Path, open: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<PrinterProfile, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let meta = std::fs::metadata(path).map_err(|e| at(e.to_string()))?;
         if !meta.is_file() {
@@ -53,7 +59,7 @@ impl PrinterProfile {
         if meta.len() > MAX_PROFILE_BYTES {
             return Err(at(too_large()));
         }
-        let file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+        let file = open(path).map_err(|e| at(e.to_string()))?;
         let bytes = read_limited(file, MAX_PROFILE_BYTES).map_err(at)?;
         PrinterProfile::from_bytes(&bytes).map_err(at)
     }

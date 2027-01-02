@@ -199,7 +199,7 @@ impl Automation {
             return Err(failed(format!("windows:{r}: Windows certificate store identities are only available on Windows")));
         }
         let path = self.resolve(a.str("id")?, false)?;
-        let bytes = crate::read_input(&path)?;
+        let bytes = crate::read_input(self, &path)?;
         sign::pkcs12::open(&bytes, a.opt_str("password")?.unwrap_or("")).map_err(|e| match e {
             sign::SignError::WrongPassword => bad("the digital ID password is incorrect"),
             e => failed(e),
@@ -354,7 +354,7 @@ impl Automation {
         let Some(o) = g.as_object().filter(|o| o.len() == 1) else { return Err(bad(kinds)) };
         if let Some(path) = o.get("image") {
             let path = self.resolve(path.as_str().ok_or_else(|| bad("graphic.image must be a path"))?, false)?;
-            let file = std::fs::File::open(&path).map_err(|e| bad(format!("graphic.image {}: {e}", path.display())))?;
+            let file = self.open_input(&path, crate::file_access::Access::Read).map_err(|e| bad(format!("graphic.image {}: {e}", path.display())))?;
             return Ok(pdfcraft_engine::SignatureImage::read(file).map_err(|e| bad(e.to_string()))?.graphic());
         }
         if let Some(text) = o.get("text") {
@@ -402,7 +402,7 @@ impl Automation {
         let certs_changed = clear || !paths.is_empty();
         for p in paths {
             let path = self.resolve(&p, false)?;
-            let bytes = crate::read_input(&path)?;
+            let bytes = crate::read_input(self, &path)?;
             let lower = p.to_ascii_lowercase();
             let found = if lower.ends_with(".p12") || lower.ends_with(".pfx") {
                 let id = sign::pkcs12::open(&bytes, a.opt_str("password")?.unwrap_or("")).map_err(failed)?;
@@ -425,7 +425,7 @@ impl Automation {
                 // One byte more than allowed is read, so an oversize file (or one that grows, or a
                 // device) is refused by `from_bytes` instead of being read whole.
                 let mut bytes = Vec::new();
-                std::fs::File::open(&path)
+                self.open_input(&path, crate::file_access::Access::Read)
                     .and_then(|f| f.take(sign::trust::MAX_LIST_BYTES as u64 + 1).read_to_end(&mut bytes))
                     .map_err(|e| failed(format!("{}: {e}", path.display())))?;
                 Some(Some(sign::trust::TrustList::from_bytes(EU_LIST, &bytes).map_err(failed)?))

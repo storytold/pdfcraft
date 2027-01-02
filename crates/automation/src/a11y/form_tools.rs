@@ -264,7 +264,7 @@ impl Automation {
         let mut files = Vec::new();
         for p in a.strs("paths")? {
             let path = self.resolve(p, false)?;
-            files.push((p.to_string(), crate::read_input_bytes(&path).map_err(|e| failed(format!("{p}: {e}")))?));
+            files.push((p.to_string(), crate::read_input_bytes(self, &path).map_err(|e| failed(format!("{p}: {e}")))?));
         }
         let (csv, columns) = pdfcraft_engine::merge_data_files_with_columns(&files).map_err(failed)?;
         let target = self.resolve(a.str("path")?, true)?;
