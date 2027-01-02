@@ -1927,3 +1927,20 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+#[test]
+fn mixed_language_export_counts_characters_for_heading_detection() {
+    let body = Block { size: 10.0, ..block(&"a".repeat(100), 72.0, 100.0, 500.0, 110.0) };
+    let title = Block { size: 20.0, ..block(&"題".repeat(40), 72.0, 700.0, 500.0, 720.0) };
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![title.clone(), body.clone()], ..Page::default() };
+    assert_eq!(body_size(std::slice::from_ref(&p)), 10.0);
+    assert!(html(&[p], "Sample").contains(&format!("<h1>{}</h1>", title.text)));
+    // Enough body text to isolate the heading length thresholds from the body-size vote.
+    let body = Block { text: "a".repeat(500), ..body };
+    let title = Block { text: "題".repeat(70), ..title };
+    let heading = Block { size: 10.0, bold: true, ..block(&"節".repeat(30), 72.0, 600.0, 500.0, 610.0) };
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![title.clone(), heading.clone(), body], ..Page::default() };
+    let h = html(&[p], "Sample");
+    assert!(h.contains(&format!("<h1>{}</h1>", title.text)), "{h}");
+    assert!(h.contains(&format!("<h2>{}</h2>", heading.text)), "{h}");
+}
