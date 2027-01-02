@@ -115,6 +115,11 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
             break;
         }
     }
+    // When the first name takes us up to another branch, remember the levels
+    // we left. On the way down, each corresponding level can supply an index
+    // (XFA 3.3, Inferred Index for Ancestors of the Container).
+    let relative = from == h.current && !expr.starts_with(['$', '.']) && !expr.starts_with("this.");
+    let mut parallel = Vec::new();
     let mut depth = 0;
     while !rest.is_empty() && depth < MAX_DEPTH {
         depth += 1;
@@ -139,6 +144,10 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
             None => (None, after),
         };
         rest = after;
+        if descend || name == "parent" || index.as_deref() == Some("*") {
+            parallel.clear();
+        }
+        let mut inferred = parallel.pop().unwrap_or(0);
         let mut next = Vec::new();
         for &c in &cur {
             match name {
@@ -154,6 +163,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
                     if found.is_empty() && depth == 1 && !descend {
+                        let mut child = c;
                         let mut at = h.nodes.get(c).and_then(|n| n.parent);
                         let mut guard = 0;
                         while let Some(p) = at
@@ -161,8 +171,17 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                         {
                             found = instances(h, p, name);
                             if !found.is_empty() {
+                                if found.contains(&child) || index.as_deref() == Some("*") {
+                                    parallel.clear();
+                                } else if relative {
+                                    inferred = h.nodes.get(child).map_or(0, |node| node.index);
+                                }
                                 break;
                             }
+                            if relative {
+                                parallel.push(h.nodes.get(child).map_or(0, |node| node.index));
+                            }
+                            child = p;
                             at = h.nodes.get(p).and_then(|n| n.parent);
                             guard += 1;
                         }
@@ -174,6 +193,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                                 next.push(*k);
                             }
                         }
+                        None if found.len() > 1 => next.extend(found.get(inferred)),
                         None => next.extend(found.first()),
                     }
                 }
