@@ -5187,6 +5187,67 @@ fn deleting_raw_attachment_key_invalidates_exact_portfolio_and_gotoe_references(
 }
 
 #[test]
+fn deleting_raw_attachment_key_cleans_gotoe_beyond_depth_32_cutoff() {
+    // Build a chain of 16 indirect /Next actions (objects 10..=25) whose tail forks into two
+    // 17th indirect actions:
+    // - Object 26 (no direct link shortcut): exact GoToE /N (A) with an inline /Next array
+    //   containing an inline GoToE /N (A) and sibling GoToE /N <FEFF0041> (object 27).
+    // - Object 28 (also linked directly from Link 9): exact GoToE /N (A), catching any premature
+    //   visited insertion at a depth cutoff without masking deep-chain traversal to object 26.
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R <FEFF0041> 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [8 0 R 9 0 R] >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nfirst\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (first.pdf) /UF (first.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 6 >>\nstream\nsecond\nendstream".to_vec(),
+        b"<< /Type /Filespec /F (second.pdf) /UF (second.pdf) /EF << /F 6 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A 10 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [10 0 20 10] /A 28 0 R >>".to_vec(),
+    ];
+    // Objects 10..=24: 15 indirect /GoTo actions chained via /Next.
+    for num in 10u32..=24 {
+        objs.push(format!("<< /S /GoTo /D [3 0 R /Fit] /Next {} 0 R >>", num + 1).into_bytes());
+    }
+    // Object 25: 16th indirect action, branching to both 17th actions (26 and 28).
+    objs.push(b"<< /S /GoTo /D [3 0 R /Fit] /Next [26 0 R 28 0 R] >>".to_vec());
+    // Object 26: 17th indirect action (chain-only) — exact GoToE /N (A) with an inline /Next
+    // GoToE /N (A) and an indirect sibling action 27 in a /Next array.
+    objs.push(b"<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] /Next [<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >> 27 0 R] >>".to_vec());
+    // Object 27: sibling GoToE /N <FEFF0041> that must stay intact.
+    objs.push(b"<< /S /GoToE /T << /R /C /N <FEFF0041> >> /D [0 /Fit] >>".to_vec());
+    // Object 28: 17th indirect action also referenced directly by Link 9.
+    objs.push(b"<< /S /GoToE /T << /R /C /N (A) >> /D [0 /Fit] >>".to_vec());
+
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut doc = Document::open(Arc::new(out)).unwrap();
+    delete_attachment_bytes(&mut doc, b"A").unwrap();
+
+    let act17 = doc.get(ObjRef::new(26, 0)).as_dict().unwrap().clone();
+    assert!(act17.get(b"T").is_none(), "17th indirect GoToE /N (A) reachable only via deep chain must be disabled");
+    let next_arr = act17.get(b"Next").unwrap().as_array().unwrap();
+    assert!(next_arr[0].as_dict().unwrap().get(b"T").is_none(), "inline /Next GoToE /N (A) inside 17th action must be written back disabled");
+    let sibling = doc.get(ObjRef::new(27, 0)).as_dict().unwrap().clone();
+    assert!(sibling.get(b"T").is_some(), "sibling GoToE /N <FEFF0041> must stay intact");
+    let shared17 = doc.get(ObjRef::new(28, 0)).as_dict().unwrap().clone();
+    assert!(shared17.get(b"T").is_none(), "17th indirect GoToE /N (A) shared with direct Link 9 must be disabled");
+}
+
+#[test]
 fn rotate_repeated_indices_accumulate_from_the_current_page_value() {
     for level in 0..3 {
         for indices in [vec![0, 0], vec![0, 1, 0]] {

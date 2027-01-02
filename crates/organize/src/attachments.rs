@@ -196,7 +196,7 @@ fn invalidate_exact_references(doc: &mut Document, removed_key: &[u8]) -> Result
 
         // 2. Catalog `/OpenAction`
         if let Some(open) = doc.get(root).as_dict().and_then(|c| c.get(b"OpenAction").cloned()) {
-            let (new_open, changed) = disable_go_to_e_in_action(doc, open, removed_key, &mut visited_actions, 0)?;
+            let (new_open, changed) = disable_go_to_e_in_action(doc, open, removed_key, &mut visited_actions)?;
             if changed {
                 doc.update_dict(root, |c| {
                     c.set(b"OpenAction".to_vec(), new_open);
@@ -249,7 +249,7 @@ fn invalidate_exact_references(doc: &mut Document, removed_key: &[u8]) -> Result
         let Some(action) = doc.get(item_ref).as_dict().and_then(|d| d.get(b"A").cloned()) else {
             continue;
         };
-        let (new_action, changed) = disable_go_to_e_in_action(doc, action, removed_key, &mut visited_actions, 0)?;
+        let (new_action, changed) = disable_go_to_e_in_action(doc, action, removed_key, &mut visited_actions)?;
         if changed {
             doc.update_dict(item_ref, |d| {
                 d.set(b"A".to_vec(), new_action);
@@ -279,7 +279,7 @@ fn disable_go_to_e_in_annot(
                 .filter(|d| d.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"Link")))
                 .and_then(|d| d.get(b"A").cloned());
             if let Some(action) = action {
-                let (new_action, changed) = disable_go_to_e_in_action(doc, action, removed_key, visited_actions, 0)?;
+                let (new_action, changed) = disable_go_to_e_in_action(doc, action, removed_key, visited_actions)?;
                 if changed {
                     doc.update_dict(annot_ref, |d| {
                         d.set(b"A".to_vec(), new_action);
@@ -296,7 +296,7 @@ fn disable_go_to_e_in_annot(
             let Some(action) = d.get(b"A").cloned() else {
                 return Ok(false);
             };
-            let (new_action, changed) = disable_go_to_e_in_action(doc, action, removed_key, visited_actions, 0)?;
+            let (new_action, changed) = disable_go_to_e_in_action(doc, action, removed_key, visited_actions)?;
             if changed {
                 d.set(b"A".to_vec(), new_action);
             }
@@ -328,64 +328,58 @@ fn is_exact_go_to_e(doc: &Document, action: &Dict, removed_key: &[u8]) -> bool {
     t.get(b"N").map(|n| doc.resolve(n)).is_some_and(|n| matches!(n.as_ref(), Object::String(s) if s.bytes.as_slice() == removed_key))
 }
 
-/// Remove `/T` from any exact-key `/GoToE` action dict in `obj` and its `/Next` chain (leaving
-/// `/Next` intact). Indirect targets are updated in place so the returned `bool` indicates only
-/// whether the caller's own inline value changed.
-fn disable_go_to_e_in_action(
-    doc: &mut Document,
-    obj: Object,
-    removed_key: &[u8],
-    visited: &mut HashSet<ObjRef>,
-    depth: usize,
-) -> Result<(Object, bool), OrganizeError> {
-    if depth > 32 {
-        return Ok((obj, false));
-    }
-    match obj {
-        Object::Ref(r) => {
-            let target_ref = crate::final_ref(doc, r);
-            if !visited.insert(target_ref) {
-                return Ok((obj, false));
+/// Walk inline action dictionaries and arrays rooted at `root` iteratively, removing `/T` from
+/// exact-key `/GoToE` actions in place and pushing every indirect target onto `queue`.
+fn clean_inline_action(doc: &Document, root: &mut Object, removed_key: &[u8], queue: &mut Vec<ObjRef>) -> bool {
+    let mut changed = false;
+    let mut stack = vec![root];
+    while let Some(obj) = stack.pop() {
+        match obj {
+            Object::Ref(r) => {
+                queue.push(crate::final_ref(doc, *r));
             }
-            let target = doc.get(target_ref).as_ref().clone();
-            match target {
-                Object::Dict(_) | Object::Array(_) => {
-                    let (new_target, changed) = disable_go_to_e_in_action(doc, target, removed_key, visited, depth + 1)?;
-                    if changed {
-                        doc.set(target_ref, new_target);
-                    }
-                }
-                _ => {}
-            }
-            Ok((obj, false))
-        }
-        Object::Dict(mut d) => {
-            let mut changed = false;
-            if is_exact_go_to_e(doc, &d, removed_key) {
-                d.remove(b"T");
-                changed = true;
-            }
-            if let Some(next) = d.get(b"Next").cloned() {
-                let (new_next, next_changed) = disable_go_to_e_in_action(doc, next, removed_key, visited, depth + 1)?;
-                if next_changed {
-                    d.set(b"Next".to_vec(), new_next);
+            Object::Dict(d) => {
+                if is_exact_go_to_e(doc, d, removed_key) {
+                    d.remove(b"T");
                     changed = true;
                 }
+                if let Some(next) = d.get_mut(b"Next") {
+                    stack.push(next);
+                }
             }
-            Ok((Object::Dict(d), changed))
-        }
-        Object::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            let mut changed = false;
-            for item in items {
-                let (new_item, item_changed) = disable_go_to_e_in_action(doc, item, removed_key, visited, depth + 1)?;
-                changed |= item_changed;
-                out.push(new_item);
+            Object::Array(items) => {
+                for item in items.iter_mut().rev() {
+                    stack.push(item);
+                }
             }
-            Ok((Object::Array(out), changed))
+            _ => {}
         }
-        other => Ok((other, false)),
     }
+    changed
+}
+
+/// Remove `/T` from any exact-key `/GoToE` action dict in `obj` and its `/Next` chain (leaving
+/// `/Next` intact) using an iterative worklist that deduplicates indirect references. Indirect
+/// targets are updated in place so the returned `bool` indicates only whether the caller's own
+/// inline value changed.
+fn disable_go_to_e_in_action(
+    doc: &mut Document,
+    mut obj: Object,
+    removed_key: &[u8],
+    visited: &mut HashSet<ObjRef>,
+) -> Result<(Object, bool), OrganizeError> {
+    let mut queue = Vec::new();
+    let root_changed = clean_inline_action(doc, &mut obj, removed_key, &mut queue);
+    while let Some(target_ref) = queue.pop() {
+        if !visited.insert(target_ref) {
+            continue;
+        }
+        let mut target = doc.get(target_ref).as_ref().clone();
+        if matches!(target, Object::Dict(_) | Object::Array(_)) && clean_inline_action(doc, &mut target, removed_key, &mut queue) {
+            doc.set(target_ref, target);
+        }
+    }
+    Ok((obj, root_changed))
 }
 
 fn update_attachment_description(

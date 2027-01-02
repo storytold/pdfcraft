@@ -559,7 +559,7 @@ impl PdfCraftApp {
     pub fn attachment_action(&mut self, ctx: &egui::Context, doc: DocId, index: usize, open: bool) {
         let Some(d) = self.session.get(doc) else { return };
         let Some(att) = d.info.attachments.get(index).cloned() else { return };
-        let content_generation = d.content_generation();
+        let attachment_generation = d.attachment_generation(&att.source);
         let data = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att);
         #[cfg(not(target_arch = "wasm32"))]
         let source = d.path.clone();
@@ -570,9 +570,10 @@ impl PdfCraftApp {
                 let name = safe_file_name(&att.name, "attachment");
                 // Already open: the tab opened from this attachment of this document (its bytes
                 // may have grown since, as a form laid out on open appends its layout). Keyed with
-                // the parent's content generation so annotation/page/attachment edits that reuse
-                // an index or key never select an earlier attachment's tab.
-                let origin = (doc, content_generation, att.source.clone());
+                // the attachment table's generation so unrelated parent edits (like Title or
+                // bookmarks) still reuse the tab, while edits that replace a key or compact
+                // annotation indices never select an earlier attachment's tab.
+                let origin = (doc, attachment_generation, att.source.clone());
                 let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
                 if let Some(i) = open_in {
                     self.active = Some(i);

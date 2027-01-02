@@ -19375,3 +19375,74 @@ fn planning_unembed_fonts_on_a_signed_document_is_refused() {
     assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
     assert!(!s.get(id).expect("open").dirty);
 }
+
+#[test]
+fn attachment_generation_ignores_unrelated_edits_and_bumps_on_attachment_or_annotation_changes() {
+    let (mut s, id) = session_with(2);
+    let doc_src = pdfcraft_render::AttachmentSource::Document { key: "a.txt".into(), raw_key: Some(b"a.txt".to_vec()) };
+    let annot_src = pdfcraft_render::AttachmentSource::Annotation { page: 0, index: 0 };
+    let gens = |s: &Session| {
+        let d = s.get(id).unwrap();
+        (d.attachment_generation(&doc_src), d.attachment_generation(&annot_src))
+    };
+    assert_eq!(gens(&s), (0, 0));
+
+    // Unrelated edits (Title, bookmark, rotation) leave both attachment generations untouched.
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "New Title".into() }).unwrap();
+    s.apply(id, Edit::AddBookmark { parent: vec![], index: 0, title: "Ch 1".into(), page: 0, left: None, top: None }).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert_eq!(gens(&s), (0, 0));
+    s.undo(id).unwrap();
+    s.redo(id).unwrap();
+    assert_eq!(gens(&s), (0, 0));
+
+    // Document attachment add/delete/undo/redo bumps only doc_attachments_generation;
+    // editing description leaves both generations unchanged.
+    s.apply(id, Edit::AddAttachment { name: "a.txt".into(), bytes: b"hello".to_vec(), description: None, mime: None }).unwrap();
+    assert_eq!(gens(&s), (1, 0));
+    s.apply(id, Edit::EditAttachmentDescription { key: "a.txt".into(), raw_key: Some(b"a.txt".to_vec()), description: Some("desc".into()) }).unwrap();
+    assert_eq!(gens(&s), (1, 0));
+    s.apply(id, Edit::DeleteAttachment { key: "a.txt".into(), raw_key: Some(b"a.txt".to_vec()) }).unwrap();
+    assert_eq!(gens(&s), (2, 0));
+    s.undo(id).unwrap();
+    assert_eq!(gens(&s), (3, 0));
+    s.redo(id).unwrap();
+    assert_eq!(gens(&s), (4, 0));
+
+    // Page/annotation edits (and undo/redo) bump only annot_attachments_generation.
+    s.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
+    assert_eq!(gens(&s), (4, 1));
+    s.undo(id).unwrap();
+    assert_eq!(gens(&s), (4, 2));
+    s.redo(id).unwrap();
+    assert_eq!(gens(&s), (4, 3));
+
+    // InsertPagesFrom can import document-level attachments and page annotations, so
+    // it (and its undo/redo) bumps both generations.
+    let annex = s.get(id).unwrap().bytes.clone();
+    s.apply(
+        id,
+        Edit::InsertPagesFrom {
+            name: "annex.pdf".into(),
+            bytes: annex,
+            pages: None,
+            at: 1,
+            field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+        },
+    )
+    .unwrap();
+    assert_eq!(gens(&s), (5, 4));
+    s.undo(id).unwrap();
+    assert_eq!(gens(&s), (6, 5));
+    s.redo(id).unwrap();
+    assert_eq!(gens(&s), (7, 6));
+
+    // Revert bumps both attachment generations while preserving the document id.
+    s.revert(id).unwrap();
+    assert_eq!(gens(&s), (8, 7));
+
+    // Reload bumps both attachment generations while preserving the document id.
+    let bytes = s.get(id).unwrap().bytes.clone();
+    s.reload(id, bytes).unwrap();
+    assert_eq!(gens(&s), (9, 8));
+}

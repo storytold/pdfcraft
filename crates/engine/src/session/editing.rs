@@ -367,6 +367,7 @@ impl Session {
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
         let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, comments_before } = begun;
+        let mut attachment_impact = crate::history::attachment_impact(&edit);
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -537,6 +538,7 @@ impl Session {
         // view and undo/redo rebuild them instead of refreshing only field values.
         if cx.xfa_relaid {
             scope = Scope::Full;
+            attachment_impact.annot = true;
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
@@ -558,6 +560,7 @@ impl Session {
                     // Layout replaces pages and widgets, even if the page count is unchanged.
                     // Undo/redo must rebuild these too instead of refreshing only field values.
                     scope = Scope::Full;
+                    attachment_impact.annot = true;
                     rerun_layout_ready(&mut next, &mut cx);
                 }
             }
@@ -601,7 +604,7 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next()));
+        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next(), attachment_impact));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
@@ -617,7 +620,7 @@ impl Session {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, lineage, _, _)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
@@ -635,6 +638,7 @@ impl Session {
         }
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.bump_attachments(attachment_impact);
         if crate::history::applies_redactions(&edit)
             && let Some(editor) = doc.editor.as_mut()
         {
@@ -666,21 +670,21 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope, lineage, step) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, lineage, step, attachment_impact) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step));
+        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step, attachment_impact));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, attachment_impact)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.undo.push((label, prev, keys, scope, lineage, step));
+                ed.undo.push((label, prev, keys, scope, lineage, step, attachment_impact));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -699,6 +703,7 @@ impl Session {
         doc.xfa_exited.clear();
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.bump_attachments(attachment_impact);
         Ok(label)
     }
 
@@ -706,21 +711,21 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope, lineage, step) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, lineage, step, attachment_impact) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step));
+        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step, attachment_impact));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, attachment_impact)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.redo.push((label, next, keys, scope, lineage, step));
+                ed.redo.push((label, next, keys, scope, lineage, step, attachment_impact));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -739,6 +744,7 @@ impl Session {
         doc.xfa_exited.clear();
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.bump_attachments(attachment_impact);
         Ok(label)
     }
 

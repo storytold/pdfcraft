@@ -418,6 +418,98 @@ fn deleting_file_attachment_annotation_does_not_reuse_its_tab_for_the_next_annot
 }
 
 #[test]
+fn attachment_tab_reuses_existing_tab_after_unrelated_parent_edits_but_not_after_replacement() {
+    let session = pdfcraft_engine::Session::new();
+    let doc_pdf = Arc::unwrap_or_clone(session.create_blank(200.0, 200.0, 1).unwrap());
+    let note_pdf = Arc::unwrap_or_clone(session.create_blank(200.0, 200.0, 2).unwrap());
+    let stream = |data: &[u8]| [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(doc.pdf) 5 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [7 0 R] >>".to_vec(),
+        stream(&doc_pdf),
+        b"<< /Type /Filespec /F (doc.pdf) /UF (doc.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        stream(&note_pdf),
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /FS << /Type /Filespec /F (note.pdf) /UF (note.pdf) /EF << /F 6 0 R >> >> >>"
+            .to_vec(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+
+    let mut h = harness_with_pdf(pdf);
+    let parent_id = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+
+    // Open document attachment doc.pdf (index 0) and annotation attachment note.pdf (index 1).
+    h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2);
+    assert_eq!(h.state().active, Some(1));
+
+    h.state_mut().active = Some(0);
+    h.state_mut().attachment_action(&ctx, parent_id, 1, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 3);
+    assert_eq!(h.state().active, Some(2));
+
+    // Unrelated parent edits (Title, bookmark, attachment description) must preserve tab reuse
+    // for both document and annotation attachments.
+    h.state_mut().active = Some(0);
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Renamed Parent".into() }));
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Intro".into(), page: 0, left: None, top: None },
+    ));
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::EditAttachmentDescription {
+            key: "doc.pdf".into(),
+            raw_key: Some(b"doc.pdf".to_vec()),
+            description: Some("Updated note".into()),
+        },
+    ));
+    h.run_steps(2);
+
+    h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 3, "opening doc.pdf after unrelated parent edits must reuse tab 1");
+    assert_eq!(h.state().active, Some(1));
+
+    h.state_mut().active = Some(0);
+    h.state_mut().attachment_action(&ctx, parent_id, 1, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 3, "opening note.pdf after unrelated parent edits must reuse tab 2");
+    assert_eq!(h.state().active, Some(2));
+
+    // Deleting doc.pdf and adding a new attachment under the same key must open a fresh tab,
+    // even when the replacement carries identical bytes.
+    h.state_mut().active = Some(0);
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeleteAttachment { key: "doc.pdf".into(), raw_key: Some(b"doc.pdf".to_vec()) },));
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAttachment { name: "doc.pdf".into(), bytes: doc_pdf, description: None, mime: Some("application/pdf".into()) },
+    ));
+    h.run_steps(2);
+    let replaced_idx = h.state().session.get(parent_id).unwrap().info.attachments.iter().position(|a| a.name == "doc.pdf").unwrap();
+    h.state_mut().attachment_action(&ctx, parent_id, replaced_idx, true);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 4, "replaced doc.pdf key must open a new tab instead of reusing tab 1");
+    assert_eq!(h.state().active, Some(3));
+}
+
+#[test]
 fn duplicate_raw_key_attachments_refuse_delete_and_describe_in_the_panel() {
     let objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(A) 5 0 R (A) 7 0 R] >> >> >>".to_vec(),

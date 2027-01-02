@@ -399,6 +399,8 @@ impl Session {
             xfa_removal_epoch: 0,
             xfa_recent_removals: Default::default(),
             content_generation: 0,
+            doc_attachments_generation: 0,
+            annot_attachments_generation: 0,
             reload_generation: 0,
             read_only_reason,
             form: Arc::new(form),
