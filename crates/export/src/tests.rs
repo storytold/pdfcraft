@@ -1927,3 +1927,16 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+/// TeX sets ten-point text at 9.96 pt: a short bold line of that size is a heading there as it is
+/// in text of a whole number of points.
+#[test]
+fn bold_lines_at_an_odd_body_size_are_headings() {
+    for size in [9.96, 10.0, 11.8] {
+        let body = Block { size, ..block(&"Plain words of the text. ".repeat(10), 72.0, 100.0, 500.0, 110.0) };
+        let heading = Block { size, bold: true, ..block("Scope", 72.0, 600.0, 200.0, 610.0) };
+        let page = Page { width: 612.0, height: 792.0, blocks: vec![heading, body], ..Page::default() };
+        let html = html(&[page], "Sample");
+        assert!(html.contains("<h2>Scope</h2>"), "{size} pt: {html}");
+    }
+}

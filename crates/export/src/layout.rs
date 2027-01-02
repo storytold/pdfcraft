@@ -97,13 +97,18 @@ pub(crate) fn count_lookup_steps(_n: usize) {
     LOOKUP_STEPS.with(|c| c.set(c.get().saturating_add(_n)));
 }
 
+/// A text size in half points, the steps [`body_size`] counts in.
+fn half_points(size: f64) -> i64 {
+    (size * 2.0).round() as i64
+}
+
 /// The body text size: the size most of the document's characters are set in.
 pub(crate) fn body_size(pages: &[Page]) -> f64 {
     // Sizes in first-seen order (which breaks ties), and where each one is in it.
     let mut by: Vec<(i64, usize)> = Vec::new();
     let mut slot: HashMap<i64, usize> = HashMap::new();
     for b in pages.iter().flat_map(|p| &p.blocks) {
-        let k = (b.size * 2.0).round() as i64;
+        let k = half_points(b.size);
         count_lookup_steps(1);
         let i = *slot.entry(k).or_insert_with(|| {
             by.push((k, 0));
@@ -121,7 +126,8 @@ fn level(b: &Block, body: f64) -> u8 {
     let short = b.text.len() < 200;
     if short && b.size >= body * 1.6 {
         1
-    } else if short && (b.size >= body * 1.25 || (b.bold && b.size >= body && b.text.len() < 80 && !b.text.ends_with('.'))) {
+    } else if short && (b.size >= body * 1.25 || (b.bold && half_points(b.size) >= half_points(body) && b.text.len() < 80 && !b.text.ends_with('.')))
+    {
         2
     } else {
         0
