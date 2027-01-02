@@ -13,7 +13,7 @@
 
 use craft_pdf::fonts::indic_clusters::{self, IndicClusters};
 use std::borrow::Cow;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, Object, Stream};
 
@@ -1903,6 +1903,107 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
     out.cover = cover_index(&out.ranges);
     out.low = owners_below_64k(&out.cover);
     out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
+}
+
+/// The entries of a ToUnicode CMap whose codes end at `last`, to write it again: the texts in UTF-16 by
+/// their codes, at most `left` of them. [`parse_to_unicode`] makes the best of a damaged map, and writing
+/// that would make it final for every other reader. So this is `None` at anything in a section that isn't a
+/// complete entry: codes of different lengths, a range that runs backwards or doesn't fit its list, a text
+/// with a broken character or of more than [`MAX_DESTINATION_UNITS`], and a code with two texts.
+fn exact_entries(data: &[u8], last: u32, mut left: usize) -> Option<BTreeMap<u32, Vec<u16>>> {
+    let mut entries = BTreeMap::new();
+    let mut add = |code: u32, text: Vec<u16>| {
+        left = left.checked_sub(1)?;
+        let whole = code <= last && String::from_utf16(&text).is_ok();
+        (whole && entries.insert(code, text.clone()).is_none_or(|other| other == text)).then_some(())
+    };
+    let mut length = None;
+    let mut code = |t: Tok<'_>| {
+        let Tok::Hex(Some(code)) = t else { return None };
+        (code.len() <= 4 && *length.get_or_insert(code.len()) == code.len()).then(|| be(&code))
+    };
+    let text = |t: Tok<'_>| {
+        let Tok::Hex(Some(text)) = t else { return None };
+        (text.len().is_multiple_of(2) && text.len() <= MAX_DESTINATION_UNITS * 2).then(|| code_units(&text))
+    };
+    let mut toks = Lexer::new(data);
+    while let Some(t) = toks.next() {
+        match t {
+            Tok::Word(b"beginbfchar") => loop {
+                match toks.next()? {
+                    Tok::Word(b"endbfchar") => break,
+                    t => add(code(t)?, text(toks.next()?)?)?,
+                }
+            },
+            Tok::Word(b"beginbfrange") => loop {
+                let (lo, hi) = match toks.next()? {
+                    Tok::Word(b"endbfrange") => break,
+                    t => (code(t)?, code(toks.next()?)?),
+                };
+                match toks.next()? {
+                    _ if hi < lo => return None,
+                    Tok::Open => {
+                        for code in lo..=hi {
+                            add(code, text(toks.next()?)?)?;
+                        }
+                        if toks.next()? != Tok::Close {
+                            return None;
+                        }
+                    }
+                    t => {
+                        // The last unit counts up with the codes.
+                        let first = text(t)?;
+                        for code in lo..=hi {
+                            let mut text = first.clone();
+                            let unit = text.last_mut()?;
+                            *unit = unit.checked_add(u16::try_from(code - lo).ok()?)?;
+                            add(code, text)?;
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    Some(entries)
+}
+
+/// A font's ToUnicode CMap `data`, whose codes are `bytes` bytes each (1 or 2), written again without the
+/// codes in `drop`; `None` when it maps none of them, maps a code that isn't in `shown` to more than spaces
+/// (a gap in it would then point the dropped ones out) or one of more bytes, isn't well formed
+/// ([`exact_entries`]), would be longer than is read ([`MAX_CMAP_BYTES`]), or builds on another map
+/// (`usecmap`) that this one couldn't carry over, so the caller keeps the map as it is.
+pub fn to_unicode_without(data: &[u8], bytes: usize, shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
+    if data.windows(7).any(|w| w == b"usecmap") {
+        return None;
+    }
+    let last: u32 = if bytes == 1 { 0xFF } else { 0xFFFF };
+    let mut kept = exact_entries(data, last, MAX_CMAP_ENTRIES)?;
+    let all = kept.len();
+    kept.retain(|code, _| !drop.contains(code));
+    let unknown = |(code, text): (&u32, &Vec<u16>)| !shown.contains(code) && !String::from_utf16_lossy(text).trim().is_empty();
+    // Written one by one, the codes of a range with a long text can take far more than the range does: four
+    // digits for each unit, and what stands around them.
+    let size: usize = kept.values().map(|text| text.len() * 4 + 16).sum();
+    if kept.len() == all || kept.iter().any(unknown) || size > MAX_CMAP_BYTES - 1024 {
+        return None;
+    }
+    let digits = bytes * 2;
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n",
+    );
+    cmap.push_str(&format!("<{:0digits$X}> <{last:0digits$X}>\nendcodespacerange\n", 0));
+    // At most 100 entries per section, as for any CMap file.
+    let kept: Vec<_> = kept.iter().collect();
+    for chunk in kept.chunks(100) {
+        cmap.push_str(&format!("{} beginbfchar\n", chunk.len()));
+        for (code, text) in chunk {
+            let units: String = text.iter().map(|u| format!("{u:04X}")).collect();
+            cmap.push_str(&format!("<{code:0digits$X}> <{units}>\n"));
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    Some(format!("{cmap}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").into_bytes())
 }
 
 /// A glyph name's text, by the Adobe Glyph List *algorithm* — the published naming rules, not
