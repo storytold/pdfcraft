@@ -6940,6 +6940,7 @@ version = "0.24.0"
 dependencies = [
  "boa_engine",
  "chrono",
+ "craft-xml",
  "getrandom 0.4.3",
  "js-sys",
 ]
