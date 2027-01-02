@@ -6831,6 +6831,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfcraft-emf-import"
+version = "0.24.0"
+dependencies = [
+ "craft-metafile",
+ "kurbo 0.13.1",
+ "pdfcraft-cos",
+ "pdfcraft-edit",
+ "pdfcraft-fonts",
+ "pdfcraft-model",
+ "pdfcraft-organize",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pdfcraft-engine"
 version = "0.24.0"
 dependencies = [
@@ -6853,6 +6867,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-create",
  "pdfcraft-edit",
+ "pdfcraft-emf-import",
  "pdfcraft-export",
  "pdfcraft-filters",
  "pdfcraft-fonts",
@@ -7214,6 +7229,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-emf-import",
  "pdfcraft-engine",
  "pdfcraft-fonts",
  "pdfcraft-model",

@@ -510,6 +510,27 @@ fn closing_a_recovered_or_new_document_after_undo_is_refused() {
 }
 
 #[test]
+fn emf_tools_refuse_a_file_over_the_importers_limit_without_reading_it() {
+    let dir = staging_dir("emf-capped-read");
+    let big = dir.join("big.emf");
+    let file = std::fs::File::create(&big).unwrap();
+    let limit = pdfcraft_engine::EMF_MAX_INPUT_BYTES as u64;
+    file.set_len(limit + 1).unwrap();
+    drop(file);
+    let big_str = big.to_string_lossy().into_owned();
+
+    let mut a = Automation::new();
+    let id = a.session.open("a.pdf", None, Arc::new(numbered_pages(2)), None).unwrap().0;
+    for (tool, args) in
+        [("page_add_emf", json!({ "doc": id, "page": 1, "path": big_str })), ("page_insert_emf", json!({ "doc": id, "at": 1, "path": big_str }))]
+    {
+        let err = a.call(tool, &args).unwrap_err().to_string();
+        assert!(err.contains("input exceeds 64 MiB"), "{tool}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
     let dir = staging_dir("capped-read");
     let huge = dir.join("huge.bin");

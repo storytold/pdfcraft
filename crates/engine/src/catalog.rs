@@ -141,6 +141,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 title: "Add content",
                 items: &[
                     item("Text", "type", "edit.text", Ready),
+                    item("EMF drawing", "image-plus", "edit.emf", Ready),
                     item("Image", "image-plus", "edit.image", Ready),
                     menu_item("Header and footer", "heading", &["edit.header_footer", "edit.header_footer.update", "edit.header_footer.remove"]),
                     menu_item("Watermark", "stamp", &["edit.watermark", "edit.watermark.update", "edit.watermark.remove"]),

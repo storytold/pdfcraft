@@ -179,6 +179,7 @@ const PAGES: &[&str] = &[
     "page.insert_blank",
     "page.insert",
     "page.replace",
+    "page.insert_emf",
     "page.extract",
     "page.split",
     "page.duplicate_before",

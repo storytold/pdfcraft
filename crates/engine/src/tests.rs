@@ -5751,6 +5751,114 @@ fn added_text_and_images_render_and_stay_editable() {
     assert_eq!(s.get(id).unwrap().added().len(), 2);
 }
 
+/// A 100 x 50 mm metafile: a red brush over the whole frame.
+fn red_emf() -> Vec<u8> {
+    fn record(out: &mut Vec<u8>, kind: u32, fields: &[i32]) {
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(8 + 4 * fields.len()).unwrap().to_le_bytes());
+        for v in fields {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let mut header: Vec<u8> = [0i32, 0, 999, 499, 0, 0, 9_999, 4_999].iter().flat_map(|v| v.to_le_bytes()).collect();
+    header.extend_from_slice(b" EMF");
+    for v in [0x0001_0000u32, 0, 4, 8, 0, 0, 0, 1000, 1000, 100, 100, 0, 0, 0, 100_000, 100_000] {
+        header.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(8 + header.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&header);
+    record(&mut out, 0x27, &[1, 0, 0x0000_00FF, 0]);
+    record(&mut out, 0x25, &[1]);
+    record(&mut out, 0x2B, &[0, 0, 1000, 500]);
+    record(&mut out, 0x0E, &[0, 16, 20]);
+    out
+}
+
+/// An EMF drawing placed on a page, and one inserted as a page, are each one undo step; a file
+/// that is not a drawing changes nothing.
+#[test]
+fn an_emf_drawing_is_one_undo_step_whether_placed_or_inserted() {
+    let (mut s, id) = session_with(1);
+    let bytes = Arc::new(red_emf());
+    s.apply(id, Edit::PlaceEmf { page: 0, rect: None, name: "a.emf".into(), bytes: bytes.clone() }).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Add EMF drawing"));
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
+    s.apply(id, Edit::InsertEmfPage { at: 1, name: "a.emf".into(), bytes: bytes.clone() }).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Insert EMF page"));
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "one undo removes the inserted page");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Add EMF drawing"));
+    s.redo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "redo brings it back");
+    s.undo(id).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), None, "one undo removes the placed drawing");
+
+    let bad = Arc::new(b"not a drawing".to_vec());
+    assert!(s.apply(id, Edit::PlaceEmf { page: 0, rect: None, name: "b.emf".into(), bytes: bad.clone() }).is_err());
+    assert!(s.apply(id, Edit::InsertEmfPage { at: 0, name: "b.emf".into(), bytes: bad }).is_err());
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+/// `red_emf` with its frame (0.01 mm units) set to `right` by `bottom`.
+fn framed_red_emf(right: i32, bottom: i32) -> Arc<Vec<u8>> {
+    let mut bytes = red_emf();
+    bytes[32..36].copy_from_slice(&right.to_le_bytes());
+    bytes[36..40].copy_from_slice(&bottom.to_le_bytes());
+    Arc::new(bytes)
+}
+
+/// A drawing wider than a PDF page may be is scaled to fit one; a speck smaller than a page may be is refused.
+#[test]
+fn an_inserted_emf_page_stays_within_the_page_sizes_viewers_accept() {
+    let (mut s, id) = session_with(1);
+    // 705600 hundredths of a millimetre is about 20000 points.
+    s.apply(id, Edit::InsertEmfPage { at: 1, name: "wide.emf".into(), bytes: framed_red_emf(705_600, 100_000) }).unwrap();
+    let (w, h) = (f64::from(s.get(id).unwrap().info.pages[1].width), f64::from(s.get(id).unwrap().info.pages[1].height));
+    assert!((w - 14400.0).abs() < 1.0, "{w}");
+    assert!(h > 3.0 && h < 14400.0, "{h}");
+
+    let tiny = Edit::InsertEmfPage { at: 0, name: "tiny.emf".into(), bytes: framed_red_emf(30, 30) };
+    let refused = s.apply(id, tiny).unwrap_err().to_string();
+    assert!(refused.contains("at least 3 points"), "a drawing under 3 points is refused for its size: {refused}");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+}
+
+/// Inserting an EMF page whose drawing then fails to place must leave the document as it was:
+/// the new page exists only in the working copy, which the failed edit discards. The failure is
+/// injected after the page is added, a point no real file reaches (the page is made to fit).
+#[test]
+fn a_failed_emf_placement_after_the_page_is_added_leaves_the_document_unchanged() {
+    let (mut s, id) = session_with(2);
+    let emf = pdfcraft_emf_import::import(&red_emf()).unwrap();
+    // The carried edit is not run: the test drives `insert_emf_page` itself and hands the result to
+    // `finish_edit`, the step that keeps or discards the working copy.
+    let mut begun = s.begin_edit(id, Edit::InsertEmfPage { at: 1, name: "a.emf".into(), bytes: Arc::new(red_emf()) }).unwrap().unwrap();
+    let failed = crate::edit::insert_emf_page(&mut begun.next, 1, &emf, |_, _, _| Err(EditError::Invalid("placement failed".into())));
+    assert!(failed.is_err());
+    assert_eq!(pdfcraft_model::pages(&begun.next).len(), 3, "the page was added before the placement failed");
+    assert!(s.finish_edit(id, begun, failed).is_err());
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the failed edit left no page behind");
+    assert_eq!(s.get(id).unwrap().can_undo(), None, "and no undo step");
+}
+
+/// The history wording of both EMF edits is in `EDIT_LABELS`, which the translation report reads.
+#[test]
+fn the_emf_edit_labels_are_listed_for_translation() {
+    let bytes = Arc::new(Vec::new());
+    for edit in
+        [Edit::PlaceEmf { page: 0, rect: None, name: String::new(), bytes: bytes.clone() }, Edit::InsertEmfPage { at: 0, name: String::new(), bytes }]
+    {
+        let label = edit.label().wording;
+        assert!(crate::EDIT_LABELS.contains(&label), "{label}");
+    }
+}
+
 /// Edit ▸ Copy and Paste of added content (#2636): a text box comes back with all its style, an
 /// image with its picture and transforms, in the same document and in another.
 #[test]

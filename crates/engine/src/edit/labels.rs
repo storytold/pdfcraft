@@ -179,6 +179,8 @@ pub const EDIT_LABELS: &[&str] = &[
     "Flatten Fill & Sign",
     "Protect with password",
     "Remove security",
+    "Insert EMF page",
+    "Add EMF drawing",
 ];
 
 /// The names of the batches built below L7, which an interface shows in the same places as
@@ -205,6 +207,7 @@ impl Edit {
             Edit::MovePages { pages, .. } => plural("Move page", "Move pages", pages.len()),
             Edit::ReversePages { .. } => Label::of("Reverse pages"),
             Edit::InsertBlankPage { .. } => Label::of("Insert blank page"),
+            Edit::InsertEmfPage { .. } => Label::of("Insert EMF page"),
             Edit::DuplicatePages { pages, .. } => plural("Duplicate page", "Duplicate pages", pages.len()),
             Edit::SpawnTemplate { name, .. } => Label::with("Add a page from template {name}", name.as_str()),
             Edit::SetTemplateHidden { name, hidden: false } => Label::with("Show template {name}", name.as_str()),
@@ -366,6 +369,7 @@ impl Edit {
             Edit::AddPrinterMarks { .. } => Label::of("Add printer marks"),
             Edit::AddText { .. } => Label::of("Add text"),
             Edit::AddImage { .. } => Label::of("Add image"),
+            Edit::PlaceEmf { .. } => Label::of("Add EMF drawing"),
             Edit::UpdateContent { .. } => Label::of("Edit content"),
             Edit::DeleteContent { .. } | Edit::DeleteObjects { .. } => Label::of("Delete content"),
             Edit::ReplaceImage { .. } => Label::of("Replace image"),
