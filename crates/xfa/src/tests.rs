@@ -2015,6 +2015,41 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
 }
 
 #[test]
+fn qualified_time_styles_keep_local_separators_and_hour_padding() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <field name="start" w="2in" h="0.4in">
+          <ui><dateTimeEdit/><picture>time.short(fi_FI){}</picture></ui>
+          <format><picture>time.medium(en_GB){}</picture></format>
+        </field>
+        <field name="end" access="nonInteractive" w="2in" h="0.4in">
+          <ui><dateTimeEdit/></ui><value><time>03:04:05</time></value>
+          <format><picture>time.short(ja_JP){}</picture></format>
+        </field>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><start>03:04:05</start></form></xfa:data></xfa:datasets>"#,
+    );
+    let laid = layout(&tpl, data.as_ref()).unwrap();
+    let start = widgets(&laid.pages[0])[0];
+    assert_eq!(start.value.as_deref(), Some("3.04"));
+    assert_eq!(start.kind, WidgetKind::Time("H.MM".into()));
+    assert_eq!(texts(&laid.pages[0]).concat(), "3:04");
+    let live = form_tree(&tpl, data.as_ref(), &Overrides::default());
+    let picture = node_at(&live.root, "form[0].start[0]").unwrap().display_picture.as_deref().unwrap();
+    assert_eq!(picture, "time.medium(en_GB){}");
+    assert_eq!(crate::formatted_value(picture, "030405").as_deref(), Some("03:04:05"));
+    assert_eq!(crate::formatted_value("time.short(de_DE){}|time{H:MM}", "03:04:05").as_deref(), Some("03:04"));
+    assert_eq!(crate::formatted_value("time.default(fi_FI){}", "03:04:05").as_deref(), Some("3.04.05"));
+    for unsupported in ["time.short(en_GB){H}", "time.short(en_GB){} date{YYYY}", "time.long(en_GB){}", "time.short(xx_XX){}"] {
+        assert_eq!(crate::formatted_value(unsupported, "03:04:05"), None, "{unsupported}");
+    }
+}
+
+#[test]
 fn formatted_values_follow_time_display_pictures() {
     let shown = crate::formatted_value;
     assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));

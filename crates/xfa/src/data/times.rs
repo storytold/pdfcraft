@@ -15,6 +15,24 @@ pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
 fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
     let first = crate::picture::alternatives(picture).into_iter().next()?;
     let (qualifier, body) = first.trim().strip_prefix("time")?.split_once('{')?;
+    // Predefined clauses can name their locale explicitly (XFA 3.3 pp. 1155–1158).
+    // For these 24-hour clocks, default follows medium. Long and full require zones.
+    if let Some(style) = qualifier.strip_prefix('.') {
+        if body != "}" {
+            return None;
+        }
+        let (style, locale) = style.strip_suffix(')')?.split_once('(')?;
+        let pattern = match (style, locale) {
+            ("short", "en_GB" | "de_DE") => "HH:MM",
+            ("medium" | "default", "en_GB" | "de_DE") => "HH:MM:SS",
+            ("short", "ja_JP") => "H:MM",
+            ("medium" | "default", "ja_JP") => "H:MM:SS",
+            ("short", "fi_FI") => "H.MM",
+            ("medium" | "default", "fi_FI") => "H.MM.SS",
+            _ => return None,
+        };
+        return Some((Some(locale), pattern));
+    }
     let locale = match qualifier.trim() {
         "" => None,
         q => {
