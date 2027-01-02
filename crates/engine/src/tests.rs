@@ -14921,6 +14921,30 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("show a side panel")), "{:?}", out.console);
 }
 
+#[test]
+fn remove_data_object_only_deletes_the_named_attachment_on_user_action() {
+    let mut s = Session::new();
+    let id = s.open("files.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    for name in ["notes.txt", "keep.txt"] {
+        s.apply(id, Edit::AddAttachment { name: name.into(), bytes: b"test".to_vec(), description: None, mime: None }).unwrap();
+    }
+    let names = |s: &Session| s.get(id).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    let price = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value.clone();
+    let before = (names(&s), price(&s));
+    let out = s.run_javascript(id, "this.removeDataObject({cName:'notes.txt'}); getField('price').value=7;", Some("go")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(names(&s), ["keep.txt"]);
+    assert_ne!(price(&s), before.1);
+    s.undo(id).unwrap();
+    assert_eq!((names(&s), price(&s)), before);
+    let out = s.run_javascript(id, "event.name='Mouse Up'; removeDataObject('keep.txt');", Some("qty")).unwrap();
+    assert!(out.console.iter().any(|line| line.contains("removeDataObject")));
+    assert_eq!(names(&s), before.0);
+    let out = s.run_javascript(id, "removeDataObject('keep.txt');", None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(names(&s), ["notes.txt"]);
+}
+
 /// A validate script that asks for Save As and a side panel gets neither, with a console note
 /// for each; a button's script may still open Save As.
 #[test]

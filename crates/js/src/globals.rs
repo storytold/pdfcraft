@@ -258,6 +258,31 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// Queue a document attachment edit by its name-tree key. No filesystem access.
+fn remove_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    {
+        let mut h = host(ctx)?.borrow_mut();
+        if !h.allow_attachment_removal || h.calculate_depth != 0 {
+            h.print("removeDataObject is available only to a button or the console".into());
+            return Ok(JsValue::undefined());
+        }
+    }
+    let arg = arg(args, 0);
+    let name = match arg.as_object() {
+        Some(o) => o.get(js_string!("cName"), ctx)?,
+        None => arg,
+    };
+    // Never truncate the name of a file to delete. Each distinct key needs a name-tree edit.
+    let invalid = || error("removeDataObject needs a nonempty string cName of at most 4096 code units");
+    let key = name.as_string().filter(|s| !s.is_empty() && s.len() <= 4096).ok_or_else(invalid)?.to_std_string().map_err(|_| invalid())?;
+    let mut h = host(ctx)?.borrow_mut();
+    if h.removed_attachments.len() >= 16 && !h.removed_attachments.contains(&key) {
+        return Err(error("removeDataObject can remove at most 16 attachments in one run"));
+    }
+    h.removed_attachments.insert(key);
+    Ok(JsValue::undefined())
+}
+
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = arg(args, 0);
@@ -581,7 +606,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -589,6 +614,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
+        ("removeDataObject", 1, NativeFunction::from_fn_ptr(remove_data_object)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
