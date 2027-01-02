@@ -261,17 +261,13 @@ impl Session {
         Ok(id)
     }
 
-    /// Show or hide a layer (optional content group) for viewing. Returns `true` if it changed;
-    /// callers must drop cached rasters and text for the document.
+    /// Show or hide a layer (optional content group) for viewing. Showing one hides the other
+    /// layers of its radio-button groups. Returns `true` if any layer changed; callers must drop
+    /// cached rasters and text for the document.
     pub fn set_layer_visible(&mut self, id: DocId, layer: usize, visible: bool) -> bool {
-        let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return false };
-        let Some(l) = doc.info.layers.get_mut(layer) else { return false };
-        if l.visible == visible {
-            return false;
-        }
-        l.visible = visible;
-        use_layer_choices(doc);
-        true
+        let Some(ocg) = self.get(id).and_then(|d| d.info.layers.get(layer)).map(|l| l.id) else { return false };
+        let op = if visible { LayerOp::On } else { LayerOp::Off };
+        self.set_layer_state(id, &[(op, ocg)], true)
     }
 
     /// Run a set-layer-visibility action (`SetOCGState`): apply `changes` in order, naming each
