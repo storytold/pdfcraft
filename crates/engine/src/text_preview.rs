@@ -101,7 +101,7 @@ impl Document {
             let mut cos = editor.cos.clone();
             pdfcraft_edit::delete_content(&mut cos, page, index).map_err(|e| e.to_string())?;
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
-            Ok(TextEditPreview { page, bytes, config: self.config.clone() })
+            Ok(TextEditPreview { page, bytes, config: self.preview_config() })
         })?
     }
 
@@ -132,7 +132,7 @@ impl Document {
             let mut cos = editor.cos.clone();
             pdfcraft_edit::clear_block(&mut cos, page, block).map_err(|e| e.to_string())?;
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
-            Ok(TextEditPreview { page, bytes, config: self.config.clone() })
+            Ok(TextEditPreview { page, bytes, config: self.preview_config() })
         })?
     }
 
@@ -144,7 +144,7 @@ impl Document {
             let mut cos = editor.cos.clone();
             pdfcraft_edit::delete_content(&mut cos, page, index).map_err(|e| e.to_string())?;
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
-            Ok(TextEditPreview { page, bytes, config: self.config.clone() })
+            Ok(TextEditPreview { page, bytes, config: self.preview_config() })
         })?
     }
 
@@ -202,7 +202,7 @@ impl Document {
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(Some(UnmarkedPages {
                 bytes,
-                config: RenderConfig { transparent, ..self.config.clone() },
+                config: RenderConfig { transparent, ..self.preview_config() },
                 parsed: None,
                 #[cfg(test)]
                 builds: 0,
@@ -230,7 +230,7 @@ impl Document {
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(UnmarkedPages {
                 bytes,
-                config: RenderConfig { transparent: true, ..self.config.clone() },
+                config: RenderConfig { transparent: true, ..self.preview_config() },
                 parsed: None,
                 #[cfg(test)]
                 builds: 0,
@@ -247,7 +247,7 @@ impl Document {
             let mut cos = editor.cos.clone();
             pdfcraft_edit::isolate_content(&mut cos, page, index).map_err(|e| e.to_string())?;
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
-            Ok(TextEditPreview { page, bytes, config: RenderConfig { transparent: true, ..self.config.clone() } })
+            Ok(TextEditPreview { page, bytes, config: RenderConfig { transparent: true, ..self.preview_config() } })
         })?
     }
 }

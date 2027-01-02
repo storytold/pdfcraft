@@ -716,6 +716,9 @@ impl PdfCraftApp {
             "view.theme.system" => self.set_theme_preference(ModeChoice::System),
             "view.theme.light" => self.set_theme_preference(ModeChoice::Light),
             "view.theme.dark" => self.set_theme_preference(ModeChoice::Dark),
+            "view.simulation.none" => self.set_simulation(None),
+            "view.simulation.output_intent" => self.simulate_output_intent(),
+            "view.simulation.file" => self.pick_simulation_profile(),
             "view.fit_visible" => {
                 if let Some(i) = self.active
                     && let Err(e) = self.fit_visible(i)

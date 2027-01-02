@@ -325,6 +325,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.theme.system", "Use system setting", None, None, Nothing, "settings"),
     c("view.theme.light", "Light gray", None, None, Nothing, "sun"),
     c("view.theme.dark", "Dark gray", None, None, Nothing, "moon"),
+    // View ▸ Simulation profile (soft proof): what the pages are shown through.
+    c("view.simulation.none", "No simulation profile", None, None, Document, "eye"),
+    c("view.simulation.output_intent", "Simulate the output intent", None, None, Document, "eye"),
+    c("view.simulation.file", "Simulate an ICC profile…", None, None, Document, "eye"),
     // Command+M belongs to Minimize on macOS; Ctrl+M opens Comments elsewhere (#3741).
     CommandSpec { shortcut_on_mac: false, ..c("comment.list", "Comments panel", VIEW, Some(Shortcut::cmd("M")), Document, "message-square-text") },
     c("comment.note", "Add a sticky note", None, None, Annotate, "sticky-note"),

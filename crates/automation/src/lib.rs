@@ -41,6 +41,7 @@ mod redact;
 mod region;
 mod rename_ink;
 mod signing;
+mod simulation;
 mod spots_to_process;
 mod text_cache;
 mod tools;

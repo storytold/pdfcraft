@@ -214,7 +214,7 @@ fn replacing_a_document_cancels_an_organize_drag_before_pointer_release() {
     let ctx = h.ctx.clone();
     let app = h.state_mut();
     let id = app.views[0].id;
-    app.session.reload(id, bytes).unwrap();
+    assert!(app.session.reload(id, bytes).unwrap().is_none());
     let info = &app.session.get(id).unwrap().info;
     app.views[0].document_replaced(&ctx, info);
     let expected = ["Replacement 1", "Replacement 2", "Replacement 3", "Replacement 4"];
