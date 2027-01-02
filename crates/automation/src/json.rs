@@ -310,6 +310,7 @@ pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
         "creator": i.creator, "producer": i.producer,
         "tagged": i.tagged,
         "has_javascript": i.has_javascript,
+        "requires_javascript": i.requires_javascript,
         // Where the document opens (/OpenAction, named destinations resolved): 1-based page and
         // destination, null without one.
         "open_destination": i.open_dest.as_ref().map(|(p, view)| json!({ "page": page1(*p), "destination": i.pages.get(*p).and_then(|pg| destination(view, pg)) })),
