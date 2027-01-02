@@ -139,6 +139,18 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
     1,000 scanned pages' worth, plus more for each byte of the file, enough to decode a stream
     about 8 times at Flate's best. Images past it stay as they are, and `Report::images_refused`
     counts those the image step read. Streams it only stores with Flate (below) aren't counted.
+  - **Keep-if-similar JPEG** (`Settings::jpeg_similarity`, off by default): a colour or grey
+    image set to JPEG is written at the lowest quality, from `min_quality` (default 20) up to the
+    setting's, whose decoded samples score at least the target in structural similarity against the
+    samples being written, found by bisection (about 8 trials, assuming similarity rises with
+    quality). The score is `pdfcraft_compare::InkSimilarity::score`: the lower of the mean and the
+    worst 5% over the windows where the original has detail (luma variance above 200), because a
+    mostly blank scan scores near 1 over its paper at any quality while its text smears; an image
+    with no such window is scored as a whole. An image that misses even at the setting's quality stays as it was
+    (`WhenMissed::KeepImage`, the default: not resampled either) or is written at that quality
+    (`WriteAtQuality`); `Report::images_dissimilar` counts both. Trial JPEGs are paid from the
+    allowance; a search it cuts short counts the image as refused, not dissimilar. An image whose setting-quality trial can't be made (a side the JPEG encoder
+    rejects, say) is written as without a target, and isn't counted dissimilar.
 - **Threads**: pictures are worked out on up to half the machine's processors (at most 8, one on
   the web), and as many as 1 GiB holds of the largest picture. Those threads go at low priority
   where the system allows it, so other programs go first; pictures done on the calling thread keep

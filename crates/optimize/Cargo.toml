@@ -16,6 +16,8 @@ pdfcraft-filters = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-annot = { workspace = true }
+# Structural similarity, for keeping a JPEG only while it still looks like its image.
+pdfcraft-compare = { workspace = true }
 thiserror.workspace = true
 # Bicubic resampling; zero codec features.
 image = { version = "0.25", default-features = false }

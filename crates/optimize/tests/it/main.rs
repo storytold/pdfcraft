@@ -3,4 +3,5 @@
 mod hostile;
 mod jpeg_color_transform;
 mod optimize;
+mod similarity;
 mod tiles;
