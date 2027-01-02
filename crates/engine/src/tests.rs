@@ -12064,6 +12064,49 @@ fn mixed_object_moves_are_one_undo_step_and_survive_save_reopen() {
 }
 
 #[test]
+fn grouping_objects_is_one_undo_step_and_survives_save_reopen() {
+    let (mut s, id) = session_with(1);
+    let image = image::RgbImage::from_pixel(12, 8, image::Rgb([240, 20, 20]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = Arc::new(png.into_inner());
+    for rect in [[40.0, 40.0, 80.0, 70.0], [120.0, 40.0, 160.0, 70.0]] {
+        s.apply(id, Edit::AddImage { page: 0, rect: Some(rect), name: "red.png".into(), bytes: png.clone() }).unwrap();
+    }
+    // Arranging an added image makes it an ordinary page image, which is what Group takes.
+    // The one at the back goes to the front, so the next unconverted one is the first again.
+    for _ in 0..2 {
+        s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Arrange(pdfcraft_edit::ArrangeOrder::BringToFront) }).unwrap();
+    }
+    let images = |s: &Session| -> Vec<_> {
+        s.get(id).unwrap().editable_objects(0).unwrap().into_iter().filter(|o| o.target.kind == crate::ObjectKind::Image).collect()
+    };
+    let before = images(&s);
+    assert_eq!(before.len(), 2);
+    let targets: Vec<_> = before.iter().map(|o| o.target).collect();
+    s.apply(id, Edit::GroupObjects { page: 0, objects: targets.clone() }).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Group objects"));
+    assert!(crate::EDIT_LABELS.contains(&"Group objects"), "the label is listed for translation");
+    let grouped = images(&s);
+    assert_eq!(grouped.len(), 1, "two images are one object");
+    assert!(grouped[0].rect[0] <= before[0].rect[0] && grouped[0].rect[2] >= before[1].rect[2]);
+
+    let saved = s.save_bytes(id).unwrap();
+    let mut again = Session::new();
+    let other = again.open("grouped.pdf", None, saved, None).unwrap();
+    assert_eq!(again.get(other).unwrap().editable_objects(0).unwrap().iter().filter(|o| o.target.kind == crate::ObjectKind::Image).count(), 1);
+
+    assert_eq!(s.undo(id).unwrap().as_str(), "Group objects");
+    assert_eq!(images(&s), before);
+    s.redo(id).unwrap();
+    assert_eq!(images(&s), grouped);
+    // A refusal leaves the history alone.
+    let depth = s.get(id).unwrap().can_undo().map(str::to_owned);
+    assert!(s.apply(id, Edit::GroupObjects { page: 0, objects: targets }).is_err());
+    assert_eq!(s.get(id).unwrap().can_undo().map(str::to_owned), depth);
+}
+
+#[test]
 fn failed_group_moves_preserve_generation_dirty_state_and_redo_history() {
     let (mut s, id) = session_with(1);
     let objects: Vec<_> = s.get(id).unwrap().editable_objects(0).unwrap().iter().map(|o| o.target).collect();

@@ -434,6 +434,16 @@ impl Automation {
         Ok(result)
     }
 
+    /// Edit ▸ Group of Image and Form artwork selected together, as one undo step.
+    pub(crate) fn object_group(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let targets = self.object_targets(a, page)?;
+        let count = targets.len();
+        let mut result = self.apply(a, Edit::GroupObjects { page, objects: targets })?;
+        result["grouped"] = json!(count);
+        Ok(result)
+    }
+
     /// Edit ▸ Copy (or with `cut`, Cut) of objects selected together, kept for object_paste into
     /// any open document. A cut then deletes them as one undo step.
     pub(crate) fn object_copy(&mut self, a: &Args) -> Result<Value> {

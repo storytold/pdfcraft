@@ -6237,6 +6237,59 @@ fn arranging_page_images_through_tools() {
     assert_eq!(after_reopen["images"][1]["rect"], json!([50.0, 50.0, 100.0, 100.0]));
 }
 
+/// Group is reachable headlessly: two images become one Form object, one undo step, ungroupable.
+#[test]
+fn grouping_page_objects_through_tools() {
+    let dir = workdir("group-page-objects");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": "src", "dpi": 18, "pages": [1, 2] }));
+    let made = ok(&mut a, "doc_create", json!({ "from": "images", "paths": ["src/a_page_1.png"] }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_add_image", json!({ "doc": made, "page": 1, "path": "src/a_page_2.png", "rect": [5, 5, 25, 25] }));
+    ok(&mut a, "page_add_image", json!({ "doc": made, "page": 1, "path": "src/a_page_2.png", "rect": [30, 30, 45, 45] }));
+    // Arranging an added image makes it an ordinary page image, which is what Group takes.
+    // The one behind the others goes to the front, so the next unconverted one is image 2 again.
+    for image in [2, 2] {
+        ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": image, "action": "bring_to_front" }));
+    }
+    let listed = ok(&mut a, "object_list", json!({ "doc": made, "page": 1 }));
+    let images: Vec<_> = listed["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["kind"] == "image")
+        .map(|o| json!({"kind": "image", "index": o["index"]}))
+        .collect();
+    assert!(images.len() >= 3, "{listed}");
+    let before = ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["count"].as_u64().unwrap();
+    let pair = &images[images.len() - 2..];
+
+    // A stale generation and a single object are refused without a change.
+    assert!(a.call("object_group", &json!({"doc": made, "page": 1, "objects": pair, "generation": 9999})).is_err());
+    assert!(a.call("object_group", &json!({"doc": made, "page": 1, "objects": [pair[0]]})).is_err());
+    let all = a.call("object_group", &json!({"doc": made, "page": 1, "all": true}));
+    assert!(matches!(&all, Err(ToolError::InvalidArgs(m)) if m.contains("unknown argument")), "`all` is not an argument of this tool: {all:?}");
+    assert_eq!(ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["count"].as_u64().unwrap(), before);
+
+    let r = ok(&mut a, "object_group", json!({"doc": made, "page": 1, "generation": listed["generation"], "objects": pair}));
+    assert_eq!(r["grouped"], 2);
+    assert_eq!(r["undo"], "Group objects");
+    let grouped = ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }));
+    assert_eq!(grouped["count"].as_u64().unwrap(), before - 1, "two members became one: {grouped}");
+
+    ok(&mut a, "edit_undo", json!({ "doc": made }));
+    assert_eq!(ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["count"].as_u64().unwrap(), before);
+    ok(&mut a, "edit_redo", json!({ "doc": made }));
+    ok(&mut a, "doc_save", json!({ "doc": made, "path": "grouped.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "grouped.pdf" }))["doc"].as_u64().unwrap();
+    let again = ok(&mut a, "page_images", json!({ "doc": reopened, "page": 1 }));
+    assert_eq!(again["count"].as_u64().unwrap(), before - 1);
+
+    let last = again["count"].as_u64().unwrap();
+    ok(&mut a, "image_edit", json!({ "doc": reopened, "page": 1, "image": last, "action": "ungroup" }));
+    assert_eq!(ok(&mut a, "page_images", json!({ "doc": reopened, "page": 1 }))["count"].as_u64().unwrap(), before);
+}
+
 /// The transform a rotated-image resize sends (`ImageEdit::Transform`) is reachable headlessly,
 /// in the same top-left-origin points as the other image tools, also on a turned page.
 #[test]

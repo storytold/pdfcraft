@@ -58,7 +58,9 @@ pub use flatten::{flatten, flatten_fill_sign, is_reply};
 mod image_opacity;
 pub mod images;
 pub use image_opacity::image_opacities;
+mod group;
 mod ungroup;
+pub use group::group_objects;
 pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
 pub mod bidi;
 pub mod indic;
@@ -108,6 +110,8 @@ pub use place::{add_type3_fonts, stamp, stamp_redaction, stamp_with_fonts, undra
 
 #[cfg(test)]
 mod find_replace_rows_tests;
+#[cfg(test)]
+mod group_tests;
 #[cfg(test)]
 mod marked_isolation_tests;
 #[cfg(test)]
