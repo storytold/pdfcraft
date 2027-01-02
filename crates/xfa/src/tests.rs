@@ -5818,6 +5818,80 @@ fn draw_spans(xdp: &str) -> Vec<text::Span> {
     layout_xml(xdp).unwrap().pages[0].items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.clone()) } else { None }).collect()
 }
 
+#[test]
+fn data_sizes_the_drawn_text_and_the_font_a_script_reads() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+<draw name="title" w="4in" h="0.5in"><font size="9pt"/><value><text>Title</text></value>
+<setProperty ref="$data.style.size[1]" target="font.size"/></draw>
+<field name="name" w="4in" h="0.5in"><ui><textEdit/></ui><font size="9pt"/>
+<caption reserve="2in"><value><text>Name</text></value></caption>
+<setProperty ref="$data.style.size" target="font.size"/></field>
+<draw name="fixed" w="4in" h="0.5in"><font size="9pt"/><value><text>Fixed</text></value>
+<setProperty ref="$data.style.size[1]" target="font.size" connection="server"/>
+<setProperty ref="$data.style.size[*]" target="font.size"/>
+<setProperty ref="$data.style.invalid" target="font.size"/></draw>"#,
+    );
+    let form = |size: &str| {
+        xml.replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<style><size>12pt</size><size>{size}</size><invalid>-1in</invalid></style>
+</xfa:data></xfa:datasets></xdp:xdp>"#
+            ),
+        )
+    };
+    let large = form("0.25in");
+    let spans = draw_spans(&large);
+    let size = |name| spans.iter().find(|s| s.text == name).unwrap().face.size;
+    assert!(size("Title") > size("Name") && size("Name") > size("Fixed"), "{spans:?}");
+    assert!(draw_spans(&form("10pt"))[0].face.size < size("Name"));
+    let (tpl, _) = parse(&large).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let field = live.root.children.iter().find(|n| n.name == "name").unwrap();
+    let font = field.props.elements.iter().find(|p| p.tag == "font").unwrap();
+    assert!(font.attrs.iter().any(|(key, value)| key == "size" && value == "12pt"));
+}
+
+#[test]
+fn data_sizes_reach_group_members_and_master_page_content() {
+    let set = |target: &str| format!(r#"<font size="9pt"/><value><text>t</text></value><setProperty ref="$data.style.size" target="{target}"/>"#);
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        &format!(
+            r#"<exclGroup name="g" layout="lr-tb"><field name="m" w="1in" h="0.3in"><ui><checkButton/></ui><font size="9pt"/>
+<setProperty ref="$data.style.size" target="font.size"/></field></exclGroup>
+<subform name="inner"><pageSet><pageArea name="inner_page"><draw x="0" y="0" w="1in" h="0.3in">{}</draw></pageArea></pageSet></subform>"#,
+            set("font.size")
+        ),
+    )
+    .replace(
+        "<medium short=\"8.5in\" long=\"11in\"/></pageArea>",
+        &format!("<medium short=\"8.5in\" long=\"11in\"/><draw name=\"head\" x=\"0\" y=\"0\" w=\"1in\" h=\"0.3in\">{}</draw></pageArea>", set("font.size")),
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><style><size>18pt</size></style></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let sized = |c: &Common| {
+        (
+            c.font.size,
+            c.props.elements.iter().find(|p| p.tag == "font").and_then(|f| f.attrs.iter().find(|(k, _)| k == "size")).map(|(_, v)| v.clone()),
+        )
+    };
+    let want = (Some(18.0), Some("18pt".to_string()));
+    let g = tpl.root.children.iter().find_map(|n| if let Node::ExclGroup(g) = n { Some(g) } else { None }).unwrap();
+    assert_eq!(sized(&g.fields[0].common), want);
+    let Some(Node::Draw(d)) = tpl.root.page_set.as_ref().unwrap().areas[0].items.first() else { panic!("no master-page draw") };
+    assert_eq!(sized(&d.common), want);
+    let inner = tpl.root.children.iter().find_map(|n| if let Node::Subform(s) = n { Some(s) } else { None }).unwrap();
+    let Some(Node::Draw(d)) = inner.page_set.as_ref().unwrap().areas[0].items.first() else { panic!("no nested master-page draw") };
+    assert_eq!(sized(&d.common), want);
+}
+
 /// A label that fits its box but is written with trailing spaces stays on one line and measures
 /// as tall as without them; text wider than the box still wraps.
 #[test]

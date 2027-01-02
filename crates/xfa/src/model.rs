@@ -368,6 +368,8 @@ impl Default for Views {
 /// What every container and leaf shares: name, box, presence, margins, border, text defaults.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Common {
+    /// Pending local setProperty assignment during the initial data merge.
+    pub font_size_ref: Option<String>,
     pub name: Option<String>,
     pub id: Option<String>,
     pub x: Option<f64>,
