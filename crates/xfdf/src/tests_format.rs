@@ -471,6 +471,42 @@ fn imported_notes_that_are_not_replies_keep_their_icon() {
     }
 }
 
+/// Notes that answer each other in a loop have no parent that shows their text, so they keep their
+/// icons, and so does a note that answers one of them. A reply to a reply still goes without.
+#[test]
+fn imported_notes_that_answer_each_other_keep_their_icon() {
+    let note = |name: &str, x: u32, parent: &str| format!(r#"<text page="0" name="{name}" rect="{x},10,{},30" {parent}/>"#, x + 20);
+    let xfdf = [
+        note("a", 10, r#"inreplyto="b""#),
+        note("b", 40, r#"inreplyto="a""#),
+        note("c", 70, r#"inreplyto="a""#),
+        note("note", 100, ""),
+        note("reply", 130, r#"inreplyto="note""#),
+        note("second", 160, r#"inreplyto="reply""#),
+    ]
+    .concat();
+    let fdf = concat!(
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [2 0 R 3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] >> >>\nendobj\n",
+        "2 0 obj\n<< /Subtype /Text /Rect [10 10 30 30] /NM (a) /IRT 3 0 R /Page 0 >>\nendobj\n",
+        "3 0 obj\n<< /Subtype /Text /Rect [40 10 60 30] /NM (b) /IRT 2 0 R /Page 0 >>\nendobj\n",
+        "4 0 obj\n<< /Subtype /Text /Rect [70 10 90 30] /NM (c) /IRT 2 0 R /Page 0 >>\nendobj\n",
+        "5 0 obj\n<< /Subtype /Text /Rect [100 10 120 30] /NM (note) /Page 0 >>\nendobj\n",
+        "6 0 obj\n<< /Subtype /Text /Rect [130 10 150 30] /NM (reply) /IRT 5 0 R /Page 0 >>\nendobj\n",
+        "7 0 obj\n<< /Subtype /Text /Rect [160 10 180 30] /NM (second) /IRT 6 0 R /Page 0 >>\nendobj\n",
+        "trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    );
+    for data in [format!("<xfdf><annots>{xfdf}</annots></xfdf>"), fdf.to_string()] {
+        let mut dst = pages(1);
+        assert_eq!(import(&mut dst, data.as_bytes()).unwrap().comments, 6);
+        for (name, parent, drawn) in
+            [("a", true, true), ("b", true, true), ("c", true, true), ("note", false, true), ("reply", true, false), ("second", true, false)]
+        {
+            let d = named(&dst, name);
+            assert_eq!((d.contains(b"IRT"), !appearance_of(&dst, &d).0.is_empty()), (parent, drawn), "{name}");
+        }
+    }
+}
+
 /// The intent (/IT) goes out under both spellings XFDF files use, and either comes back.
 #[test]
 fn the_intent_is_written_and_read_as_intent_or_it() {

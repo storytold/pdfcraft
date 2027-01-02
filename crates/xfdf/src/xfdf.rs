@@ -1218,15 +1218,17 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
 /// replies are linked (`/IRT`). A reply gets an empty one, as a reply written in PdfCraft has: its
 /// text shows with the comment it answers, and an icon would cover that comment. A member of a
 /// group (`/RT /Group`, ISO 32000-2 Table 172) is not a reply and keeps its icon, as does a note
-/// whose parent was not found.
+/// whose parent was not found, or that answers comments which answer each other in a loop: no
+/// comment shows their text then.
 pub(crate) fn draw_notes(doc: &mut Document, placed: &[ObjRef]) -> Result<(), DataError> {
+    let mut looped = HashMap::new();
     for r in placed {
         let held = doc.get(*r);
         let Some(d) = held.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Text".as_slice())) else { continue };
         if super::appearance::has_appearance(doc, d) {
             continue;
         }
-        if d.contains(b"IRT") && !pdfcraft_annot::is_group_subordinate(d) {
+        if d.contains(b"IRT") && !pdfcraft_annot::is_group_subordinate(d) && !answers_a_loop(doc, *r, &mut looped) {
             let blank = pdfcraft_annot::blank_appearance(doc);
             doc.update_dict(*r, |d| d.set(b"AP".to_vec(), blank))?;
         } else {
@@ -1235,6 +1237,25 @@ pub(crate) fn draw_notes(doc: &mut Document, placed: &[ObjRef]) -> Result<(), Da
         }
     }
     Ok(())
+}
+
+/// Whether the comments that `r` answers, one after the other, go round in a loop. `known` keeps what
+/// each of them comes to, so a long thread is followed once.
+fn answers_a_loop(doc: &Document, r: ObjRef, known: &mut HashMap<ObjRef, bool>) -> bool {
+    let mut passed = HashSet::new();
+    let mut next = Some(r);
+    let looped = loop {
+        let Some(at) = next else { break false };
+        if let Some(&looped) = known.get(&at) {
+            break looped;
+        }
+        if !passed.insert(at) {
+            break true;
+        }
+        next = doc.get(at).as_dict().and_then(|d| d.get(b"IRT")).and_then(Object::as_ref);
+    };
+    known.extend(passed.into_iter().map(|at| (at, looped)));
+    looped
 }
 
 /// A pop-up window for the comment `parent`, on its page.
