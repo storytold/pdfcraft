@@ -68,11 +68,32 @@ pub(crate) struct Copier<'a> {
     /// pages of a document copying its own pages into itself (Duplicate Pages, #7276), which are
     /// still there. Empty when copying into another document, where such a link is dropped.
     pub(super) staying: HashSet<ObjRef>,
+    /// Set when copying something that is not a page (a form's `/DR`): a catalog or page-tree
+    /// node reached at any depth is not copied. A page copied already (in `pages`, or `map`) is
+    /// named by its copy and one of `staying` by itself; anything else becomes null, so it cannot
+    /// bring along pages left behind and what they draw.
+    pub(super) fence_pages: bool,
+}
+
+/// Whether `o` (already resolved) is the catalog or a page-tree node (ISO 32000-2 §7.7.2, §7.7.3).
+pub(super) fn is_page_tree(o: &Object) -> bool {
+    o.as_dict().is_some_and(|d| matches!(d.name(b"Type"), Some(b"Catalog" | b"Pages" | b"Page")))
 }
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, staying: HashSet::new() }
+        Copier {
+            src,
+            depth: 0,
+            map,
+            pages,
+            annots: Vec::new(),
+            fields: Vec::new(),
+            ocgs: Vec::new(),
+            kept: None,
+            staying: HashSet::new(),
+            fence_pages: false,
+        }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -107,6 +128,9 @@ impl<'a> Copier<'a> {
         }
         if self.acts_on_none(o) {
             return Ok(Object::Null);
+        }
+        if let Some(fenced) = self.fenced(o) {
+            return Ok(fenced);
         }
         self.descend()?;
         let copied = match o {
@@ -184,6 +208,32 @@ impl<'a> Copier<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// What [`fence_pages`](Self::fence_pages) copies `o` as when it is the catalog or a
+    /// page-tree node: a reference to its copy when it is a page copied already (a kept page), or
+    /// else null. `None` when `o` is something else, or nothing is fenced.
+    fn fenced(&self, o: &Object) -> Option<Object> {
+        if !self.fence_pages {
+            return None;
+        }
+        match o {
+            Object::Ref(r) => {
+                if let Some(copy) = self.pages.get(r) {
+                    return Some(Object::Ref(*copy));
+                }
+                if self.staying.contains(r) {
+                    return Some(Object::Ref(*r));
+                }
+                // Copied already: `copy_ref` answers with the copy.
+                if self.map.contains_key(r) {
+                    return None;
+                }
+                is_page_tree(&self.src.resolve(o)).then_some(Object::Null)
+            }
+            Object::Dict(_) => is_page_tree(o).then_some(Object::Null),
+            _ => None,
+        }
     }
 
     /// Whether `o` is a reset or submit action that names only fields left behind (see `kept`).
