@@ -5,6 +5,36 @@ use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
 use crate::layout::date_pattern;
 use crate::model::{Template, Ui};
 
+/// Exact US decimal amounts with a credit or debit suffix (XFA 3.3, ch. 26).
+/// Keep the original value when showing it would require rounding or more slots.
+pub(crate) fn accounting_amount(picture: &str, value: &str) -> Option<String> {
+    let mask = picture.strip_prefix("num(en_US){")?.strip_suffix('}')?;
+    let (slots, sign) = mask.split_once("9.99")?;
+    if !matches!(sign, "cr" | "CR" | "db" | "DB") || !slots.bytes().all(|b| b == b'z') {
+        return None;
+    }
+    let raw = value.trim();
+    let unsigned = raw.strip_prefix('-').unwrap_or(raw);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if whole.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    if digits.len() > slots.len() + 1 || fraction.len() > 2 {
+        return None;
+    }
+    let negative = raw.starts_with('-') && !(digits.is_empty() && fraction.is_empty());
+    let suffix = match (negative, sign) {
+        (true, "cr" | "CR") => "CR",
+        (true, _) => "DB",
+        (false, "CR" | "DB") => "  ",
+        _ => "",
+    };
+    let units = if digits.is_empty() { "0" } else { digits };
+    Some(format!("{units}.{fraction:0<2}{suffix}"))
+}
+
 /// The alternatives of a picture clause: its parts between `|`s that aren't inside braces or
 /// quotes.
 pub(crate) fn alternatives(picture: &str) -> Vec<&str> {

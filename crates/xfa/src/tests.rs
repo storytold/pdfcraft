@@ -2024,6 +2024,66 @@ fn formatted_values_follow_time_display_pictures() {
     assert_eq!(shown("time{HH:MM Z}|time{HH:MM}", "14:05:29"), None, "only the first picture is for display");
 }
 
+#[test]
+fn right_aligned_amounts_reserve_the_accounting_suffix() {
+    let field = |amount| {
+        format!(
+            r#"<field w="3in" h="0.5in" access="nonInteractive">
+        <ui><numericEdit/></ui><font typeface="Courier"/><para hAlign="right"/>
+        <format><picture>num(en_US){{zzz9.99CR}}</picture></format>
+        <value><decimal>{amount}</decimal></value></field>"#
+        )
+    };
+    let left = field("12.3").replace(r#"hAlign="right""#, "").replace("3in", "36pt");
+    let spans = draw_spans(&one_area_form("", &left));
+    assert!(matches!(spans.as_slice(), [amount] if amount.text.trim() == "12.30"));
+    let xml = one_area_form(r#"layout="tb""#, &(field("12.3") + &field("-12.3")));
+    let narrow = xml.replace(r#"w="3in" h="0.5in""#, r#"w="42pt" h="8pt""#);
+    for input in [&xml, &narrow] {
+        let form = layout_xml(input).unwrap();
+        let amounts: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(s) if s.text.starts_with("12.30") => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(amounts.as_slice(), [positive, negative] if negative.text.ends_with("CR") && (positive.x - negative.x).abs() < 0.01));
+    }
+}
+
+#[test]
+fn accounting_suffixes_use_the_bound_amount_or_the_default() {
+    let show = |marker: &str, data: &str| {
+        let xml = one_area_form(
+            r#"layout="tb""#,
+            &format!(
+                r#"
+            <field name="balance" w="4in" h="1in" access="nonInteractive"><ui><numericEdit/></ui>
+            <format><picture>num(en_US){{zzz9.99{marker}}}</picture></format>
+            <value><decimal>-15</decimal></value></field>"#
+            ),
+        )
+        .replace(
+            "</xdp:xdp>",
+            &format!(
+                r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+                <xfa:data><form>{data}</form></xfa:data></xfa:datasets></xdp:xdp>"#
+            ),
+        );
+        let form = layout_xml(&xml).unwrap();
+        texts(&form.pages[0]).concat()
+    };
+    assert_eq!(show("cr", "<balance>-12.3</balance>"), "12.30CR");
+    assert_eq!(show("DB", ""), "15.00DB");
+    assert_eq!(show("db", "<balance>7</balance>"), "7.00");
+    assert_eq!(show("CR", "<balance>-0.00</balance>").trim_end(), "0.00");
+    for raw in ["-3.007", "-12345", "pending"] {
+        assert_eq!(show("db", &format!("<balance>{raw}</balance>")), raw);
+    }
+}
+
 /// Only a supported date display picture changes the ISO date scripts see.
 #[test]
 fn formatted_values_follow_date_display_pictures() {

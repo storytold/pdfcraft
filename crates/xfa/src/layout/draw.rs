@@ -287,6 +287,19 @@ impl Layouter<'_> {
 
     /// Draw `v` in `rect`; `scope` is the SOM of what holds it, for the fields it embeds.
     pub(super) fn draw_value_text(&mut self, v: &Value, rect: Rect, font: &Font, para: &Para, scope: &str) -> Result<(), XfaError> {
+        self.draw_value_with_reserve(v, rect, font, para, scope, 0.0)
+    }
+
+    pub(super) fn draw_value_with_reserve(
+        &mut self,
+        v: &Value,
+        rect: Rect,
+        font: &Font,
+        para: &Para,
+        scope: &str,
+        reserve: f64,
+    ) -> Result<(), XfaError> {
+        let width = |scale: f64| (rect.w / scale - reserve).max(0.0);
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
@@ -310,7 +323,7 @@ impl Layouter<'_> {
         let fits = |k: f64| -> Result<bool, XfaError> {
             self.check_drawn_chars()?;
             self.drawn_chars.set(self.drawn_chars.get().saturating_add(cost));
-            let fit = text::measure_height(&rich, rect.w / k, para, &face, &embed) <= rect.h / k + 1.0;
+            let fit = text::measure_height(&rich, width(k), para, &face, &embed) <= rect.h / k + 1.0;
             self.check_drawn_chars()?;
             Ok(fit)
         };
@@ -326,7 +339,7 @@ impl Layouter<'_> {
         }
         self.drawn_chars.set(self.drawn_chars.get().saturating_add(cost));
         self.check_drawn_chars()?;
-        let mut block = text::layout(&rich, Rect::new(rect.x, rect.y, rect.w / scale, rect.h / scale), para, &face, &embed);
+        let mut block = text::layout(&rich, Rect::new(rect.x, rect.y, width(scale), rect.h / scale), para, &face, &embed);
         // The layout itself expands the embedded values once more.
         self.check_drawn_chars()?;
         if scale < 1.0 {
