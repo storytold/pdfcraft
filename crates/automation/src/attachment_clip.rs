@@ -8,8 +8,6 @@ use crate::{Args, Automation, Result, ToolError, failed};
 use pdfcraft_engine::{DocId, Document, Edit};
 use serde_json::{Value, json};
 
-use std::collections::HashSet;
-
 /// The name-tree key of the one document attachment of `doc` that `key` (exactly) or `name` (its
 /// displayed name, when only one bears it) picks out.
 pub(crate) fn document_attachment_key(doc: &Document, key: Option<&str>, name: Option<&str>) -> Result<String> {
@@ -89,10 +87,11 @@ impl Automation {
         if cut {
             self.refuse_cut_while_used(from, &key)?;
         }
-        let keys = |auto: &Self| auto.session.attachment_keys(target).unwrap_or_default();
-        let before: HashSet<String> = keys(self).into_iter().collect();
+        // The key the paste takes is worked out from the keys before it: a tree that holds two
+        // files under one key has the older duplicate renamed when it is written, and that
+        // renamed key must not be taken for the pasted file.
+        let new_key = pdfcraft_organize::free_attachment_key(&self.session.attachment_keys(target).unwrap_or_default(), &clip.name);
         let mut out = self.apply(a, Edit::PasteAttachment { clip })?;
-        let new_key = keys(self).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
         if cut {
             // The paste came first: a cut whose paste is refused removes nothing.
             remove(&mut self.session, from, &key).map_err(|e| {

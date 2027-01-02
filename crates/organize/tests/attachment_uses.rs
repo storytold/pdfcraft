@@ -264,6 +264,20 @@ fn an_embedded_go_to_that_does_not_name_this_file_as_a_child_is_not_a_use() {
 }
 
 #[test]
+fn a_null_file_entry_counts_as_no_file_entry() {
+    let (mut doc, _, _) = attached();
+    let (to_null, missing) = (doc.add(Object::Null), ObjRef { num: 9_999, generation: 0 });
+    for (what, f) in
+        [("direct null", Object::Null), ("reference to null", Object::Ref(to_null)), ("reference to a missing object", Object::Ref(missing))]
+    {
+        let Object::Dict(mut action) = goto_e(text("note.txt")) else { panic!("dict") };
+        action.set(b"F".to_vec(), f);
+        set(&mut doc, PAGE, "Annots", Object::Array(vec![link(Object::Dict(action))]));
+        assert_eq!(uses(&doc), [AttachmentUse::Annotation { page: 1 }], "{what}");
+    }
+}
+
+#[test]
 fn a_bookmark_that_opens_the_file_is_named_by_its_object_and_a_portfolio_initial_file_by_the_catalog() {
     let (mut doc, _, _) = attached();
     let item = doc.add(dict([("Title", text("go")), ("A", goto_e(text("note.txt")))]));

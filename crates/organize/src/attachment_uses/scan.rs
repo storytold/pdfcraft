@@ -72,10 +72,10 @@ impl Check<'_> {
     }
 
     /// Whether `d` is an embedded go-to action that opens the child file filed under the key, or
-    /// goes through it to a file inside: `/T` with `/R /C` and `/N`, and no `/F`.
+    /// goes through it to a file inside: `/T` with `/R /C` and `/N`, and no `/F` (a `/F` that is null, or that refers to nothing, is no `/F`).
     fn opens_by_key(&self, d: &Dict) -> bool {
         let resolved = |key: &[u8]| d.get(key).map(|o| self.doc.resolve(o));
-        if resolved(b"S").as_deref().and_then(Object::as_name) != Some(b"GoToE") || d.get(b"F").is_some() {
+        if resolved(b"S").as_deref().and_then(Object::as_name) != Some(b"GoToE") || resolved(b"F").is_some_and(|f| !matches!(*f, Object::Null)) {
             return false;
         }
         d.get(b"T").is_some_and(|t| {

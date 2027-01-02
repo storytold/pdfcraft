@@ -1,5 +1,5 @@
 use super::error::{Result, ToolError, failed, unnamed_character};
-use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
+use super::json::{Args, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
 use super::{Arc, Automation, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
 
@@ -817,10 +817,10 @@ impl Automation {
                 };
                 let mime = pdfcraft_engine::mime_for_name(&name).map(str::to_string);
                 let description = a.opt_str("description")?.map(str::to_string);
-                // Only the document-level keys: an annotation attachment of the same name is not the new one.
-                let before = document_attachment_keys(self.doc(&a)?);
+                // Worked out from the keys before the add: a duplicate key already in the tree is
+                // renamed on write, and that rename is not the new file.
+                let key = pdfcraft_organize::free_attachment_key(&self.session.attachment_keys(self.doc(&a)?.id).unwrap_or_default(), &name);
                 let out = self.apply(&a, Edit::AddAttachment { name, bytes, description, mime })?;
-                let key = document_attachment_keys(self.doc(&a)?).into_iter().find(|n| !before.contains(n)).unwrap_or_default();
                 json!({ "name": key, "document": out })
             }
             "attachment_copy" => self.attachment_copy(&a)?,
