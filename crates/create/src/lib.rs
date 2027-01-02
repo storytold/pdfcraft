@@ -915,7 +915,7 @@ fn set_text(title: &str, text: &str, page: (f64, f64), font_size: f64, inter: bo
         .replace('\t', "    ")
         .split('\u{c}')
         // The line break that ends a page's last line starts no line of its own.
-        .map(|p| p.strip_suffix('\n').unwrap_or(p))
+        .map(|p| p.strip_suffix(['\n', '\r']).unwrap_or(p))
         .flat_map(|p| wrap_with(p, size, width, |s, size| font.width(s, size)).into_iter().chain(std::iter::once("\u{c}".to_string())))
         .collect();
     let per_page = (((h - 2.0 * margin) / line_h).floor() as usize).max(1);

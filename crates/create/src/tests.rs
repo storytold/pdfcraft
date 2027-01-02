@@ -126,8 +126,13 @@ fn text_that_fills_its_last_page_gets_no_blank_page_after_it() {
     let full = (1..).take_while(|n| count(&vec!["x"; *n].join("\n")) == 1).last().unwrap();
     let lines = |n: usize| "x\n".repeat(n);
     assert_eq!((count(&lines(full)), count(&lines(full + 1))), (1, 2), "{full} lines fill a page");
-    assert_eq!(count(&lines(full).replace('\n', "\r\n")), 1, "Windows line ends");
-    assert_eq!(count(&format!("{}\u{c}x\n", lines(full))), 2, "a form feed after a full page");
+    for end in ["\n", "\r\n", "\r"] {
+        let full = format!("{}x{end}", lines(full - 1));
+        assert_eq!(count(&full), 1, "{end:?} ends the last line");
+        assert_eq!(count(&format!("{full}\u{c}x{end}")), 2, "{end:?} before a form feed");
+        assert_eq!(count(&format!("{full}{end}")), 2, "a second {end:?} is an empty line");
+        assert_eq!(count(&format!("{full}\u{c}\u{c}x{end}")), 3, "an empty page between form feeds stays");
+    }
 }
 
 #[test]
